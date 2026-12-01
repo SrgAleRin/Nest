@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { HarnessProfile, Session } from '@nest/shared';
-import { ChevronIcon, CloseIcon, PlusIcon, TerminalIcon } from './Icons';
+import { ChevronIcon, CloseIcon, HarnessIcon, PlusIcon } from './Icons';
 import { hasOverflow, revealTab, scrollTabsBy } from '../tabScroll';
 import type { CenterSurface, CenterTabId } from '../state/centerTabs';
 
@@ -188,7 +188,7 @@ export function NewTabControl({
       title={harness.description}
     >
       <span className="new-tab-item-icon">
-        <TerminalIcon size={13} />
+        <HarnessIcon id={harness.id} size={13} />
       </span>
       <span className="new-tab-item-text">
         <strong>{harness.label}</strong>

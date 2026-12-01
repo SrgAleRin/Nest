@@ -14,7 +14,7 @@ import {
   type TerminalTheme,
 } from '@nest/shared';
 import { Button, EmptyState } from '@nest/ui';
-import { PlayIcon, TerminalIcon } from './Icons';
+import { HarnessIcon, TerminalIcon } from './Icons';
 import { onSessionData } from '../state/terminalBus';
 import { replayTerminal } from '../state/chunkReplay';
 import { errorMessage, resumeActionLabel, resumeShortLabel, resumeTone } from '../utils';
@@ -247,7 +247,7 @@ function StartScreen({
             disabled={busy}
             onClick={() => onStart(harness.id)}
           >
-            <PlayIcon size={12} />
+            <HarnessIcon id={harness.id} size={14} />
             <span>{harness.label}</span>
             <em>{harness.description}</em>
           </button>

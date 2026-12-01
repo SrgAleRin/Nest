@@ -7,6 +7,7 @@ import {
   EyeIcon,
   FileTextIcon,
   FolderOpenIcon,
+  HarnessIcon,
   PinIcon,
   PlusIcon,
   RefreshIcon,
@@ -81,6 +82,7 @@ export function WorkspaceContextMenu({
     harnesses.length > 0
       ? harnesses.map((harness) => ({
           label: harness.label,
+          icon: <HarnessIcon id={harness.id} size={12} />,
           detail: harness.available ? harness.description : 'Not available on this machine',
           disabled: !harness.available,
           onSelect: () => onNewSession(harness.id),

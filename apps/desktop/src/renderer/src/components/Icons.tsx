@@ -1,3 +1,4 @@
+import type { HarnessId } from '@nest/shared';
 import { fileIconKind } from '../fileIcon';
 
 type IconProps = { size?: number; className?: string };
@@ -66,6 +67,29 @@ export function TerminalIcon({ size = 14 }: IconProps) {
     <svg {...svgProps(size)}>
       <rect x="2" y="3" width="12" height="10" rx="1.5" />
       <path d="m4.8 6.5 2 1.8-2 1.8M8.5 10.2h2.7" />
+    </svg>
+  );
+}
+
+const HARNESS_GLYPHS = {
+  claude: 'M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2m0-9.2-9.2 9.2',
+  codex: 'M4.5 5.5 2 8l2.5 2.5m7-5L14 8l-2.5 2.5M9.5 3.5l-3 9',
+  dsh: 'M2 9c2-4 4-4 6 0s4 4 6 0M2 5c2-4 4-4 6 0s4 4 6 0',
+  opencode: 'M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4M6 6h4v4H6z',
+  pi: 'M2 6h12M5 6v7m5-7v5c0 2 2 2 3 1',
+  copilot: 'M5 5h6l2 2v5H3V7zM1 8v3m14-3v3M8 5V2M6 8v1m4-1v1',
+  zcode: 'M3 3h10L3 13h10M5.5 8h5',
+  qwen: 'M8 1.5 13.6 4.8v6.4L8 14.5l-5.6-3.3V4.8zM8 8l5.6 3.2',
+  fake: 'M6 2h4M7 2v5l-4 5.5a1 1 0 0 0 .8 1.5h8.4a1 1 0 0 0 .8-1.5L9 7V2M5 11h6',
+  custom: 'M2 4h3m4 0h5M2 8h7m4 0h1M2 12h1m4 0h7M5 2.5v3m4 1v3m-6 1v3',
+} satisfies Record<Exclude<HarnessId, 'shell'>, string>;
+
+export function HarnessIcon({ id, size = 14 }: { id: HarnessId; size?: number }) {
+  if (id === 'shell') return <TerminalIcon size={size} />;
+
+  return (
+    <svg {...svgProps(size)}>
+      <path d={HARNESS_GLYPHS[id]} />
     </svg>
   );
 }
