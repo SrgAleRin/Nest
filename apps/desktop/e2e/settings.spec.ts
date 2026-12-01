@@ -40,6 +40,46 @@ test.afterAll(async () => {
   if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
 });
 
+test('lists installed fonts and remembers the selected families', async () => {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await electron.launch({
+    args: ['.'],
+    cwd: appDir,
+    env: {
+      ...env,
+      NEST_USER_DATA: path.join(tempRoot, 'fonts-profile'),
+      NEST_DISABLE_SINGLE_INSTANCE: '1',
+      NEST_DISABLE_TRAY: '1',
+    },
+  });
+
+  try {
+    const page = await app.firstWindow();
+    const settings = page.getByRole('button', { name: 'Settings', exact: true });
+    await settings.click();
+    const selections = [];
+    for (const label of ['UI font', 'Terminal font']) {
+      const field = page.getByRole('combobox', { name: label, exact: true });
+      await expect(field).toHaveValue('');
+      await page
+        .getByRole('button', { name: `Load installed fonts for ${label.toLowerCase()}` })
+        .click();
+      const installed = field.locator('option:not([value=""]):not([value="custom"])').first();
+      await expect(installed).toBeAttached();
+      const value = (await installed.getAttribute('value'))!;
+      await field.selectOption(value);
+      selections.push({ field, value });
+    }
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.settings-modal')).toBeHidden();
+    await settings.click();
+    for (const { field, value } of selections) await expect(field).toHaveValue(value);
+  } finally {
+    await app.close();
+  }
+});
+
 test('saves harness settings and keeps a disabled harness resumable', async () => {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;

@@ -92,8 +92,8 @@ Project (git repository)
 
 The gear in the top right corner opens **Settings**:
 
-- **Appearance** — interface theme, density, font and accent colour.
-- **Terminal** — font preset or custom stack, size and line height, colour scheme, cursor, scrollback and shell command.
+- **Appearance** — interface theme, density, installed font or custom stack, and accent colour.
+- **Terminal** — installed font or custom stack, size and line height, colour scheme, cursor, scrollback and shell command.
 - **Workspace** — default worktree location and optional `.env` copying.
 - **Harnesses** — which profiles to show in the launch list and extra launch arguments for each. A disabled agent does not disappear from saved sessions and can still be resumed.
 - **New tab** — what the `+` button does: ask every time or launch the selected profile straight away.

@@ -16,6 +16,7 @@ import {
   type UpdateStatus,
 } from '@nest/shared';
 import { Button } from '@nest/ui';
+import { FontField } from './FontField';
 import { CloseIcon } from './Icons';
 import { SettingsListSkeleton } from './PanelSkeletons';
 import { TERMINAL_THEMES } from './TerminalPane';
@@ -34,30 +35,6 @@ const UI_THEMES: ReadonlyArray<{ value: UiTheme; label: string }> = [
   { value: 'dark', label: 'Dark' },
   { value: 'dim', label: 'Dim' },
   { value: 'light', label: 'Light' },
-];
-
-const UI_FONT_PRESETS = [
-  "'Segoe UI', 'Inter', system-ui, sans-serif",
-  "'Inter', system-ui, sans-serif",
-  "'Segoe UI', sans-serif",
-  "'SF Pro Text', system-ui, sans-serif",
-  "'IBM Plex Sans', system-ui, sans-serif",
-];
-
-const TERMINAL_FONT_PRESETS = [
-  { label: 'Automatic', stack: DEFAULT_TERMINAL_PREFERENCES.fontFamily },
-  { label: 'Cascadia Code', stack: "'Cascadia Code', Consolas, monospace" },
-  { label: 'JetBrains Mono', stack: "'JetBrains Mono', Consolas, monospace" },
-  { label: 'Fira Code', stack: "'Fira Code', Consolas, monospace" },
-  {
-    label: 'CaskaydiaCove Nerd Font',
-    stack: "'CaskaydiaCove Nerd Font', 'Cascadia Code', monospace",
-  },
-  {
-    label: 'JetBrainsMono Nerd Font',
-    stack: "'JetBrainsMono Nerd Font', 'JetBrains Mono', monospace",
-  },
-  { label: 'FiraCode Nerd Font', stack: "'FiraCode Nerd Font', 'Fira Code', monospace" },
 ];
 
 /**
@@ -92,9 +69,6 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
   const [terminal, setTerminal] = useState<TerminalPreferences>({
     ...DEFAULT_TERMINAL_PREFERENCES,
   });
-  const [fontPreset, setFontPreset] = useState(DEFAULT_TERMINAL_PREFERENCES.fontFamily);
-  const [customFontStack, setCustomFontStack] = useState('');
-  const fontStack = fontPreset || customFontStack;
   const [updateFeedUrl, setUpdateFeedUrl] = useState('');
   const [updatesEnabled, setUpdatesEnabled] = useState(true);
   const [worktreeRoot, setWorktreeRoot] = useState('');
@@ -144,10 +118,6 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
       setHarnessArgs(settings.harnessArgs);
       setShellCommand(settings.shellCommand);
       setTerminal(settings.terminal);
-      const savedFontStack = settings.terminal.fontFamily;
-      const preset = TERMINAL_FONT_PRESETS.find(({ stack }) => stack === savedFontStack);
-      setFontPreset(preset?.stack ?? '');
-      setCustomFontStack(preset ? '' : savedFontStack);
       setWorktreeRoot(settings.worktreeRoot);
       setCopyEnvFiles(settings.copyEnvFiles);
       setUpdateFeedUrl(settings.updateFeedUrl);
@@ -230,7 +200,7 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
       const normalizedTerminal: TerminalPreferences = {
         ...terminal,
         // An empty stack would leave xterm without any family to fall back to.
-        fontFamily: fontStack.trim() || DEFAULT_TERMINAL_PREFERENCES.fontFamily,
+        fontFamily: terminal.fontFamily.trim() || DEFAULT_TERMINAL_PREFERENCES.fontFamily,
         // xterm rejects a line height under 1 outright.
         lineHeight: Math.min(2, Math.max(1, terminal.lineHeight)),
       };
@@ -373,28 +343,13 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
                 </small>
               </div>
 
-              <label className="field">
-                <span>
-                  UI font <em>optional</em>
-                </span>
-                <input
-                  value={uiFontFamily}
-                  onChange={(event) => setUiFontFamily(event.target.value)}
-                  placeholder="Default: Segoe UI, Inter, system UI"
-                  list="ui-font-presets"
-                  maxLength={300}
-                  spellCheck={false}
-                />
-                <datalist id="ui-font-presets">
-                  {UI_FONT_PRESETS.map((preset) => (
-                    <option key={preset} value={preset} />
-                  ))}
-                </datalist>
-                <small className="field-hint">
-                  A CSS font stack for the interface. Empty keeps the default; the terminal font is
-                  separate.
-                </small>
-              </label>
+              <FontField
+                label="UI font"
+                value={uiFontFamily}
+                defaultValue=""
+                fallback="sans-serif"
+                onChange={setUiFontFamily}
+              />
 
               <div className="field">
                 <span>Accent colour</span>
@@ -423,29 +378,13 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
 
             <div className="settings-section">
               <span className="section-label">Terminal</span>
-              <label className="field">
-                <span>Font family</span>
-                <select value={fontPreset} onChange={(event) => setFontPreset(event.target.value)}>
-                  {TERMINAL_FONT_PRESETS.map(({ label, stack }) => (
-                    <option key={label} value={stack}>
-                      {label}
-                    </option>
-                  ))}
-                  <option value="">Custom</option>
-                </select>
-              </label>
-              {fontPreset === '' ? (
-                <label className="field">
-                  <span>Custom font stack</span>
-                  <input
-                    value={customFontStack}
-                    onChange={(event) => setCustomFontStack(event.target.value)}
-                    placeholder="Consolas, monospace"
-                    maxLength={300}
-                    spellCheck={false}
-                  />
-                </label>
-              ) : null}
+              <FontField
+                label="Terminal font"
+                value={terminal.fontFamily}
+                defaultValue={DEFAULT_TERMINAL_PREFERENCES.fontFamily}
+                fallback="monospace"
+                onChange={(value) => setTerminalValue('fontFamily', value)}
+              />
               <div className="settings-grid">
                 <NumberField
                   label="Font size"
@@ -510,7 +449,7 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
                     style={{
                       background: TERMINAL_THEMES[terminal.theme].background,
                       color: TERMINAL_THEMES[terminal.theme].foreground,
-                      fontFamily: normalizeTerminalFontFamily(fontStack),
+                      fontFamily: normalizeTerminalFontFamily(terminal.fontFamily),
                     }}
                     aria-hidden="true"
                   >
