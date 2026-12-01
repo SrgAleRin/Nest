@@ -1,6 +1,6 @@
 /**
  * Global keyboard shortcuts (product §7: `Ctrl+Shift+P`, `Ctrl+N`, `Ctrl+`,
- * `Ctrl+W`, `Ctrl+Tab`).
+ * `Ctrl+W`, `Ctrl+Tab`, `Ctrl+1..9`).
  *
  * The terminal keeps the keys a shell needs: while focus is inside a terminal,
  * `Ctrl+N` (history-next), `Ctrl+W` (kill-word) and `Ctrl+B` (readline `backward-char`,
@@ -15,6 +15,15 @@ export type Shortcut =
   | 'close-tab'
   | 'next-tab'
   | 'previous-tab'
+  | 'tab-1'
+  | 'tab-2'
+  | 'tab-3'
+  | 'tab-4'
+  | 'tab-5'
+  | 'tab-6'
+  | 'tab-7'
+  | 'tab-8'
+  | 'tab-9'
   | 'focus-terminal'
   | 'toggle-left-panel';
 
@@ -37,6 +46,9 @@ export function resolveShortcut(event: ShortcutEvent, context: ShortcutContext):
   if (!(event.ctrlKey || event.metaKey)) return null;
 
   const key = event.key.toLowerCase();
+  // No shell binds `Ctrl+1..9` to editing, so the numbered tabs work
+  // everywhere, like `Ctrl+Tab`.
+  if (!event.shiftKey && /^[1-9]$/.test(event.key)) return `tab-${event.key}` as Shortcut;
   if (event.shiftKey) {
     if (key === 'p') return 'palette';
     if (key === 'tab') return 'previous-tab';

@@ -479,6 +479,9 @@ function TerminalView({
       // Tab cycling and terminal focus are app shortcuts, not shell input.
       // Ctrl+N and Ctrl+W are deliberately not listed: bash uses them.
       if (mod && key === 'tab') return false;
+      // Numbered tabs: no shell binds Ctrl+1..9 to editing, so they reach the
+      // window listener that selects the tab.
+      if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) return false;
       if (mod && event.key === '`') return false;
       // Ctrl+C is SIGINT unless the user selected text first.
       if (mod && !event.shiftKey && key === 'c' && term.hasSelection()) {

@@ -68,6 +68,7 @@ import {
   useRightPanelLayout,
 } from './rightPanelLayout';
 import { changedPathCount } from './sourceControl';
+import { pickActiveSession, sendAllOpenComments } from './commentPlacement';
 import { resolveShortcut } from './shortcuts';
 import { eventSessionData } from './state/terminalBus';
 import { filesViewActions } from './state/filesView';
@@ -1250,6 +1251,22 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           event.preventDefault();
           actions.focusTerminal();
           return;
+        case 'tab-1':
+        case 'tab-2':
+        case 'tab-3':
+        case 'tab-4':
+        case 'tab-5':
+        case 'tab-6':
+        case 'tab-7':
+        case 'tab-8':
+        case 'tab-9': {
+          const index = Number(shortcut.slice(4)) - 1;
+          const target = actions.tabs[index];
+          if (!target) return;
+          event.preventDefault();
+          actions.selectSession(target.id);
+          return;
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1428,6 +1445,21 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         void client.invoke('tasks.reveal', { taskId: selectedTask.id }).catch((error) => {
           notify('error', errorMessage(error));
         });
+      },
+    });
+    paletteCommands.push({
+      id: 'review:send-all',
+      title: 'Send all open review comments',
+      detail: currentBranch ?? selectedTask.branch,
+      keywords: 'comments review send all open',
+      kind: 'action',
+      run: () => {
+        void sendAllOpenComments({
+          client,
+          taskId: selectedTask.id,
+          activeSession: pickActiveSession(selectedSessions, selectedSessionId),
+          onNotify: notify,
+        }).catch((error) => notify('error', errorMessage(error)));
       },
     });
     paletteCommands.push({

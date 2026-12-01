@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { GitStatus, NestClient, Task } from '@nest/shared';
+import type { GitStatus, NestClient, Session, Task } from '@nest/shared';
 import { EmptyState, ErrorState } from '@nest/ui';
 import { ChangeList } from './ChangeSections';
 import { CommitBox } from './CommitBox';
@@ -36,6 +36,7 @@ import {
   type SyncKind,
 } from '../gitSync';
 import { errorCode, errorMessage } from '../utils';
+import { pickActiveSession, sendAllOpenComments } from '../commentPlacement';
 
 interface SourceControlPanelProps {
   client: NestClient;
@@ -64,6 +65,10 @@ interface SourceControlPanelProps {
    * that the list stays on screen next to the patch in the center.
    */
   initialFocus?: GitSelection | null;
+  /** Sessions of this task: `Send all` picks its target among them. */
+  sessions?: Session[];
+  /** The tab the user has selected, so a send lands where they are looking. */
+  selectedSessionId?: string | null;
 }
 
 /** One action a failed operation offers inline; nothing here runs by itself. */
@@ -101,6 +106,8 @@ export function SourceControlPanel({
   onOpenHistory,
   onOpenCompare,
   initialFocus = null,
+  sessions = [],
+  selectedSessionId = null,
 }: SourceControlPanelProps) {
   const taskId = task?.id ?? null;
   const store = useGitSnapshotStore();
@@ -200,6 +207,19 @@ export function SourceControlPanel({
     },
     [run, store, taskId],
   );
+
+  /** One action for every open note of the task, not only the off-patch ones. */
+  const sendAll = useCallback(() => {
+    if (!taskId) return;
+    void run(async () => {
+      await sendAllOpenComments({
+        client,
+        taskId,
+        activeSession: pickActiveSession(sessions, selectedSessionId),
+        onNotify,
+      });
+    });
+  }, [client, onNotify, run, selectedSessionId, sessions, taskId]);
 
   /**
    * A remote action and what the panel offers when it fails. The reason and the
@@ -644,6 +664,15 @@ export function SourceControlPanel({
             onClick={() => stage(stageable)}
           >
             Stage all
+          </button>
+          <button
+            type="button"
+            className="mini-btn"
+            disabled={busy}
+            title="Send all open review comments for this task to the active session"
+            onClick={sendAll}
+          >
+            Send all
           </button>
           <button
             type="button"

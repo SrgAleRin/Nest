@@ -40,6 +40,21 @@ describe('shortcuts', () => {
     expect(resolveShortcut(key({ key: 'Tab', shiftKey: true }), inTerminal)).toBe('previous-tab');
   });
 
+  it('switches to a numbered tab on Ctrl+1..9, from anywhere', () => {
+    for (let index = 1; index <= 9; index += 1) {
+      const digit = key({ key: String(index) });
+      expect(resolveShortcut(digit, away)).toBe(`tab-${index}`);
+      expect(resolveShortcut(digit, inTerminal)).toBe(`tab-${index}`);
+    }
+  });
+
+  it('leaves Ctrl+0, Ctrl+Shift+1 and Alt+1 to the shell', () => {
+    expect(resolveShortcut(key({ key: '0' }), away)).toBeNull();
+    expect(resolveShortcut(key({ key: '0' }), inTerminal)).toBeNull();
+    expect(resolveShortcut(key({ key: '1', shiftKey: true }), away)).toBeNull();
+    expect(resolveShortcut(key({ key: '1', altKey: true }), away)).toBeNull();
+  });
+
   it('focuses the terminal on Ctrl+` and ignores other modifiers', () => {
     expect(resolveShortcut(key({ key: '`' }), away)).toBe('focus-terminal');
     expect(resolveShortcut(key({ key: '`', altKey: true }), away)).toBeNull();

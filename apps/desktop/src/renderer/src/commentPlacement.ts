@@ -1,4 +1,10 @@
-import type { CommentOutsideReason, CommentView, DiffMode } from '@nest/shared';
+import type {
+  CommentOutsideReason,
+  CommentView,
+  DiffMode,
+  NestClient,
+  Session,
+} from '@nest/shared';
 
 /**
  * Notes that are real but not on the patch the Diff panel is showing. Core
@@ -186,6 +192,70 @@ export function batchSendSummary(
     return `No notes sent: no running session. ${notes(failed)} copied to the clipboard.`;
   }
   return `Sent ${sent} of ${sent + failed} notes ${where}; ${failed} copied to the clipboard.`;
+}
+
+/**
+ * The session a send goes to: the selected one while it is live, otherwise the
+ * first live session of the task. A stopped session is never a target — the
+ * note would go nowhere.
+ */
+export function pickActiveSession(
+  sessions: readonly Session[],
+  selectedSessionId: string | null,
+): Session | null {
+  const live = sessions.filter(
+    (session) => session.status === 'running' || session.status === 'idle',
+  );
+  const selected = live.find((session) => session.id === selectedSessionId);
+  return selected ?? live[0] ?? null;
+}
+
+export interface SendAllOptions {
+  client: NestClient;
+  taskId: string;
+  /** Where the notes go; without one they are copied to the clipboard. */
+  activeSession: Session | null;
+  onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
+}
+
+/**
+ * Sends every open note of a task in one action (product §5.4, step 8). Notes
+ * that cannot be sent are copied to the clipboard as a batch and the summary
+ * says how many did not leave.
+ */
+export async function sendAllOpenComments(options: SendAllOptions): Promise<void> {
+  const { client, taskId, activeSession, onNotify } = options;
+  const comments = await client.invoke('comments.list', { taskId });
+  const open = comments.filter((comment) => comment.status === 'open');
+  if (open.length === 0) {
+    onNotify('info', 'No open review comments');
+    return;
+  }
+
+  const sentTexts: string[] = [];
+  const unsentTexts: string[] = [];
+  for (const comment of open) {
+    const result = await client.invoke('comments.send', {
+      commentId: comment.id,
+      ...(activeSession ? { sessionId: activeSession.id } : {}),
+    });
+    if (result.sent) sentTexts.push(result.text);
+    else unsentTexts.push(result.text);
+  }
+
+  if (unsentTexts.length > 0) {
+    try {
+      await client.invoke('clipboard.write', { text: unsentTexts.join('\n') });
+    } catch {
+      // The clipboard is the fallback, not the point: the summary still says
+      // that those notes did not reach the session.
+    }
+  }
+
+  onNotify(
+    unsentTexts.length === 0 ? 'info' : 'warn',
+    batchSendSummary(sentTexts.length, unsentTexts.length, activeSession?.title ?? null),
+  );
 }
 
 /**

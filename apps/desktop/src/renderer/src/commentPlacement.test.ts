@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { CommentOutsideReason, CommentPlacement, CommentView } from '@nest/shared';
+import type {
+  CommentOutsideReason,
+  CommentPlacement,
+  CommentView,
+  NestClient,
+  Session,
+} from '@nest/shared';
 import {
   batchSendSummary,
   groupOutsideComments,
@@ -11,6 +17,8 @@ import {
   outsideReasonHint,
   outsideReasonLabel,
   outsideSummary,
+  pickActiveSession,
+  sendAllOpenComments,
   sendFailureNotice,
   staleComments,
 } from './commentPlacement';
@@ -148,5 +156,141 @@ describe('note actions', () => {
     expect(batchSendSummary(1, 2, 'Claude Code')).toBe(
       'Sent 1 of 3 notes to Claude Code; 2 copied to the clipboard.',
     );
+  });
+});
+
+function session(patch: Partial<Session> = {}): Session {
+  return {
+    id: 'session-1',
+    taskId: 'task-1',
+    harnessId: 'claude',
+    title: 'review session',
+    status: 'running',
+    cwd: 'C:/repo',
+    exitCode: null,
+    harnessSessionId: null,
+    resumeMode: 'latest',
+    createdAt: '2026-11-20T10:00:00.000Z',
+    updatedAt: '2026-11-20T10:00:00.000Z',
+    ...patch,
+  };
+}
+
+interface SendCall {
+  commentId: string;
+  sessionId?: string;
+}
+
+/** A client that answers the calls a batch send makes. */
+function fakeClient(options: { comments: CommentView[]; failing?: readonly string[] }) {
+  const sent: SendCall[] = [];
+  const clipboard: string[] = [];
+  const client = {
+    invoke: async (method: string, params: unknown) => {
+      if (method === 'comments.list') return options.comments;
+      if (method === 'comments.send') {
+        const call = params as SendCall;
+        sent.push(call);
+        if ((options.failing ?? []).includes(call.commentId)) {
+          return { sent: false, text: `text of ${call.commentId}`, reason: 'no_active_session' };
+        }
+        return { sent: true, text: `text of ${call.commentId}` };
+      }
+      if (method === 'clipboard.write') {
+        clipboard.push((params as { text: string }).text);
+        return undefined;
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  };
+  return { client: client as unknown as NestClient, sent, clipboard };
+}
+
+describe('pickActiveSession', () => {
+  it('prefers the selected session while it is live', () => {
+    const selected = session({ id: 'b' });
+    expect(pickActiveSession([session({ id: 'a' }), selected], 'b')?.id).toBe('b');
+    expect(pickActiveSession([session({ id: 'a' }), selected], null)?.id).toBe('a');
+  });
+
+  it('skips stopped sessions and a selection that is not live', () => {
+    const sessions = [
+      session({ id: 'exited', status: 'exited' }),
+      session({ id: 'idle', status: 'idle' }),
+      session({ id: 'failed', status: 'failed' }),
+    ];
+    expect(pickActiveSession(sessions, 'exited')?.id).toBe('idle');
+    expect(pickActiveSession([], 'exited')).toBeNull();
+    expect(pickActiveSession([session({ id: 'exited', status: 'exited' })], null)).toBeNull();
+  });
+});
+
+describe('sendAllOpenComments', () => {
+  it('sends every open note to the active session', async () => {
+    const { client, sent, clipboard } = fakeClient({
+      comments: [comment({ id: 'c0' }), comment({ id: 'c1' })],
+    });
+    const notices: [string, string][] = [];
+    await sendAllOpenComments({
+      client,
+      taskId: 'task-1',
+      activeSession: session({ id: 'session-1' }),
+      onNotify: (level, message) => notices.push([level, message]),
+    });
+
+    expect(sent).toEqual([
+      { commentId: 'c0', sessionId: 'session-1' },
+      { commentId: 'c1', sessionId: 'session-1' },
+    ]);
+    expect(clipboard).toEqual([]);
+    expect(notices).toEqual([['info', 'Sent 2 notes to review session']]);
+  });
+
+  it('leaves resolved notes alone', async () => {
+    const { client, sent } = fakeClient({
+      comments: [comment({ id: 'open' }), comment({ id: 'done', status: 'resolved' })],
+    });
+    await sendAllOpenComments({
+      client,
+      taskId: 'task-1',
+      activeSession: session(),
+      onNotify: () => undefined,
+    });
+    expect(sent.map((call) => call.commentId)).toEqual(['open']);
+  });
+
+  it('says so when there is nothing to send', async () => {
+    const { client, sent, clipboard } = fakeClient({ comments: [] });
+    const notices: [string, string][] = [];
+    await sendAllOpenComments({
+      client,
+      taskId: 'task-1',
+      activeSession: session(),
+      onNotify: (level, message) => notices.push([level, message]),
+    });
+    expect(sent).toEqual([]);
+    expect(clipboard).toEqual([]);
+    expect(notices).toEqual([['info', 'No open review comments']]);
+  });
+
+  it('copies the notes that did not leave and warns', async () => {
+    const { client, sent, clipboard } = fakeClient({
+      comments: [comment({ id: 'c0' }), comment({ id: 'c1' })],
+      failing: ['c0'],
+    });
+    const notices: [string, string][] = [];
+    await sendAllOpenComments({
+      client,
+      taskId: 'task-1',
+      activeSession: null,
+      onNotify: (level, message) => notices.push([level, message]),
+    });
+
+    // Without a session the notes carry no `sessionId`.
+    expect(sent).toEqual([{ commentId: 'c0' }, { commentId: 'c1' }]);
+    expect(clipboard).toEqual(['text of c0']);
+    expect(notices).toEqual([
+      ['warn', 'Sent 1 of 2 notes to the session; 1 copied to the clipboard.'],
+    ]);
   });
 });

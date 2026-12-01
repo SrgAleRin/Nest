@@ -273,6 +273,8 @@ export function RightPanel(props: RightPanelProps) {
             refreshKey={props.refreshKey}
             onChanged={props.onGitChanged}
             onNotify={props.onNotify}
+            sessions={props.sessions}
+            selectedSessionId={props.selectedSessionId}
             onOpenPatch={props.onOpenWorkingDiff}
             onOpenDiff={props.onOpenWholeDiff}
             onOpenGraph={() => props.onOpenGraph()}
