@@ -11,7 +11,7 @@ import { FilesPanel } from './FilesPanel';
 import { SessionsPanel } from './SessionsPanel';
 import { SourceControlPanel } from './SourceControlPanel';
 import { ChevronIcon, FolderIcon, SourceControlIcon, TerminalIcon } from './Icons';
-import type { CompareDiffTarget, GraphFocus } from '../state/centerTabs';
+import type { CompareDiffTarget, FilePreviewTarget, GraphFocus } from '../state/centerTabs';
 import {
   RIGHT_PANEL_MIN_WIDTH,
   rightPanelMaxWidth,
@@ -79,6 +79,7 @@ export interface RightPanelProps {
   onOpenGraph: (focus?: GraphFocus) => void;
   /** Opens a read-only comparison of two revisions in the center patch. */
   onOpenCompareDiff: (target: CompareDiffTarget) => void;
+  onOpenFile: (target: FilePreviewTarget) => void;
   // Layout: the width and the collapsed state are local UI preferences.
   open: boolean;
   drawer: boolean;
@@ -289,6 +290,7 @@ export function RightPanel(props: RightPanelProps) {
             client={props.client}
             task={props.task}
             refreshKey={props.refreshKey}
+            onOpenFile={props.onOpenFile}
           />
         ) : null}
 

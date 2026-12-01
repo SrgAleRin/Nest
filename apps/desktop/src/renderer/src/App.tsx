@@ -25,6 +25,7 @@ import {
   createCenterTabsStore,
   forgetTaskViews,
   type CompareDiffTarget,
+  type FilePreviewTarget,
   type GraphFocus,
 } from './state/centerTabs';
 import { filesViewActions } from './state/filesView';
@@ -295,6 +296,15 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     (target: CompareDiffTarget) => {
       if (!selectedTaskId) return;
       centerTabs.openCompareDiff(selectedTaskId, target);
+      showCenterTool();
+    },
+    [centerTabs, selectedTaskId, showCenterTool],
+  );
+
+  const openFilePreview = useCallback(
+    (target: FilePreviewTarget) => {
+      if (!selectedTaskId) return;
+      centerTabs.openFilePreview(selectedTaskId, target);
       showCenterTool();
     },
     [centerTabs, selectedTaskId, showCenterTool],
@@ -779,6 +789,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onOpenWholeDiff={openWholeDiff}
           onOpenGraph={openGraph}
           onOpenCompareDiff={openCompareDiff}
+          onOpenFile={openFilePreview}
         />
       </main>
 

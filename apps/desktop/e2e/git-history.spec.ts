@@ -183,8 +183,13 @@ test('reads the graph, a commit and another branch without leaving main', async 
     'Viewing feature (read-only)',
   );
   await page.locator('.files-row', { hasText: 'follow-up.ts' }).click();
-  await expect(page.locator('.files-preview-path')).toHaveText('src/follow-up.ts');
-  await expect(page.locator('.files-preview')).toContainText('export const followUp = 1;');
+  const preview = page.getByTestId('center-file-layer');
+  await expect(preview).toBeVisible();
+  await expect(preview.locator('.files-preview-path')).toHaveText('src/follow-up.ts');
+  await expect(preview.locator('.files-preview')).toContainText('export const followUp = 1;');
+  await expect(page.locator('.files-row', { hasText: 'follow-up.ts' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(preview).toHaveCount(0);
 
   // Nothing was checked out and nothing was written: main is still the branch,
   // the workspace is still clean and the file is still absent from the disk.
@@ -215,6 +220,7 @@ test('reads the graph, a commit and another branch without leaving main', async 
   // asks for `openGraph({ commitHash: null })`, and the reducer keeps the old
   // selection on `null`, so the detail pane stays open and the only way out is
   // closing the `Graph` tab. The assertion stays so the fix is noticed.
+  await page.getByTestId('center-graph-tab').click();
   await detail.getByRole('button', { name: '← Back to the graph' }).click();
   await expect(
     detail,

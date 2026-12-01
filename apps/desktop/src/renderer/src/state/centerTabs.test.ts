@@ -178,10 +178,36 @@ describe('center tabs', () => {
         graphScope: 'branches',
         graphRef: null,
         selectedCommitHash: null,
+        fileTarget: null,
       });
       expect(store.getTask('b').graphRef).toBe('nest/b');
       expect(store.getTask('b').diffOpen).toBe(false);
       expect(store.getTask('b').active).toBe('graph');
+    });
+
+    it('opens a per-task file preview and replaces it when another file is picked', () => {
+      const store = makeStore();
+      store.openGraph('a');
+      const branchFile = { path: 'src/index.ts', ref: 'feature' };
+      store.openFilePreview('a', branchFile);
+      expect(store.getTask('a')).toMatchObject({
+        active: 'file',
+        graphOpen: true,
+        fileTarget: branchFile,
+      });
+      expect(store.getTask('b')).toBe(EMPTY_CENTER_STATE);
+
+      const workingFile = { path: 'src/index.ts', ref: null };
+      store.openFilePreview('a', workingFile);
+      expect(store.getTask('a').fileTarget).toEqual(workingFile);
+
+      store.closeCenterTab('a', 'file');
+      store.activateCenterSurface('a', 'file');
+      expect(store.getTask('a')).toMatchObject({
+        active: 'terminal',
+        graphOpen: true,
+        fileTarget: null,
+      });
     });
 
     it('never creates a task entry for a no-op transition', () => {

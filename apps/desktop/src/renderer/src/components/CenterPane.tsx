@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import type { HarnessProfile, NestClient, Session, Task, TerminalPreferences } from '@nest/shared';
 import { DiffPanel } from './DiffPanel';
+import { FilePreviewPanel } from './FilePreviewPanel';
 import { GitGraphPanel, type GraphActions } from './GitGraphPanel';
 import { TerminalPane } from './TerminalPane';
 import { CenterToolTabs, NewTabControl, SessionTabStrip } from './TerminalTabs';
@@ -59,6 +60,7 @@ export interface CenterPaneProps {
  */
 export function CenterPane(props: CenterPaneProps) {
   const { center, task } = props;
+  const { fileTarget } = center;
   const surface = center.active;
   const taskId = task?.id ?? null;
   const memory = useGitTaskMemory(taskId);
@@ -106,7 +108,7 @@ export function CenterPane(props: CenterPaneProps) {
         </div>
 
         <CenterToolTabs
-          open={{ diff: center.diffOpen, graph: center.graphOpen }}
+          open={{ diff: center.diffOpen, graph: center.graphOpen, file: fileTarget !== null }}
           active={surface}
           onSelect={props.onActivateSurface}
           onClose={props.onCloseTab}
@@ -150,6 +152,18 @@ export function CenterPane(props: CenterPaneProps) {
               onNotify={props.onNotify}
               target={memory.selection}
               compareTarget={center.compareTarget}
+            />
+          </div>
+        ) : null}
+
+        {fileTarget && taskId !== null ? (
+          <div className={centerLayerClass(surface, 'file')} data-testid="center-file-layer">
+            <FilePreviewPanel
+              key={JSON.stringify([taskId, fileTarget.ref, fileTarget.path])}
+              client={props.client}
+              taskId={taskId}
+              target={fileTarget}
+              refreshKey={props.refreshKey}
             />
           </div>
         ) : null}

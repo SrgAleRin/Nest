@@ -260,7 +260,7 @@ export function NewTabControl({
 
 /** The tool tabs of the workbench: `Diff` and `Graph`, each with its own close. */
 export interface CenterToolTabsProps {
-  open: { diff: boolean; graph: boolean };
+  open: Record<CenterTabId, boolean>;
   active: CenterSurface;
   onSelect: (tab: CenterTabId) => void;
   onClose: (tab: CenterTabId) => void;
@@ -269,6 +269,7 @@ export interface CenterToolTabsProps {
 const TOOL_TABS: readonly { id: CenterTabId; label: string; title: string }[] = [
   { id: 'diff', label: 'Diff', title: 'The patch of this task in the center' },
   { id: 'graph', label: 'Graph', title: 'Every branch of this repository, read-only' },
+  { id: 'file', label: 'File', title: 'Read-only preview of the selected file' },
 ];
 
 export function CenterToolTabs({ open, active, onSelect, onClose }: CenterToolTabsProps) {

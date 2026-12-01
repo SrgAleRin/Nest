@@ -1,6 +1,6 @@
 /**
  * Per-task state of the center workbench: which surface is on screen, which
- * tool tabs are open, and what the `Diff` and `Graph` tabs are showing.
+ * tool tabs are open, and what each tool tab is showing.
  *
  * The terminals are never part of this state: they stay mounted under every
  * surface, so switching here hides a layer with CSS instead of unmounting an
@@ -10,10 +10,10 @@
  */
 
 /** Surfaces the center can show. `terminal` is always available. */
-export type CenterSurface = 'terminal' | 'diff' | 'graph';
+export type CenterSurface = 'terminal' | CenterTabId;
 
 /** A tool tab of the center, which the user can close. */
-export type CenterTabId = 'diff' | 'graph';
+export type CenterTabId = 'diff' | 'graph' | 'file';
 
 /** What the graph reads, mirroring the `scope` of `git.log`. */
 export type GraphScope = 'all' | 'branches' | 'head' | 'ref';
@@ -24,6 +24,12 @@ export interface CompareDiffTarget {
   head: string;
   /** One file, or `null` for every file between the two revisions. */
   path: string | null;
+}
+
+export interface FilePreviewTarget {
+  path: string;
+  /** `null` reads the working tree; otherwise read the inspected revision. */
+  ref: string | null;
 }
 
 export interface TaskCenterState {
@@ -40,6 +46,7 @@ export interface TaskCenterState {
   /** Branch or tag the graph is filtered by; set only with `graphScope === 'ref'`. */
   graphRef: string | null;
   selectedCommitHash: string | null;
+  fileTarget: FilePreviewTarget | null;
 }
 
 export const EMPTY_CENTER_STATE: TaskCenterState = {
@@ -50,6 +57,7 @@ export const EMPTY_CENTER_STATE: TaskCenterState = {
   graphScope: 'all',
   graphRef: null,
   selectedCommitHash: null,
+  fileTarget: null,
 };
 
 export type CenterTabsMap = Readonly<Record<string, TaskCenterState>>;
@@ -104,12 +112,34 @@ export function openGraph(state: TaskCenterState, focus: GraphFocus = {}): TaskC
   return sameCenterState(state, next) ? state : next;
 }
 
+/** Opens or replaces the task's file preview. */
+export function openFilePreview(
+  state: TaskCenterState,
+  target: FilePreviewTarget,
+): TaskCenterState {
+  if (
+    state.active === 'file' &&
+    state.fileTarget?.path === target.path &&
+    state.fileTarget.ref === target.ref
+  ) {
+    return state;
+  }
+  return { ...state, active: 'file', fileTarget: { ...target } };
+}
+
 /**
- * Closes one tool tab. Closing the active one returns to the terminals and the
- * other tab keeps its open state and its payload; the closed tab's own payload
- * is dropped, so reopening it starts from the default.
+ * Closing the active tool returns to the terminals. Only the closed tab's
+ * payload is dropped.
  */
 export function closeCenterTab(state: TaskCenterState, tab: CenterTabId): TaskCenterState {
+  if (tab === 'file') {
+    if (!state.fileTarget) return state;
+    return {
+      ...state,
+      active: state.active === 'file' ? 'terminal' : state.active,
+      fileTarget: null,
+    };
+  }
   if (tab === 'diff') {
     if (!state.diffOpen) return state;
     return {
@@ -131,9 +161,7 @@ export function closeCenterTab(state: TaskCenterState, tab: CenterTabId): TaskCe
 }
 
 /**
- * Shows a surface that is already open. Activating a closed tab does nothing:
- * `openWorkingDiff`, `openCompareDiff` and `openGraph` are how a tab is opened,
- * so `active` can never point at a tab that is not there.
+ * Shows a surface that is already open. Activating a closed tab does nothing.
  */
 export function activateCenterSurface(
   state: TaskCenterState,
@@ -142,6 +170,7 @@ export function activateCenterSurface(
   if (state.active === surface) return state;
   if (surface === 'diff' && !state.diffOpen) return state;
   if (surface === 'graph' && !state.graphOpen) return state;
+  if (surface === 'file' && !state.fileTarget) return state;
   return { ...state, active: surface };
 }
 
@@ -217,6 +246,7 @@ export interface CenterTabsStore {
   openWorkingDiff(taskId: string): void;
   openCompareDiff(taskId: string, target: CompareDiffTarget): void;
   openGraph(taskId: string, focus?: GraphFocus): void;
+  openFilePreview(taskId: string, target: FilePreviewTarget): void;
   closeCenterTab(taskId: string, tab: CenterTabId): void;
   activateCenterSurface(taskId: string, surface: CenterSurface): void;
   forgetTaskCenter(taskId: string): void;
@@ -266,6 +296,9 @@ export function createCenterTabsStore(): CenterTabsStore {
     },
     openGraph(taskId, focus) {
       apply(taskId, (current) => openGraph(current, focus));
+    },
+    openFilePreview(taskId, target) {
+      apply(taskId, (current) => openFilePreview(current, target));
     },
     closeCenterTab(taskId, tab) {
       apply(taskId, (current) => closeCenterTab(current, tab));

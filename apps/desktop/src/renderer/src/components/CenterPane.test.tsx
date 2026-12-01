@@ -3,7 +3,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { NestClient, Task } from '@nest/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
 import { CenterPane, centerLayerClass, type CenterPaneProps } from './CenterPane';
-import { EMPTY_CENTER_STATE, openGraph, openWorkingDiff } from '../state/centerTabs';
+import {
+  EMPTY_CENTER_STATE,
+  openFilePreview,
+  openGraph,
+  openWorkingDiff,
+} from '../state/centerTabs';
 import { EMPTY_GIT_MEMORY } from '../state/gitSnapshot';
 
 /**
@@ -88,7 +93,7 @@ function render(center: CenterPaneProps['center'], currentTask: Task | null = nu
 }
 
 /** The class list of one layer, without parsing the whole document. */
-function layerClass(html: string, name: 'terminal' | 'diff' | 'graph'): string {
+function layerClass(html: string, name: 'terminal' | 'diff' | 'graph' | 'file'): string {
   const match = new RegExp(`<div class="([^"]*)" data-testid="center-${name}-layer"`).exec(html);
   return match?.[1] ?? '';
 }
@@ -135,6 +140,21 @@ describe('center layers', () => {
     expect(graph).toContain('data-testid="graph-body"');
     // No task means no graph to read, so the layer is not there at all.
     expect(layerClass(render(openGraph(EMPTY_CENTER_STATE), null), 'graph')).toBe('');
+  });
+
+  it('shows the file preview in the center without unmounting the terminal or graph', () => {
+    const center = openFilePreview(openGraph(EMPTY_CENTER_STATE), {
+      path: 'src/main.ts',
+      ref: 'feature',
+    });
+    const html = render(center, task);
+
+    expect(layerClass(html, 'file')).toContain('is-active');
+    expect(layerClass(html, 'terminal')).toContain('is-hidden');
+    expect(layerClass(html, 'graph')).toContain('is-hidden');
+    expect(html).toContain('data-testid="center-file-tab"');
+    expect(html).toContain('src/main.ts');
+    expect(html).toContain('feature (read-only)');
   });
 
   it('shows the tool tabs of the open surfaces only', () => {
