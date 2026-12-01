@@ -837,6 +837,15 @@ export function createMockClient(): NestClient {
         emit({ type: 'task:updated', task: { ...task } });
         return { ...task };
       }
+      case 'tasks.setup': {
+        const task = tasks.find((candidate) => candidate.id === params.taskId);
+        if (!task) throw new Error('task not found');
+        if (task.kind === 'checkout') throw new Error('Main checkout does not run worktree setup');
+        task.setupError = null;
+        task.updatedAt = new Date().toISOString();
+        emit({ type: 'task:updated', task: { ...task } });
+        return { ...task };
+      }
       case 'tasks.archive': {
         const task = tasks.find((candidate) => candidate.id === params.taskId);
         if (!task) throw new Error('task not found');

@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { NestEvent } from '@nest/shared';
 import { createCore, type Core } from '../src/index.js';
+import { NestError } from '../src/errors.js';
 import './gitEnv.js';
 
 const fakeHarnessScript = fileURLToPath(
@@ -245,5 +246,60 @@ describe('task setup', () => {
     await core.tasks.remove(task.id, { force: true });
     expect(existsSync(task.workspacePath)).toBe(false);
     expect(() => core!.tasks.get(task.id)).toThrow(/not found/);
+  });
+
+  it('re-runs setup with the updated project script and clears setupError', async () => {
+    if (!core) throw new Error('core was not created');
+    const task = await core.tasks.create({
+      projectId,
+      title: 'Setup rerun',
+      setupScript: 'node scripts/setup-fail.mjs',
+    });
+    expect(task.setupError).toMatch(/exited with code 3/);
+    expect(existsSync(path.join(task.workspacePath, 'setup.log'))).toBe(false);
+
+    // A fixed script on the project is picked up by the re-run alone: no new
+    // worktree, no new task.
+    core.projects.update(projectId, { setupScript: 'node scripts/setup-ok.mjs' });
+    const updated = await core.tasks.setup(task.id);
+
+    expect(updated.id).toBe(task.id);
+    expect(updated.setupError).toBeNull();
+    expect(core.tasks.get(task.id).setupError).toBeNull();
+    expect(readFileSync(path.join(task.workspacePath, 'setup.log'), 'utf8')).toBe('ok');
+  });
+
+  it('records setupError again when the re-run fails and emits task:updated', async () => {
+    if (!core) throw new Error('core was not created');
+    core.projects.update(projectId, { setupScript: 'node scripts/setup-ok.mjs' });
+    const task = await core.tasks.create({ projectId, title: 'Setup rerun fails' });
+    expect(task.setupError).toBeNull();
+
+    core.projects.update(projectId, { setupScript: 'node scripts/setup-fail.mjs' });
+    const start = events.length;
+    const updated = await core.tasks.setup(task.id);
+
+    expect(updated.setupError).toMatch(/exited with code 3/);
+    expect(updated.setupError).toContain('boom');
+    expect(core.tasks.get(task.id).setupError).toBe(updated.setupError);
+    const updates = events
+      .slice(start)
+      .filter((event) => event.type === 'task:updated')
+      .map((event) => (event.type === 'task:updated' ? event.task : null));
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.id).toBe(task.id);
+    expect(updates[0]?.setupError).toBe(updated.setupError);
+  });
+
+  it('refuses to run setup on the main checkout', async () => {
+    if (!core) throw new Error('core was not created');
+    const checkout = core.tasks.ensureCheckout(projectId);
+
+    const failure = await core.tasks.setup(checkout.id).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(NestError);
+    expect((failure as NestError).code).toBe('checkout_immutable');
   });
 });

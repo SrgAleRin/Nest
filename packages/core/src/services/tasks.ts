@@ -687,6 +687,32 @@ export class TaskService {
     return updated;
   }
 
+  /**
+   * Runs the project setup again in an existing worktree: the script and the
+   * env files are read fresh, so a fixed script applies without a new task.
+   * `setup_error` is rewritten either way, clearing an earlier failure.
+   */
+  async setup(taskId: string): Promise<Task> {
+    const task = this.get(taskId);
+    if (task.kind === 'checkout' || task.slug === MAIN_CHECKOUT_SLUG) {
+      throw new NestError('checkout_immutable', 'Main checkout does not run worktree setup');
+    }
+    const project = this.projects.get(task.projectId);
+    const workspaceSettings = this.workspaceSettings();
+    const setupError = await prepareWorkspace({
+      projectPath: project.path,
+      workspacePath: task.workspacePath,
+      setupScript: project.setupScript,
+      copyEnvFiles: workspaceSettings.copyEnvFiles,
+    });
+    this.db
+      .prepare('UPDATE tasks SET setup_error = ?, updated_at = ? WHERE id = ?')
+      .run(setupError, nowIso(), taskId);
+    const updated = this.get(taskId);
+    this.emit({ type: 'task:updated', task: updated });
+    return updated;
+  }
+
   /** Hides a task from the active list; its worktree, branch and sessions stay. */
   async archive(taskId: string): Promise<Task> {
     const task = this.get(taskId);

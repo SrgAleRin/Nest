@@ -96,6 +96,7 @@ export interface SidebarProps {
   ) => void;
   onReorderTasks: (taskIds: string[]) => void;
   onArchiveTask: (task: Task) => void;
+  onSetupTask: (task: Task) => void;
   onRestoreTask: (task: Task) => void;
   onDeleteTask: (task: Task) => void;
   onCleanUpArchived: (tasks: Task[]) => void;
@@ -716,6 +717,7 @@ export function Sidebar(props: SidebarProps) {
         onRename={() => setRenamingTaskId(task.id)}
         onEditNotes={() => setEditingNotesTaskId(task.id)}
         onNewTaskFromBranch={() => props.onNewTask(task.projectId, task.branch)}
+        onRerunSetup={() => props.onSetupTask(task)}
         onStopSessions={() => props.onStopTaskSessions(task)}
         onReveal={() => props.onRevealTask(task)}
         onCopy={(value) => props.onCopyText(value, 'Copied')}

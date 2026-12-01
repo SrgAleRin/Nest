@@ -877,6 +877,21 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     [client, notify],
   );
 
+  /** Runs the project setup again in an existing worktree and reports how it went. */
+  const setupTask = useCallback(
+    async (task: Task) => {
+      try {
+        const updated = await client.invoke('tasks.setup', { taskId: task.id });
+        setTasks((prev) => upsert(prev, updated));
+        if (updated.setupError) notify('error', `Setup failed: ${updated.setupError}`);
+        else notify('info', 'Setup finished');
+      } catch (error) {
+        notify('error', errorMessage(error));
+      }
+    },
+    [client, notify],
+  );
+
   const restoreTask = useCallback(
     async (task: Task) => {
       try {
@@ -1679,6 +1694,14 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         },
       });
       paletteCommands.push({
+        id: 'task:setup',
+        title: 'Re-run task setup',
+        detail: selectedTask.title,
+        keywords: 'setup script rerun prepare install workspace',
+        kind: 'action',
+        run: () => void setupTask(selectedTask),
+      });
+      paletteCommands.push({
         id: 'task:archive',
         title: 'Archive workspace',
         detail: selectedTask.title,
@@ -1814,6 +1837,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onUpdateTask={(task, patch) => void updateTask(task, patch)}
           onReorderTasks={reorderTasks}
           onArchiveTask={(task) => void archiveTask(task)}
+          onSetupTask={(task) => void setupTask(task)}
           onRestoreTask={(task) => void restoreTask(task)}
           onDeleteTask={setDeleteTaskTarget}
           onCleanUpArchived={(targets) => void cleanUpArchived(targets)}

@@ -9,6 +9,7 @@ import {
   FolderOpenIcon,
   PinIcon,
   PlusIcon,
+  RefreshIcon,
   StopIcon,
   TrashIcon,
 } from '../Icons';
@@ -39,6 +40,7 @@ export interface WorkspaceContextMenuProps {
   onRename: () => void;
   onEditNotes: () => void;
   onNewTaskFromBranch: () => void;
+  onRerunSetup: () => void;
   onStopSessions: () => void;
   onReveal: () => void;
   onCopy: (value: string) => void;
@@ -66,6 +68,7 @@ export function WorkspaceContextMenu({
   onRename,
   onEditNotes,
   onNewTaskFromBranch,
+  onRerunSetup,
   onStopSessions,
   onReveal,
   onCopy,
@@ -128,6 +131,13 @@ export function WorkspaceContextMenu({
       label: 'New task from this branch…',
       icon: <BranchIcon size={12} />,
       onSelect: onNewTaskFromBranch,
+    },
+    {
+      label: 'Re-run setup',
+      icon: <RefreshIcon size={12} />,
+      disabled: isCheckout,
+      detail: isCheckout ? 'Main checkout does not run setup' : undefined,
+      onSelect: onRerunSetup,
     },
     { kind: 'separator' },
     ...(hasLiveSessions

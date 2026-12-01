@@ -148,6 +148,7 @@ export const rpcMethods = {
     }),
     result: TaskSchema,
   },
+  'tasks.setup': { params: z.object({ taskId: id }), result: TaskSchema },
   'tasks.archive': { params: z.object({ taskId: id }), result: TaskSchema },
   'tasks.restore': { params: z.object({ taskId: id }), result: TaskSchema },
   'tasks.reorder': {

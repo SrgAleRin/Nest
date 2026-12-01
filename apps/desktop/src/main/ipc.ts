@@ -100,6 +100,8 @@ export function registerIpc(context: IpcContext): void {
     'tasks.update': ({ taskId, title, workflowStatus, pinned, notes, unread, sortOrder }) =>
       core.tasks.update(taskId, { title, workflowStatus, pinned, notes, unread, sortOrder }),
 
+    'tasks.setup': ({ taskId }) => core.tasks.setup(taskId),
+
     'tasks.archive': async ({ taskId }) => {
       const task = await core.tasks.archive(taskId);
       tasksChanged();
