@@ -3,145 +3,147 @@
 [![CI](https://github.com/SrgAleRin/Nest/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SrgAleRin/Nest/actions/workflows/ci.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Nest — настольное приложение для параллельной работы с CLI-агентами: Claude Code, Codex, DeepSeek Harness, OpenCode, pi, GitHub Copilot CLI, ZCode, Qwen Code и любыми другими командами.
+**English** · [Русский](README.ru.md)
 
-Один git-репозиторий, несколько изолированных задач, в каждой — свой терминал с агентом, git-панель и diff с комментариями. Задачи не мешают друг другу: Nest создаёт для каждой отдельный `git worktree` и ветку, а основная рабочая копия остаётся нетронутой.
+Nest is a desktop app for working with CLI agents in parallel: [CC], Codex, [DSH], OpenCode, pi, GitHub Copilot CLI, ZCode, Qwen Code and any other command.
 
-## Возможности
+One git repository, several isolated tasks, each with its own agent terminal, git panel and diff with comments. Tasks do not get in each other's way: Nest creates a separate `git worktree` and branch for each of them, and the main working copy stays untouched.
 
-- **Проекты и задачи.** Добавьте git-репозиторий один раз. Для рискованных изменений создавайте задачу — Nest подготовит worktree и ветку `nest/<название>`.
-- **Настоящий терминал.** Полноценный PTY с xterm: TUI-агенты, цвета, интерактивный ввод, поиск по выводу и несколько вкладок.
-- **Несколько агентов одновременно.** На одну задачу можно открыть несколько сессий — например, Claude Code и Codex параллельно.
-- **Продолжение сессий.** Закройте окно — Nest останется в трее, а агенты продолжат работу. После полного выхода живые сессии автоматически возобновляются в тех же вкладках; завершённые можно продолжить кнопкой **Resume**.
-- **Git и diff.** Статус, добавление файлов, commit и push; большой diff с подсветкой синтаксиса и построчными комментариями открывается быстро.
-- **Комментарии для агента.** Выделите диапазон строк в diff, напишите замечание и отправьте его в активную сессию — агент получит его в терминале.
-- **Уведомления.** Системный тост, когда сессия завершилась, и unread-бейджи в проектах, вкладках и списке сессий.
-- **Command palette.** `Ctrl+Shift+P` — быстрый переход к задаче, запуск агента, панели, настройки и git-действия.
-- **Трей.** Закрытие окна не убивает терминалы. Полный выход — **Quit Nest** в меню трея.
-- **Настройки.** Включение и выключение профилей агентов, своя команда и адрес обновлений.
+## Features
 
-## Установка
+- **Projects and tasks.** Add a git repository once. For risky changes create a task — Nest prepares a worktree and a `nest/<name>` branch.
+- **A real terminal.** A full PTY with xterm: TUI agents, colours, interactive input, search over the output and several tabs.
+- **Several agents at once.** A task can host several sessions — [CC] and Codex in parallel, for example.
+- **Session resume.** Close the window — Nest stays in the tray and the agents keep working. After a full quit, live sessions resume in the same tabs; finished ones can be continued with the **Resume** button.
+- **Git and diff.** Status, staging files, commit and push; a large diff with syntax highlighting and line comments opens fast.
+- **Comments for the agent.** Select a range of lines in the diff, write a note and send it to the active session — the agent receives it in the terminal.
+- **Notifications.** A system toast when a session finishes, and unread badges on projects, tabs and the session list.
+- **Command palette.** `Ctrl+Shift+P` — jump to a task, launch an agent, switch panels, open settings and run git actions.
+- **Tray.** Closing the window does not kill the terminals. A full exit is **Quit Nest** in the tray menu.
+- **Settings.** Turn agent profiles on and off, set a custom command and the update feed URL.
 
-Поддерживаются **Windows 10 и 11 x64**.
+## Installation
 
-1. Скачайте `Nest-Setup-<версия>.exe` со страницы [Releases](https://github.com/SrgAleRin/Nest/releases).
-2. Запустите установщик. Права администратора не нужны: Nest ставится в профиль пользователя.
-3. Установщик создаст ярлыки в меню «Пуск» и на рабочем столе.
+**Windows 10 and 11 x64** are supported.
 
-Сам Nest не требует Node.js. Для работы нужны:
+1. Download `Nest-Setup-<version>.exe` from the [Releases](https://github.com/SrgAleRin/Nest/releases) page.
+2. Run the installer. Administrator rights are not required: Nest installs into the user profile.
+3. The installer creates Start menu and desktop shortcuts.
 
-- **Git for Windows** — `git` должен быть в `PATH`;
-- хотя бы один установленный CLI-агент. Например, `claude`, `codex`, `opencode` или `copilot`. Агенты устанавливаются отдельно и могут сами требовать Node.js.
+Nest itself does not need Node.js. It does need:
 
-> Если Windows покажет предупреждение SmartScreen, проверьте, что файл скачан со страницы Releases этого репозитория, и выберите **Подробнее → Выполнить в любом случае**.
+- **Git for Windows** — `git` must be on `PATH`;
+- at least one installed CLI agent. For example `claude`, `codex`, `opencode` or `copilot`. Agents are installed separately and may need Node.js themselves.
 
-## Первый запуск
+> If Windows shows a SmartScreen warning, check that the file came from the Releases page of this repository and choose **More info → Run anyway**.
 
-1. Нажмите **Add project** и выберите корень git-репозитория. Nest создаст основную рабочую копию и покажет её в дереве.
-2. Нажмите **New task**, чтобы получить изолированный worktree, или выберите основную копию, если хотите работать прямо в ней.
-3. В панели терминала нажмите **+**: плюс открывает новую вкладку (по умолчанию — выбор профиля, можно назначить конкретный в **Settings → New tab**), стрелка рядом всегда показывает список. В нём есть **Terminal** — обычный shell в workspace задачи — и установленные агенты. Если нужной команды нет, установите её и проверьте **Settings**: Nest ищет агентов в `PATH`.
-4. Работайте как обычно. Справа открываются **Git**, **Diff** и **Sessions**.
+## First run
 
-Закрытие окна прячет Nest в трей. Чтобы завершить приложение и все PTY-процессы, выберите **Quit Nest** в меню трея.
+1. Click **Add project** and pick the root of a git repository. Nest creates the main checkout and shows it in the tree.
+2. Click **New task** to get an isolated worktree, or pick the main checkout if you want to work in it directly.
+3. In the terminal panel click **+**: the plus opens a new tab (by default it asks for a profile, a specific one can be set in **Settings → New tab**), the arrow next to it always shows the list. The list has **Terminal** — a plain shell in the task workspace — and the installed agents. If the command you need is missing, install it and check **Settings**: Nest looks for agents on `PATH`.
+4. Work as usual. **Git**, **Diff** and **Sessions** open on the right.
 
-## Поддерживаемые агенты
+Closing the window hides Nest in the tray. To stop the app and all PTY processes, choose **Quit Nest** in the tray menu.
 
-Nest не встраивает агентов в себя — он запускает установленный CLI в терминале и запоминает идентификатор беседы для продолжения.
+## Supported agents
 
-| Агент              | Команда    | Продолжение беседы |
-| ------------------ | ---------- | ------------------ |
-| Claude Code        | `claude`   | да, по session id  |
-| Codex              | `codex`    | да, по session id  |
-| DeepSeek Harness   | `dsh`      | пока нет           |
-| OpenCode           | `opencode` | да, по session id  |
-| pi                 | `pi`       | да, по session id  |
-| GitHub Copilot CLI | `copilot`  | да, по session id  |
-| ZCode              | `zcode`    | да, по session id  |
-| Qwen Code          | `qwen`     | да, по session id  |
-| Терминал           | `$NEST_SHELL` / Settings / `pwsh` / `$SHELL` | без resume |
-| Своя команда       | любая      | без resume         |
+Nest does not embed agents — it runs an installed CLI in the terminal and remembers the conversation id for resume.
 
-Если агент не появился в списке, проверьте, что команда доступна в `where <команда>`, и откройте **Settings** заново. Подробности о флагах и совместимости — в [docs/harness-compat.md](docs/harness-compat.md).
+| Agent | Command | Conversation resume |
+| --- | --- | --- |
+| [CC] | `claude` | yes, by session id |
+| Codex | `codex` | yes, by session id |
+| [DSH] | `dsh` | not yet |
+| OpenCode | `opencode` | yes, by session id |
+| pi | `pi` | yes, by session id |
+| GitHub Copilot CLI | `copilot` | yes, by session id |
+| ZCode | `zcode` | yes, by session id |
+| Qwen Code | `qwen` | yes, by session id |
+| Terminal | `$NEST_SHELL` / Settings / `pwsh` / `$SHELL` | no resume |
+| Custom command | any | no resume |
 
-## Горячие клавиши
+If an agent does not show up, check that the command is available in `where <command>` and reopen **Settings**. Details on flags and compatibility are in [docs/harness-compat.md](docs/harness-compat.md).
 
-| Клавиши                         | Действие                          |
-| ------------------------------- | --------------------------------- |
-| `Ctrl+Shift+P`                  | command palette                   |
-| `Ctrl+Shift+C` / `Ctrl+Shift+V` | копировать / вставить в терминале |
-| `Ctrl+F`                        | поиск по выводу терминала         |
-| `Ctrl+Enter`                    | отправить комментарий к diff      |
+## Keyboard shortcuts
 
-`Ctrl+C` в терминале остаётся сигналом прерывания; он копирует выделенный текст, только если выделение есть.
+| Keys | Action |
+| --- | --- |
+| `Ctrl+Shift+P` | command palette |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | copy / paste in the terminal |
+| `Ctrl+F` | search over the terminal output |
+| `Ctrl+Enter` | send a diff comment |
 
-## Как устроена работа
+`Ctrl+C` in the terminal stays the interrupt signal; it copies the selection only when there is one.
+
+## How it works
 
 ```text
-Проект (git-репозиторий)
-├── Основная рабочая копия
-│   └── Сессия агента
-└── Задача (worktree + ветка nest/…)
-    ├── Сессия агента
-    └── Ещё одна сессия на ту же задачу
+Project (git repository)
+├── Main checkout
+│   └── Agent session
+└── Task (worktree + branch nest/…)
+    ├── Agent session
+    └── Another session for the same task
 ```
 
-- **Проект** — зарегистрированный git-репозиторий.
-- **Основная рабочая копия** — сам репозиторий, без worktree. Одна на проект.
-- **Задача** — отдельный worktree и ветка. Изменения агента не попадают в основную копию, пока вы их не смержите.
-- **Сессия** — запущенный CLI-агент в PTY. У задачи или основной копии может быть несколько сессий.
-- **Комментарий** — локальная заметка к строке или диапазону diff. Её можно отправить в активную сессию.
+- **Project** — a registered git repository.
+- **Main checkout** — the repository itself, without a worktree. One per project.
+- **Task** — a separate worktree and branch. Agent changes do not reach the main checkout until you merge them.
+- **Session** — a running CLI agent in a PTY. A task or the main checkout can have several sessions.
+- **Comment** — a local note on a line or a range of lines in the diff. It can be sent to the active session.
 
-## Настройки
+## Settings
 
-Шестерёнка в правом верхнем углу открывает **Settings**:
+The gear in the top right corner opens **Settings**:
 
-- **Terminal** — шрифт, размер и высота строки, цветовая схема, курсор, scrollback и команда shell для профиля Terminal.
-- **Harnesses** — какие профили показывать в списке запуска и дополнительные аргументы запуска для каждого. Отключённый агент не исчезает из уже сохранённых сессий и может быть продолжен.
-- **New tab** — что делает кнопка `+`: спрашивать каждый раз или сразу запускать выбранный профиль.
-- **Custom command** — своя команда или полный путь к исполняемому файлу и её аргументы. Запускается в рабочем каталоге задачи.
-- **Updates** — адрес generic-feed для автообновления и ручная проверка.
+- **Terminal** — font, size and line height, colour scheme, cursor, scrollback and the shell command for the Terminal profile.
+- **Harnesses** — which profiles to show in the launch list and extra launch arguments for each. A disabled agent does not disappear from saved sessions and can still be resumed.
+- **New tab** — what the `+` button does: ask every time or launch the selected profile straight away.
+- **Custom command** — your own command or a full path to an executable, plus its arguments. It runs in the task working directory.
+- **Updates** — the generic-feed URL for auto-updates and a manual check.
 
-## Обновления
+## Updates
 
-Nest проверяет обновления автоматически через GitHub Releases. Встроенный адрес feed:
+Nest checks for updates automatically through GitHub Releases. The built-in feed URL is:
 
 ```text
 https://github.com/SrgAleRin/Nest/releases/latest/download/
 ```
 
-Его можно переопределить в **Settings → Updates**, если используется свой сервер обновлений.
+It can be overridden in **Settings → Updates** if you run your own update server.
 
-Проверка выполняется через 20 секунд после старта и затем каждые 6 часов. Обновление скачивается автоматически; установить его можно кнопкой **Install and restart** или при следующем выходе.
+The check runs 20 seconds after start and then every 6 hours. The update is downloaded automatically; you can install it with **Install and restart** or on the next exit.
 
-## Данные и приватность
+## Data and privacy
 
-Nest хранит проекты, задачи, настройки, комментарии и scrollback терминалов локально:
+Nest keeps projects, tasks, settings, comments and terminal scrollback locally:
 
 ```text
 %APPDATA%\Nest\nest.db
 ```
 
-- Нет аккаунтов, облачной синхронизации и телеметрии.
-- Удаление приложения не удаляет `%APPDATA%\Nest`: история и настройки сохраняются. Удалите каталог вручную, если хотите начать с чистого листа.
-- Агенты — отдельные программы. Всё, что вы отправляете в Claude Code, Codex, OpenCode и другие CLI, уходит в их собственные сервисы по их правилам.
+- No accounts, no cloud sync, no telemetry.
+- Uninstalling the app does not delete `%APPDATA%\Nest`: history and settings stay. Delete the directory by hand if you want a clean start.
+- Agents are separate programs. Everything you send to [CC], Codex, OpenCode and other CLIs goes to their own services under their own rules.
 
-## Если что-то не работает
+## Troubleshooting
 
-**SmartScreen предупреждает.** Проверьте, что скачали Nest со страницы Releases этого репозитория, и выберите **Подробнее → Выполнить в любом случае**.
+**SmartScreen warns.** Check that you downloaded Nest from the Releases page of this repository and choose **More info → Run anyway**.
 
-**Агент не найден.** Убедитесь, что команда есть в `PATH` (`where claude`), затем откройте **Settings** заново. Для нестандартного пути используйте **Custom command**.
+**The agent is not found.** Make sure the command is on `PATH` (`where claude`), then reopen **Settings**. For a non-standard location use **Custom command**.
 
-**`git` не найден.** Установите Git for Windows и перезапустите Nest. Без git невозможно добавить проект и создать worktree.
+**`git` is not found.** Install Git for Windows and restart Nest. Without git a project cannot be added and a worktree cannot be created.
 
-**Окно закрылось, а процесс остался.** Так и задумано: Nest живёт в трее, чтобы не убивать агентов. Полный выход — **Quit Nest**.
+**The window closed but the process is still there.** That is intended: Nest lives in the tray so that agents are not killed. A full exit is **Quit Nest**.
 
-**Сессия не продолжилась.** Не все CLI поддерживают продолжение. Для завершённых сессий есть кнопка **Resume**; если CLI умеет продолжать последнюю беседу, Nest использует её, иначе запустите новую сессию.
+**The session did not resume.** Not every CLI supports resume. Finished sessions have a **Resume** button; if the CLI can continue the last conversation Nest uses it, otherwise start a new session.
 
-**Обновления не проверяются.** Убедитесь, что в **Settings → Updates** не указан неверный адрес. В dev-сборке автообновление отключено.
+**Updates are not checked.** Make sure **Settings → Updates** does not hold a wrong URL. Auto-update is disabled in a dev build.
 
-## Разработка
+## Development
 
-Нужны Node.js 24, pnpm 12.18 и Git.
+You need Node.js 24, pnpm 12.18 and Git.
 
 ```powershell
 pnpm install
@@ -150,11 +152,11 @@ pnpm typecheck
 pnpm lint
 pnpm test
 pnpm test:e2e
-pnpm dist        # NSIS-установщик и latest.yml
+pnpm dist        # NSIS installer and latest.yml
 ```
 
-Архитектура, контракты и решения — в [docs/architecture.md](docs/architecture.md). Сборка и публикация — в [docs/release.md](docs/release.md). План и известные ограничения — в [docs/roadmap.md](docs/roadmap.md).
+Architecture, contracts and decisions are in [docs/architecture.md](docs/architecture.md). Build and publishing are in [docs/release.md](docs/release.md). The plan and known limitations are in [docs/roadmap.md](docs/roadmap.md). The language rules are in [docs/language-policy.md](docs/language-policy.md).
 
-## Лицензия
+## License
 
 [MIT](LICENSE) © 2026 Serge Baburin.

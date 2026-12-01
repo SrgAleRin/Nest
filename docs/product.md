@@ -1,298 +1,375 @@
-# Nest — продукт
+# Nest — product
 
-> Рабочее название. Дальше можно переименовать без влияния на архитектуру.
+> Working title. It can be renamed later without affecting the architecture.
 
-## 1. Что это
+## 1. What it is
 
-Nest — настольное приложение для параллельной работы с CLI-агентами. Оно не заменяет harness и не пытается быть полноценной IDE. Оно даёт три вещи:
+Nest is a desktop app for working with CLI agents in parallel. It does not replace a harness and does
+not try to be a full IDE. It gives three things:
 
-1. **Порядок.** Проект → задача → сессия. Всегда понятно, где чей терминал и какой код меняется.
-2. **Изоляцию.** Обычная задача живёт в отдельном git worktree и ветке. Плюс всегда доступен основной checkout — для быстрых правок без создания worktree.
-3. **Контроль.** Терминал, git, diff и статусы запущенных harness — на одном экране.
+1. **Order.** Project → task → session. It is always clear whose terminal is whose and which code is
+   changing.
+2. **Isolation.** A regular task lives in a separate git worktree and branch. Plus the main checkout is
+   always available — for quick edits without creating a worktree.
+3. **Control.** Terminal, git, diff and the status of running harnesses on one screen.
 
-Ключевая формула:
+The key formula:
 
 ```
-Project (репозиторий)
-├── Main checkout (singleton, без worktree)
+Project (repository)
+├── Main checkout (singleton, no worktree)
 │   └── Session (PTY + harness CLI)
 └── Task (worktree + branch)
     ├── Session (PTY + harness CLI)
     └── Session (PTY + harness CLI)
 ```
 
-Nest не делает собственный чат-интерфейс. Центральная область — это настоящий терминал, в котором запущен `claude`, `codex`, `dsh`, `opencode`, `pi`, `copilot` или любой другой CLI. Всё, что умеет harness, работает как есть.
+Nest does not build its own chat interface. The centre is a real terminal running `claude`, `codex`,
+`dsh`, `opencode`, `pi`, `copilot` or any other CLI. Everything the harness can do works as is.
 
-## 2. Позиционирование
+## 2. Positioning
 
-Orca — мощный agent development environment: боты, browser, mobile, plugins, remote hosts, нативный чат, split panes. Nest — это «ядро Orca» без всего, что не нужно каждый день.
+Orca is a powerful agent development environment: bots, browser, mobile, plugins, remote hosts, a
+native chat, split panes. Nest is "the core of Orca" without everything that is not needed every day.
 
-| Возможность | Orca | Nest (MVP) |
+| Capability | Orca | Nest (MVP) |
 |---|---|---|
-| Git worktrees для изолированных задач | да | да |
-| Несколько harness-сессий на задачу | да | да |
-| Терминал (xterm + PTY) | да | да |
-| Git status / diff / commit / push | да | да |
-| Комментарии к diff → отправить агенту | да | да |
-| Панель сессий и статусов | да | да |
-| Нативный чат-интерфейс | да | **нет** |
-| Browser / Design Mode | да | **нет** |
-| Bots, Slack, Linear, Jira | да | **нет** |
-| Плагины и marketplace | да | **нет** |
-| Remote / SSH / mobile | да | долгий ящик |
-| Split panes | да | позже (сначала обычные табы) |
-| Monaco / редактирование файлов | да | позже |
-| Аккаунты, usage tracking | да | **нет** |
+| Git worktrees for isolated tasks | yes | yes |
+| Several harness sessions per task | yes | yes |
+| Terminal (xterm + PTY) | yes | yes |
+| Git status / diff / commit / push | yes | yes |
+| Diff comments → send to the agent | yes | yes |
+| Session and status panel | yes | yes |
+| Native chat interface | yes | **no** |
+| Browser / Design Mode | yes | **no** |
+| Bots, Slack, Linear, Jira | yes | **no** |
+| Plugins and a marketplace | yes | **no** |
+| Remote / SSH / mobile | yes | long box |
+| Split panes | yes | later (plain tabs first) |
+| Monaco / file editing | yes | later |
+| Accounts, usage tracking | yes | **no** |
 
-Nest должен оставаться маленьким: если функцию можно сделать командой в терминале, она не становится отдельной кнопкой.
+Nest has to stay small: if a feature can be done with a command in the terminal, it does not become a
+separate button.
 
-## 3. Для кого
+## 3. Who it is for
 
-- Соло-разработчик, который ведёт 2–5 задач параллельно.
-- Небольшая команда, где у каждого свой набор worktree и агентов.
-- Те, кто уже пользуется Claude Code / Codex / DeepSeek Harness / OpenCode и не хочет менять привычный CLI.
-- Windows в первую очередь, macOS во вторую, Linux — по возможности.
+- A solo developer running 2–5 tasks in parallel.
+- A small team where everyone has their own set of worktrees and agents.
+- People who already use [CC] / Codex / [DSH] / OpenCode and do not want to change their CLI.
+- Windows first, macOS second, Linux where possible.
 
-Основной сценарий: «я запускаю агента на задачу, ухожу делать другое, возвращаюсь и вижу, что он сделал».
+The main scenario: "I start an agent on a task, go do something else, come back and see what it did".
 
-### 3.1 Принятые технические решения
+### 3.1 Accepted technical decisions
 
-- **Desktop: Electron.** Tauri 2 не входит в MVP, но остаётся как отдельный эксперимент на будущее: если понадобится установщик < 30 МБ или мобильный клиент, можно сделать spike и сравнить на цифрах.
-- **Windows-first.** Windows 11 — основной таргет; macOS поддерживаем, Linux — best effort.
-- **Main checkout поддерживается.** Один singleton-workspace на проект, без worktree.
-- **Без daemon в MVP.** Закрытие окна прячет Nest в трей, CLI/PTY продолжают работать; полный выход завершает PTY, а сессии, которые были живы, при следующем запуске автоматически продолжаются через resume harness. Scrollback сохраняется.
-- **Комментарии к diff — в MVP.** Строка diff → комментарий → отправка в активную сессию.
-- **PR-провайдеры — позже.** В MVP только commit/push; GitHub/GitLab PR и checks не делаем.
-- **Remote/SSH/mobile — долгий ящик.** Сценария нет; не проектируем под него UI и не тратим время.
-- **Без отдельного spike.** Orca уже доказала связку Electron + PTY + worktrees; начинаем с Phase 1.
-- **Harness-профили MVP:** Claude Code, Codex, DeepSeek Harness, OpenCode, pi, GitHub Copilot CLI, custom.
+- **Desktop: Electron.** Tauri 2 is not in the MVP but stays as a separate future experiment: if an
+  installer under 30 MB or a mobile client is needed, a spike can compare the numbers.
+- **Windows-first.** Windows 11 is the primary target; macOS is supported, Linux is best effort.
+- **The main checkout is supported.** One singleton workspace per project, without a worktree.
+- **No daemon in the MVP.** Closing the window hides Nest in the tray and the CLI/PTY keep working; a
+  full quit ends the PTYs, and sessions that were alive resume automatically on the next start through
+  harness resume. The scrollback is preserved.
+- **Diff comments are in the MVP.** A diff line → a comment → sending it to the active session.
+- **PR providers later.** The MVP has commit/push only; GitHub/GitLab PRs and checks are out.
+- **Remote/SSH/mobile is a long box.** There is no scenario; we do not design a UI for it and do not
+  spend time on it.
+- **No separate spike.** Orca has already proven Electron + PTY + worktrees; we start with Phase 1.
+- **MVP harness profiles:** [CC], Codex, [DSH], OpenCode, pi, GitHub Copilot CLI, custom.
 
-## 4. Модель данных
+## 4. Data model
 
 ### Project
 
-Зарегистрированный git-репозиторий.
+A registered git repository.
 
-- путь к основному checkout;
-- имя;
-- base ref (обычно `origin/main`);
-- настройки: setup script, shared paths, `.env`-файлы;
-- main checkout создаётся автоматически при добавлении проекта.
+- the path to the main checkout;
+- a name;
+- a base ref (usually `origin/main`);
+- settings: setup script, shared paths, `.env` files;
+- the main checkout is created automatically when the project is added.
 
 ### Task
 
-Единица работы. Обычная задача создаёт отдельный worktree. Отдельный singleton `kind=checkout` представляет основной checkout проекта.
+The unit of work. A regular task creates a separate worktree. A separate singleton `kind=checkout`
+represents the project's main checkout.
 
-- `kind`: `worktree` (по умолчанию) или `checkout`;
-- название и slug;
-- ветка (`nest/<slug>` для worktree, текущая ветка для checkout);
+- `kind`: `worktree` (default) or `checkout`;
+- title and slug;
+- branch (`nest/<slug>` for a worktree, the current branch for a checkout);
 - base ref;
-- путь к workspace (worktree или корень репозитория);
-- жизненный цикл: `active` или `archived` (у `main checkout` всегда `active`);
-- рабочий этап (`workflowStatus`): `todo`, `in_progress`, `in_review`, `done`;
-- закрепление в секции `Pinned`, короткая заметка (`notes`) и признак непрочитанного (`unread`);
-- время создания, последней активности и архивации.
+- the workspace path (the worktree or the repository root);
+- lifecycle: `active` or `archived` (the `main checkout` is always `active`);
+- workflow stage (`workflowStatus`): `todo`, `in_progress`, `in_review`, `done`;
+- pinning in the `Pinned` section, a short note (`notes`) and an unread flag (`unread`);
+- creation, last activity and archive timestamps.
 
 ### Main checkout
 
-Основной checkout — это singleton-workspace проекта, а не обычная задача.
+The main checkout is the project's singleton workspace, not a regular task.
 
-- создаётся автоматически при добавлении проекта;
-- один на проект, удалить нельзя (только удалить проект целиком);
-- не создаёт worktree и не запускает setup script;
-- в нём можно запускать сессии, смотреть diff, stage, commit и push;
-- изменения общие с основным checkout, поэтому в UI он помечен бейджем `main`;
-- сессий может быть несколько, но вторую задачу на тот же main checkout создать нельзя: если нужна изоляция — создавайте worktree-задачу.
+- created automatically when the project is added;
+- one per project, it cannot be deleted (only the whole project can);
+- it creates no worktree and runs no setup script;
+- sessions can be started in it, and its diff, stage, commit and push work;
+- its changes are shared with the main checkout, hence the `main` badge in the UI;
+- it can host several sessions, but a second task on the same main checkout cannot be created: if
+  isolation is needed, create a worktree task.
 
-> Правило: **main checkout — для быстрых правок и проверки, worktree — для параллельной работы.** Если над задачей работает агент, который может что-то сломать, лучше worktree.
+> Rule: **the main checkout is for quick edits and inspection, a worktree is for parallel work.** If an
+> agent that may break something works on a task, prefer a worktree.
 
 ### Session
 
-Запущенный процесс harness в PTY.
+A running harness process in a PTY.
 
-- задача;
-- harness-профиль (команда, аргументы, env);
-- статус: `starting`, `running`, `idle`, `exited`, `failed`. `needs_input` не выделяем: без hooks
-  отличить вопрос агента от законченного хода нельзя, поэтому молчащий агент — `idle`;
-- PID, время старта, длительность, exit code;
+- the task;
+- the harness profile (command, arguments, env);
+- status: `starting`, `running`, `idle`, `exited`, `failed`. `needs_input` is not distinguished:
+  without hooks an agent's question cannot be told from a finished turn, so a silent agent is `idle`;
+- PID, start time, duration, exit code;
 - scrollback (raw log + snapshot);
-- harness session id, если удалось получить (для resume).
+- the harness session id, if one could be obtained (for resume).
 
 ### Harness
 
-Профиль CLI-агента.
+A CLI agent profile.
 
-- имя и иконка;
-- команда и аргументы;
-- дополнительные env;
-- команда resume;
-- опциональные hooks для точного статуса.
+- name and icon;
+- command and arguments;
+- extra env;
+- the resume command;
+- optional hooks for an exact status.
 
-Встроенные профили:
+Built-in profiles:
 
-| Harness | Команда | Статус в MVP |
+| Harness | Command | MVP status |
 |---|---|---|
-| Claude Code | `claude` | поддержка есть; у автора нет доступа, реальный smoke — после MVP силами коллег + stub-тесты |
-| Codex | `codex` | поддержка и ручной тест |
-| DeepSeek Harness | `dsh` | поддержка и ручной тест |
-| OpenCode | `opencode` | поддержка и ручной тест |
-| pi | `pi` | поддержка |
-| GitHub Copilot CLI | `copilot` | поддержка |
-| Blank terminal | `$SHELL` / `pwsh` | поддержка |
-| Custom command | любая | поддержка |
+| [CC] | `claude` | support exists; the author has no access, a real smoke test comes after the MVP from colleagues + stub tests |
+| Codex | `codex` | support and a manual test |
+| [DSH] | `dsh` | support and a manual test |
+| OpenCode | `opencode` | support and a manual test |
+| pi | `pi` | support |
+| GitHub Copilot CLI | `copilot` | support |
+| Blank terminal | `$SHELL` / `pwsh` | support |
+| Custom command | any | support |
 
-> Claude Code не требует отдельного API-интеграции: базовый сценарий — обычный PTY-запуск `claude`. Специфичные вещи (resume, hooks, точный статус `needs_input`) делаем best-effort по документации; реальный smoke — после MVP силами коллег. Матрица и протокол — в [harness-compat.md](harness-compat.md).
+> [CC] needs no separate API integration: the basic scenario is a plain PTY launch of `claude`. The
+> specific parts (resume, hooks, an exact `needs_input` status) are best effort by the documentation; a
+> real smoke test comes after the MVP from colleagues. The matrix and the protocol are in
+> [harness-compat.md](harness-compat.md).
 
-> Важно: сессия — это не чат. Транскрипт сессии — это scrollback терминала. Мы не парсим сообщения и не строим свою ленту.
+> Important: a session is not a chat. The transcript of a session is the terminal scrollback. We do not
+> parse messages and do not build our own feed.
 
-## 5. Пользовательские сценарии
+## 5. User scenarios
 
-### 5.1 Добавить проект
+### 5.1 Add a project
 
-1. Нажать `+` в сайдбаре или «Add project».
-2. Выбрать папку.
-3. Nest проверяет, что это git-репозиторий, и запоминает default base ref: `origin/HEAD`, если он
-   разрешается, иначе текущая ветка. Без сети: устаревший `origin/HEAD` допустим, `fetch` остаётся
-   отдельным действием.
-4. Проект появляется в дереве. Worktree не создаются, ничего не запускается.
+1. Click `+` in the sidebar or "Add project".
+2. Pick a folder.
+3. Nest checks that it is a git repository and remembers the default base ref: `origin/HEAD` if it
+   resolves, otherwise the current branch. Without the network: a stale `origin/HEAD` is acceptable,
+   `fetch` stays a separate action.
+4. The project appears in the tree. No worktrees are created, nothing starts.
 
-### 5.2 Создать задачу
+### 5.2 Create a task
 
-1. `Ctrl+N` или `+` у проекта.
-2. В модалке: проект, **location** (`New worktree` / `Main checkout`), название, base branch, агент.
-3. Nest показывает будущую ветку и путь.
-4. В модалке две кнопки:
-   - `Create task` — только worktree и строка задачи;
-   - `Create & start` — то же плюс сразу запускается выбранный агент.
-   Порядок для worktree: `git fetch`; `git worktree add --no-track -b nest/<slug> <path> <base>`;
-   опционально setup script и копирование `.env` (когда включено в настройках); запуск сессии.
-5. Если выбран `Main checkout`, worktree не создаётся: открывается существующий main workspace проекта, в нём запускается сессия. Если main checkout уже открыт — просто добавляется ещё одна сессия.
-6. Создание идёт в фоне по `operationId`: в дереве видна строка операции с текущим шагом, можно
-   переключиться на другую задачу — фокус не перехватывается, если выбор уже сменили.
-7. `Cancel` в модалке отменяет операцию: сессия не стартует, созданные этой операцией worktree и
-   ветка убираются. `Close` только закрывает модалку и не мешает операции доиграть.
-8. Если старт агента упал после создания worktree, повтор предлагается без второй копии репозитория.
+1. `Ctrl+N` or `+` next to the project.
+2. In the modal: the project, **location** (`New worktree` / `Main checkout`), the title, the base
+   branch, the agent.
+3. Nest shows the future branch and path.
+4. The modal has two buttons:
+   - `Create task` — only the worktree and the task row;
+   - `Create & start` — the same plus the selected agent starts right away.
+   The order for a worktree: `git fetch`; `git worktree add --no-track -b nest/<slug> <path> <base>`;
+   optionally the setup script and `.env` copying (when enabled in settings); starting the session.
+5. If `Main checkout` is chosen, no worktree is created: the project's existing main workspace opens and
+   a session starts in it. If the main checkout is already open, one more session is simply added.
+6. Creation runs in the background by `operationId`: the tree shows an operation row with the current
+   step, and you can switch to another task — focus is not stolen if the selection has already changed.
+7. `Cancel` in the modal aborts the operation: the session does not start, and the worktree and branch
+   this operation created are removed. `Close` only closes the modal and lets the operation finish.
+8. If the agent launch failed after the worktree was created, a retry is offered without a second copy
+   of the repository.
 
-### 5.3 Работа с агентом
+### 5.3 Working with an agent
 
-1. Пользователь пишет прямо в терминал.
-2. Сайдбар показывает статус: running / idle / exited. `needs_input` не выделяем — молчащий агент
-   показывается как `idle`.
-3. Когда агент затих, статус и бейдж говорят `Idle`, без утверждения «ждёт вас».
-4. Можно открыть вторую сессию на ту же задачу (например, Codex для ревью) — она будет в той же worktree.
+1. The user types straight into the terminal.
+2. The sidebar shows the status: running / idle / exited. `needs_input` is not distinguished — a silent
+   agent is shown as `idle`.
+3. When the agent goes quiet, the status and the badge say `Idle`, without claiming "waiting for you".
+4. A second session can be opened on the same task (Codex for review, for example) — it lives in the
+   same worktree.
 
-### 5.4 Ревью изменений
+### 5.4 Reviewing changes
 
-1. Правая панель → `Source Control`: секции индекса и рабочего дерева, поиск, статусы и по-сторонние `+/-`; у частично staged файла две строки, и у каждой свои числа.
-2. Клик по файлу или Enter открывает патч нужной стороны **в центре**, а список и блок коммита остаются на экране справа: следующий файл — ещё один клик, без возврата в другую вкладку. Ширина правой панели при открытии патча не меняется.
-3. `Show all files` в полосе цели сбрасывает фильтр к полному патчу задачи; `Open diff` всегда доступен и означает весь патч — в том числе без выбранного файла, в чистом дереве и в режиме `Base`. Side-by-side — позже.
-4. Можно явно stage/unstage файл или группу; `Discard` называет свою область, а у строки `Unstaged` частично staged файла откатывает только рабочее дерево и сохраняет staged-часть. Сравнение против base ref — отдельный режим.
-5. Клик по номеру строки открывает комментарий к этой строке.
-6. Комментарий сохраняется локально и показывается inline в diff; его можно отредактировать, resolve или удалить. Заметка, чей hunk ушёл из текущего сравнения (staged, committed, другой режим, файл не в этом диффе), остаётся доступной в отдельной области «Outside this patch» с указанием причины — она не считается stale и не исчезает.
-7. Один или несколько комментариев можно отправить в активную сессию: Nest форматирует `file:line` + текст и пишет это в PTY. Пакетная отправка берёт все открытые заметки выбранной области и сообщает, сколько ушло.
-8. Если живой сессии нет — отправка не проходит молча: показывается причина, заметка копируется в clipboard, и UI предлагает запустить сессию.
-9. `Graph` в центре показывает всё дерево репозитория: локальные ветки, remote-tracking и теги с линиями слияний и бейджами, поиск по сообщению, автору и префиксу хеша, охваты `All branches` / `Local branches` / `Current (HEAD)` и выбор конкретной ветки или тега.
-10. Любую ветку или коммит можно изучить без `checkout`: инспектор ветки показывает её верхушку и `↑ahead ↓behind`, `Compare with HEAD` открывает read-only патч в центре, `Browse files` показывает дерево файлов ревизии в `Files` с плашкой `Viewing <ref> (read-only)`, `New task from branch` создаёт задачу от этой ветки. Рабочее дерево, индекс и запущенные сессии не меняются; `Switch here` — отдельное явное действие и недоступно для ветки, занятой другим worktree.
+1. Right panel → `Source Control`: index and working tree sections, search, statuses and per-side `+/-`;
+   a partially staged file has two rows, each with its own numbers.
+2. A click on a file or Enter opens the patch of the right side **in the centre**, while the list and the
+   commit block stay on screen on the right: the next file is one more click, without going back to
+   another tab. The width of the right panel does not change when a patch opens.
+3. `Show all files` in the target bar resets the filter to the full task patch; `Open diff` is always
+   available and means the whole patch — with no file selected, on a clean tree and in `Base` mode.
+   Side-by-side comes later.
+4. A file or a group can be staged/unstaged explicitly; `Discard` names its scope, and on an `Unstaged`
+   row of a partially staged file it reverts only the working tree and keeps the staged part. A
+   comparison against the base ref is a separate mode.
+5. A click on a line number opens a comment on that line.
+6. The comment is stored locally and shown inline in the diff; it can be edited, resolved or deleted. A
+   note whose hunk left the current comparison (staged, committed, another mode, file not in this diff)
+   stays available in a separate "Outside this patch" area with the reason — it is not considered stale
+   and does not disappear.
+7. One or several comments can be sent to the active session: Nest formats `file:line` + the text and
+   writes it into the PTY. A batch send takes every open note of the selected area and reports how many
+   went out.
+8. If there is no live session, the send does not silently fail: the reason is shown, the note is copied
+   to the clipboard, and the UI offers to start a session.
+9. `Graph` in the centre shows the whole repository tree: local branches, remote-tracking ones and tags
+   with merge lines and badges, search by message, author and hash prefix, the scopes
+   `All branches` / `Local branches` / `Current (HEAD)` and a pick of a specific branch or tag.
+10. Any branch or commit can be inspected without `checkout`: the branch inspector shows its tip and
+    `↑ahead ↓behind`, `Compare with HEAD` opens a read-only patch in the centre, `Browse files` shows the
+    revision's file tree in `Files` with a `Viewing <ref> (read-only)` banner, `New task from branch`
+    creates a task from that branch. The working tree, the index and running sessions are untouched;
+    `Switch here` is a separate explicit action and is unavailable for a branch occupied by another
+    worktree.
 
 ### 5.5 Commit / push
 
-Целевой сценарий:
+The target scenario:
 
-1. В `Source Control` видны текущая ветка, upstream, ahead/behind и `Main checkout`, если это общий checkout.
-2. `Commit` записывает только staged изменения; `Stage all` — отдельное действие. Первый коммит доступен без HEAD, amend — нет.
-3. `Publish branch` / `Push` / `Pull` доступны по состоянию ветки; pull только fast-forward. Сетевые команды не запускаются при открытии панели.
-4. Если push упал, коммит остаётся локально: UI показывает причину и предлагает повторить push, а не коммит.
-5. PR-провайдеры (GitHub/GitLab) и checks — позже, не в MVP.
+1. `Source Control` shows the current branch, the upstream, ahead/behind and `Main checkout` if this is
+   the shared checkout.
+2. `Commit` records only staged changes; `Stage all` is a separate action. The first commit works without
+   a HEAD, amend does not.
+3. `Publish branch` / `Push` / `Pull` are available by branch state; pull is fast-forward only. Network
+   commands do not run when the panel opens.
+4. If a push fails, the commit stays local: the UI shows the reason and offers to retry the push, not the
+   commit.
+5. PR providers (GitHub/GitLab) and checks come later, not in the MVP.
 
-### 5.6 Мониторинг сессий
+### 5.6 Monitoring sessions
 
-1. В левой панели (см. [план левой панели](left-panel-plan.md)) каждая карточка задачи несёт сводный индикатор статуса своих сессий (`failed > working > idle > unread > inactive`) и лаконичную сводку живых агентов, а сортировка `Agent Activity` поднимает требующие внимания задачи наверх без отдельного прыгающего блока `Activity`. `Idle` означает «агент молчит», а не «ждёт вас»: без hooks мы не знаем про вопрос.
-2. Правая панель → `Sessions` — полный список живых и завершённых сессий текущей задачи; живые сессии любой карточки можно также развернуть прямо под ней.
-3. Клик по сессии фокусирует её терминал.
-4. Для exited-сессии доступны `Resume exact` (по сохранённому id), `Resume latest` (fallback на последнюю беседу) и `View log`.
+1. In the left panel (see the [left panel plan](left-panel-plan.md)) every task card carries an
+   aggregated status indicator of its sessions (`failed > working > idle > unread > inactive`) and a
+   concise summary of live agents, and `Agent Activity` sorting raises tasks that need attention without
+   a separate jumping `Activity` block. `Idle` means "the agent is silent", not "waiting for you":
+   without hooks we do not know about a question.
+2. Right panel → `Sessions` — the full list of live and finished sessions of the current task; the live
+   sessions of any card can also be expanded right under it.
+3. A click on a session focuses its terminal.
+4. An exited session offers `Resume exact` (by the saved id), `Resume latest` (fallback to the last
+   conversation) and `View log`.
 
-### 5.7 Возврат к задаче
+### 5.7 Coming back to a task
 
-1. `Ctrl+Shift+P` → имя задачи или сессии.
-2. Открывается последняя активная сессия задачи, right panel сохраняет свой таб.
-3. Если приложение перезапускалось — метаданные и scrollback восстанавливаются; сессии, живые при полном выходе, автоматически продолжаются в тех же вкладках через resume harness. Закрытие окна не перезапускает сессии: Nest остаётся в трее. Полное выживание PTY после Quit — через фоновый daemon позже.
+1. `Ctrl+Shift+P` → the name of a task or a session.
+2. The last active session of the task opens, the right panel keeps its tab.
+3. If the app was restarted, the metadata and the scrollback are restored; sessions that were alive at a
+   full quit resume automatically in the same tabs through harness resume. Closing the window does not
+   restart sessions: Nest stays in the tray. Full PTY survival after Quit comes later with a background
+   daemon.
 
-### 5.8 Работа в основном checkout
+### 5.8 Working in the main checkout
 
-1. В дереве проекта всегда есть строка `main checkout` с бейджем `main`.
-2. Клик открывает основной checkout; можно запускать сессии, смотреть diff и коммитить.
-3. В шапке и в Git-панели явно написано, что это основной checkout, а не изолированный worktree.
-4. Если нужна параллельная работа или рискованные изменения — создаётся worktree-задача.
+1. The project tree always has a `main checkout` row with the `main` badge.
+2. A click opens the main checkout; sessions can be started, the diff viewed and commits made.
+3. The header and the Git panel state explicitly that this is the main checkout, not an isolated
+   worktree.
+4. If parallel work or risky changes are needed, a worktree task is created.
 
-### 5.9 Архивация и удаление задачи
+### 5.9 Archiving and deleting a task
 
-1. Правый клик или меню `⋯` на карточке worktree-задачи → `Archive workspace`: живые PTY этой задачи останавливаются, файловый watcher снимается, а карточка уходит в раздел `Archived` внизу сайдбара. Сам worktree, ветка, scrollback и заметки к diff остаются на месте и восстанавливаются кнопкой `Restore`.
-2. Для полного удаления с диска: правый клик или `⋯` → `Delete worktree…` (открывается неблокирующий диалог подтверждения, а не системный `window.confirm`).
-3. Если есть незакоммиченные изменения или неотправленные коммиты — диалог показывает список файлов и предупреждение.
-4. Удаляется worktree; локальная ветка удаляется только по явному чекбоксу `Also delete local branch`.
-5. Если git не смог удалить из-за file lock (Windows) — предложить `Force delete` и повторить.
-6. `main checkout` нельзя ни архивировать, ни удалить: можно остановить его сессии, скрыть проект из сайдбара или удалить проект из Nest целиком.
+1. Right click or the `⋯` menu on a worktree task card → `Archive workspace`: the task's live PTYs are
+   stopped, the file watcher is released, and the card moves to the `Archived` section at the bottom of
+   the sidebar. The worktree itself, the branch, the scrollback and the diff notes stay in place and are
+   restored with `Restore`.
+2. For a full delete from disk: right click or `⋯` → `Delete worktree…` (a non-blocking confirmation
+   dialog opens, not the system `window.confirm`).
+3. If there are uncommitted changes or unpushed commits, the dialog shows the file list and a warning.
+4. The worktree is deleted; the local branch is deleted only with the explicit
+   `Also delete local branch` checkbox.
+5. If git could not delete because of a file lock (Windows), offer `Force delete` and retry.
+6. The `main checkout` can be neither archived nor deleted: its sessions can be stopped, the project can
+   be hidden from the sidebar, or the project can be removed from Nest entirely.
 
-## 6. Экраны
+## 6. Screens
 
 ### 6.1 Workspace
 
 ![Workspace](mockups/main.png)
 
-Три зоны:
+Three zones:
 
-- **Слева** — карточная панель рабочих пространств по образцу Orca: поиск, настройки вида (`Group by`, `Sort by`, `Detailed` / `Compact`, фильтры), секция `Pinned`, сворачиваемые проекты с карточками `main` и задач, а также подвал с `Add project` и `Archived` (см. §6.1.1 и [план левой панели](left-panel-plan.md)).
-- **В центре** — задача (или main checkout), ветка, табы сессий и терминал; над ними открываются инструментальные вкладки `Diff` и `Graph`. Терминалы остаются живыми под ними: переключение поверхности не убивает PTY.
-- **Справа** — `Files`, `Source Control`, `Sessions` для текущего workspace и `Compare` как подрежим `Source Control`. Патч и история больше не занимают вкладки панели: `Diff` и `Graph` живут в центре, поэтому список изменений и патч видны одновременно.
+- **Left** — the card-based workspace panel modelled on Orca: search, appearance settings (`Group by`,
+  `Sort by`, `Detailed` / `Compact`, filters), the `Pinned` section, collapsible projects with `main` and
+  task cards, and a footer with `Add project` and `Archived` (see §6.1.1 and the
+  [left panel plan](left-panel-plan.md)).
+- **Centre** — the task (or the main checkout), the branch, session tabs and the terminal; the `Diff` and
+  `Graph` tool tabs open above them. Terminals stay alive underneath: switching the surface does not kill
+  the PTY.
+- **Right** — `Files`, `Source Control`, `Sessions` for the current workspace and `Compare` as a sub-mode
+  of `Source Control`. The patch and the history no longer take panel tabs: `Diff` and `Graph` live in the
+  centre, so the change list and the patch are visible at the same time.
 
-Детали:
+Details:
 
-- активная карточка подсвечена и имеет акцентную полосу;
-- `main checkout` помечен бейджем `main` и всегда стоит первым в своём проекте;
-- на карточке задачи видны слот статуса, точка непрочитанного, ветка, этап (`Todo` / `In progress` / `In review` / `Done`) и сводка живых агентов;
-- в diff можно оставить комментарий к строке и отправить его в активную сессию;
-- `Diff`/`Graph` в узком окне закрывают drawer правой панели, чтобы центр был виден целиком; в широком — колонка сохраняет свою ширину;
-- в шапке терминала — breadcrumb, ветка и статус агента;
-- в статус-баре — путь workspace, кодировка, shell, длительность сессии.
+- the active card is highlighted and has an accent bar;
+- the `main checkout` is marked with the `main` badge and always comes first in its project;
+- a task card shows the status slot, the unread dot, the branch, the stage
+  (`Todo` / `In progress` / `In review` / `Done`) and a summary of live agents;
+- a comment on a line can be left in the diff and sent to the active session;
+- `Diff`/`Graph` in a narrow window close the right panel drawer so the centre is fully visible; in a wide
+  window the column keeps its width;
+- the terminal header carries a breadcrumb, the branch and the agent status;
+- the status bar shows the workspace path, the encoding, the shell and the session duration.
 
-### 6.1.1 Левая панель
+### 6.1.1 The left panel
 
-- закреплённая верхняя полоса: сворачивание панели (`Ctrl+B` вне терминала / `Ctrl+Shift+B`), быстрый поиск, меню `Workspace options` с бейджем активных фильтров и кнопка создания `+▾`;
-- карточки рабочих пространств (`Detailed` и `Compact`) вместо простыни всех исторических PTY-сессий: агрегированный статус, unread-точка, ветка, сводка живых агентов, заметки и inline-переименование (`F2` / двойной клик) без переименования папки на диске;
-- секция `Pinned`, сворачиваемые группы со сводкой активности в заголовке, группировка `Project` / `Status` / `None` и сортировка `Agent Activity` / `Recent` / `Name` / `Manual`;
-- контекстное меню по правому клику и `⋯` (без голых кнопок урны на строке), разделение `Archive` и `Delete worktree…`, подвал с `Add project` и шторкой `Archived`, drag-and-drop папки репозитория;
-- изменение ширины (`220…440 px`), сворачивание в рейл `28 px` и автоматический drawer в узком окне; подробности и этапы — в [плане левой панели](left-panel-plan.md).
+- a pinned top bar: collapsing the panel (`Ctrl+B` outside the terminal / `Ctrl+Shift+B`), quick search, a
+  `Workspace options` menu with a badge of active filters and a `+▾` create button;
+- workspace cards (`Detailed` and `Compact`) instead of a sheet of every historical PTY session:
+  aggregated status, an unread dot, the branch, a summary of live agents, notes and inline rename
+  (`F2` / double click) without renaming the directory on disk;
+- the `Pinned` section, collapsible groups with an activity summary in the header, grouping
+  `Project` / `Status` / `None` and sorting `Agent Activity` / `Recent` / `Name` / `Manual`;
+- a right-click and `⋯` context menu (no bare trash buttons on the row), a split between `Archive` and
+  `Delete worktree…`, a footer with `Add project` and the `Archived` drawer, and drag-and-drop of a
+  repository folder;
+- resizing (`220…440 px`), collapsing into a `28 px` rail and an automatic drawer in a narrow window;
+  details and stages are in the [left panel plan](left-panel-plan.md).
 
-### 6.2 Source Control (цель переработки)
+### 6.2 Source Control (rework target)
 
-- закреплённая шапка: ветка, upstream, синхронизация и маркировка `Main checkout`;
-- прокручиваемые изменения: `Staged`, `Unstaged`, `Untracked`, конфликты, фильтр и переход к патчу;
-- доступный без прокрутки списка блок коммита; история и сравнение — вторичные представления;
-- панель меняет ширину и сворачивается; в узком окне открывается по запросу и не останавливает терминал;
-- состав первой поставки и критерии — в [плане правой панели](right-panel-plan.md).
+- a pinned header: branch, upstream, synchronisation and the `Main checkout` marker;
+- scrollable changes: `Staged`, `Unstaged`, `Untracked`, conflicts, a filter and a jump to the patch;
+- a commit block available without scrolling the list; history and comparison are secondary views;
+- the panel resizes and collapses; in a narrow window it opens on demand and does not stop the terminal;
+- the contents of the first delivery and the criteria are in the [right panel plan](right-panel-plan.md).
 
 ### 6.3 Sessions
 
 ![Sessions](mockups/sessions.png)
 
-- карточки сессий: harness, модель, PID, токены, путь, последняя активность;
-- действия: Focus, Stop, Resume, View log;
-- список ограничен сессиями текущей задачи; другие задачи открываются из дерева слева;
-- статус `idle` без выдуманной причины: точный `needs_input` без hooks недоступен.
+- session cards: harness, model, PID, tokens, path, last activity;
+- actions: Focus, Stop, Resume, View log;
+- the list is limited to the sessions of the current task; other tasks open from the tree on the left;
+- the `idle` status without an invented reason: an exact `needs_input` is unavailable without hooks.
 
 ### 6.4 New task
 
 ![New task](mockups/new-task.png)
 
-- проект, **location** (`New worktree` / `Main checkout`), название, base branch;
-- предпросмотр ветки, пути и эффективной базы (project default или явно указанная);
-- выбор harness — нужен для `Create & start`, по умолчанию из настроек новой сессии;
-- setup script и копирование `.env` (только для worktree, по настройке);
-- кнопки `Create task` и `Create & start`; для main checkout — `Open checkout`.
+- project, **location** (`New worktree` / `Main checkout`), title, base branch;
+- a preview of the branch, the path and the effective base (the project default or the explicit one);
+- harness selection — needed for `Create & start`, defaults to the new-session setting;
+- setup script and `.env` copying (worktree only, per settings);
+- the `Create task` and `Create & start` buttons; `Open checkout` for the main checkout.
 
 ### 6.5 Empty state
 
-Первый запуск, проектов ещё нет:
+First run, no projects yet:
 
 ```
 sidebar:  No projects yet.
@@ -303,126 +380,148 @@ center:   Add your first repository
           [ Add project ]
 ```
 
-Нет выбранной задачи, но проекты есть: в центре «No task selected» с подсказкой выбрать задачу слева.
+No task selected but projects exist: "No task selected" in the centre with a hint to pick a task on the
+left.
 
-Нет сессий у задачи: стартовый экран «Start a harness» с доступными профилями; если на PATH ничего не найдено — подсказка про установку CLI и Fake harness. Если все профили выключены в настройках — «Every harness profile is disabled» и ссылка в Settings.
+No sessions for a task: a "Start a harness" start screen with the available profiles; if nothing is found
+on `PATH`, a hint about installing a CLI and the Fake harness. If every profile is disabled in settings —
+"Every harness profile is disabled" and a link into Settings.
 
-Нет изменений: Git — «Working tree is clean», Diff — «No changes to review»; ошибка чтения статуса или diff показывается в панели с кнопкой `Try again`.
+No changes: Git shows "Working tree is clean", Diff shows "No changes to review"; a status or diff read
+error is shown in the panel with a `Try again` button.
 
 ### 6.6 Command palette
 
-`Ctrl+Shift+P` (не `Ctrl+K`: в шелле это kill-line, и Nest не отбирает его у терминала):
+`Ctrl+Shift+P` (not `Ctrl+K`: that is kill-line in a shell, and Nest does not take it away from the
+terminal):
 
-- задачи и сессии по имени;
-- запуск доступного harness, stop/resume текущей сессии;
-- целевые переходы: Files / Source Control / Sessions, а также Diff / History / Compare;
-- команды: `New task`, `Add project`, `Settings`, `Reveal workspace`, `Refresh git`;
-- переход к файлу — позже.
+- tasks and sessions by name;
+- launching an available harness, stop/resume of the current session;
+- target jumps: Files / Source Control / Sessions, and Diff / History / Compare;
+- commands: `New task`, `Add project`, `Settings`, `Reveal workspace`, `Refresh git`;
+- jump to a file comes later.
 
-### 6.7 Settings и обновления
+### 6.7 Settings and updates
 
-⚙ в статусбаре открывает настройки:
+⚙ in the status bar opens the settings:
 
-- вкл/выкл встроенных harness-профилей; отключённый профиль скрыт из стартовых списков, но существующие сессии продолжают resume;
-- каталог worktree: путь для новых worktree. Пустое значение — путь по умолчанию (`NEST_WORKTREES_ROOT` или `userData/worktrees`), он показан в подсказке поля. Существующие worktree не переносятся; непригодный путь сообщается при создании задачи, без тихой подмены каталога;
-- копирование `.env` и `.env.local` в новый worktree — по умолчанию выключено: копии ключей могут оказаться в workspace, который их не игнорирует. При включении копия по-прежнему отказывается от файлов, ведущих за пределы проекта или worktree;
-- custom-команда: путь или имя в `PATH`, запускается без аргументов;
-- update feed — URL статического каталога с `latest.yml`; пустое значение означает встроенный GitHub Releases feed; публичный feed только HTTPS, HTTP допустим для localhost;
-- выключатель проверок обновлений (по умолчанию включён): выключение отменяет текущую проверку или загрузку, сбрасывает скачанный установщик и даёт статус `disabled`;
-- статус обновлений: текущая версия, «up to date», загрузка с процентом, «ready», ошибка; кнопки `Check now` и `Install and restart`;
-- при готовом обновлении в статусбаре появляется бейдж «Update ready», а в command palette — команда установки.
+- on/off for the built-in harness profiles; a disabled profile is hidden from the start lists, but
+  existing sessions keep resuming;
+- the worktree directory: the path for new worktrees. An empty value means the default path
+  (`NEST_WORKTREES_ROOT` or `userData/worktrees`), shown in the field hint. Existing worktrees are not
+  moved; an unusable path is reported when a task is created, without silently substituting the
+  directory;
+- copying `.env` and `.env.local` into a new worktree — off by default: copies of keys may end up in a
+  workspace that does not ignore them. When enabled, the copy still refuses files that lead outside the
+  project or the worktree;
+- custom command: a path or a name on `PATH`, launched without arguments;
+- the update feed — the URL of a static directory with `latest.yml`; an empty value means the built-in
+  GitHub Releases feed; a public feed is HTTPS only, HTTP is allowed for localhost;
+- the update check switch (on by default): turning it off cancels the current check or download, drops the
+  downloaded installer and gives the status `disabled`;
+- the update status: the current version, "up to date", downloading with a percentage, "ready", an error;
+  the `Check now` and `Install and restart` buttons;
+- when an update is ready, an "Update ready" badge appears in the status bar and an install command in the
+  command palette.
 
-Обновления проверяются только в упакованной сборке и только пока выключатель включён: через 20 секунд после старта и раз в 6 часов. `NEST_UPDATE_URL` перекрывает адрес из настроек.
+Updates are checked only in a packaged build and only while the switch is on: 20 seconds after start and
+every 6 hours. `NEST_UPDATE_URL` overrides the address from settings.
 
-## 7. Функциональные требования
+## 7. Functional requirements
 
-Приоритеты: **P0** — без этого нет MVP, **P1** — сразу после MVP, **P2** — позже.
+Priorities: **P0** — no MVP without it, **P1** — right after the MVP, **P2** — later.
 
-| ID | Требование | Приоритет |
+| ID | Requirement | Priority |
 |---|---|---|
-| FR-01 | Добавление/удаление проекта, проверка git-репозитория, определение и сохранение default base ref (`origin/HEAD`, иначе текущая ветка) | P0 |
-| FR-02 | Создание задачи: worktree + ветка, асинхронно, с прогрессом и rollback при ошибке | P0 |
-| FR-02a | Main checkout: singleton на проект, автосоздание, сессии, diff/commit/push, запрет удаления | P0 |
-| FR-03 | Левая панель рабочих пространств: карточки `main checkout` и задач со сводным статусом и живыми агентами, поиск, группировка (`Project`/`Status`/`None`), сортировка (`Agent Activity`/`Recent`/`Name`/`Manual`), фильтры, секция `Pinned`, inline-переименование, ресайз/сворачивание и клавиатурная навигация | P0 |
-| FR-04 | Запуск произвольного harness CLI в PTY, несколько сессий на задачу | P0 |
-| FR-05 | Терминал: xterm, resize, copy/paste, search, links, scrollback | P0 |
-| FR-06 | Статусы сессий: starting/running/idle/exited/failed. needs_input не вычисляем: молчащий агент — `idle` | P0 |
+| FR-01 | Adding/removing a project, checking it is a git repository, detecting and saving the default base ref (`origin/HEAD`, otherwise the current branch) | P0 |
+| FR-02 | Creating a task: worktree + branch, asynchronously, with progress and a rollback on error | P0 |
+| FR-02a | Main checkout: a singleton per project, auto-creation, sessions, diff/commit/push, no deletion | P0 |
+| FR-03 | Left workspace panel: `main checkout` and task cards with an aggregated status and live agents, search, grouping (`Project`/`Status`/`None`), sorting (`Agent Activity`/`Recent`/`Name`/`Manual`), filters, the `Pinned` section, inline rename, resize/collapse and keyboard navigation | P0 |
+| FR-04 | Launching an arbitrary harness CLI in a PTY, several sessions per task | P0 |
+| FR-05 | Terminal: xterm, resize, copy/paste, search, links, scrollback | P0 |
+| FR-06 | Session statuses: starting/running/idle/exited/failed. needs_input is not computed: a silent agent is `idle` | P0 |
 | FR-07 | Git status: branch, ahead/behind, staged/unstaged/untracked | P0 |
-| FR-08 | Diff: список файлов, unified diff, подсветка, stage/unstage | P0 |
-| FR-09 | Commit и push раздельными действиями; упавший push не откатывает коммит | P0 |
-| FR-10 | Панель Sessions: список, focus, stop, restart/resume, view log | P0 |
-| FR-11 | SQLite-персистентность задач и сессий; восстановление scrollback. PTY завершается вместе с приложением, живые сессии автоматически возобновляются через resume | P0 |
-| FR-12 | Настройки: harness-профили (Claude Code, Codex, DSH, OpenCode, pi, Copilot, custom), worktree root, тема, setup hooks | P0 |
-| FR-13 | PR-провайдер (GitHub/GitLab) и checks — позже | P2 |
-| FR-14 | Системные уведомления: exit и failure (needs input не детектим) | P1 |
+| FR-08 | Diff: file list, unified diff, highlighting, stage/unstage | P0 |
+| FR-09 | Commit and push as separate actions; a failed push does not roll back the commit | P0 |
+| FR-10 | Sessions panel: list, focus, stop, restart/resume, view log | P0 |
+| FR-11 | SQLite persistence for tasks and sessions; scrollback recovery. A PTY ends with the app, live sessions resume automatically through resume | P0 |
+| FR-12 | Settings: harness profiles ([CC], Codex, DSH, OpenCode, pi, Copilot, custom), worktree root, theme, setup hooks | P0 |
+| FR-13 | PR provider (GitHub/GitLab) and checks — later | P2 |
+| FR-14 | System notifications: exit and failure (needs input is not detected) | P1 |
 | FR-15 | Command palette | P1 |
-| FR-16 | Комментарии к строкам diff: создание, inline, resolve, отправка в активную сессию | P0 |
-| FR-17 | Resume harness-сессии после exit/restart | P1 |
-| FR-18 | Setup script, копирование `.env`, shared dirs (`node_modules`) | P1 |
-| FR-19 | Рабочие этапы задачи (`Todo`/`In progress`/`In review`/`Done`), заметки, архивация без удаления worktree (`Archived`) и восстановление | P0 |
-| FR-20 | Split panes (терминал + diff рядом) | P2 |
-| FR-21 | Remote/SSH host | долгий ящик |
-| FR-22 | Mobile companion | долгий ящик |
+| FR-16 | Comments on diff lines: create, inline, resolve, send to the active session | P0 |
+| FR-17 | Resume of a harness session after exit/restart | P1 |
+| FR-18 | Setup script, `.env` copying, shared dirs (`node_modules`) | P1 |
+| FR-19 | Task workflow stages (`Todo`/`In progress`/`In review`/`Done`), notes, archiving without deleting the worktree (`Archived`) and restore | P0 |
+| FR-20 | Split panes (terminal + diff side by side) | P2 |
+| FR-21 | Remote/SSH host | long box |
+| FR-22 | Mobile companion | long box |
 | FR-23 | Native chat UI | P2 |
 | FR-24 | Browser / Design Mode | P2 |
-| FR-25 | Плагины | P2 |
-| FR-26 | Цель переработки: из `Source Control` открыть патч файла и его стороны в одно действие; обычный commit берёт только индекс; состояние и черновик не смешиваются между задачами | P0 |
-| FR-27 | Карточная навигация в стиле Orca без дублирования завершённых сессий, контекстные меню вместо голых кнопок удаления и неблокирующий `DeleteTaskDialog` с опцией удаления ветки | P0 |
+| FR-25 | Plugins | P2 |
+| FR-26 | Rework target: open a file's patch and its side from `Source Control` in one action; a regular commit takes only the index; state and drafts are not mixed between tasks | P0 |
+| FR-27 | Orca-style card navigation without duplicating finished sessions, context menus instead of bare delete buttons and a non-blocking `DeleteTaskDialog` with a delete-branch option | P0 |
 
-### 7.1 Нефункциональные требования
+### 7.1 Non-functional requirements
 
-| ID | Требование |
+| ID | Requirement |
 |---|---|
-| NFR-01 | Холодный старт до интерактивного UI — < 1.5 с; сессии догружаются прогрессивно |
-| NFR-02 | Ввод в терминал → вывод — p95 < 50 мс; переключение задачи — < 100 мс |
-| NFR-03 | 10 параллельных сессий без деградации; idle RAM с 3 сессиями — < 300 МБ |
-| NFR-04 | Работа offline; никаких обязательных сетевых вызовов |
-| NFR-05 | Windows-first: Windows 11 — основной таргет и приоритет в тестах; macOS — вторичный; Linux — best effort |
-| NFR-06 | Все данные локальны; телеметрия выключена по умолчанию |
-| NFR-07 | Renderer изолирован: sandbox, contextIsolation, allowlist IPC |
-| NFR-08 | Ошибки git/PTY не роняют приложение; сессия и задача остаются в консистентном состоянии |
-| NFR-09 | Обновление через HTTPS |
-| NFR-10 | Клавиатурная навигация для основных сценариев; фокус видим |
-| NFR-11 | В MVP нет фонового daemon: закрытие окна прячет приложение в трей и PTY продолжают работать; полный выход завершает PTY, живые сессии автоматически возобновляются через resume, метаданные и scrollback сохраняются |
+| NFR-01 | Cold start to an interactive UI — under 1.5 s; sessions load progressively |
+| NFR-02 | Terminal input → output — p95 under 50 ms; task switching — under 100 ms |
+| NFR-03 | 10 parallel sessions without degradation; idle RAM with 3 sessions — under 300 MB |
+| NFR-04 | Works offline; no mandatory network calls |
+| NFR-05 | Windows-first: Windows 11 is the primary target and the testing priority; macOS secondary; Linux best effort |
+| NFR-06 | All data is local; telemetry is off by default |
+| NFR-07 | The renderer is isolated: sandbox, contextIsolation, an IPC allowlist |
+| NFR-08 | Git/PTY errors do not crash the app; the session and the task stay in a consistent state |
+| NFR-09 | Updates over HTTPS |
+| NFR-10 | Keyboard navigation for the main scenarios; focus is visible |
+| NFR-11 | The MVP has no background daemon: closing the window hides the app in the tray and the PTYs keep working; a full quit ends the PTYs, live sessions resume automatically through resume, metadata and scrollback are preserved |
 
-## 8. UX-правила
+## 8. UX rules
 
-1. **Три колонки — база.** Сайдбары можно свернуть, но не переставлять местами.
-2. **Одно главное действие на экран.** В модалке новой задачи — `Create & start` (рядом `Create task`);
-   в diff — `Commit`.
-3. **Статус — это точка + текст.** Цвет не единственный носитель смысла.
-4. **Опасные действия — с последствиями.** Удаление worktree показывает незакоммиченные файлы.
-5. **Никаких блокирующих загрузок.** Создание worktree, fetch и git status идут в фоне.
-6. **Клавиатура first.** `Ctrl+Shift+P` — палитра, `Ctrl+N` — новая задача, `Ctrl+B` / `Ctrl+Shift+B` — левая панель, `Ctrl+W` — закрыть вкладку, `Ctrl+Tab`/`Ctrl+Shift+Tab` — переключение вкладок, `Ctrl+`` — фокус в терминал. Пока фокус в терминале, `Ctrl+N`, `Ctrl+B` и `Ctrl+W` остаются шеллу (history-next / backward-char / kill-word).
-7. **Ошибки — с действием.** Не «Something went wrong», а текст + `Retry` / `Open terminal`.
-8. **Не прятать терминал.** Любые панели — вокруг терминала, не вместо него.
-9. **Минимум модалок.** Модалка только для создания задачи и подтверждения удаления.
-10. **Никакой телеметрии по умолчанию.**
-11. **Минимальное окно — 1100×700.** При нехватке ширины правая панель уходит в drawer, сайдбар — в overlay; терминал остаётся.
-12. **Main checkout явно помечен.** Бейдж `main` и предупреждение в Git-панели; пользователь всегда понимает, что работает в общем checkout, а не в изолированном worktree.
-13. **Комментарии к diff не блокируют commit.** Отправка в агент — явное действие; комментарии можно оставить открытыми или resolved.
+1. **Three columns are the base.** The sidebars can be collapsed but not swapped.
+2. **One main action per screen.** In the new-task modal it is `Create & start` (with `Create task`
+   next to it); in the diff it is `Commit`.
+3. **Status is a dot + text.** Colour is never the only carrier of meaning.
+4. **Dangerous actions show consequences.** Deleting a worktree lists uncommitted files.
+5. **No blocking loads.** Creating a worktree, fetch and git status run in the background.
+6. **Keyboard first.** `Ctrl+Shift+P` — the palette, `Ctrl+N` — a new task, `Ctrl+B` / `Ctrl+Shift+B` —
+   the left panel, `Ctrl+W` — close the tab, `Ctrl+Tab`/`Ctrl+Shift+Tab` — switch tabs, `Ctrl+`` — focus
+   the terminal. While the terminal has focus, `Ctrl+N`, `Ctrl+B` and `Ctrl+W` stay with the shell
+   (history-next / backward-char / kill-word).
+7. **Errors come with an action.** Not "Something went wrong" but the text + `Retry` / `Open terminal`.
+8. **Never hide the terminal.** Every panel goes around the terminal, not instead of it.
+9. **Minimal modals.** A modal only for creating a task and confirming a delete.
+10. **No telemetry by default.**
+11. **The minimum window is 1100×700.** When the width is not enough the right panel becomes a drawer and
+    the sidebar an overlay; the terminal stays.
+12. **The main checkout is explicitly marked.** A `main` badge and a warning in the Git panel; the user
+    always knows they are working in the shared checkout, not in an isolated worktree.
+13. **Diff comments do not block a commit.** Sending to the agent is an explicit action; comments can be
+    left open or resolved.
 
-## 9. Метрики
+## 9. Metrics
 
-- время от добавления проекта до первой запущенной сессии — < 60 секунд;
-- переключение задачи — < 100 мс;
-- корректный статус сессии — > 95% (с hooks) / > 80% (без hooks);
-- crash-free sessions — > 99%;
-- idle RAM с 3 сессиями — < 300 МБ;
-- ввод в терминал → вывод — p95 < 50 мс.
+- time from adding a project to the first running session — under 60 seconds;
+- task switching — under 100 ms;
+- a correct session status — over 95% (with hooks) / over 80% (without hooks);
+- crash-free sessions — over 99%;
+- idle RAM with 3 sessions — under 300 MB;
+- terminal input → output — p95 under 50 ms.
 
-## 10. Что сознательно не делаем
+## 10. What we deliberately do not do
 
-- Свой чат и парсинг ответов агента.
-- Встроенный браузер.
+- Our own chat and parsing of agent answers.
+- A built-in browser.
 - Bots/Slack/Linear/Jira.
-- Marketplace плагинов.
-- Свой редактор кода.
-- Синхронизацию с облаком.
-- Аккаунты и биллинг.
-- Автоматическое управление агентами («оркестратор»).
-- Фоновый daemon и выживание PTY-сессий после закрытия приложения (P2).
-- PR-провайдеры (GitHub/GitLab) и checks — позже.
-- Remote/SSH/mobile — долгий ящик, сценария нет.
+- A plugin marketplace.
+- Our own code editor.
+- Cloud sync.
+- Accounts and billing.
+- Automatic agent management (an "orchestrator").
+- A background daemon and PTY sessions surviving the app closing (P2).
+- PR providers (GitHub/GitLab) and checks — later.
+- Remote/SSH/mobile — a long box, there is no scenario.
 
-Это не значит «никогда». Это значит «не в MVP».
+That does not mean "never". It means "not in the MVP".

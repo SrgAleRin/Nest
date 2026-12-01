@@ -1,130 +1,178 @@
 # Harness compatibility
 
-Nest запускает harness как обычный CLI в PTY. Поэтому базовый сценарий не требует отдельной интеграции под каждого агента. Специфичные вещи — resume, hooks, точный статус `needs_input` — делаем по возможностям конкретного CLI.
+Nest launches a harness as a plain CLI in a PTY. The basic scenario therefore needs no per-agent
+integration. The specific parts — resume, hooks, an exact `needs_input` status — are done according to
+what each CLI supports.
 
-## Статусы
+## Statuses
 
-- **tested** — автор запускал вручную, сценарий работает.
-- **supported** — профиль есть, базовый PTY-запуск должен работать; ручного теста не было.
-- **generic** — запускается как произвольная команда, без адаптера.
-- **planned** — профиль есть в плане, но не в MVP.
+- **tested** — the author ran it manually and the scenario works.
+- **supported** — the profile exists and a basic PTY launch should work; no manual test has been done.
+- **generic** — launched as an arbitrary command, without an adapter.
+- **planned** — the profile is planned but not in the MVP.
 
-## Матрица MVP
+## MVP matrix
 
-| Harness | id | Команда | Запуск | Resume | Hooks / статус | Тест |
+| Harness | id | Command | Launch | Resume | Hooks / status | Test |
 |---|---|---|---|---|---|---|
-| Claude Code | `claude` | `claude` | PTY | `claude --resume <id>` / `claude --continue` | best effort по docs | supported; реальный smoke — после MVP, коллеги |
+| [CC] | `claude` | `claude` | PTY | `claude --resume <id>` / `claude --continue` | best effort per the docs | supported; a real smoke test after the MVP, colleagues |
 | Codex | `codex` | `codex` | PTY | `codex resume <id>` / `codex resume --last` | `notify` | tested |
-| DeepSeek Harness | `dsh` | `dsh --profile <tui>` | PTY | `dsh --profile <tui> --continue` / `dsh --profile <tui> --resume <session>` | generic | tested |
-| OpenCode | `opencode` | `opencode` | PTY | `opencode --session <id>` / `opencode --continue` | generic | tested: exact resume проверен вручную |
+| [DSH] | `dsh` | `dsh --profile <tui>` | PTY | `dsh --profile <tui> --continue` / `dsh --profile <tui> --resume <session>` | generic | tested |
+| OpenCode | `opencode` | `opencode` | PTY | `opencode --session <id>` / `opencode --continue` | generic | tested: exact resume verified manually |
 | pi | `pi` | `pi` | PTY | `pi --session <id>` / `pi --continue` | generic | supported |
 | GitHub Copilot CLI | `copilot` | `copilot` | PTY | `copilot --resume <id>` / `copilot --continue` | generic | supported |
 | ZCode | `zcode` | `zcode` | PTY | `zcode --resume <id>` / `zcode --continue` | generic | supported |
 | Qwen Code | `qwen` | `qwen` | PTY | `qwen --resume <id>` / `qwen --continue` | generic | supported |
 | Blank terminal | `shell` | `$NEST_SHELL` / `pwsh` / `$SHELL` | PTY | — | — | tested |
-| Custom | `custom` | любая | PTY | — | — | generic |
+| Custom | `custom` | any | PTY | — | — | generic |
 
-`fake` — служебный профиль для e2e и разработки; в обычных списках он скрыт и появляется только при заданном `NEST_FAKE_SESSION_DIR` или `NEST_ENABLE_FAKE_HARNESS=1`. Через `get()` он остаётся доступен уже сохранённым сессиям и тестам.
+`fake` is a service profile for e2e and development; it is hidden from the regular lists and appears
+only when `NEST_FAKE_SESSION_DIR` or `NEST_ENABLE_FAKE_HARNESS=1` is set. Through `get()` it stays
+available to saved sessions and tests.
 
-`dsh` — только лончер: без `--profile <name>` он выходит с `error: --profile <name> is required`. Имя профиля реестр читает с диска (`$DSH_HOME/profiles`, по умолчанию `~/.dsh/profiles`): сначала `tui`, затем любой профиль, который подключает TUI-бандл (`@deepseek-harness-tui/dsh-tui`, у части релизов профиль называется `dsh-tui`). Если профилей нет, профиль остаётся пустым и лончер печатает свою ошибку. Флаги лончера всегда идут первыми, аргументы из Settings — после них.
+`dsh` is a launcher only: without `--profile <name>` it exits with
+`error: --profile <name> is required`. The registry reads the profile name from disk
+(`$DSH_HOME/profiles`, `~/.dsh/profiles` by default): first `tui`, then any profile that loads the TUI
+bundle (`@deepseek-harness-tui/dsh-tui`; in some releases the profile is called `dsh-tui`). Without
+profiles the profile stays empty and the launcher prints its own error. Launcher flags always come
+first, arguments from Settings after them.
 
-Для `shell` команда резолвится так: `NEST_SHELL`, если задан; на Windows — `pwsh` при наличии в `PATH`, иначе `powershell.exe`, иначе `ComSpec`/`cmd.exe`; на остальных платформах — `$SHELL` или `bash`.
+For `shell` the command is resolved as follows: `NEST_SHELL` if set; on Windows `pwsh` when it is on
+`PATH`, otherwise `powershell.exe`, otherwise `ComSpec`/`cmd.exe`; on other platforms `$SHELL` or
+`bash`.
 
-## Многострочный ввод (review-заметки и вставки)
+## Multi-line input (review notes and pastes)
 
-Nest пишет многострочный блок в PTY сам; свободного текста в shell он не передаёт. Режим хранится в реестре (`HarnessRegistry.inputMode`, `packages/core/src/harness/paste.ts`):
+Nest writes a multi-line block into the PTY itself; it never passes free text to a shell. The mode lives
+in the registry (`HarnessRegistry.inputMode`, `packages/core/src/harness/paste.ts`):
 
-| Режим | Профили | Что пишется |
+| Mode | Profiles | What is written |
 |---|---|---|
-| `bracketed-paste` | `claude`, `codex`, `opencode`, `pi`, `copilot`, `zcode`, `qwen`, `fake` | `ESC[200~` + текст (переводы строк `\n`) + `ESC[201~` + один `\r` |
-| `line` | `shell`, `dsh`, `custom` | без escape-последовательностей: каждая непустая строка + `\r`, то есть каждая отправляется отдельно |
+| `bracketed-paste` | `claude`, `codex`, `opencode`, `pi`, `copilot`, `zcode`, `qwen`, `fake` | `ESC[200~` + text (line breaks as `\n`) + `ESC[201~` + one `\r` |
+| `line` | `shell`, `dsh`, `custom` | no escape sequences: every non-empty line + `\r`, so each is sent separately |
 
-Почему так: агентские TUI включают bracketed paste и держат весь блок как один ввод — один `Enter` отправляет заметку целиком. `shell` (особенно `cmd.exe`), `dsh` и произвольная `custom`-команда такой режим не подтверждают: literal `ESC[200~` попал бы в транскрипт, поэтому им уходит текст без escape-последовательностей. Профиль без регистрации получает `bracketed-paste` — общий случай не регрессирует.
+Why: agent TUIs enable bracketed paste and treat the whole block as one input — a single `Enter` sends
+the note as a whole. `shell` (especially `cmd.exe`), `dsh` and an arbitrary `custom` command do not
+confirm that mode: a literal `ESC[200~` would land in the transcript, so they get the text without
+escape sequences. A profile that is not registered gets `bracketed-paste` — the common case does not
+regress.
 
-Проверка: `packages/core/test/paste.test.ts` фиксирует точные байты для обоих режимов и выбор режима по `harnessId`; смоук реальных CLI (строки 1–7 протокола ниже) — всё ещё после MVP.
+Verification: `packages/core/test/paste.test.ts` pins the exact bytes for both modes and the mode choice
+by `harnessId`; a smoke test of the real CLIs (steps 1–7 of the protocol below) is still after the MVP.
 
-## История бесед
+## Conversation history
 
-В правой панели **Sessions → Harness history** показано до 50 последних бесед каждого поддерживаемого установленного CLI для выбранной рабочей папки. Это история самого CLI: в неё попадают и беседы, запущенные вне Nest или после закрытия вкладки. **Open conversation** открывает выбранную беседу по ID, переиспользуя её вкладку, если она уже есть. Вкладки Nest остаются в **Terminal tabs**.
+The right panel **Sessions → Harness history** shows up to 50 recent conversations of every supported
+installed CLI for the selected working directory. That is the CLI's own history: conversations started
+outside Nest or after a tab was closed appear there too. **Open conversation** opens the selected
+conversation by ID, reusing its tab if one already exists. Nest's own tabs stay in **Terminal tabs**.
 
-История поддерживается для Claude Code, Codex, Copilot, OpenCode, pi и Qwen Code. Если из беседы можно прочитать текст, через **Continue in… → Copy context & open** можно открыть другой CLI и вставить туда недавние сообщения пользователя и ассистента из буфера обмена. Nest не отправляет их автоматически. Это новая беседа: ID, состояние инструментов и вложения не переносятся.
+History is supported for [CC], Codex, Copilot, OpenCode, pi and Qwen Code. If text can be read from a
+conversation, **Continue in… → Copy context & open** can open another CLI and paste the recent user and
+assistant messages from the clipboard. Nest does not send them automatically. It is a new conversation:
+the ID, the tool state and attachments are not carried over.
 
-## Resume в Nest
+## Resume in Nest
 
-Завершённая сессия продолжается **в той же вкладке и той же строке БД**, новая сессия не создаётся:
+A finished session continues **in the same tab and the same database row**; no new session is created:
 
-1. закрытие окна не завершает сессию: Nest остаётся в трее, PTY продолжает работать;
-2. если сессия была жива при **полном выходе**, при следующем запуске она **возобновляется автоматически**;
-3. для остальных завершённых сессий есть кнопка **Resume exact**, **Resume unverified** (эвристический id) или **Resume latest**;
-4. если сохранён подтверждённый `harness_session_id` (или пользователь нажал кнопку для эвристического), запускается exact-команда профиля (`--session <id>`, `resume <id>`, `--resume <id>`);
-5. если id ещё не найден, используется fallback `--continue` / `resume --last`;
-6. в scrollback добавляется маркер `── resume <harness> ──`, дальше идёт вывод продолженной сессии;
-7. `session id`, заголовок и позиция вкладки сохраняются;
-8. если harness не умеет resume, остаётся только **New session**.
+1. closing the window does not end the session: Nest stays in the tray and the PTY keeps running;
+2. if a session was alive at a **full quit**, it **resumes automatically** on the next start;
+3. other finished sessions get a **Resume exact**, **Resume unverified** (a heuristic id) or
+   **Resume latest** button;
+4. if a confirmed `harness_session_id` is saved (or the user pressed the button for a heuristic one), the
+   profile's exact command runs (`--session <id>`, `resume <id>`, `--resume <id>`);
+5. if the id has not been found yet, the `--continue` / `resume --last` fallback is used;
+6. the marker `── resume <harness> ──` is added to the scrollback, followed by the output of the
+   continued session;
+7. the `session id`, the title and the tab position are preserved;
+8. if the harness cannot resume, only **New session** remains.
 
-`NEST_AUTO_RESUME=0` отключает автозапуск.
+`NEST_AUTO_RESUME=0` disables auto-start.
 
-### Как определяется id беседы
+### How the conversation id is determined
 
-После старта сессии Nest запускает discovery-адаптер: OpenCode — через `opencode session list --format json`, Codex/pi/Claude — по свежим JSONL в домашней директории CLI, Qwen — по `~/.qwen/projects/<sanitized-cwd>/chats/*.jsonl` (учитываются `QWEN_HOME` и `QWEN_RUNTIME_DIR`), Copilot — по `~/.copilot/session-state/<id>/events.jsonl`. Адаптер собирает все беседы этого `cwd`, попавшие во временное окно, а решение о принадлежности принимается отдельно.
+After a session starts, Nest runs the discovery adapter: OpenCode through
+`opencode session list --format json`, Codex/pi/Claude from fresh JSONL in the CLI home directory, Qwen
+from `~/.qwen/projects/<sanitized-cwd>/chats/*.jsonl` (`QWEN_HOME` and `QWEN_RUNTIME_DIR` are honoured),
+Copilot from `~/.copilot/session-state/<id>/events.jsonl`. The adapter collects every conversation of
+that `cwd` that falls into the time window, and the ownership decision is made separately.
 
-У Copilot разговор (`events.jsonl`) появляется только с первым ходом, а `workspace.yaml` — уже при старте. Поэтому кандидатом считается лишь сессия с `events.jsonl`: Copilot отказывается продолжать сессию без разговора (`No session, task, or name matched`), и привязка такого id давала вечно падающий Resume. Время создания берётся из `created_at` в `workspace.yaml`, так что старая беседа, продолженная в другой вкладке, не привязывается как `exact`.
+With Copilot the conversation (`events.jsonl`) appears only with the first turn, while `workspace.yaml`
+exists at start. So only a session with `events.jsonl` is a candidate: Copilot refuses to continue a
+session without a conversation (`No session, task, or name matched`), and binding such an id produced a
+Resume that failed every time. The creation time comes from `created_at` in `workspace.yaml`, so an old
+conversation continued in another tab is not bound as `exact`.
 
-Правила выбора:
+Selection rules:
 
-- `exact` — только если id напечатал сам запущенный процесс, либо это единственная беседа, созданная после старта, и на том же `cwd` нет второй вкладки того же harness;
-- `heuristic` — беседа, которую CLI продолжил по `--continue`; id виден в UI, но помечен как неподтверждённый и **никогда** не применяется при автозапуске — только по явному нажатию;
-- id не записывается совсем (остаётся `latest`), если кандидатов на `cwd` несколько, если беседа существовала до старта вкладки или если id уже закреплён за другой сессией проекта.
+- `exact` — only if the launched process printed the id itself, or it is the single conversation created
+  after the start and there is no second tab of the same harness on that `cwd`;
+- `heuristic` — a conversation the CLI continued through `--continue`; the id is visible in the UI but
+  marked unverified and is **never** applied on auto-start — only on an explicit click;
+- no id is written at all (`latest` stays) if there are several candidates on the `cwd`, if the
+  conversation existed before the tab started, or if the id is already bound to another session of the
+  project.
 
-Проверка claim выполняется в том же `UPDATE`, что и запись id, и повторно при возобновлении: один id не может принадлежать двум вкладкам проекта.
+The claim check runs in the same `UPDATE` as the id write and again on resume: one id cannot belong to
+two tabs of a project.
 
-Поиск повторяется с backoff, а также после ввода в терминал: большинство CLI создают беседу только после первого промпта. `heuristic` id может быть позже повышен до `exact`, если процесс напечатает его сам.
+The search repeats with backoff and also after input in the terminal: most CLIs create a conversation
+only after the first prompt. A `heuristic` id can later be promoted to `exact` if the process prints it
+itself.
 
-Ограничения:
+Limitations:
 
-- discovery — best effort; при отложенном создании беседы или молчащем CLI id может не найтись;
-- для `dsh` discovery не подключён, поэтому exact-id не появляется и доступен только latest (`--continue`); на случай ручного id exact-команда в реестре уже есть;
-- Claude-адаптер написан по формату `~/.claude/projects`, но вручную не проверялся;
-- автоматический resume не запускает `--continue`, если на том же `cwd` есть другая вкладка того же harness, и никогда не подставляет `heuristic` id;
-- если обычный exact resume падает в первые 20 секунд, Nest сбрасывает id и предлагает `Resume latest`; при открытии из истории по конкретному ID запасной переход на последнюю беседу не используется.
+- discovery is best effort; with a delayed conversation creation or a silent CLI the id may not be found;
+- for `dsh` discovery is not wired, so no exact id appears and only latest (`--continue`) is available;
+  the exact command is already in the registry in case an id is supplied manually;
+- the Claude adapter is written against the `~/.claude/projects` format but has not been verified
+  manually;
+- automatic resume does not run `--continue` if another tab of the same harness sits on the same `cwd`,
+  and never substitutes a `heuristic` id;
+- if a normal exact resume fails within the first 20 seconds, Nest clears the id and offers
+  `Resume latest`; when opening from history by a specific ID the fallback to the last conversation is
+  not used.
 
-> Важно: «supported» не значит «проверено на всех версиях». Версию CLI фиксируем в отчёте о smoke-тесте.
+> Important: "supported" does not mean "verified on every version". The CLI version is recorded in the
+> smoke test report.
 
-## Claude Code без доступа автора
+## [CC] without author access
 
-Claude Code не блокирует MVP, потому что:
+[CC] does not block the MVP because:
 
-1. базовый запуск — это обычный PTY (`claude`), без API и без парсинга чата;
-2. профиль можно проверить через `FakeHarness` и через любого пользователя с аккаунтом;
-3. resume/hooks — опциональные улучшения, не влияющие на запуск и терминал.
+1. the basic launch is a plain PTY (`claude`), with no API and no chat parsing;
+2. the profile can be verified through `FakeHarness` and by any user with an account;
+3. resume/hooks are optional improvements that do not affect the launch or the terminal.
 
-План проверки:
+The verification plan:
 
-- e2e сейчас: `FakeHarness` с ANSI, вводом и exit code;
-- реальный smoke — **после MVP**, силами коллег с доступом к Claude;
-- фиксируем версию CLI и поведение `--resume` в этой таблице;
-- если hooks не срабатывают — сессия остаётся `running`/`idle`, ничего не ломается.
+- e2e today: `FakeHarness` with ANSI, input and an exit code;
+- a real smoke test — **after the MVP**, by colleagues with Claude access;
+- the CLI version and the `--resume` behaviour are recorded in this table;
+- if the hooks do not fire, the session stays `running`/`idle` and nothing breaks.
 
-Claude не блокирует MVP: профиль можно выпустить как `supported`, а реальный запуск подтвердить после релиза.
+Claude does not block the MVP: the profile can ship as `supported` and a real launch can be confirmed
+after the release.
 
-## Протокол smoke-теста
+## Smoke test protocol
 
-Для каждого профиля:
+For every profile:
 
-1. `where <command>` / `which <command>` — команда найдена.
-2. Запуск в пустом worktree.
-3. Проверить первый вывод и ввод.
-4. Проверить `Ctrl+C` и корректное завершение.
-5. Проверить resize терминала.
-6. Проверить exit code 0 и non-zero.
-7. Записать версию CLI и ОС.
+1. `where <command>` / `which <command>` — the command is found.
+2. Launch in an empty worktree.
+3. Check the first output and input.
+4. Check `Ctrl+C` and a clean exit.
+5. Check terminal resize.
+6. Check exit code 0 and non-zero.
+7. Record the CLI version and the OS.
 
-## Формат профиля
+## Profile format
 
 ```json
 {
   "id": "claude",
-  "name": "Claude Code",
+  "name": "[CC]",
   "command": "claude",
   "args": [],
   "env": {},
@@ -134,26 +182,34 @@ Claude не блокирует MVP: профиль можно выпустить
 }
 ```
 
-`resumeArgs` — fallback-аргументы для последней беседы. Exact-команда строится в реестре по id (`--session <id>`, `resume <id>`, `--resume <id>`). Если id ещё не найден, показывается `Resume latest`; если у профиля нет resume-аргументов вовсе — только `New session`. Custom-профиль exact resume не поддерживает.
+`resumeArgs` are the fallback arguments for the last conversation. The exact command is built in the
+registry from the id (`--session <id>`, `resume <id>`, `--resume <id>`). If the id has not been found
+yet, `Resume latest` is shown; if the profile has no resume arguments at all — only `New session`. The
+custom profile does not support exact resume.
 
-## Добавление своего harness
+## Adding your own harness
 
-Свой CLI подключается в **Settings** (⚙ в статусбаре):
+Your CLI is connected in **Settings** (⚙ in the status bar):
 
-- поле **Custom command** — имя исполняемого файла на `PATH` или полный путь; аргументов нет, процесс стартует в workspace задачи;
-- пустое поле убирает профиль из пикера новой вкладки и стартового экрана;
-- встроенные профили выключаются чекбоксами: они пропадают из выбора, но уже существующие сессии продолжают возобновляться;
-- список показывает `found` / `not found` — так видно, что команда действительно находится в `PATH`.
+- the **Custom command** field — an executable name on `PATH` or a full path; there are no arguments, and
+  the process starts in the task workspace;
+- an empty field removes the profile from the new-tab picker and the start screen;
+- the built-in profiles are switched off with checkboxes: they disappear from the selection, but existing
+  sessions keep resuming;
+- the list shows `found` / `not found`, so it is visible that the command really is on `PATH`.
 
-Настройки хранятся в локальной SQLite, поэтому переживают рестарт; env `NEST_CUSTOM_COMMAND` — dev-fallback, когда поле пустое. Exact resume и discovery для custom не поддерживаются, остаётся только новая сессия. Аргументы, env и иконка в UI пока не редактируются (P2).
+The settings live in the local SQLite database, so they survive a restart; the `NEST_CUSTOM_COMMAND` env
+is a dev fallback for an empty field. Exact resume and discovery are not supported for custom, only a new
+session. Arguments, env and the icon are not editable in the UI yet (P2).
 
-Renderer не может передать произвольную shell-команду: единственный вход — `harnessId` из реестра, а custom-команда сохраняется в БД.
+The renderer cannot pass an arbitrary shell command: the only entry is a `harnessId` from the registry,
+and the custom command is stored in the database.
 
-## Что проверять в первую очередь на Windows
+## What to check first on Windows
 
-- `.cmd` / `.bat` шимы (`claude.cmd`, `codex.cmd`, `dsh.cmd`);
-- пробелы и кириллица в пути;
+- `.cmd` / `.bat` shims (`claude.cmd`, `codex.cmd`, `dsh.cmd`);
+- spaces and Cyrillic in the path;
 - PowerShell vs cmd;
-- clipboard и IME;
+- clipboard and IME;
 - ConPTY resize;
-- долгие TUI-сессии и scrollback.
+- long TUI sessions and the scrollback.

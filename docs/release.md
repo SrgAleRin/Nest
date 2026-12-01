@@ -1,15 +1,17 @@
-# Выпуск Nest для Windows
+# Releasing Nest for Windows
 
-Практический runbook: собрать NSIS, проверить установку, выложить generic-feed и включить автообновление.
+A practical runbook: build the NSIS installer, verify the install, publish the generic feed and enable
+auto-update.
 
-## 1. Требования
+## 1. Requirements
 
 - Windows 10/11 x64;
-- Node.js 24 и pnpm 12.18 (`corepack enable` или установленный pnpm);
-- git в `PATH`;
-- Visual Studio **не** нужен: `node-pty` ставится из prebuilds, в конфиге `npmRebuild: false`.
+- Node.js 24 and pnpm 12.18 (`corepack enable` or an installed pnpm);
+- git on `PATH`;
+- Visual Studio is **not** needed: `node-pty` installs from prebuilds, and the config has
+  `npmRebuild: false`.
 
-## 2. Сборка
+## 2. Build
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -19,7 +21,8 @@ pnpm test
 pnpm dist
 ```
 
-`pnpm dist` делает `electron-vite build`, затем `electron-builder` (NSIS x64) и генерирует `latest.yml`. Результат в `apps/desktop/release`:
+`pnpm dist` runs `electron-vite build`, then `electron-builder` (NSIS x64) and generates `latest.yml`.
+The result is in `apps/desktop/release`:
 
 ```text
 Nest-Setup-<version>.exe
@@ -28,47 +31,72 @@ latest.yml
 win-unpacked/
 ```
 
-Версия берётся из `apps/desktop/package.json`. Перед релизом поднимите её (например, `0.1.1`) и закоммитьте.
+The version comes from `apps/desktop/package.json`. Bump it before a release (to `0.1.1`, for example)
+and commit the bump.
 
-Если `electron-builder` падает с `EBUSY` на `release\win-unpacked.tmp`, каталог держит другой процесс (антивирус, индексатор, файловый watcher, открытый терминал). Закройте его или перезапустите приложение-держатель; обойти старый лок можно сборкой в свежий output: `electron-builder --config.directories.output=%TEMP%\nest-dist-<timestamp>`, а затем `node scripts/make-latest-yml.mjs` для этого каталога.
+If `electron-builder` fails with `EBUSY` on `release\win-unpacked.tmp`, another process holds the
+directory (antivirus, an indexer, a file watcher, an open terminal). Close it or restart the process
+that holds it; to get around a stale lock, build into a fresh output:
+`electron-builder --config.directories.output=%TEMP%\nest-dist-<timestamp>`, then
+`node scripts/make-latest-yml.mjs` for that directory.
 
-## 3. CI-релиз (GitHub Actions)
+## 3. CI release (GitHub Actions)
 
-В репозитории два workflow:
+The repository has two workflows:
 
-- [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) — на каждый push в `main` и на pull request: install, typecheck, lint, unit/integration, build и e2e. При падении e2e `test-results` с трейсами уходят артефактом;
-- [`.github/workflows/release.yml`](../.github/workflows/release.yml) — по тегу `v*` или ручным запуском с указанием тега: проверка версии, typecheck, lint, unit/integration, `pnpm dist`, проверка артефактов, packaged-смоук и черновик GitHub Release с `Nest-Setup-<version>.exe`, `.blockmap` и `latest.yml`. Полный e2e остаётся блокирующим в `ci` на `main`; релиз не дублирует его, чтобы не удлинять сборку и не зависеть от таймингов UI-тестов.
+- [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) — on every push to `main` and on a pull
+  request: install, typecheck, lint, unit/integration, build and e2e. When e2e fails, `test-results` with
+  traces is uploaded as an artifact;
+- [`.github/workflows/release.yml`](../.github/workflows/release.yml) — on a `v*` tag or a manual run with
+  a tag: version check, typecheck, lint, unit/integration, `pnpm dist`, artifact verification, the
+  packaged smoke test and a draft GitHub Release with `Nest-Setup-<version>.exe`, the `.blockmap` and
+  `latest.yml`. The full e2e stays blocking in `ci` on `main`; the release does not duplicate it, so that
+  the build is not longer and does not depend on UI test timing.
 
-### Что нужно один раз
+### What is needed once
 
-- репозиторий на GitHub и remote `origin`; Actions включены (по умолчанию);
-- workflow слушает ветку `main`;
-- по желанию: branch protection на `main` с обязательным job `windows` из `ci` и tag protection для `v*`, чтобы релизный тег мог поставить только владелец;
-- **публичный репозиторий**, если feed должен жить на GitHub Releases: ассеты приватного релиза отдаются только с токеном, которого у установленного Nest нет. Для приватного репозитория соберите артефакты в CI и выложите три файла на свой HTTPS-хостинг.
+- a repository on GitHub and an `origin` remote; Actions enabled (by default);
+- the workflow listens on the `main` branch;
+- optionally: branch protection on `main` with the `windows` job from `ci` required, and tag protection
+  for `v*` so that only the owner can push a release tag;
+- a **public repository** if the feed is to live on GitHub Releases: assets of a private release are
+  served only with a token, which an installed Nest does not have. For a private repository, build the
+  artifacts in CI and upload the three files to your own HTTPS host.
 
-### Выпуск версии
+### Publishing a version
 
-1. Поднимите `version` в `apps/desktop/package.json` (для порядка и в корневом `package.json`), закоммитьте и запушьте `main`. Дождитесь зелёного `ci`.
-2. Поставьте тег ровно на эту версию и запушьте его:
+1. Bump `version` in `apps/desktop/package.json` (and in the root `package.json` for consistency), commit
+   and push `main`. Wait for a green `ci`.
+2. Tag exactly that version and push the tag:
 
    ```powershell
    git tag v0.1.1
    git push origin v0.1.1
    ```
 
-   `release.yml` упадёт, если тег не совпадает с версией: это защита от публикации `latest.yml` с чужим номером.
+   `release.yml` fails if the tag does not match the version: that is the guard against publishing a
+   `latest.yml` with someone else's number.
 
-3. Дождитесь job `release`. Установщик, `.blockmap` и `latest.yml` появятся в артефактах и в **черновике** Release.
-4. Откройте черновик, проверьте ассеты и нажмите **Publish release**. Пока релиз черновик, `releases/latest/download` указывает на предыдущую версию — обновление не уйдёт раньше времени.
-5. Feed URL уже встроен в приложение: `https://github.com/SrgAleRin/Nest/releases/latest/download/`. В **Settings → Updates** можно указать другой адрес; `NEST_UPDATE_URL` перекрывает и его. Для приватного хостинга используйте свой HTTPS-каталог с теми же тремя файлами.
+3. Wait for the `release` job. The installer, the `.blockmap` and `latest.yml` appear in the artifacts and
+   in a **draft** Release.
+4. Open the draft, check the assets and press **Publish release**. While a release is a draft,
+   `releases/latest/download` points at the previous version — the update does not go out early.
+5. The feed URL is already built into the app: `https://github.com/SrgAleRin/Nest/releases/latest/download/`.
+   A different address can be set in **Settings → Updates**; `NEST_UPDATE_URL` overrides that too. For
+   private hosting use your own HTTPS directory with the same three files.
 
-Ручной запуск `release.yml` (`workflow_dispatch`) даёт тот же релиз, но тег нужно указать во входе `tag` (например `v0.1.3`): workflow чекаутит `refs/tags/<tag>`, а не `main`, поэтому перезапуск после падения собирает ровно тот коммит, что помечен. Без тега опубликовать нельзя — иначе `latest.yml` описывал бы не тот код, что помечен.
+A manual run of `release.yml` (`workflow_dispatch`) produces the same release, but the tag has to be
+given in the `tag` input (for example `v0.1.3`): the workflow checks out `refs/tags/<tag>`, not `main`,
+so a rerun after a failure builds exactly the tagged commit. Publishing without a tag is impossible —
+otherwise `latest.yml` would describe code that is not tagged.
 
-Если тег запушен, а ран упал на тестах и фикс приехал позже — переставьте тег на исправленный коммит (`git tag -f v0.1.3 <sha>`, `git push -f origin v0.1.3`) и запустите workflow вручную с этим тегом. Повторный запуск упавшего рана бесполезен: он чекаутит старый коммит.
+If a tag is pushed but the run fails on tests and the fix arrives later, move the tag to the fixed commit
+(`git tag -f v0.1.3 <sha>`, `git push -f origin v0.1.3`) and run the workflow manually with that tag.
+Rerunning a failed run is pointless: it checks out the old commit.
 
-## 4. Проверка установщика
+## 4. Verifying the installer
 
-Тихая установка в отдельный каталог (per-user, без admin):
+A silent install into a separate directory (per-user, no admin):
 
 ```powershell
 $installer = "$PWD\apps\desktop\release\Nest-Setup-0.1.1.exe"
@@ -76,28 +104,32 @@ $dir = "$env:TEMP\nest-install-check"
 Start-Process $installer -ArgumentList '/S', "/D=$dir" -Wait
 ```
 
-Запустите смоук против установленной копии:
+Run the smoke test against the installed copy:
 
 ```powershell
 $env:NEST_E2E_EXE = "$dir\Nest.exe"
 pnpm --filter @nest/desktop exec playwright test e2e/packaged.spec.ts
 ```
 
-Удаление:
+Uninstall:
 
 ```powershell
 Start-Process "$dir\Uninstall Nest.exe" -ArgumentList '/S' -Wait
 ```
 
-Установщик создаёт ярлыки в Start Menu и на рабочем столе, `Uninstall Nest.exe` и запись в «Приложения». Пользовательские данные (`%APPDATA%\Nest`) при удалении сохраняются.
+The installer creates Start menu and desktop shortcuts, `Uninstall Nest.exe` and an entry in Apps. User
+data (`%APPDATA%\Nest`) is preserved on uninstall.
 
-На этой машине проверено: тихая установка, запуск установленной копии (PTY и БД), ярлыки в Start Menu и на рабочем столе, удаление каталога установки и ярлыков, а также `e2e/updates.spec.ts` против локального feed. Чистая Windows без Node.js пока не прогонялась.
+Verified on this machine: a silent install, launching the installed copy (PTY and database), Start menu
+and desktop shortcuts, removal of the install directory and the shortcuts, and `e2e/updates.spec.ts`
+against a local feed. A clean Windows without Node.js has not been run yet.
 
-## 5. Обновления
+## 5. Updates
 
 ### Feed
 
-Приложение использует generic-feed `electron-updater`: статический каталог с `latest.yml` и установщиком. Минимальный layout:
+The app uses the `electron-updater` generic feed: a static directory with `latest.yml` and the installer.
+The minimal layout:
 
 ```text
 https://updates.example.com/nest/
@@ -106,23 +138,38 @@ https://updates.example.com/nest/
   Nest-Setup-0.1.0.exe.blockmap
 ```
 
-`latest.yml` уже создан `pnpm dist`; он содержит версию, имя установщика, sha512 и размер. `.blockmap` нужен для дифференциальной загрузки. Старые установщики можно хранить для откатов, но `latest.yml` всегда указывает на актуальный.
+`latest.yml` is produced by `pnpm dist`; it holds the version, the installer name, the sha512 and the
+size. The `.blockmap` is needed for differential downloads. Old installers can be kept for rollbacks, but
+`latest.yml` always points at the current one.
 
-Встроенный feed — `https://github.com/SrgAleRin/Nest/releases/latest/download/`. Пустое поле **Settings → Updates → Update feed** означает именно его: проверки идут по встроенному адресу, пока не сохранён другой. `NEST_UPDATE_URL` перекрывает и настройку, и встроенный адрес — удобно для локальной проверки. **Settings → Updates → Check for updates automatically** по умолчанию включён; выключенный выключатель полностью прекращает проверки (статус `disabled`), отменяет текущую проверку/загрузку и сбрасывает уже скачанный установщик. После сохранения URL или включения выключателя проверка запускается сразу; дальше — через 20 секунд после старта и раз в 6 часов.
+The built-in feed is `https://github.com/SrgAleRin/Nest/releases/latest/download/`. An empty
+**Settings → Updates → Update feed** field means exactly that: checks go to the built-in address until
+another one is saved. `NEST_UPDATE_URL` overrides both the setting and the built-in address — handy for a
+local check. **Settings → Updates → Check for updates automatically** is on by default; switching it off
+stops checks entirely (the status becomes `disabled`), cancels the current check/download and drops an
+already downloaded installer. After a URL is saved or the switch is turned on, a check starts
+immediately; after that, 20 seconds after start and every 6 hours.
 
-Публичный feed должен быть **HTTPS**: обновление выполняет код, поэтому HTTP разрешён только для `localhost`/`127.0.0.1` при локальной проверке.
+A public feed must be **HTTPS**: an update executes code, so HTTP is allowed only for
+`localhost`/`127.0.0.1` during a local check.
 
-Статус, текущая проверка/загрузка и уже скачанный установщик привязаны к URL, который их породил. Если сохранить другой feed URL или выключить выключатель проверок, загрузка с прежнего адреса отменяется (или её события игнорируются), старый установщик больше не предлагается к установке, а проверка нового адреса стартует сразу. Кнопка **Install and restart** работает только с установщиком текущего feed; установка при выходе из приложения не выполняется.
+The status, the current check/download and the downloaded installer are bound to the URL that produced
+them. If another feed URL is saved or the check switch is turned off, the download from the previous
+address is cancelled (or its events are ignored), the old installer is no longer offered for install, and
+a check of the new address starts immediately. The **Install and restart** button only works with the
+installer of the current feed; installing on app exit does not happen.
 
-### Локальная проверка обновления
+### Checking an update locally
 
-1. Соберите версию `0.1.1`, установите её.
-2. Поднимите статический сервер над каталогом с `latest.yml`, например `npx serve apps/desktop/release` (или любой HTTP-сервер).
-3. Запустите установленный Nest с `NEST_UPDATE_URL=http://127.0.0.1:3000/`.
-4. Откройте Settings → Updates → **Check now**. Для той же версии статус будет `Nest is up to date.`
-5. Для реального обновления соберите `0.1.1`, положите её файлы в каталог feed и проверьте: `Version 0.1.1 found` → загрузка → **Install and restart**.
+1. Build version `0.1.1` and install it.
+2. Serve the directory with `latest.yml` statically, for example
+   `npx serve apps/desktop/release` (or any HTTP server).
+3. Launch the installed Nest with `NEST_UPDATE_URL=http://127.0.0.1:3000/`.
+4. Open Settings → Updates → **Check now**. For the same version the status is `Nest is up to date.`
+5. For a real update, build `0.1.1`, put its files into the feed directory and check: `Version 0.1.1
+   found` → download → **Install and restart**.
 
-`e2e/updates.spec.ts` автоматически проверяет этот путь на упакованном приложении и локальном feed:
+`e2e/updates.spec.ts` verifies this path automatically on the packaged app and a local feed:
 
 ```powershell
 $env:NEST_E2E_EXE = "$env:TEMP\nest-install-check\Nest.exe"
@@ -130,24 +177,26 @@ $env:NEST_UPDATE_FEED_DIR = "$PWD\apps\desktop\release"
 pnpm --filter @nest/desktop exec playwright test e2e/updates.spec.ts
 ```
 
-Без `release/win-unpacked` спецификация пропускается.
+Without `release/win-unpacked` the spec is skipped.
 
-### Ограничения
+### Limitations
 
-- установка обновления завершает PTY-сессии: `quitAndInstall` перезапускает Nest;
-- автообновление не работает в dev-сборке (`app.isPackaged === false`); `NEST_DISABLE_UPDATES=1` отключает его принудительно.
+- installing an update ends the PTY sessions: `quitAndInstall` restarts Nest;
+- auto-update does not work in a dev build (`app.isPackaged === false`); `NEST_DISABLE_UPDATES=1` forces
+  it off.
 
-## 6. Чистая Windows
+## 6. Clean Windows
 
-Чек-лист для машины без Node.js и dev-инструментов:
+A checklist for a machine without Node.js and dev tools:
 
-- [ ] установить `Nest-Setup-<version>.exe` (не тихо, проверить мастер и каталог);
-- [ ] запустить: окно открывается, ошибок `node-pty`/`node:sqlite` нет;
-- [ ] добавить git-репозиторий, открыть main checkout, запустить harness;
-- [ ] закрыть окно — Nest остаётся в трее, сессия жива; Quit завершает её;
-- [ ] перезапустить Nest — проект и сессия на месте;
-- [ ] установить предыдущую версию, выложить новую в feed, проверить обновление и `Install and restart`;
-- [ ] удалить приложение, убедиться, что ярлыки и каталог установки удалены;
-- [ ] проверить `%APPDATA%\Nest\nest.db` после удаления (данные должны сохраниться).
+- [ ] install `Nest-Setup-<version>.exe` (not silently, to check the wizard and the directory);
+- [ ] launch: the window opens, no `node-pty`/`node:sqlite` errors;
+- [ ] add a git repository, open the main checkout, launch a harness;
+- [ ] close the window — Nest stays in the tray, the session is alive; Quit ends it;
+- [ ] restart Nest — the project and the session are there;
+- [ ] install the previous version, publish the new one to the feed, check the update and
+      **Install and restart**;
+- [ ] uninstall the app, make sure the shortcuts and the install directory are gone;
+- [ ] check `%APPDATA%\Nest\nest.db` after the uninstall (the data must survive).
 
-Пункт остаётся открытым в roadmap, пока чек-лист не пройден на отдельной машине.
+The item stays open in the roadmap until the checklist has been walked on a separate machine.

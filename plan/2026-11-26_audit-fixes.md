@@ -1,5 +1,7 @@
 # План: исправление замечаний аудита 26.11.2026
 
+> Internal document. Russian is fine here; see [docs/language-policy.md](../docs/language-policy.md).
+
 Источник: `docs/audit-2026-11-26.md`. Дефекты A1–A16 + защита границ Electron. Продуктовые
 уточнения (FR-01/02/03/09/12, NFR-10) — отдельным решением с пользователем, без кода в этом заходе.
 

@@ -18,6 +18,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "check:language": "node scripts/check-language.mjs",
     "fake-harness": "node scripts/fake-harness.mjs",
     "db:reset": "pnpm --filter @nest/desktop db:reset",
     "seed": "pnpm --filter @nest/desktop seed",

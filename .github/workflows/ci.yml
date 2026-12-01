@@ -22,6 +22,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The language check reads the commit range of this push or PR.
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         with:
@@ -44,6 +47,18 @@ jobs:
 
       - name: Install
         run: pnpm install --frozen-lockfile
+
+      - name: Language check
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+        run: |
+          $range = ''
+          if ($env:BASE_SHA -and $env:BASE_SHA -notmatch '^0+$' -and $env:HEAD_SHA) {
+            $range = "$($env:BASE_SHA)..$($env:HEAD_SHA)"
+          }
+          node scripts/check-language.mjs $range
 
       - name: Typecheck
         run: pnpm typecheck

@@ -1,298 +1,390 @@
-# Nest — roadmap и риски
+# Nest — roadmap and risks
 
-## 1. Границы MVP
+## 1. MVP boundaries
 
-MVP считается готовым, если можно:
+The MVP is done when you can:
 
-1. добавить git-репозиторий;
-2. создать задачу и получить отдельный worktree с веткой;
-3. открыть основной checkout (main checkout) и работать в нём без worktree;
-4. запустить Claude Code / Codex / DeepSeek Harness / OpenCode / pi / Copilot / любой CLI;
-5. увидеть статус задачи и сессий на карточке в левой панели и в правой панели;
-6. посмотреть diff, stage, commit и push;
-7. оставить комментарии к строкам diff и отправить их в активную сессию;
-8. переключиться на другую задачу и вернуться без потери контекста;
-9. закрыть и открыть приложение — задачи и scrollback на месте.
+1. add a git repository;
+2. create a task and get a separate worktree with a branch;
+3. open the main checkout and work in it without a worktree;
+4. launch [CC] / Codex / [DSH] / OpenCode / pi / Copilot / any CLI;
+5. see the status of tasks and sessions on a card in the left panel and in the right panel;
+6. look at the diff, stage, commit and push;
+7. leave comments on diff lines and send them to the active session;
+8. switch to another task and come back without losing context;
+9. close and open the app — tasks and scrollback are in place.
 
-В MVP **нет**: нативного чата, browser, плагинов, remote/SSH, mobile, split panes, PR-провайдеров и checks, фонового daemon. Закрытие окна скрывает Nest в трей, поэтому PTY продолжают работать; полный выход завершает их, но сессии, живые в этот момент, автоматически продолжаются через resume harness; метаданные и scrollback сохраняются.
+The MVP does **not** have: a native chat, a browser, plugins, remote/SSH, mobile, split panes, PR
+providers and checks, a background daemon. Closing the window hides Nest in the tray, so the PTYs keep
+running; a full quit ends them, but sessions that were alive at that moment resume automatically
+through harness resume; metadata and scrollback are preserved.
 
-## 1.1 Ближайший план
+## 1.1 The near-term plan
 
-Разработка идёт **одним потоком**: без dev worktree и параллельных workstreams. `NEST_PROFILE` остаётся утилитой для изолированной БД и чистого профиля при отладке, но второй одновременный инстанс больше не нужен.
+Development runs as **one stream**: no dev worktrees and no parallel workstreams. `NEST_PROFILE` stays
+a utility for an isolated database and a clean profile while debugging, but a second simultaneous
+instance is no longer needed.
 
-Порядок работ после текущего foundation:
+The order of work after the current foundation:
 
-| # | Шаг | Статус / зачем |
+| # | Step | Status / why |
 |---|---|---|
-| 1 | ~~Точный resume по `harness_session_id`~~ | Сделано: resume продолжает именно эту беседу, а не последнюю в workspace |
-| 2 | OpenCode smoke — сделан, Codex — после MVP | Проверить TUI, ввод, resize, exit и resume на живых CLI |
-| 3 | NSIS-установщик — собран; запуск на чистой Windows — когда будет машина | Проверить `node-pty` prebuilds, `node:sqlite`, asar, первый запуск |
-| 4 | Тег `foundation-v0.1` | Базовая точка для откатов и сравнения, без fork point |
-| 5 | Phase 2 → 3 → 4 | Задачи и worktrees, терминал, git/diff/комментарии — по порядку |
-| 6 | Phase 5 | Полировка, e2e, поставка |
+| 1 | ~~Exact resume by `harness_session_id`~~ | Done: resume continues exactly that conversation, not the last one in the workspace |
+| 2 | OpenCode smoke — done, Codex — after the MVP | Verify the TUI, input, resize, exit and resume on live CLIs |
+| 3 | NSIS installer — built; a run on a clean Windows — when a machine is available | Verify `node-pty` prebuilds, `node:sqlite`, asar, the first start |
+| 4 | The `foundation-v0.1` tag | A base point for rollbacks and comparisons, without a fork point |
+| 5 | Phase 2 → 3 → 4 | Tasks and worktrees, terminal, git/diff/comments — in order |
+| 6 | Phase 5 | Polish, e2e, delivery |
 
-Точный resume изменил контракты и схему БД, поэтому он сделан до тега. CI не блокирует foundation: удалённого репозитория пока нет.
+Exact resume changed the contracts and the database schema, so it was done before the tag. CI does not
+block the foundation: there is no remote repository yet.
 
-### Переработка правой панели (P0) — сделана
+### Right panel rework (P0) — done
 
-[План правой панели](right-panel-plan.md) закрыт по P0.1–P0.3: staging и commit только индекса, компактный `Source Control` с переходом из файла в diff, Publish/Push/Pull с подтверждениями, Windows-приёмка и скриншоты. Итог и отклонения — в §5 плана. Дальше по списку — P1 (side-by-side, граф веток) только после проверки спроса; PR-провайдеры остаются вне MVP.
+The [right panel plan](right-panel-plan.md) is closed through P0.1–P0.3: staging and commit of the index
+only, a compact `Source Control` with a jump from file to diff, Publish/Push/Pull with confirmations,
+Windows acceptance and screenshots. The outcome and deviations are in §5 of the plan. Next on the list
+is P1 (side-by-side, branch graph) only after demand is confirmed; PR providers stay out of the MVP.
 
-### Переработка левой панели под модель Orca — сделана
+### Left panel rework towards the Orca model — done
 
-[План левой панели](left-panel-plan.md) (ADR-012) закрыт по P0.1–P1: карточная панель рабочих пространств (`Detailed` / `Compact`) с агрегированным статусом и сводкой живых агентов, сортировка `Agent Activity`, группировка (`Project` / `Status` / `None`), секция `Pinned`, поиск и фильтры, inline-переименование без смены пути, этапы `Todo` / `In progress` / `In review` / `Done`, архивация без сноса worktree, контекстные меню, неблокирующие `DeleteTaskDialog` / `RemoveProjectDialog` и ресайз/сворачивание колонки в рейл и drawer. Итог, отклонения и подтверждения — в §6 плана.
+The [left panel plan](left-panel-plan.md) (ADR-012) is closed through P0.1–P1: the card-based workspace
+panel (`Detailed` / `Compact`) with an aggregated status and a summary of live agents, `Agent Activity`
+sorting, grouping (`Project` / `Status` / `None`), the `Pinned` section, search and filters, inline
+rename without changing the path, the stages `Todo` / `In progress` / `In review` / `Done`, archiving
+without tearing down the worktree, context menus, non-blocking `DeleteTaskDialog` / `RemoveProjectDialog`
+and resizing/collapsing the column into a rail and a drawer. The outcome, deviations and confirmations
+are in §6 of the plan.
 
-Осталось по желанию: раскрытие списка живых вкладок прямо под карточкой вместо перехода в `Sessions`, отдельный диалог `New task from branch` и side-by-side diff из плана правой панели.
+Optional and still open: expanding the list of live tabs right under a card instead of going to
+`Sessions`, a separate `New task from branch` dialog and the side-by-side diff from the right panel
+plan.
 
-## 2. План разработки
+## 2. Development plan
 
-Фазы идут строго последовательно, каждая заканчивается рабочим приложением:
+The phases are strictly sequential, each one ending in a working app:
 
 ```
-Phase 1 Foundation ──► тег foundation-v0.1 ──► Phase 2 задачи/worktrees
-     ──► Phase 3 терминал ──► Phase 4 git/diff/комментарии
-     ──► Phase 5 полировка и поставка
+Phase 1 Foundation ──► tag foundation-v0.1 ──► Phase 2 tasks/worktrees
+     ──► Phase 3 terminal ──► Phase 4 git/diff/comments
+     ──► Phase 5 polish and delivery
 ```
 
-Один поток выбран сознательно: контракты `packages/shared`, RPC, схема БД и layout меняются часто, а параллельные ветки на них дают конфликты дороже выигранного времени. Worktree внутри продукта (tasks) от этого не зависит — это фича Nest, а не способ его разработки.
+One stream is a deliberate choice: the `packages/shared` contracts, the RPC, the database schema and the
+layout change often, and parallel branches on them produce conflicts that cost more than the time won.
+Worktrees inside the product (tasks) do not depend on that — that is a Nest feature, not a way to
+develop Nest.
 
-### Phase 1 — foundation (1 неделя)
+### Phase 1 — foundation (1 week)
 
-Отдельного spike нет: Orca уже доказала Electron + PTY + worktrees. Сразу строим вертикальный срез.
+There is no separate spike: Orca has already proven Electron + PTY + worktrees. We build the vertical
+slice right away.
 
 - Electron + electron-vite + React;
-- трёхколоночный layout, ресайз, тёмная тема;
-- `projects.add/list/remove`, определение base ref;
-- автосоздание main checkout при добавлении проекта;
-- дерево проектов: main checkout + задачи;
-- `node-pty` + `xterm.js` на одном тестовом терминале;
-- SQLite + baseline-миграция;
-- типизированный RPC + preload + `MockRpcClient` для UI;
-- `NEST_PROFILE` для изолированной БД и чистого профиля при отладке;
-- CI на Windows: typecheck, lint, unit, build, e2e; релиз по тегу.
+- a three-column layout, resize, dark theme;
+- `projects.add/list/remove`, base ref detection;
+- auto-creation of the main checkout when a project is added;
+- the project tree: main checkout + tasks;
+- `node-pty` + `xterm.js` on one test terminal;
+- SQLite + a baseline migration;
+- typed RPC + preload + `MockRpcClient` for the UI;
+- `NEST_PROFILE` for an isolated database and a clean profile while debugging;
+- CI on Windows: typecheck, lint, unit, build, e2e; a release by tag.
 
-**Exit criteria:** можно добавить 2–3 репозитория, main checkout открывается, терминал печатает, проекты переживают перезапуск, контракты заморожены.
+**Exit criteria:** 2–3 repositories can be added, the main checkout opens, the terminal prints, projects
+survive a restart, the contracts are frozen.
 
-**Статус foundation-v0.1:**
+**foundation-v0.1 status:**
 
-- [x] pnpm-монорепо, Electron + React + TypeScript strict, Tailwind;
-- [x] трёхколоночный layout, дерево проектов, main checkout, New task;
-- [x] `packages/shared`: zod-схемы и RPC для projects/tasks/sessions/git/comments/harness;
-- [x] `packages/core`: SQLite baseline, миграции, project/task/git/session/comment services;
-- [x] PTY + xterm, scrollback в SQLite, восстановление `exited` после рестарта;
-- [x] Resume завершённой сессии в той же вкладке (`--continue` / `resume --last`);
-- [x] Авто-возобновление сессий, живых при закрытии/краше (`resume_on_start`);
-- [x] Точный resume по сохранённому `harness_session_id` (OpenCode проверен вручную);
-- [x] git status/diff/stage/commit/push, inline-комментарии, отправка в сессию;
-- [x] `MockRpcClient` и `FakeHarness`;
-- [x] `NEST_PROFILE` изолирует userData, БД, worktree-root;
-- [x] unit/integration тесты и e2e FakeHarness → рестарт;
-- [x] CI-конфиг для Windows: проверки на push/PR и сборка релиза по тегу;
-- [x] `pnpm dist` и NSIS-установщик (локально: тихая установка, запуск, PTY, БД);
-- [x] первый прогон `ci.yml` и `release.yml` на GitHub (v0.1.0: зелёные, релиз опубликован);
-- [ ] smoke реального harness (Claude Code / Codex) на машине коллег;
-- [ ] установщик на чистой Windows без Node.js.
+- [x] pnpm monorepo, Electron + React + strict TypeScript, Tailwind;
+- [x] three-column layout, project tree, main checkout, New task;
+- [x] `packages/shared`: zod schemas and RPC for projects/tasks/sessions/git/comments/harness;
+- [x] `packages/core`: SQLite baseline, migrations, project/task/git/session/comment services;
+- [x] PTY + xterm, scrollback in SQLite, `exited` recovery after a restart;
+- [x] Resume of a finished session in the same tab (`--continue` / `resume --last`);
+- [x] Auto-resume of sessions that were alive on close/crash (`resume_on_start`);
+- [x] Exact resume by the saved `harness_session_id` (OpenCode verified manually);
+- [x] git status/diff/stage/commit/push, inline comments, sending into a session;
+- [x] `MockRpcClient` and `FakeHarness`;
+- [x] `NEST_PROFILE` isolates userData, the database and the worktree root;
+- [x] unit/integration tests and an e2e FakeHarness → restart;
+- [x] CI config for Windows: checks on push/PR and a release build by tag;
+- [x] `pnpm dist` and the NSIS installer (locally: silent install, launch, PTY, database);
+- [x] the first run of `ci.yml` and `release.yml` on GitHub (v0.1.0: green, release published);
+- [ ] a smoke test of a real harness ([CC] / Codex) on a colleague's machine;
+- [ ] the installer on a clean Windows without Node.js.
 
-### Сборка и упакованный смоук (сделано)
+### Build and packaged smoke (done)
 
-`pnpm dist` собирает `apps/desktop/release/win-unpacked`, `Nest-Setup-0.1.0.exe` (NSIS x64), `.blockmap` и `latest.yml`. Проверено локально:
+`pnpm dist` builds `apps/desktop/release/win-unpacked`, `Nest-Setup-0.1.0.exe` (NSIS x64), the
+`.blockmap` and `latest.yml`. Verified locally:
 
-1. asar содержит `out/**` и workspace-пакеты; `node-pty` распакован в `app.asar.unpacked`, `fake-harness.mjs` лежит в `resources/`.
-2. `e2e/packaged.spec.ts` запускает `win-unpacked\Nest.exe` (или установленную копию через `NEST_E2E_EXE`) и проверяет старт окна, `projects.add`, PTY из ресурсного `fake-harness.mjs`, ввод и создание `nest.db`; без собранного релиза шаг пропускается.
-3. Тихая установка `Nest-Setup-0.1.0.exe /S /D=...` проходит, установленный `Nest.exe` проходит смоук, `Uninstall Nest.exe /S` удаляет каталог; ярлыки появляются в Start Menu и на рабочем столе и удаляются.
-4. `e2e/updates.spec.ts` против локального generic-feed подтверждает `Nest is up to date` и отказ устанавливать недокачанное обновление; insecure HTTP-feed отклоняется.
+1. the asar contains `out/**` and the workspace packages; `node-pty` is unpacked into
+   `app.asar.unpacked`, `fake-harness.mjs` sits in `resources/`.
+2. `e2e/packaged.spec.ts` launches `win-unpacked\Nest.exe` (or an installed copy through
+   `NEST_E2E_EXE`) and checks the window start, `projects.add`, a PTY from the resource
+   `fake-harness.mjs`, input and the creation of `nest.db`; without a built release the step is skipped.
+3. A silent install of `Nest-Setup-0.1.0.exe /S /D=...` succeeds, the installed `Nest.exe` passes the
+   smoke test, `Uninstall Nest.exe /S` removes the directory; the Start menu and desktop shortcuts appear
+   and are removed.
+4. `e2e/updates.spec.ts` against a local generic feed confirms `Nest is up to date` and the refusal to
+   install a partially downloaded update; an insecure HTTP feed is rejected.
 
-`npmRebuild: false` в [electron-builder.yml](../apps/desktop/electron-builder.yml): `node-pty` 1.1.0 собран на node-addon-api и поставляет prebuilds под `win32-x64`, поэтому `@electron/rebuild` не нужен и Visual Studio на сборочной машине не требуется.
+`npmRebuild: false` in [electron-builder.yml](../apps/desktop/electron-builder.yml): `node-pty` 1.1.0 is
+built on node-addon-api and ships prebuilds for `win32-x64`, so `@electron/rebuild` is not needed and
+Visual Studio is not required on the build machine.
 
-Отдельно: оболочки на базе Electron (например, агентский harness) могут экспортировать `ELECTRON_RUN_AS_NODE=1`; тогда `Nest.exe` стартует как Node и отвергает `--remote-debugging-port`. e2e-спеки удаляют эту переменную из окружения дочернего процесса.
+Separately: Electron-based shells (an agent harness, for example) may export `ELECTRON_RUN_AS_NODE=1`;
+then `Nest.exe` starts as Node and rejects `--remote-debugging-port`. The e2e specs remove that variable
+from the child process environment.
 
-### Базовая точка foundation-v0.1
+### The foundation-v0.1 base point
 
-После проверки текущего состояния ставим локальный тег:
+After checking the current state we place a local tag:
 
 ```bash
 git tag foundation-v0.1
 ```
 
-Это просто зафиксированная базовая точка: к ней можно откатиться и с ней сравнивать изменения. Fork point, dev worktree и отдельные ветки на workstreams не нужны — дальше работа идёт в `main` одним потоком.
+It is just a fixed base point: you can roll back to it and compare changes against it. A fork point, a
+dev worktree and separate workstream branches are not needed — the work continues in `main` as one
+stream.
 
-Порядок фаз после тега: Phase 2 → Phase 3 → Phase 4 → Phase 5, каждая до рабочего состояния.
+The order of phases after the tag: Phase 2 → Phase 3 → Phase 4 → Phase 5, each to a working state.
 
-### Точный resume по session id (сделано)
+### Exact resume by session id (done)
 
-`--continue` продолжает последнюю беседу harness в рабочей директории. Если в задаче несколько сессий одного CLI, этого мало. Теперь Nest хранит id беседы и продолжает именно её.
+`--continue` continues the last harness conversation in the working directory. With several sessions of
+the same CLI in one task that is not enough. Nest now stores the conversation id and continues exactly
+that one.
 
-Реализовано:
+Implemented:
 
-1. Миграция 3: `sessions.harness_session_id TEXT`, `sessions.resume_mode TEXT NOT NULL DEFAULT 'latest'` (`exact` / `latest`).
-2. После старта сессии discovery-адаптер ищет id, созданный после `created_at`, для текущего `cwd`. Первый запуск сразу, дальше повторы с backoff до ~18 с; ввод в терминал перезапускает поиск, потому что многие CLI создают беседу только после первого промпта.
-3. Resume: если id известен — запускается exact-команда; иначе fallback на `--continue` / `resume --last`. После latest-resume поиск повторяется и может повысить сессию до `exact`.
-4. UI показывает режим: `Resume exact` / `Resume latest`, бейдж `exact`/`latest` и короткий id в панели Sessions.
-5. Если exact-resume падает в первые 20 с, id сбрасывается, сессия остаётся и предлагает `Resume latest`; ничего не теряется.
+1. Migration 3: `sessions.harness_session_id TEXT`,
+   `sessions.resume_mode TEXT NOT NULL DEFAULT 'latest'` (`exact` / `latest`).
+2. After a session starts, the discovery adapter looks for an id created after `created_at` for the
+   current `cwd`. The first attempt is immediate, then retries with backoff for up to ~18 s; input in the
+   terminal restarts the search, because many CLIs create a conversation only after the first prompt.
+3. Resume: if the id is known, the exact command runs; otherwise the fallback is `--continue` /
+   `resume --last`. After a latest-resume the search repeats and can upgrade the session to `exact`.
+4. The UI shows the mode: `Resume exact` / `Resume latest`, an `exact`/`latest` badge and a short id in
+   the Sessions panel.
+5. If an exact-resume fails within the first 20 s, the id is cleared, the session stays and offers
+   `Resume latest`; nothing is lost.
 
-Discovery по harness:
+Discovery per harness:
 
-| Harness | Где искать id | Resume exact |
+| Harness | Where the id is | Resume exact |
 |---|---|---|
-| Claude Code | `~/.claude/projects/<escaped-cwd>/*.jsonl`, `sessionId`/`cwd` в первых строках | `claude --resume <id>` |
+| [CC] | `~/.claude/projects/<escaped-cwd>/*.jsonl`, `sessionId`/`cwd` in the first lines | `claude --resume <id>` |
 | Codex | `~/.codex/sessions/.../rollout-*.jsonl`, `session_meta.payload.id` | `codex resume <id>` |
-| OpenCode | `opencode session list --format json` в cwd | `opencode --session <id>` |
-| pi | `~/.pi/agent/sessions/**/*.jsonl`, первая строка `{type:"session", id, cwd}` | `pi --session-id <id>` |
+| OpenCode | `opencode session list --format json` in the cwd | `opencode --session <id>` |
+| pi | `~/.pi/agent/sessions/**/*.jsonl`, the first line `{type:"session", id, cwd}` | `pi --session-id <id>` |
 | Copilot | `~/.copilot/session-state/<uuid>/workspace.yaml` | `copilot --resume <id>` |
-| DSH | пока неизвестно | latest / best effort |
-| Fake | `NEST_FAKE_SESSION_DIR/*.json` | тестовый полигон |
+| DSH | not known yet | latest / best effort |
+| Fake | `NEST_FAKE_SESSION_DIR/*.json` | the test rig |
 
-Проверка: 9 unit-тестов на выбор id по cwd/mtime, core-интеграция и e2e на `FakeHarness`, ручной smoke OpenCode (id захвачен, после рестарта продолжена та же беседа). Codex smoke отложен до после MVP.
+Verification: 9 unit tests on id selection by cwd/mtime, a core integration test and an e2e test on
+`FakeHarness`, a manual OpenCode smoke test (the id was captured and the same conversation continued
+after a restart). The Codex smoke test is postponed until after the MVP.
 
-### Phase 2 — задачи и worktrees (сделано)
+### Phase 2 — tasks and worktrees (done)
 
-Частично сделано в foundation: `worktree add/remove`, main checkout, New task.
+Partly done in the foundation: `worktree add/remove`, the main checkout, New task.
 
-Добавлено в Phase 2: `git fetch --prune` перед созданием (best effort, база может быть `origin/main`), setup script на проекте + копирование `.env` / `.env.local`, `setup_error` и бейдж `setup` при падении скрипта, проверка dirty перед удалением worktree (`workspace_dirty` без `force`, файлы перечисляются в подтверждении), выбор `New worktree` / `Main checkout` в модалке (`tasks.openCheckout` возвращает singleton), прогресс создания (`task:progress`: fetch → worktree → setup) и running-секция в сайдбаре.
+Added in Phase 2: `git fetch --prune` before creation (best effort, the base may be `origin/main`), a
+setup script on the project + `.env` / `.env.local` copying, `setup_error` and a `setup` badge when the
+script fails, a dirty check before deleting a worktree (`workspace_dirty` without `force`, the files are
+listed in the confirmation), the `New worktree` / `Main checkout` choice in the modal
+(`tasks.openCheckout` returns the singleton), creation progress (`task:progress`: fetch → worktree →
+setup) and a running section in the sidebar.
 
-- [x] модалка New task с выбором `New worktree` / `Main checkout`;
-- [x] `git fetch` + `git worktree add` для worktree;
-- [x] прогресс создания, rollback;
-- [x] setup script, копирование `.env` (только worktree);
-- [x] удаление worktree-задачи с проверкой dirty; main checkout не удаляется;
-- [x] сайдбар: main checkout, задачи, статусы, running-секция.
+- [x] the New task modal with the `New worktree` / `Main checkout` choice;
+- [x] `git fetch` + `git worktree add` for a worktree;
+- [x] creation progress, rollback;
+- [x] setup script, `.env` copying (worktree only);
+- [x] deleting a worktree task with a dirty check; the main checkout is not deleted;
+- [x] the sidebar: main checkout, tasks, statuses, a running section.
 
-**Exit criteria:** задача создаётся за < 10 секунд на среднем репо, main checkout открывается мгновенно, ошибки показываются с retry.
+**Exit criteria:** a task is created in under 10 seconds on an average repo, the main checkout opens
+instantly, errors are shown with a retry.
 
-Shared dirs (`node_modules`) остаются в P1.
+Shared dirs (`node_modules`) stay in P1.
 
-### Phase 3 — сессии и терминал (сделано)
+### Phase 3 — sessions and terminal (done)
 
-Сделано в foundation: профили, start/stop/resume, табы, resize, scrollback, статусы, завершение PTY, точный resume по session id.
+Done in the foundation: profiles, start/stop/resume, tabs, resize, scrollback, statuses, PTY shutdown,
+exact resume by session id.
 
-Добавлено в Phase 3: поиск по терминалу (`Ctrl/Cmd+F`, подсветка всех совпадений, счётчик, Enter/Shift+Enter), кликабельные ссылки через allowlist `app.openExternal`, copy/paste через системный clipboard (`Ctrl/Cmd+Shift+C/V`, `Ctrl+C` копирует только при выделении), лимит 8 смонтированных xterm с вытеснением по LRU и восстановлением из scrollback.
+Added in Phase 3: terminal search (`Ctrl/Cmd+F`, highlighting of all matches, a counter,
+Enter/Shift+Enter), clickable links through the `app.openExternal` allowlist, copy/paste through the
+system clipboard (`Ctrl/Cmd+Shift+C/V`, `Ctrl+C` copies only with a selection), a limit of 8 mounted
+xterms with LRU eviction and restoration from the scrollback.
 
-- [x] реестр harness-профилей: Claude Code, Codex, DeepSeek Harness, OpenCode, pi, Copilot, custom;
-- [x] запуск/остановка/рестарт сессии;
-- [x] табы сессий, переключение задач без убийства PTY;
+- [x] the harness profile registry: [CC], Codex, [DSH], OpenCode, pi, Copilot, custom;
+- [x] starting/stopping/restarting a session;
+- [x] session tabs, switching tasks without killing PTYs;
 - [x] resize, copy/paste, search, links;
 - [x] scrollback snapshot;
-- [x] статусы running/idle/exited/failed;
-- [x] завершение всех PTY при выходе из приложения (без daemon);
-- [x] лимит смонтированных xterm (8, LRU).
+- [x] the statuses running/idle/exited/failed;
+- [x] ending every PTY when the app exits (no daemon);
+- [x] a limit of mounted xterms (8, LRU).
 
-**Exit criteria:** 5 параллельных сессий, переключение между ними < 100 мс, память < 500 МБ, после рестарта scrollback на месте, процессы не висят.
+**Exit criteria:** 5 parallel sessions, switching between them under 100 ms, memory under 500 MB, the
+scrollback in place after a restart, no hung processes.
 
-### Phase 4 — git, diff и комментарии (сделано)
+### Phase 4 — git, diff and comments (done)
 
-Сделано в foundation: status/diff/stage/commit/push, inline-комментарии, отправка в сессию, Sessions-панель.
+Done in the foundation: status/diff/stage/commit/push, inline comments, sending into a session, the
+Sessions panel.
 
-Сделано в Phase 4 (первый заход): watcher файлов и git-каталога (`@parcel/watcher`, debounce 350 мс, `git:changed` на задачу), numstat в списке изменённых файлов (`+N −M`, включая untracked), виртуализированный diff (в DOM только окно строк, липкий заголовок файла) и подсветка Shiki с ленивыми грамматиками.
+Done in Phase 4 (first pass): file and git directory watcher (`@parcel/watcher`, 350 ms debounce,
+`git:changed` per task), numstat in the changed file list (`+N −M`, untracked included), a virtualized
+diff (only the row window in the DOM, a sticky file header) and Shiki highlighting with lazy grammars.
 
-Затем: range-комментарии (Shift+клик по `+` расширяет диапазон) и re-anchor — якорь хранится как текст блока, при изменении файла комментарий переезжает следом, а при исчезновении текста помечается stale и показывается в начале файла.
+Then: range comments (Shift+click on `+` extends the range) and re-anchor — the anchor is stored as the
+text of the block, the comment follows the text when the file changes, and when the text disappears it
+is marked stale and shown at the top of the file.
 
-- [x] `git status` с watcher;
-- [x] список файлов, numstat;
-- [x] unified diff с подсветкой;
+- [x] `git status` with a watcher;
+- [x] the file list, numstat;
+- [x] a unified diff with highlighting;
 - [x] stage/unstage;
 - [x] commit/push;
 - [x] branch/ahead/behind;
-- [x] комментарии к строкам diff: создание, inline, resolve, удаление;
-- [x] range-комментарии и re-anchor при изменении diff;
-- [x] отправка комментариев в активную сессию (bracketed paste + fallback);
-- [x] Sessions-панель;
-- [x] одинаковый git/diff для worktree и main checkout, с бейджем `main`.
+- [x] comments on diff lines: create, inline, resolve, delete;
+- [x] range comments and re-anchor when the diff changes;
+- [x] sending comments into the active session (bracketed paste + fallback);
+- [x] the Sessions panel;
+- [x] the same git/diff for a worktree and the main checkout, with the `main` badge.
 
-**Exit criteria:** полный цикл «изменил → посмотрел → оставил комментарий → отправил агенту → закоммитил → запушил» без терминала и в worktree, и в main checkout.
+**Exit criteria:** the full cycle "changed → looked → left a comment → sent it to the agent → committed
+→ pushed" without a terminal, both in a worktree and in the main checkout.
 
-### Phase 5 — интеграция, полировка и поставка (1–2 недели)
+### Phase 5 — integration, polish and delivery (1–2 weeks)
 
-- [x] настройки harness: custom-команда и вкл/выкл встроенных профилей (⚙ в статусбаре, SQLite);
-- [x] уведомления: системные тосты о завершении/падении сессии и unread-бейджи в сайдбаре, вкладках и Sessions;
-- [x] command palette: `Ctrl+Shift+P`, задачи/сессии, запуск harness, панели, настройки и git-действия;
-- [x] empty states, ошибки, скелетоны;
-- [x] e2e-тесты (main checkout, FakeHarness, комментарии к diff);
-- [x] сборка: Windows NSIS — обязательна, macOS dmg — вторично, Linux — best effort;
+- [x] harness settings: a custom command and on/off for the built-in profiles (⚙ in the status bar,
+      SQLite);
+- [x] notifications: system toasts about a session finishing/failing and unread badges in the sidebar,
+      tabs and Sessions;
+- [x] command palette: `Ctrl+Shift+P`, tasks/sessions, launching a harness, panels, settings and git
+      actions;
+- [x] empty states, errors, skeletons;
+- [x] e2e tests (main checkout, FakeHarness, diff comments);
+- [x] build: Windows NSIS is mandatory, macOS dmg secondary, Linux best effort;
 - [x] auto-update;
-- [x] документация.
+- [x] documentation.
 
-**Exit criteria:** установщик на чистой Windows-машине, первый запуск без Node.js, обновление работает; main checkout и хотя бы 2 harness проходят smoke-тест.
+**Exit criteria:** the installer on a clean Windows machine, a first run without Node.js, updates
+working; the main checkout and at least 2 harnesses pass a smoke test.
 
-Полировка состояний сделана: boot-скелетон повторяет трёхколоночный layout, первичная ошибка — `FatalScreen` с повтором, панели Git/Diff используют `panelPhase` и inline `ErrorState`, добавлен `ErrorBoundary`, скелетоны настроек и пустой старт-экран при выключенных harness. Проверка: unit на `panelPhase`, e2e `resilience.spec.ts` (ошибка → retry → восстановление) и скриншоты boot/error/settings.
+State polish is done: the boot skeleton repeats the three-column layout, an initial failure is a
+`FatalScreen` with a retry, the Git/Diff panels use `panelPhase` and an inline `ErrorState`, an
+`ErrorBoundary` was added, along with settings skeletons and an empty start screen when harnesses are
+disabled. Verification: unit tests on `panelPhase`, the e2e `resilience.spec.ts` (error → retry →
+recovery) and screenshots of boot/error/settings.
 
-Поставка: NSIS собирается с иконкой и стабильным именем `Nest-Setup-<version>.exe`, `scripts/make-latest-yml.mjs` пишет `latest.yml`, автообновление использует встроенный GitHub Releases feed, `updateFeedUrl` или `NEST_UPDATE_URL` и проверяется упакованным `e2e/updates.spec.ts` против локального feed. CI на Windows гоняет проверки на push/PR, а тег `v*` собирает установщик, прогоняет packaged-смоук и создаёт GitHub Release. Прогон `v0.1.0` в GitHub Actions прошёл: `ci` и `release` зелёные, релиз опубликован и содержит `.exe`, `.blockmap` и `latest.yml`; публичный feed проверен `electron-updater`. Установщик проверен тихой установкой, запуском установленной копии, ярлыками и удалением на этой машине; чек-лист чистой Windows без Node.js остаётся открытым, см. `docs/release.md`.
+Delivery: NSIS builds with an icon and a stable name `Nest-Setup-<version>.exe`,
+`scripts/make-latest-yml.mjs` writes `latest.yml`, auto-update uses the built-in GitHub Releases feed,
+`updateFeedUrl` or `NEST_UPDATE_URL` and is verified by the packaged `e2e/updates.spec.ts` against a
+local feed. CI on Windows runs the checks on push/PR, and a `v*` tag builds the installer, runs the
+packaged smoke test and creates a GitHub Release. The `v0.1.0` run in GitHub Actions passed: `ci` and
+`release` were green, the release was published and contains the `.exe`, the `.blockmap` and
+`latest.yml`; the public feed was verified with `electron-updater`. The installer was verified by a
+silent install, launching the installed copy, the shortcuts and an uninstall on this machine; the clean
+Windows checklist without Node.js stays open, see `docs/release.md`.
 
-Оценка для одного потока: foundation уже собран, осталось три-четыре недели последовательной работы.
+Estimate for one stream: the foundation is built, three to four weeks of sequential work remain.
 
-| Фаза | Оценка |
+| Phase | Estimate |
 |---|---|
-| Phase 2 — задачи и worktrees | ~1 неделя |
-| Phase 3 — сессии и терминал | ~1 неделя |
-| Phase 4 — git, diff, комментарии | ~1–2 недели |
-| Phase 5 — полировка и поставка | ~1–2 недели |
+| Phase 2 — tasks and worktrees | ~1 week |
+| Phase 3 — sessions and terminal | ~1 week |
+| Phase 4 — git, diff, comments | ~1–2 weeks |
+| Phase 5 — polish and delivery | ~1–2 weeks |
 
-Параллелить фазы больше не планируем: экономия от двух одновременных веток меньше стоимости конфликтов в контрактах и схеме БД. Внутри фазы можно резать шаги на небольшие коммиты, но работа идёт в `main`.
+Parallelizing phases is no longer planned: the saving from two simultaneous branches is smaller than the
+cost of conflicts in the contracts and the database schema. Inside a phase the steps can be cut into
+small commits, but the work goes into `main`.
 
-## 3. Приоритеты после MVP
+## 3. Priorities after the MVP
 
-### P1 — «удобно каждый день»
+### P1 — "convenient every day"
 
-- системные уведомления + бейдж;
-- command palette;
-- shared dirs (`node_modules`) через junction/symlink;
-- архив задач и очистка старых worktree;
-- настройки темы и шрифта терминала.
+- system notifications + a badge;
+- the command palette;
+- shared dirs (`node_modules`) through a junction/symlink;
+- task archive and cleanup of old worktrees;
+- theme and terminal font settings.
 
-### P2 — «как Orca, но не всё»
+### P2 — "like Orca, but not everything"
 
-- PR-провайдер (GitHub/GitLab) и checks — когда появится запрос;
-- split panes (терминал + diff);
-- фоновый daemon (сессии переживают закрытие окна);
-- native chat;
+- a PR provider (GitHub/GitLab) and checks — when there is demand;
+- split panes (terminal + diff);
+- a background daemon (sessions survive the window closing);
+- a native chat;
 - browser/design mode;
 - plugins;
 - usage tracking.
 
-### Долгий ящик
+### Long box
 
-- remote/SSH host;
-- mobile companion.
+- a remote/SSH host;
+- a mobile companion.
 
-Сценария «агент на другой машине» нет, поэтому remote не проектируем. Mobile — отдельный продукт, не часть Nest MVP. Вернуться можно только если появится реальная необходимость.
+There is no "agent on another machine" scenario, so remote is not designed. Mobile is a separate
+product, not part of the Nest MVP. We can come back only if a real need appears.
 
-Каждый пункт P2 добавляется только если он не ломает три колонки и не превращает Nest в комбайн.
+Every P2 item is added only if it does not break the three columns and does not turn Nest into a
+do-everything machine.
 
-## 4. Риски
+## 4. Risks
 
-| Риск | Вероятность | Влияние | Митигация |
+| Risk | Probability | Impact | Mitigation |
 |---|---|---|---|
-| Windows ConPTY и `.cmd`-шимы | высокая | высокое | вертикальный срез в Phase 1, запуск через `cmd.exe`, тесты на реальных harness |
-| Claude Code не проверить локально | высокая | среднее | базовый запуск через generic PTY, `FakeHarness` в e2e, реальный smoke — после MVP силами коллег, фиксировать версию CLI |
-| Main checkout: агент меняет общий checkout | высокая | среднее | бейдж `main`, предупреждение, не сбрасывать изменения автоматически, рекомендовать worktree для рискованных задач |
-| Комментарии к diff: anchor и отправка в CLI | средняя | среднее | MVP single-line, file+line, bracketed paste + fallback, без GitHub sync и тредов |
-| Статусы агентов врут | высокая | среднее | честный `idle` без hooks, hooks для Claude/Codex, не парсить TUI как основной сигнал |
-| Git worktree на Windows: file locks, long paths | средняя | высокое | `Force delete`, long path support, понятные ошибки, тесты с antivirus |
-| Утечка памяти при многих терминалах | средняя | среднее | лимит смонтированных xterm, snapshot, dispose |
-| Большие репозитории: git status/diff тормозят | средняя | среднее | worker thread, debounce, лимиты diff, кэш |
-| Расползание scope в Orca | высокая | высокое | фильтр «это делается командой?», жёсткий out-of-scope |
-| Native modules ломаются при обновлении Electron | средняя | среднее | `@electron/rebuild` в CI, pinned Electron |
-| Потеря данных при удалении worktree | низкая | высокое | проверка dirty, подтверждение, branch preserve |
-| Пользователь ожидает чат | средняя | низкое | явно сказать: только терминал; чат — P2 |
+| Windows ConPTY and `.cmd` shims | high | high | a vertical slice in Phase 1, launching through `cmd.exe`, tests on real harnesses |
+| [CC] cannot be verified locally | high | medium | a basic launch through a generic PTY, `FakeHarness` in e2e, a real smoke test after the MVP from colleagues, recording the CLI version |
+| Main checkout: an agent changes the shared checkout | high | medium | the `main` badge, a warning, no automatic reset of changes, recommending a worktree for risky tasks |
+| Diff comments: anchoring and sending into a CLI | medium | medium | MVP single-line, file+line, bracketed paste + fallback, no GitHub sync and no threads |
+| Agent statuses lie | high | medium | an honest `idle` without hooks, hooks for Claude/Codex, never parsing the TUI as the main signal |
+| Git worktree on Windows: file locks, long paths | medium | high | `Force delete`, long path support, clear errors, tests with antivirus |
+| Memory leaks with many terminals | medium | medium | a limit of mounted xterms, snapshots, dispose |
+| Large repositories: git status/diff are slow | medium | medium | a worker thread, debounce, diff limits, caching |
+| Scope drifting into Orca | high | high | the "can this be done with a command?" filter, a hard out-of-scope |
+| Native modules break on an Electron upgrade | medium | medium | `@electron/rebuild` in CI, a pinned Electron |
+| Data loss when deleting a worktree | low | high | a dirty check, a confirmation, branch preservation |
+| The user expects a chat | medium | low | say it explicitly: terminal only; chat is P2 |
 
-## 5. Открытые вопросы
+## 5. Open questions
 
-1. **Проверка Claude Code.** Кто из коллег и на какой версии CLI делает первый реальный smoke-тест после MVP? План: `FakeHarness` в e2e сейчас, реальный запуск — после MVP, фиксация версии в `harness-compat.md`.
-2. **Точные команды/версии.** Подтверждены launch/resume-флаги OpenCode (`--continue`, `--session`), Codex (`resume --last`, `resume <id>`), pi (`--continue`, `--session-id`), Copilot (`--continue`, `--resume`). Discovery session id реализован для всех, кроме `dsh`; осталось: `dsh` resume, hooks и smoke Codex после MVP.
-3. **Main checkout.** Разрешать несколько сессий одновременно? Рекомендация: да, но с предупреждением; worktree — для рискованных задач.
-4. **Комментарии к diff.** Как отправлять многострочный текст в конкретный CLI: bracketed paste, построчная отправка или clipboard fallback? Проверить на Claude/Codex/DSH.
-5. **Anchor комментариев.** Что делать, если строка уехала после нового diff: показывать предупреждение или пытаться re-anchor? В MVP — предупреждение, re-anchor в P1.
-6. **Tauri.** Когда делать отдельный spike: после MVP или только при жёстком требовании по размеру? Рекомендация: после MVP, по необходимости.
-7. **Название.** Nest — рабочее. Если есть конфликт по имени, меняем только брендинг.
+1. **[CC] verification.** Which colleague runs the first real smoke test after the MVP, and on which CLI
+   version? Plan: `FakeHarness` in e2e now, a real launch after the MVP, the version recorded in
+   `harness-compat.md`.
+2. **Exact commands/versions.** The launch/resume flags are confirmed for OpenCode (`--continue`,
+   `--session`), Codex (`resume --last`, `resume <id>`), pi (`--continue`, `--session-id`) and Copilot
+   (`--continue`, `--resume`). Session id discovery is implemented for everything except `dsh`; still
+   open: `dsh` resume, hooks and a Codex smoke test after the MVP.
+3. **Main checkout.** Allow several sessions at once? Recommendation: yes, but with a warning; a worktree
+   is for risky tasks.
+4. **Diff comments.** How to send multi-line text into a specific CLI: bracketed paste, line-by-line
+   sending or a clipboard fallback? Verify on Claude/Codex/DSH.
+5. **Comment anchors.** What to do when a line moved after a new diff: show a warning or try to re-anchor?
+   In the MVP — a warning, re-anchor in P1.
+6. **Tauri.** When to run a separate spike: after the MVP or only on a hard size requirement?
+   Recommendation: after the MVP, if needed.
+7. **Name.** Nest is a working title. If there is a name conflict, we change only the branding.
 
-## 6. Definition of Done для MVP
+## 6. Definition of Done for the MVP
 
-- установщик ставится на чистую Windows без Node.js;
-- 3 проекта, 10 задач, 10 сессий — без деградации;
-- main checkout открывается без копирования и проходит цикл diff → commit;
-- комментарий к строке diff сохраняется после рестарта и отправляется в `FakeHarness`;
-- создание worktree-задачи и запуск агента — < 30 секунд на среднем репо;
-- ни одного потерянного worktree при штатных сценариях;
-- PTY-сессии живут, пока Nest в трее; полный выход завершает их, живые сессии автоматически возобновляются через resume, scrollback восстанавливается;
-- хотя бы 2 harness проходят smoke-тест; Claude-профиль проверен через `FakeHarness`;
-- ошибки git/PTY показываются человеческим текстом с действием;
-- e2e-тест проходит полный цикл;
-- README и docs описывают, как собрать и запустить.
+- the installer installs on a clean Windows without Node.js;
+- 3 projects, 10 tasks, 10 sessions — without degradation;
+- the main checkout opens without copying and passes the diff → commit cycle;
+- a comment on a diff line survives a restart and is sent to `FakeHarness`;
+- creating a worktree task and launching an agent — under 30 seconds on an average repo;
+- not a single worktree lost in the normal scenarios;
+- PTY sessions live while Nest is in the tray; a full quit ends them, live sessions resume automatically
+  through resume, the scrollback is restored;
+- at least 2 harnesses pass a smoke test; the Claude profile is verified through `FakeHarness`;
+- git/PTY errors are shown as human text with an action;
+- an e2e test passes the full cycle;
+- the README and the docs describe how to build and run.

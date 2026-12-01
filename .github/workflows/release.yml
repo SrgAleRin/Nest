@@ -131,6 +131,21 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # Release notes are bilingual and authored per tag in docs/releases/<tag>.md
+      # (see docs/releases/README.md). The file must be part of the tagged commit.
+      # Without it the release falls back to generated English notes.
+      - name: Resolve release notes
+        shell: pwsh
+        run: |
+          $path = "docs/releases/$env:RELEASE_TAG.md"
+          if (Test-Path -LiteralPath $path) {
+            "RELEASE_NOTES_FILE=$path" >> $env:GITHUB_ENV
+            "Using $path as the release body." >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            "RELEASE_NOTES_FILE=" >> $env:GITHUB_ENV
+            "::warning::No $path, falling back to generated notes. Release notes must be English + Russian."
+          }
+
       # Draft by default: publishing is the moment every installed Nest starts
       # seeing the new version through `releases/latest/download`. Reruns update
       # the same draft instead of creating duplicates.
@@ -140,7 +155,8 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: Nest ${{ env.RELEASE_TAG }}
           draft: true
-          generate_release_notes: true
+          body_path: ${{ env.RELEASE_NOTES_FILE }}
+          generate_release_notes: ${{ env.RELEASE_NOTES_FILE == '' }}
           fail_on_unmatched_files: true
           files: |
             apps/desktop/release/Nest-Setup-*.exe

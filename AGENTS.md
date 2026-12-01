@@ -37,7 +37,8 @@ pnpm format       # prettier --write
 - `packages/core` — db, git, tasks, sessions, comments, harness, settings, setup.
 - `packages/shared` — zod schemas, RPC contract and types, events, utils.
 - `packages/ui` — design primitives and theme.
-- `docs` — architecture, product, release, harness compatibility (Russian).
+- `docs` — architecture, product, roadmap, release, harness compatibility, language policy (English);
+  `*-plan.md` and `audit-*.md` are internal and may be Russian. Index: `docs/README.md`.
 
 ## Rules
 
@@ -61,10 +62,28 @@ pnpm format       # prettier --write
 - Unit tests are colocated `*.test.ts` next to the source (vitest, node environment). E2E lives in
   `apps/desktop/e2e`.
 - Prettier: single quotes, semicolons, print width 100. Unused identifiers must be prefixed with `_`.
-- Code, identifiers, comments and UI strings are English. `README.md` and `docs/` are Russian — keep
-  that split.
-- Done means `pnpm typecheck`, `pnpm lint` and `pnpm test` pass. Cover core logic with tests; small
-  renderer changes do not need e2e.
+- Done means `pnpm typecheck`, `pnpm lint`, `pnpm test` and `pnpm check:language` pass. Cover core logic
+  with tests; small renderer changes do not need e2e.
+
+## Language
+
+Full rule: `docs/language-policy.md`. It is not optional, and CI checks part of it.
+
+- English everywhere a contributor or an agent reads: code, identifiers, strings, comments, commit
+  messages, branch names, pull requests, issues, `AGENTS.md` and every other agent file, workflows,
+  `README.md`, and the public docs (`architecture`, `product`, `roadmap`, `release`,
+  `harness-compat`, `privacy`, `language-policy`).
+- Commit messages are English Conventional Commits in the imperative mood: `fix(git): keep the
+  index lock short`, not `Fixed ...`, not Russian. Body and footer are English too.
+- GitHub is bilingual, English first: the repository description, `README.md` (English) with
+  `README.ru.md` (Russian) and a language switcher in both, release notes with an `## English`
+  section followed by `## Русский`. Change one half and the other half in the same pull request.
+- Russian is allowed only in internal working documents: `docs/*-plan.md`, `docs/audit-*.md`,
+  `plan/*.md`. Mark such a file as internal on its first line and list it in `docs/README.md`.
+- Cyrillic in code is data, not prose: test fixtures for Cyrillic paths, the transliteration table
+  in `packages/shared/src/util.ts`.
+- Release notes are authored per tag in `docs/releases/<tag>.md`; the release workflow publishes
+  that file, so a release without it falls back to generated English notes.
 
 ## Guardrails
 

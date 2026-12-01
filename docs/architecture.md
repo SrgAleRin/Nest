@@ -1,68 +1,78 @@
-# Nest — архитектура
+# Nest — architecture
 
-![Архитектура MVP](mockups/architecture.png)
+![MVP architecture](mockups/architecture.png)
 
-## 0. Принятые решения
+## 0. Decisions
 
-| # | Решение | Следствие |
+| # | Decision | Consequence |
 |---|---|---|
-| ADR-001 | **Electron**, не Tauri | проверенный `node-pty` + `xterm` на Windows; Tauri 2 остаётся future experiment, не MVP |
-| ADR-002 | **Windows-first** | Windows 11 — основной таргет CI и ручных тестов; macOS вторичен; Linux best effort |
-| ADR-003 | **Main checkout — singleton-workspace проекта** | можно работать без worktree; один на проект, не удаляется, сессии и git доступны |
-| ADR-004 | **Без daemon в MVP** | Закрытие окна скрывает Nest в трей, PTY продолжают работать; полный выход завершает PTY, а живые сессии автоматически возобновляются через resume harness; scrollback сохраняется |
-| ADR-005 | **Harness-профили MVP** | Claude Code, Codex, DeepSeek Harness, OpenCode, pi, GitHub Copilot CLI, ZCode, Qwen Code, встроенный терминал, custom |
-| ADR-006 | **Комментарии к diff — в MVP** | хранятся в SQLite, привязаны к task/file/line, отправляются в активную PTY-сессию |
-| ADR-007 | **PR-провайдеров нет в MVP** | только commit/push; GitHub/GitLab PR и checks — позже |
-| ADR-008 | **Remote/SSH/mobile — долгий ящик** | `HostAdapter` остаётся тонким и локальным; remote не проектируем |
-| ADR-009 | **Без spike** | Orca подтвердила Electron + PTY + worktrees; начинаем сразу с Phase 1 |
-| ADR-010 | **SQLite через `node:sqlite`** | встроен в Node 24 внутри Electron 45: не нужен native rebuild, WAL, синхронный API; при необходимости переход на `better-sqlite3` — за тонким интерфейсом `Db` |
-| ADR-011 | **Единый контекст изменений на задачу** (реализовано) | `Source Control`, список и diff используют общее состояние выбранного workspace; Git и существующий IPC остаются источником данных, см. §7.2.2 |
-| ADR-012 | **Карточная левая панель рабочих пространств** (реализовано) | вместо дерева сессий и отдельного блока `Activity` сайдбар строится из карточек задач по модели Orca: агрегированный статус, умная сортировка `Agent Activity`, группировка/фильтры в `localStorage` и архивация/пин/этап в SQLite, см. §6.5.1 и [план](left-panel-plan.md) |
+| ADR-001 | **Electron**, not Tauri | a proven `node-pty` + `xterm` stack on Windows; Tauri 2 stays a future experiment, not the MVP |
+| ADR-002 | **Windows-first** | Windows 11 is the primary target for CI and manual tests; macOS is secondary; Linux is best effort |
+| ADR-003 | **The main checkout is the project's singleton workspace** | you can work without a worktree; one per project, never deleted, sessions and git stay available |
+| ADR-004 | **No daemon in the MVP** | closing the window hides Nest in the tray and PTYs keep running; a full quit ends the PTYs and live sessions resume automatically through harness resume; scrollback is preserved |
+| ADR-005 | **MVP harness profiles** | [CC], Codex, [DSH], OpenCode, pi, GitHub Copilot CLI, ZCode, Qwen Code, the built-in terminal, custom |
+| ADR-006 | **Diff comments are in the MVP** | stored in SQLite, anchored to task/file/line, sent to the active PTY session |
+| ADR-007 | **No PR providers in the MVP** | commit/push only; GitHub/GitLab PRs and checks come later |
+| ADR-008 | **Remote/SSH/mobile is a long box** | `HostAdapter` stays thin and local; remote is not designed |
+| ADR-009 | **No spike** | Orca confirmed Electron + PTY + worktrees; we start with Phase 1 right away |
+| ADR-010 | **SQLite through `node:sqlite`** | built into Node 24 inside Electron 45: no native rebuild, WAL, synchronous API; moving to `better-sqlite3` later stays behind the thin `Db` interface |
+| ADR-011 | **One change context per task** (implemented) | `Source Control`, the list and the diff share the state of the selected workspace; git and the existing IPC stay the source of data, see §7.2.2 |
+| ADR-012 | **Card-based left workspace panel** (implemented) | instead of a session tree and a separate `Activity` block the sidebar is built from task cards following the Orca model: aggregated status, `Agent Activity` smart sorting, grouping/filters in `localStorage` and archive/pin/stage in SQLite, see §6.5.1 and the [plan](left-panel-plan.md) |
 
-Tauri-заметка: если позже понадобится установщик < 30 МБ, мобильный клиент или минимальный runtime, делаем отдельный spike на Tauri 2 + `portable-pty` + `xterm`. Это не «переезд одной кнопкой»: Node-core придётся переписать на Rust или тащить sidecar. Поэтому решение по Tauri принимается отдельно и по цифрам, а не по умолчанию.
+Tauri note: if an installer under 30 MB, a mobile client or a minimal runtime is needed later, we do a
+separate spike on Tauri 2 + `portable-pty` + `xterm`. It is not a one-button migration: the Node core
+would have to be rewritten in Rust or shipped as a sidecar. So the Tauri decision is made separately
+and on numbers, not by default.
 
 ## 1. TL;DR
 
-| Слой | Выбор |
+| Layer | Choice |
 |---|---|
 | Desktop shell | Electron 45 |
 | UI | React 19 + TypeScript + Vite (`electron-vite`) |
-| Стили | Tailwind CSS 4 + дизайн-токены и собственные примитивы в `packages/ui` |
-| Состояние | React state в foundation; Zustand + TanStack Query — когда появится необходимость |
-| Терминал | `@xterm/xterm` + `@xterm/addon-fit` + `@xterm/addon-search` |
-| PTY | `node-pty` (ConPTY на Windows) |
-| БД | SQLite через `node:sqlite` (Node 24 в Electron 45), WAL |
-| Git | системный `git` через `node:child_process` |
-| Watcher | `@parcel/watcher` на workspace и git-каталоге проекта; debounce 350 мс, событие `git:changed` на задачу |
-| Diff | `git diff` + собственный парсер; режимы `both`/`unstaged`/`staged`/`base`, каждый ответ несёт дескриптор сравнения; виртуализированный viewer и подсветка Shiki (JS engine, грамматики по требованию) |
-| Review comments | SQLite + inline threads в diff; отправка в активную PTY-сессию |
-| PR | не в MVP; GitHub/GitLab и checks — позже |
-| Валидация | `zod` на границе IPC |
-| Сборка | `electron-builder` (NSIS / dmg / AppImage) |
-| Тесты | Vitest + Playwright |
-| Платформы | Windows-first; macOS вторичен; Linux best effort |
-| Task kinds | `worktree` (по умолчанию) + `checkout` (singleton main checkout) |
-| Сессии | без daemon в MVP: закрытие окна прячет приложение в трей и PTY живут; полный выход завершает PTY, живые сессии возобновляются через `--continue`/`resume` |
+| Styles | Tailwind CSS 4 + design tokens and own primitives in `packages/ui` |
+| State | React state in the foundation; Zustand + TanStack Query when the need appears |
+| Terminal | `@xterm/xterm` + `@xterm/addon-fit` + `@xterm/addon-search` |
+| PTY | `node-pty` (ConPTY on Windows) |
+| DB | SQLite through `node:sqlite` (Node 24 in Electron 45), WAL |
+| Git | the system `git` through `node:child_process` |
+| Watcher | `@parcel/watcher` on the workspace and the project git directory; 350 ms debounce, a `git:changed` event per task |
+| Diff | `git diff` + our own parser; `both`/`unstaged`/`staged`/`base` modes, every response carries the comparison descriptor; virtualized viewer and Shiki highlighting (JS engine, grammars on demand) |
+| Review comments | SQLite + inline threads in the diff; sending into the active PTY session |
+| PR | not in the MVP; GitHub/GitLab and checks later |
+| Validation | `zod` on the IPC boundary |
+| Build | `electron-builder` (NSIS / dmg / AppImage) |
+| Tests | Vitest + Playwright |
+| Platforms | Windows-first; macOS secondary; Linux best effort |
+| Task kinds | `worktree` (default) + `checkout` (the singleton main checkout) |
+| Sessions | no daemon in the MVP: closing the window hides the app in the tray and the PTYs live on; a full quit ends the PTYs and live sessions resume through `--continue`/`resume` |
 
-Монорепозиторий на pnpm. Ядро (`packages/core`) — обычный Node-код, который сейчас живёт в main-процессе, а позже может быть вынесен в отдельный daemon без переписывания UI.
+A pnpm monorepo. The core (`packages/core`) is plain Node code that lives in the main process today
+and can later be moved into a separate daemon without rewriting the UI.
 
-## 2. Почему Electron, а не Tauri
+## 2. Why Electron and not Tauri
 
-Nest — это на 70% терминал и процессы, а не рендеринг. В этом месте у Electron есть проверенный стек:
+Nest is 70% terminal and processes, not rendering. That is where Electron has a proven stack:
 
-- `node-pty` — де-факто стандарт PTY для Electron, включая ConPTY на Windows;
-- `xterm.js` — тот же терминал, что в VS Code;
-- весь код на TypeScript, без переключения контекста в Rust;
-- Orca сама построена на Electron, то есть модель проверена на Windows;
-- проще нанимать людей и переиспользовать примеры.
+- `node-pty` is the de-facto PTY standard for Electron, ConPTY on Windows included;
+- `xterm.js` is the same terminal VS Code uses;
+- all the code is TypeScript, with no context switch into Rust;
+- Orca itself is built on Electron, so the model is proven on Windows;
+- it is easier to hire for and to reuse examples.
 
-Минусы: размер дистрибутива (~120–180 МБ) и память. Для инструмента, который держит 3–10 терминалов, это приемлемо.
+The downsides: distribution size (~120–180 MB) and memory. For a tool that holds 3–10 terminals that
+is acceptable.
 
-**Tauri 2** — разумная альтернатива, если критичен размер (~10–20 МБ). Но тогда PTY, git и файловые операции уходят в Rust (`portable-pty`, `git2`/CLI, `rusqlite`), а это больше работы и больше платформенных сюрпризов на Windows. Решение: начать на Electron, не смешивать слои, чтобы при необходимости заменить shell. Tauri-спайк — отдельный эксперимент после MVP, не часть текущего scope (ADR-001).
+**Tauri 2** is a reasonable alternative if size (~10–20 MB) is critical. But then PTY, git and file
+operations move into Rust (`portable-pty`, `git2`/CLI, `rusqlite`), which is more work and more
+platform surprises on Windows. The decision: start on Electron, keep the layers separate so the shell
+can be replaced if needed. The Tauri spike is a separate experiment after the MVP, not part of the
+current scope (ADR-001).
 
-**VS Code extension** — дешёвый UI, но мы получаем чужие ограничения на layout, процессы и распространение. Не подходит.
+**A VS Code extension** gives a cheap UI but we inherit someone else's limits on layout, processes and
+distribution. Not a fit.
 
-## 3. Процессы и слои
+## 3. Processes and layers
 
 ```
 ┌──────────────────────────── Electron ────────────────────────────┐
@@ -92,76 +102,80 @@ Nest — это на 70% терминал и процессы, а не ренд�
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-Почему ядро не в renderer:
+Why the core is not in the renderer:
 
-- PTY, файлы и git не должны жить в sandboxed renderer;
-- при перезапуске окна процессы и состояние не должны зависеть от UI;
-- ядро можно позже вынести в `nestd` и подключить по named pipe / WebSocket.
+- PTY, files and git must not live in a sandboxed renderer;
+- when the window restarts, processes and state must not depend on the UI;
+- the core can later be moved into `nestd` and reached over a named pipe / WebSocket.
 
-Почему не отдельный daemon сразу:
+Why not a separate daemon right away:
 
-- для MVP это лишняя сложность (IPC, lifecycle, версионирование протокола);
-- но границы (`HostAdapter`, RPC-контракт) проектируем так, чтобы вынос был механическим.
+- for the MVP that is needless complexity (IPC, lifecycle, protocol versioning);
+- but the boundaries (`HostAdapter`, the RPC contract) are designed so that the move is mechanical.
 
-## 4. Модули
+## 4. Modules
 
 ### `packages/shared`
 
-- zod-схемы доменных объектов;
-- типы RPC-контракта и событий;
-- общие утилиты: slug, branch name, форматирование, пути.
+- zod schemas for domain objects;
+- RPC contract and event types;
+- shared utilities: slug, branch name, formatting, paths.
 
 ### `packages/core`
 
-Чистый Node, без импортов Electron.
+Plain Node, no Electron imports.
 
-| Модуль | Ответственность |
+| Module | Responsibility |
 |---|---|
-| `db` | подключение SQLite, миграции, prepared statements |
-| `projects` | регистрация репозиториев, base ref, настройки |
-| `tasks` | worktree + main checkout, статусы, архив |
-| `git` | status, diff, stage, commit, push, worktree list; для checkout — корень проекта |
-| `comments` | review comments: CRUD, anchor task/file/line, отправка в сессию |
-| `sessions` | запуск PTY, lifecycle, статусы, scrollback; без daemon в MVP |
-| `settings` | настройки приложения: отключённые harness-профили, custom-команда |
-| `harness` | реестр профилей, detect installed, resume |
-| `hosts` | `HostAdapter`; сейчас только `LocalHost` |
-| `rpc` | регистрация методов, валидация, ошибки |
+| `db` | SQLite connection, migrations, prepared statements |
+| `projects` | repository registration, base ref, settings |
+| `tasks` | worktree + main checkout, statuses, archive |
+| `git` | status, diff, stage, commit, push, worktree list; the project root for a checkout |
+| `comments` | review comments: CRUD, anchor task/file/line, sending into a session |
+| `sessions` | PTY launch, lifecycle, statuses, scrollback; no daemon in the MVP |
+| `settings` | application settings: disabled harness profiles, custom command |
+| `harness` | profile registry, installed detection, resume |
+| `hosts` | `HostAdapter`; only `LocalHost` today |
+| `rpc` | method registration, validation, errors |
 
-`watcher` живёт в `apps/desktop/src/main`: `@parcel/watcher` — нативный модуль, а main-бандл выносит зависимости наружу, поэтому `packages/core` остаётся чистым Node-кодом без нативных require.
+`watcher` lives in `apps/desktop/src/main`: `@parcel/watcher` is a native module and the main bundle
+keeps dependencies external, so `packages/core` stays plain Node code without native requires.
 
 ### `apps/desktop/src/main`
 
-- создание `BrowserWindow`;
-- wiring core-сервисов;
-- IPC-роутер;
-- `WorkspaceWatcher`: `@parcel/watcher` на каждый workspace и на общий git-каталог проекта, debounce и `git:changed`;
-- tray и системные уведомления: клик по уведомлению показывает окно и открывает сессию; deep links — позже;
-- graceful shutdown: остановить PTY, закрыть watcher, checkpoint БД.
+- `BrowserWindow` creation;
+- wiring of the core services;
+- the IPC router;
+- `WorkspaceWatcher`: `@parcel/watcher` on every workspace and on the project's common git directory,
+  debounce and `git:changed`;
+- tray and system notifications: a click on a notification shows the window and opens the session;
+  deep links later;
+- graceful shutdown: stop the PTYs, close the watcher, checkpoint the database.
 
 ### `apps/desktop/src/preload`
 
 - `contextBridge.exposeInMainWorld('nest', ...)`;
-- только `invoke(method, input)` и `on(event, handler)`;
-- никаких прямых `ipcRenderer`, `fs`, `child_process`.
+- only `invoke(method, input)` and `on(event, handler)`;
+- no direct `ipcRenderer`, `fs`, `child_process`.
 
 ### `apps/desktop/src/renderer`
 
-- layout и экраны;
-- TanStack Query для `projects/tasks/sessions/git`;
-- Zustand для выбранной задачи, таба, размеров панелей;
-- xterm-инстансы в отдельном реестре, чтобы переживать переключение задач.
+- layout and screens;
+- TanStack Query for `projects/tasks/sessions/git`;
+- Zustand for the selected task, tab and panel sizes;
+- xterm instances in a separate registry so they survive task switching.
 
 ### `packages/ui`
 
-- кнопки, инпуты, табы, диалоги, статус-точки;
-- тема (dark first), типографика, иконки.
+- buttons, inputs, tabs, dialogs, status dots;
+- theme (dark first), typography, icons.
 
-## 5. RPC-контракт
+## 5. RPC contract
 
-Один типизированный канал. Все входы валидируются zod, все ошибки — структурированные.
+One typed channel. Every input is validated by zod, every error is structured.
 
-Набросок ниже фиксирует форму контракта; актуальный список методов и схем — `packages/shared/src/rpc.ts`.
+The sketch below fixes the shape of the contract; the current list of methods and schemas lives in
+`packages/shared/src/rpc.ts`.
 
 ```ts
 // packages/shared/src/rpc.ts
@@ -285,7 +299,7 @@ export const rpcContract = {
 };
 ```
 
-Настройки приложения (фактические методы):
+Application settings (the actual methods):
 
 ```ts
 'harness.list':    { input: z.object({ includeDisabled: z.boolean().optional() }), output: z.array(HarnessProfileSchema) },
@@ -296,7 +310,7 @@ export const rpcContract = {
 ```
 
 
-События main → renderer:
+Main → renderer events:
 
 ```ts
 export type NestEvent =
@@ -309,9 +323,15 @@ export type NestEvent =
   | { type: 'notification:activated'; sessionId?: string };
 ```
 
-`git:changed` адресован конкретной задаче. Renderer хранит счётчик версии на `taskId` и перезапрашивает status/diff только для выбранной задачи, поэтому события из чужих worktree не дёргают открытые панели.
+`git:changed` is addressed to a specific task. The renderer keeps a version counter per `taskId` and
+re-fetches status/diff only for the selected task, so events from other worktrees do not disturb the
+open panels.
 
-Сессии в renderer — reducer (`state/sessions.ts`): событие обновляет только свою строку, локальное закрытие ставит tombstone, а `sessions.list` сливается по ревизии, снятой перед запросом. Поздний ответ поэтому не воскрешает закрытые вкладки и не теряет запущенные за время запроса. Выбранная вкладка запоминается на задачу (`state/sessionTabs.ts`), так что A → B → A возвращает терминал A; дефолт (последняя живая) применяется только если её больше нет.
+Sessions in the renderer are a reducer (`state/sessions.ts`): an event updates only its own row, a
+local close places a tombstone, and `sessions.list` is merged against the revision taken before the
+request. A late response therefore does not resurrect closed tabs and does not lose sessions started
+while the request was in flight. The selected tab is remembered per task (`state/sessionTabs.ts`), so
+A → B → A returns terminal A; the default (the last live one) applies only when it no longer exists.
 
 Preload:
 
@@ -327,16 +347,16 @@ contextBridge.exposeInMainWorld('nest', {
 });
 ```
 
-Правила:
+Rules:
 
-- renderer не передаёт произвольные shell-команды; только `harnessId` из реестра;
-- все пути проверяются: должны лежать внутри зарегистрированного проекта/worktree;
-- ошибки имеют код (`GIT_DIRTY`, `WORKTREE_EXISTS`, `HARNESS_NOT_FOUND`, `PTY_SPAWN_FAILED`);
-- долгие операции возвращают `operationId` и стримят прогресс событиями.
+- the renderer never sends arbitrary shell commands; only a `harnessId` from the registry;
+- every path is checked: it must be inside the registered project/worktree;
+- errors carry a code (`GIT_DIRTY`, `WORKTREE_EXISTS`, `HARNESS_NOT_FOUND`, `PTY_SPAWN_FAILED`);
+- long operations return an `operationId` and stream progress as events.
 
-## 6. PTY и терминал
+## 6. PTY and terminal
 
-### 6.0 Последовательность запуска
+### 6.0 Launch sequence
 
 ```
 User            Renderer              Main / Core             Machine
@@ -358,7 +378,7 @@ User            Renderer              Main / Core             Machine
  │                 │                       ├────────────────────►│
 ```
 
-### 6.1 Запуск
+### 6.1 Launch
 
 ```ts
 import * as pty from 'node-pty';
@@ -373,225 +393,323 @@ const proc = pty.spawn(command, args, {
 });
 ```
 
-Windows-нюанс: `claude`, `codex`, `dsh` часто являются `.cmd`-шимами. `node-pty` не запускает `.cmd` напрямую. Решение:
+A Windows nuance: `claude`, `codex` and `dsh` are often `.cmd` shims, and `node-pty` does not launch
+`.cmd` directly. The solution:
 
-- резолвить команду через `where.exe` / `which`;
-- если это `.cmd`/`.bat`, запускать `cmd.exe /d /s /c "<command> <args>"`;
-- аргументы экранировать по правилам Windows (`windowsVerbatimArguments` / собственная функция);
-- логировать фактическую команду в session metadata для диагностики;
-- кодировка: ConPTY наследует OEM-кодовую страницу консоли (на русской Windows — `866`), поэтому
-  UTF-8-вывод агентов и кириллица путей приходят в renderer искажёнными. Перед запуском харнесса в
-  том же `cmd.exe /d /s /c` идёт `chcp 65001 >nul & %NEST_LAUNCH%`: консоль переключается на
-  UTF-8, код возврата и уже готовая кавычковая разметка команды в `%NEST_LAUNCH%` сохраняются, а
-  сессия выставляет `COLORTERM=truecolor`, `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8` — только если
-  профиль и окружение молчат, ручной override сильнее.
+- resolve the command through `where.exe` / `which`;
+- if it is a `.cmd`/`.bat`, launch `cmd.exe /d /s /c "<command> <args>"`;
+- escape arguments by Windows rules (`windowsVerbatimArguments` / our own function);
+- log the actual command into session metadata for diagnostics;
+- encoding: ConPTY inherits the OEM console code page (on a Russian Windows that is `866`), so UTF-8
+  output from agents and Cyrillic paths reach the renderer garbled. Before launching the harness, the
+  same `cmd.exe /d /s /c` runs `chcp 65001 >nul & %NEST_LAUNCH%`: the console switches to UTF-8, the
+  exit code and the already quoted command in `%NEST_LAUNCH%` are preserved, and the session sets
+  `COLORTERM=truecolor`, `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8` — only when the profile and the
+  environment are silent, a manual override wins.
 
-### 6.2 Поток данных
+### 6.2 Data flow
 
 ```
 pty.onData(chunk)
-  → буфер сессии + монотонная позиция (сразу, до отправки)
-  → batch: 8 ms или 64 KB ожидающей очереди
+  → session buffer + monotonic position (immediately, before sending)
+  → batch: 8 ms or 64 KB of pending queue
   → webContents.send('nest:event', { type:'session:data', data, start, end })
-  → renderer: подписка → snapshot → только байты после position
+  → renderer: subscribe → snapshot → only bytes after position
 ```
 
-- batching обязателен: TUI-агенты выдают много мелких escape-последовательностей; 200
-  микро-chunk'ов превращаются в одно событие, а очередь ограничена порогом 64 KB;
-- **позиция потока** — число UTF-16 units, полученных сессией с момента создания. Позиция
-  растёт монотонно даже когда буфер обрезан (4 MB) или сессия перезапущена через resume, поэтому
-  она и есть единственные часы для стыковки истории с live-выводом. Каждое `session:data` несёт
-  диапазон `[start, end)` и `end - start === data.length`;
-- `pty.pause()` по ack renderer'а описан в архитектуре как backpressure, но в текущем срезе не
-  реализован: очередь ограничена размером batch, а не окном подтверждений;
-- для 10+ сессий можно перейти на `MessageChannelMain` (отдельный port на сессию), но это
-  оптимизация, не MVP.
+- batching is mandatory: TUI agents emit a lot of small escape sequences; 200 micro-chunks become one
+  event, and the queue is capped at 64 KB;
+- **stream position** — the number of UTF-16 units the session has received since creation. The
+  position grows monotonically even when the buffer is trimmed (4 MB) or the session is restarted
+  through resume, so it is the only clock that can stitch history to live output. Every
+  `session:data` carries the range `[start, end)` and `end - start === data.length`;
+- `pty.pause()` on renderer ack is described in the architecture as backpressure but is not
+  implemented in the current slice: the queue is bounded by the batch size, not by an ack window;
+- for 10+ sessions we can move to `MessageChannelMain` (one port per session), but that is an
+  optimization, not the MVP.
 
-**Стыковка истории и live-вывода.** `sessions.scrollback` возвращает `{ data, position }` —
-snapshot и позицию, которую он покрывает. Renderer сначала подписывается на `session:data`,
-буферизует live-chunk'и, затем получает snapshot, пишет его и только после этого пишет буферные
-chunk'и, у которых `end > position`, в исходном порядке, обрезая пересечение по позиции. Так
-reload или LRU-remount не дублирует и не переставляет данные, а ANSI-последовательность
-собирается из непрерывных байтов. После `dispose()` xterm не получает ни одной записи.
+**Stitching history and live output.** `sessions.scrollback` returns `{ data, position }` — the
+snapshot and the position it covers. The renderer first subscribes to `session:data`, buffers live
+chunks, then gets the snapshot, writes it, and only after that writes the buffered chunks whose
+`end > position`, in their original order, trimming the overlap by position. That way a reload or an
+LRU remount neither duplicates nor reorders data, and an ANSI sequence is assembled from contiguous
+bytes. After `dispose()` xterm receives no writes at all.
 
 ### 6.3 Resize
 
-- `FitAddon.fit()` на `ResizeObserver` контейнера;
-- debounce 50 мс;
+- `FitAddon.fit()` on the container's `ResizeObserver`;
+- 50 ms debounce;
 - `pty.resize(cols, rows)`;
-- при скрытом табе не ресайзить, а запомнить размеры и применить при показе.
+- a hidden tab is not resized: its size is remembered and applied on show.
 
-### 6.4 Scrollback и восстановление
+### 6.4 Scrollback and recovery
 
-Хранится в SQLite в колонках `scrollback` и `stream_position` (позиция = конец сохранённых
-данных). Уровни записи:
+Stored in SQLite in the `scrollback` and `stream_position` columns (the position is the end of the
+saved data). Write levels:
 
-1. **Crash snapshot** — раз в 5 секунд по dirty-флагу пишется хвост буфера (не больше 256 KB) и
-   его позиция. Запись идёт с таймера, не из `onData`, поэтому не удорожает путь каждого chunk'а.
-   Цена: `UPDATE` на 256 KB на сессию, ~1–3 ms (WAL, локальный SSD) — на 10 сессий ~0.5 MB/s.
-   Принятое окно потери при аварии: вывод за последние ≤5 s, а восстановленный хвост никогда не
-   превышает 256 KB.
-2. **Exit / graceful shutdown** — пишется весь буфер (до 4 MB), поэтому штатное завершение
-   ничего не теряет.
+1. **Crash snapshot** — every 5 seconds, on a dirty flag, the tail of the buffer (at most 256 KB) and
+   its position are written. The write runs on a timer, not from `onData`, so it does not make the
+   path of every chunk more expensive. The cost: one 256 KB `UPDATE` per session, ~1–3 ms (WAL, local
+   SSD) — about 0.5 MB/s for 10 sessions. The accepted loss window on a crash is the output of the
+   last ≤5 s, and a recovered tail never exceeds 256 KB.
+2. **Exit / graceful shutdown** — the whole buffer is written (up to 4 MB), so a normal exit loses
+   nothing.
 
-Recovery не заявляет больше, чем сохранено: `stream_position` всегда равен концу сохранённого
-snapshot'а, resume прибавляет к нему маркер и продолжает счёт. Решение о автозапуске принимает
-явный маркер `stop_requested`, а не незавершённый статус: сессия, остановленная Stop, остаётся
-finished после Quit/рестарта.
+Recovery never claims more than was saved: `stream_position` always equals the end of the saved
+snapshot, and a resume adds a marker to it and continues counting. The decision to auto-start is made
+by the explicit `stop_requested` marker, not by an unfinished status: a session stopped with Stop
+stays finished after a Quit/restart.
 
-При открытии сессии:
+When a session is opened:
 
-- если процесс жив — создаём xterm, пишем snapshot и продолжаем поток с его позиции;
-- если процесс умер — пишем сохранённый snapshot; больше данных нет, поэтому «хвоста» после
-  него не бывает (он был потерян аварией и не заявлялся);
-- если snapshot пуст — сессия открывается с пустого экрана.
+- if the process is alive, an xterm is created, the snapshot is written and the stream continues from
+  its position;
+- if the process is dead, the saved snapshot is written; there is no more data, so there is no "tail"
+  after it (it was lost in the crash and never claimed);
+- if the snapshot is empty, the session opens with a blank screen.
 
-Сериализация экрана headless-xterm (`@xterm/headless` + `@xterm/addon-serialize`) остаётся
-отдельным улучшением: сейчас snapshot — это сырой ANSI-хвост, а не экран.
+Serializing the headless xterm screen (`@xterm/headless` + `@xterm/addon-serialize`) remains a
+separate improvement: today a snapshot is a raw ANSI tail, not a screen.
 
-### 6.5 Инстансы терминалов
+### 6.5 Terminal instances
 
-- Держим смонтированными до 8 xterm-инстансов (активные + недавние).
-- Порядок LRU по выбранной сессии: выбранная поднимается в начало, девятая вытесняется.
-- Вытесненный терминал dispose-ится; PTY продолжает работать, новый вывод копится в scrollback, и при повторном выборе xterm монтируется заново и проигрывает сохранённый scrollback.
-- При переключении задачи не убиваем PTY; скрываем контейнер.
-- Крестик на вкладке (или средний клик) закрывает её окончательно: PTY останавливается, строка сессии и scrollback удаляются из БД; `Stop` в терминале, наоборот, оставляет сессию для resume.
-- Кнопка `+` открывает новую вкладку, стрелка рядом — общий пикер профилей (Terminal + агенты). Что делает сам `+`, задаёт настройка `newSessionDefault`: `ask` (пикер) или конкретный профиль.
-- Сайдбар (ADR-012, см. §6.5.1) агрегирует статус сессий на уровне карточки задачи и ранжирует задачи по вниманию (`Agent Activity`), не дублируя завершённые вкладки под каждой задачей. `Idle` по-прежнему означает «агент затих, процесс жив», а не «ждёт ответа»: без hooks Nest не выделяет `needs_input`.
+- Up to 8 xterm instances stay mounted (active + recent).
+- LRU order by the selected session: the selected one moves to the front, the ninth is evicted.
+- An evicted terminal is disposed; the PTY keeps running, new output accumulates in the scrollback, and
+  picking it again mounts a fresh xterm that replays the saved scrollback.
+- Switching tasks does not kill PTYs; the container is hidden.
+- The cross on a tab (or a middle click) closes it for good: the PTY is stopped, the session row and
+  its scrollback are deleted from the database; `Stop` in the terminal, on the contrary, keeps the
+  session for resume.
+- The `+` button opens a new tab, the arrow next to it opens the shared profile picker (Terminal +
+  agents). What `+` itself does is set by `newSessionDefault`: `ask` (the picker) or a specific profile.
+- The sidebar (ADR-012, see §6.5.1) aggregates session status at the task card level and ranks tasks by
+  attention (`Agent Activity`) without duplicating finished tabs under every task. `Idle` still means
+  "the agent went quiet, the process is alive", not "waiting for an answer": without hooks Nest does
+  not distinguish `needs_input`.
 
-### 6.5.1 Левая панель рабочих пространств (ADR-012)
+### 6.5.1 The left workspace panel (ADR-012)
 
-Детальный план переработки, макет, разбивка по этапам и итог реализации — в [left-panel-plan.md](left-panel-plan.md).
+The detailed rework plan, the mockup, the stage breakdown and the outcome are in
+[left-panel-plan.md](left-panel-plan.md).
 
-- **Единица навигации — карточка задачи (`WorkspaceCard`), а не дерево PTY-строк.** Исторические и завершённые сессии принадлежат вкладкам центра и панели `Sessions` справа; карточка в левой панели показывает название задачи (с бейджем `main` для `checkout`), ветку, этап работы (`todo` / `in_progress` / `in_review` / `done`), агрегированный слот статуса (`failed > working > idle > unread > inactive`), сводку живых агентов и локальные изменения Git (`+/-` из `gitSnapshot`, без блокировки холодного старта). Отдельный прыгающий блок `Activity` над проектами убирается: задачи, требующие внимания, поднимаются сортировкой `Agent Activity`, а у свёрнутых групп в заголовке горит сводный индикатор работающих и непрочитанных карточек.
-- **Чистый планировщик списка (`sidebarPlan.ts`).** Фильтрация, поиск, секция `Pinned`, группировка (`Project` / `Status` / `None`), сортировка (`Agent Activity` / `Recent` / `Name` / `Manual` с 5-минутным окном защиты новых задач `CREATE_GRACE_MS`, чтобы фоновый вывод в старой задаче не топил только что созданную) и `orderMainCheckoutFirst` считаются чистой функцией без React и DOM. Результат — плоский массив строк для рендера, виртуализации и навигации стрелками.
-- **Разделение хранения: домен в SQLite, раскладка и вид в `localStorage`.** Свойства самой сущности (`tasks.workflow_status`, `pinned`, `notes`, `archived_at`, `unread`, `sort_order`; `projects.sort_order`, `hidden`) хранятся в SQLite (миграция 13). Геометрия колонки (`leftPanelLayout.ts` → `nest.leftPanel`: ширина `220…440 px`, коллапс в рейл `28 px`, overlay `.left-drawer` при ширине окна `<= 980 px`) и настройки вида (`sidebarView.ts` → `nest.sidebarView`: группировка, сортировка, `Detailed`/`Compact`, свёрнутые группы и фильтры) хранятся в `localStorage` и не требуют миграций БД.
-- **Переименование без поломки путей.** `tasks.update({ title })` меняет только отображаемый заголовок задачи и шлёт `task:updated`; каталог `workspace_path`, `slug` и ветка на диске не переименовываются, поэтому живые PTY и открытые дескрипторы файлов продолжают работать без перезапуска.
-- **Архивация против удаления.** `tasks.archive` запрещён для `main checkout` (`cannot_archive_checkout`); для worktree-задачи он останавливает живые PTY (`stop_requested = 1`), снимает `pinned`, ставит `status = 'archived'` и исключает путь из `WorkspaceWatcher.sync`, чтобы архивные worktree не тратили файловые наблюдатели. Сам worktree на диске, ветка, scrollback и комментарии сохраняются; `tasks.restore` возвращает задачу в активный список и заново подписывает watcher. Полное удаление с диска остаётся отдельным действием `tasks.remove` через неблокирующий `DeleteTaskDialog` (с проверкой dirty-файлов и опцией `deleteBranch`, без системного `window.confirm`).
+- **The unit of navigation is a task card (`WorkspaceCard`), not a tree of PTY rows.** Historical and
+  finished sessions belong to the centre tabs and the `Sessions` panel on the right; a card in the left
+  panel shows the task title (with a `main` badge for a `checkout`), the branch, the workflow stage
+  (`todo` / `in_progress` / `in_review` / `done`), an aggregated status slot
+  (`failed > working > idle > unread > inactive`), a summary of live agents and local git changes
+  (`+/-` from `gitSnapshot`, without blocking the cold start). The separate jumping `Activity` block
+  above the projects goes away: tasks that need attention rise through `Agent Activity` sorting, and a
+  collapsed group shows a combined indicator of working and unread cards in its header.
+- **A pure list planner (`sidebarPlan.ts`).** Filtering, search, the `Pinned` section, grouping
+  (`Project` / `Status` / `None`), sorting (`Agent Activity` / `Recent` / `Name` / `Manual`, with a
+  5-minute `CREATE_GRACE_MS` protection window so that background output in an old task does not sink a
+  freshly created one) and `orderMainCheckoutFirst` are computed by a pure function without React or
+  the DOM. The result is a flat array of rows for rendering, virtualization and arrow-key navigation.
+- **Storage split: the domain in SQLite, layout and appearance in `localStorage`.** Properties of the
+  entity itself (`tasks.workflow_status`, `pinned`, `notes`, `archived_at`, `unread`, `sort_order`;
+  `projects.sort_order`, `hidden`) live in SQLite (migration 13). The column geometry
+  (`leftPanelLayout.ts` → `nest.leftPanel`: width `220…440 px`, collapse into a `28 px` rail, an
+  overlay `.left-drawer` when the window is `<= 980 px` wide) and the appearance settings
+  (`sidebarView.ts` → `nest.sidebarView`: grouping, sorting, `Detailed`/`Compact`, collapsed groups and
+  filters) live in `localStorage` and need no database migrations.
+- **Renaming without breaking paths.** `tasks.update({ title })` changes only the displayed task title
+  and emits `task:updated`; the `workspace_path` directory, the `slug` and the branch on disk are not
+  renamed, so live PTYs and open file descriptors keep working without a restart.
+- **Archive versus delete.** `tasks.archive` is refused for the `main checkout`
+  (`cannot_archive_checkout`); for a worktree task it stops live PTYs (`stop_requested = 1`), clears
+  `pinned`, sets `status = 'archived'` and removes the path from `WorkspaceWatcher.sync` so that
+  archived worktrees do not consume file watchers. The worktree on disk, the branch, the scrollback and
+  the comments are kept; `tasks.restore` returns the task to the active list and re-subscribes the
+  watcher. A full delete from disk stays a separate `tasks.remove` action through the non-blocking
+  `DeleteTaskDialog` (with a dirty-file check and a `deleteBranch` option, without the system
+  `window.confirm`).
 
-### 6.6 Жизненный цикл и приложение
+### 6.6 Lifecycle and the app
 
-В MVP **нет фонового daemon**, но закрытие окна не убивает работу:
+The MVP has **no background daemon**, but closing the window does not kill the work:
 
-- при закрытии окна Nest скрывается в трей, PTY-процессы и xterm продолжают жить; повторный клик по иконке или запуск Nest показывает то же окно и те же терминалы;
-- полный выход (**Quit Nest** в меню трея) завершает все PTY-процессы;
-- сессии, которые были живы в этот момент, помечаются `resume_on_start = 1`;
-- при следующем запуске они автоматически возобновляются в тех же вкладках: по сохранённому `harness_session_id`, если он `exact`, иначе через `--continue` / `resume --last` (latest); `heuristic` id автоматически не применяется никогда;
-- id беседы определяется discovery-адаптером после старта: OpenCode — `session list --format json`, Codex/pi/Claude/Qwen — свежие JSONL по `cwd`, Copilot — `workspace.yaml`; поиск повторяется после ввода. `exact` получает только id, который напечатал сам запущенный процесс, либо единственная беседа, появившаяся после старта, когда на том же `cwd` нет второй вкладки; при неоднозначности id не записывается (остаётся latest). Один id не может принадлежать двум сессиям проекта: перед записью идёт claim-проверка в БД;
-- автоматическое latest-возобновление не запускается, если на том же `cwd` есть другая вкладка того же harness: `--continue` мог бы открыть её беседу;
-- в БД сессии, завершившиеся сами или остановленные пользователем, помечаются `exited`/`failed`;
-- snapshot/scrollback сохраняется, новый вывод дописывается после маркера `── resume <harness> ──`;
-- для остальных завершённых сессий доступна кнопка `Resume exact` / `Resume latest`; неудачный exact-resume сбрасывает id и оставляет сессию для latest-повтора;
-- `NEST_AUTO_RESUME=0` отключает автозапуск.
+- when the window closes Nest hides in the tray, the PTY processes and xterms keep living; clicking the
+  icon again or starting Nest shows the same window and the same terminals;
+- a full exit (**Quit Nest** in the tray menu) ends every PTY process;
+- sessions that were alive at that moment are marked `resume_on_start = 1`;
+- on the next start they resume automatically in the same tabs: by the saved `harness_session_id` if it
+  is `exact`, otherwise through `--continue` / `resume --last` (latest); a `heuristic` id is never
+  applied automatically;
+- the conversation id is determined by the discovery adapter after the start: OpenCode through
+  `session list --format json`, Codex/pi/Claude/Qwen from fresh JSONL by `cwd`, Copilot from
+  `workspace.yaml`; the lookup repeats after input. `exact` is given only to an id the launched process
+  printed itself, or to the single conversation that appeared after the start when there is no second
+  tab on the same `cwd`; in an ambiguous case no id is written (it stays latest). One id cannot belong
+  to two sessions of a project: a claim check in the database runs before the write;
+- automatic latest-resume does not start when another tab of the same harness sits on the same `cwd`:
+  `--continue` could open its conversation;
+- in the database, sessions that ended on their own or were stopped by the user are marked
+  `exited`/`failed`;
+- the snapshot/scrollback is preserved and new output is appended after the
+  `── resume <harness> ──` marker;
+- other finished sessions get a `Resume exact` / `Resume latest` button; a failed exact-resume clears
+  the id and leaves the session for a latest retry;
+- `NEST_AUTO_RESUME=0` disables auto-start.
 
-Это осознанное упрощение: PTY переживает закрытие окна, пока приложение живёт в трее, но не полный выход из процесса или перезагрузку. Полное выживание PTY без перезапуска CLI после Quit — отдельный этап с `nestd`, после MVP.
+This is a deliberate simplification: a PTY survives the window closing while the app lives in the tray,
+but not a full process exit or a reboot. Full PTY survival without restarting the CLI after Quit is a
+separate stage with `nestd`, after the MVP.
 
-### 6.7 Безопасность терминала
+### 6.7 Terminal security
 
-- `allowProposedApi: true` только ради decorations у `@xterm/addon-search`; xterm закреплён версией, а приложение не исполняет код из PTY-потока как API;
-- ссылки в выводе — `@xterm/addon-web-links`, открываются по Ctrl/Cmd+клику через `app.openExternal`, который пропускает только `http:`, `https:` и `mailto:`;
-- clipboard: `Ctrl+Shift+C/V` на Linux/Windows, `Cmd+Shift+C/V` на macOS; `Ctrl+C` копирует только когда есть выделение, иначе уходит в PTY как SIGINT;
-- не интерпретировать вывод агента как HTML.
+- `allowProposedApi: true` only for the decorations of `@xterm/addon-search`; xterm is pinned by version
+  and the app never executes code from the PTY stream as an API;
+- links in the output go through `@xterm/addon-web-links` and open on Ctrl/Cmd+click through
+  `app.openExternal`, which allows only `http:`, `https:` and `mailto:`;
+- clipboard: `Ctrl+Shift+C/V` on Linux/Windows, `Cmd+Shift+C/V` on macOS; `Ctrl+C` copies only when
+  there is a selection, otherwise it goes to the PTY as SIGINT;
+- agent output is never interpreted as HTML.
 
-### 6.8 Уведомления и непрочитанное
+### 6.8 Notifications and unread
 
-Политика живёт в renderer: только он знает, открыта ли эта сессия и в фокусе ли окно. Main владеет системными уведомлениями и маршрутизацией клика.
+The policy lives in the renderer: only it knows whether this session is open and whether the window has
+focus. Main owns the system notifications and the click routing.
 
-- сессия перешла из `starting`/`running`/`idle` в `exited`/`failed` → `notifications.show` вызывается, если окно не в фокусе (или скрыто в трей); `failed` помечается `urgent` и содержит exit code;
-- если завершилась не открытая сейчас сессия, растёт её unread-счётчик: бейдж на вкладке терминала, в строке сессии, у задачи (сумма) и в карточке Sessions;
-- unread снимается при выборе сессии, при возврате фокуса в окно или по клику на уведомление;
-- сумма unread уходит в `notifications.badge`: `app.setBadgeCount` для dock/taskbar и tooltip трея; на Windows счётчик на иконке не рисуется — остаётся бейдж в UI;
-- клик по уведомлению показывает окно, фокусирует его и отправляет `notification:activated`, renderer открывает соответствующую сессию;
-- `NEST_DISABLE_NOTIFICATIONS=1` отключает только системные тосты (e2e и тихий режим), unread-бейджи продолжают работать;
-- уведомления best-effort: `Notification.isSupported()` проверяется, ошибки не ломают сессию. `needs_input` не уведомляем — без hooks мы его не знаем.
+- a session moved from `starting`/`running`/`idle` to `exited`/`failed` → `notifications.show` is called
+  if the window is not focused (or is hidden in the tray); `failed` is marked `urgent` and carries the
+  exit code;
+- if the session that finished is not the open one, its unread counter grows: a badge on the terminal
+  tab, in the session row, on the task (a sum) and on the Sessions card;
+- unread is cleared when the session is selected, when focus returns to the window or on a notification
+  click;
+- the unread sum goes to `notifications.badge`: `app.setBadgeCount` for the dock/taskbar and the tray
+  tooltip; on Windows no counter is drawn on the icon — the UI badge remains;
+- a notification click shows the window, focuses it and sends `notification:activated`, and the renderer
+  opens the matching session;
+- `NEST_DISABLE_NOTIFICATIONS=1` disables only the system toasts (e2e and silent mode), unread badges
+  keep working;
+- notifications are best effort: `Notification.isSupported()` is checked, errors do not break a session.
+  `needs_input` is not notified — without hooks we do not know it.
 
-На Windows тосты требуют AppUserModelID; main выставляет `dev.nest.desktop` (совпадает с `appId` в `electron-builder.yml`).
+On Windows toasts require an AppUserModelID; main sets `dev.nest.desktop` (it matches `appId` in
+`electron-builder.yml`).
 
-### 6.8.1 Создание задачи как операция
+### 6.8.1 Task creation as an operation
 
-`tasks.create` принимает `operationId` от renderer, `task:progress` повторяет его вместе с `step`
-(`fetch`, `worktree`, `setup`, `start`…), а `task:operation` закрывает операцию состоянием
-`done | failed | aborted` (с `taskId` или сообщением). Дерево показывает ожидающую строку по
-`operationId`, поэтому прогресс виден и с закрытой модалкой.
+`tasks.create` takes an `operationId` from the renderer, `task:progress` repeats it together with
+`step` (`fetch`, `worktree`, `setup`, `start`…), and `task:operation` closes the operation with the
+state `done | failed | aborted` (with a `taskId` or a message). The tree shows a pending row by
+`operationId`, so progress is visible even with the modal closed.
 
-`tasks.preview` — read-only: он считает slug, ветку, путь и эффективную базу, ничего не создавая и
-не делая сетевых вызовов. `tasks.abort` снимает флаг операции; `create` проверяет его между шагами
-(`throwIfAborted`) и откатывает только свои артефакты (worktree, ветку, строку задачи) — чужие
-worktree не трогаются, сессия не стартует. `Cancel` в модалке вызывает `abort`, `Close` просто
-закрывает окно.
+`tasks.preview` is read-only: it computes the slug, branch, path and effective base without creating
+anything and without network calls. `tasks.abort` clears the operation flag; `create` checks it between
+steps (`throwIfAborted`) and rolls back only its own artifacts (worktree, branch, task row) — foreign
+worktrees are not touched and the session does not start. `Cancel` in the modal calls `abort`, `Close`
+just closes the window.
 
-База задачи: явный `baseRef` → сохранённый `projects.default_base_ref` (миграция 12, заполняется
-лениво для старых строк через `ensureDefaultBase`) → текущая ветка. Default при добавлении проекта
-— `origin/HEAD`, иначе текущая ветка; `fetch` не выполняется.
+The task base: an explicit `baseRef` → the saved `projects.default_base_ref` (migration 12, filled
+lazily for old rows through `ensureDefaultBase`) → the current branch. The default when a project is
+added is `origin/HEAD`, otherwise the current branch; `fetch` is not run.
 
 ### 6.9 Command palette
 
-`Ctrl+Shift+P` открывает палитру команд (намеренно не `Ctrl+K` — в шелле это kill-line). Renderer строит плоский список `CommandItem` на каждый рендер: задачи, сессии, запуск доступных harness, stop/resume текущей сессии, переключение панелей Git/History/Compare/Diff/Sessions, `New task`, `Add project`, `Settings`, `Reveal workspace`, `Refresh git`, `Fetch`, `Pull`. `filterCommands` сортирует совпадения по prefix > substring > subsequence и учитывает `detail`/`keywords`.
+`Ctrl+Shift+P` opens the command palette (deliberately not `Ctrl+K` — that is kill-line in a shell).
+The renderer builds a flat list of `CommandItem` on every render: tasks, sessions, launching available
+harnesses, stop/resume of the current session, switching the Git/History/Compare/Diff/Sessions panels,
+`New task`, `Add project`, `Settings`, `Reveal workspace`, `Refresh git`, `Fetch`, `Pull`.
+`filterCommands` sorts matches by prefix > substring > subsequence and takes `detail`/`keywords` into
+account.
 
-Палитра — обычный `modal-overlay` с `max-height` и скроллом: ↑↓/Enter/Esc, клик по строке, фокус в поле поиска, выбранная строка подскролливается. Команда выполняется после закрытия палитры, поэтому `New task`/`Settings` открываются без наложения модалов.
+The palette is a regular `modal-overlay` with `max-height` and scrolling: ↑↓/Enter/Esc, a click on a
+row, focus in the search field, the selected row scrolls into view. A command runs after the palette
+closes, so `New task`/`Settings` open without stacked modals.
 
-Вкладка правой колонки поднята в `App` (`RightTab`), чтобы палитра могла переключать её теми же callbacks, что и кнопки. Когда фокус в терминале, xterm-хендлер распознаёт `Ctrl+Shift+P` и возвращает `false`, не отправляя его в PTY; глобальный keydown-listener открывает палитру. Пока открыт другой модал, shortcut игнорируется.
+The right column tab is lifted into `App` (`RightTab`) so that the palette can switch it with the same
+callbacks as the buttons. When the terminal has focus, the xterm handler recognises `Ctrl+Shift+P` and
+returns `false` without sending it to the PTY; the global keydown listener opens the palette. While
+another modal is open the shortcut is ignored.
 
-Остальные глобальные сочетания описаны в `renderer/src/shortcuts.ts` одной чистой функцией
-`resolveShortcut(event, { terminalFocused })` и покрыты unit-тестами:
+The other global shortcuts are described in `renderer/src/shortcuts.ts` by one pure function
+`resolveShortcut(event, { terminalFocused })` and covered by unit tests:
 
-- `Ctrl+N` — диалог новой задачи для выбранного проекта;
-- `Ctrl+B` / `Ctrl+Shift+B` — свернуть или развернуть левую панель (`Ctrl+B` — только вне терминала, `Ctrl+Shift+B` — везде);
-- `Ctrl+W` — закрыть активную вкладку задачи;
-- `Ctrl+Tab` / `Ctrl+Shift+Tab` — следующая / предыдущая вкладка задачи;
-- `Ctrl+`` — вернуть каретку в активный терминал.
+- `Ctrl+N` — the new-task dialog for the selected project;
+- `Ctrl+B` / `Ctrl+Shift+B` — collapse or expand the left panel (`Ctrl+B` only outside the terminal,
+  `Ctrl+Shift+B` everywhere);
+- `Ctrl+W` — close the active task tab;
+- `Ctrl+Tab` / `Ctrl+Shift+Tab` — next / previous task tab;
+- `Ctrl+`` — return the caret to the active terminal.
 
-`Ctrl+Tab`, `Ctrl+Shift+B` и `Ctrl+`` не заняты шеллом, поэтому xterm-хендлер возвращает для них `false` всегда.
-`Ctrl+N` (history-next), `Ctrl+B` (backward-char / префикс tmux) и `Ctrl+W` (kill-word) остаются за PTY, пока фокус внутри терминала:
-глобальный listener получает их только при фокусе вне xterm, иначе bash теряет свои биндинги.
-Пока открыт любой модал (палитра, Settings, новая задача), все сочетания кроме `Ctrl+Shift+P`
-игнорируются.
+`Ctrl+Tab`, `Ctrl+Shift+B` and `Ctrl+`` are not taken by the shell, so the xterm handler always returns
+`false` for them.
+`Ctrl+N` (history-next), `Ctrl+B` (backward-char / tmux prefix) and `Ctrl+W` (kill-word) stay with the
+PTY while focus is inside the terminal: the global listener receives them only when focus is outside
+xterm, otherwise bash loses its bindings.
+While any modal is open (palette, Settings, new task), every shortcut except `Ctrl+Shift+P` is ignored.
 
-### 6.10 Загрузка, пустые состояния и ошибки
+### 6.10 Loading, empty states and errors
 
-Состояния делятся на три уровня:
+The states are split into three levels:
 
-- **Оболочка.** Пока `loadInitial` не ответил, renderer показывает `BootSkeleton`: та же сетка (три колонки, titlebar, статусбар), но вместо данных — блоки `Skeleton`. Поэтому первый кадр уже похож на Nest, а не на пустое окно. Если первичная загрузка упала, показывается `FatalScreen` с текстом ошибки и кнопкой `Try again`, которая повторяет `loadInitial` без перезапуска приложения.
-- **Панель.** `panelPhase` (`panelState.ts`) сводит `loading` / `error` / `hasData` в `loading | idle | error | ready`: ошибка важнее старых данных, а данные при обновлении не мигают скелетоном. Git и Diff при ошибке показывают inline `ErrorState` с `Try again`; скелетоны повторяют структуру панели (`GitPanelSkeleton`, `DiffPanelSkeleton`). Панели правой колонки привязаны к `task.id` через `key`, поэтому смена задачи не показывает файлы предыдущей. Ошибки действий остаются тостами, ошибки чтения — в панели.
-- **Пустое состояние.** `EmptyState` используется для «нет проекта», «нет задачи», «нет сессий» и «нет изменений»; при первом запуске кнопка `Add project` ведёт прямо в диалог. Если все harness-профили выключены в настройках, стартовый экран терминала объясняет это и открывает Settings, вместо неверного «команды не найдены в PATH».
+- **Shell.** Until `loadInitial` answers the renderer shows `BootSkeleton`: the same grid (three columns,
+  titlebar, status bar) but with `Skeleton` blocks instead of data. So the first frame already looks like
+  Nest, not like an empty window. If the initial load fails, a `FatalScreen` with the error text and a
+  `Try again` button is shown, and the button repeats `loadInitial` without restarting the app.
+- **Panel.** `panelPhase` (`panelState.ts`) reduces `loading` / `error` / `hasData` to
+  `loading | idle | error | ready`: an error outranks stale data, and data does not flash a skeleton while
+  refreshing. Git and Diff show an inline `ErrorState` with `Try again` on error; skeletons repeat the
+  panel structure (`GitPanelSkeleton`, `DiffPanelSkeleton`). Right column panels are bound to `task.id`
+  through `key`, so switching tasks does not show the previous task's files. Action errors stay toasts,
+  read errors live in the panel.
+- **Empty state.** `EmptyState` is used for "no project", "no task", "no sessions" and "no changes"; on
+  the first run the `Add project` button leads straight into the dialog. If every harness profile is
+  disabled in settings, the terminal start screen explains that and opens Settings instead of a wrong
+  "commands not found in PATH".
 
-`ErrorBoundary` в `main.tsx` ловит падение renderer: вместо белого окна — сообщение, stack под `Details` и `Reload Nest`; PTY-сессии живут в main, поэтому reload окна их не убивает. Скелетоны уважают `prefers-reduced-motion`.
+The `ErrorBoundary` in `main.tsx` catches a renderer crash: instead of a white window there is a message,
+the stack under `Details` and `Reload Nest`; PTY sessions live in main, so reloading the window does not
+kill them. Skeletons respect `prefers-reduced-motion`.
 
-## 7. Git и workspace
+## 7. Git and workspace
 
-### 7.0 Два вида workspace
+### 7.0 Two kinds of workspace
 
 | kind | path | branch | setup | delete |
 |---|---|---|---|---|
-| `worktree` | `~/Nest/worktrees/<project>-<id8>/<task>` | `nest/<slug>` | да | да, с проверкой dirty |
-| `checkout` | корень проекта | текущая ветка | нет | нет, только вместе с проектом |
+| `worktree` | `~/Nest/worktrees/<project>-<id8>/<task>` | `nest/<slug>` | yes | yes, with a dirty check |
+| `checkout` | the project root | the current branch | no | no, only together with the project |
 
-`checkout` — singleton: один на проект. Он создаётся автоматически при добавлении проекта и не участвует в `git worktree add/remove`. Все git-операции для него выполняются в корне проекта.
+`checkout` is a singleton: one per project. It is created automatically when a project is added and does
+not take part in `git worktree add/remove`. All git operations for it run in the project root.
 
-### 7.1 Создание задачи
+### 7.1 Creating a task
 
-Для `worktree`:
+For a `worktree`:
 
 ```
 1. validate project path
-2. save setup script on the project (если пришёл из модалки)
-3. git fetch --prune            (best effort: 60 с, пропускается без remotes)
+2. save setup script on the project (if it came from the modal)
+3. git fetch --prune            (best effort: 60 s, skipped without remotes)
 4. git worktree add --no-track -b <branch> <path> <base>
 5. insert task row (kind=worktree, status=active)
 6. setup:
-   - copy .env / .env.local    (только если файла ещё нет в worktree)
-   - run setup script in the worktree (10 минут, вывод попадает в ошибку)
-7. on setup failure: tasks.setup_error = причина, задача и worktree остаются
+   - copy .env / .env.local    (only if the file does not exist in the worktree yet)
+   - run setup script in the worktree (10 minutes, the output goes into the error)
+7. on setup failure: tasks.setup_error = the reason, the task and the worktree stay
 8. start session (optional)
 ```
 
-`base` — локальная ветка (`main`) или remote-tracking (`origin/main`); вторая разрешается после `git fetch`, поэтому задача может стартовать от свежего upstream. Setup script хранится в `projects.setup_script`, запоминается при создании задачи и подставляется в модалку New task.
+`base` is a local branch (`main`) or a remote-tracking one (`origin/main`); the latter is resolved after
+`git fetch`, so a task can start from a fresh upstream. The setup script lives in
+`projects.setup_script`, is remembered when a task is created and is pre-filled in the New task modal.
 
-`--no-track` держит базу и upstream раздельно: `nest/<slug>` стартует от `origin/main`, но не наследует его как свой upstream, поэтому первый push публикует саму задачу. Если у существующей задачи upstream указывает на другую ветку, `git.push` возвращает `upstream_mismatch` и путь публикации (`push -u <remote> <branch>`); чужой upstream перезаписывается только с `publish: true`. Создание задач сериализуется внутри проекта, поэтому две одновременные задачи не делят ни slug, ни путь, ни ветку. Откат после неудачного INSERT убирает только созданные этой операцией worktree и ветку (ветку — если её не использует другой worktree).
+`--no-track` keeps the base and the upstream apart: `nest/<slug>` starts from `origin/main` but does not
+inherit it as its own upstream, so the first push publishes the task itself. If an existing task's
+upstream points at another branch, `git.push` returns `upstream_mismatch` and the way to publish
+(`push -u <remote> <branch>`); a foreign upstream is overwritten only with `publish: true`. Task creation
+is serialized inside a project, so two simultaneous tasks share neither slug, path nor branch. A rollback
+after a failed INSERT removes only the worktree and branch this operation created (the branch only if no
+other worktree uses it).
 
-Создание остаётся одним синхронным RPC, но по пути core шлёт события `task:progress` (`fetch` → `worktree` → `setup`); модалка показывает текущий шаг, а не просто «Creating…».
+Creation stays one synchronous RPC, but along the way the core emits `task:progress` events
+(`fetch` → `worktree` → `setup`); the modal shows the current step instead of a plain "Creating…".
 
-Для `checkout`:
+For a `checkout`:
 
 ```
 1. validate project path
@@ -601,156 +719,307 @@ worktree не трогаются, сессия не стартует. `Cancel` �
 5. start session (optional)
 ```
 
-В UI это `tasks.openCheckout`: возвращает существующий singleton, ничего не создаёт и не трогает файлы; выбор `Main checkout` в модалке просто открывает его.
+In the UI this is `tasks.openCheckout`: it returns the existing singleton, creates nothing and touches no
+files; choosing `Main checkout` in the modal simply opens it.
 
 Rollback:
 
-- если worktree создан, а setup упал — задача остаётся, причина лежит в `tasks.setup_error`, worktree не удаляем автоматически (пользователь может зайти и посмотреть, в сайдбаре горит бейдж `setup`);
-- если worktree не создан — ничего не пишем в БД, показываем ошибку;
-- branch создаётся только вместе с worktree; при откате удаляем только ветку, созданную этой операцией, и только если её не использует ни один worktree (чужой worktree или ветку не трогаем);
-- для checkout rollback не нужен: мы не создаём файлов и не меняем ветку.
+- if the worktree was created but setup failed, the task stays, the reason is in `tasks.setup_error`, and
+  the worktree is not deleted automatically (the user can go in and look, the sidebar shows a `setup`
+  badge);
+- if the worktree was not created, nothing is written to the database and the error is shown;
+- a branch is created only together with a worktree; on rollback only the branch this operation created
+  is deleted, and only if no worktree uses it (a foreign worktree or branch is never touched);
+- a checkout needs no rollback: we create no files and change no branch.
 
-### 7.2 Команды
+### 7.2 Commands
 
-| Действие | Команда |
+| Action | Command |
 |---|---|
 | repo root | `git rev-parse --show-toplevel` |
 | common dir | `git rev-parse --git-common-dir` |
-| current branch | `git rev-parse --abbrev-ref HEAD` (для main checkout) |
+| current branch | `git rev-parse --abbrev-ref HEAD` (for the main checkout) |
 | base ref | `git symbolic-ref refs/remotes/origin/HEAD` → fallback `origin/main` |
 | status | `git status --porcelain=v1 --branch -z --untracked-files=all` |
-| numstat | по-сторонне: `git diff --numstat -z -M --cached` (staged) и `git diff --numstat -z -M` (unstaged) → `stagedAdditions`/`unstagedAdditions`; у untracked — `0`, у бинарных — `null` |
+| numstat | per side: `git diff --numstat -z -M --cached` (staged) and `git diff --numstat -z -M` (unstaged) → `stagedAdditions`/`unstagedAdditions`; `0` for untracked, `null` for binary |
 | diff (unstaged) | `git diff --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <path>` |
 | staged diff | `git diff --cached --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <path>` |
-| diff `both` | оба вызова выше, объединение по файлу: частично staged файл виден дважды со своей стороной (`staged`, `unstaged`) |
-| diff `base` | `git diff <base_ref>` где `base_ref` — записанный при создании задачи ref (`tasks.base_ref`), иначе compare-base; рабочая сторона включает индекс |
-| untracked | читать файл, показывать как added; бинарные — placeholder, строки считает сам Nest (лимит 1 МБ и первые 200 файлов) |
+| diff `both` | both calls above, merged per file: a partially staged file appears twice with its own side (`staged`, `unstaged`) |
+| diff `base` | `git diff <base_ref>` where `base_ref` is the ref recorded at task creation (`tasks.base_ref`), otherwise the compare base; the working side includes the index |
+| untracked | read the file and show it as added; binary ones as a placeholder, Nest counts the lines itself (1 MB and the first 200 files limit) |
 | stage | `git add -A -- <path>` |
-| unstage | `git restore --staged -- <path>`; у rename/copy передаются оба пути (источник — только для rename) |
-| discard | `git restore --source=HEAD --staged --worktree -- <path>`; при `side: unstaged` у частично staged файла — `git restore --worktree -- <path>` (индекс сохраняется); у rename — оба пути, у copy — только новый; untracked — `git clean -f -- <path>` |
-| commit | `git commit -m <message>`; с `amend` — `git commit --amend -m <message>` |
-| push | без upstream — `git push -u <remote> <branch>`; со своим upstream — `git push`; force — `--force-with-lease` после подтверждения; чужой upstream — `upstream_mismatch` и публикация только с `publish` |
-| log | `git log --max-count=<n+1> --skip=<m> --format=<NUL-поля>`; `scope` → `--topo-order --branches --remotes --tags` (`all`), без `--remotes` (`branches`), `HEAD` (`head`) или проверенный `<ref>`; `search` → фильтрация разобранной страницы (subject/body/author/email/префикс хеша, окно скана 2000 коммитов); лимит 300; без HEAD — пустая страница |
-| commit detail | `git log -1 --format=<meta>` + `git diff <parent> <hash>` (корневой — `git show`, merge — первый parent) |
-| branches | `git for-each-ref --format=... refs/heads refs/remotes` (в формате есть `%(worktreepath)`) + `git symbolic-ref --short -q HEAD`, `git remote -v` |
-| files по ревизии | `git ls-tree -r -z --name-only <ref> --`, размер — `git cat-file -s <ref>:<path>`, содержимое — `git show <ref>:<path>` |
-| межветочный diff | `git merge-base <base> <head>` (иначе `<base>`) + `git diff --no-color -M --unified=3 <from> <head> [-- <path>]` |
-| compare | `git rev-list --left-right --count <base>...<head>`, `git merge-base`, `git log <base>..<head>`, numstat/name-status от merge-base |
-| fetch | `git fetch --prune` (60 с, без remotes — `no_remotes`) |
-| pull | `git pull --ff-only` (120 с, non-ff — `pull_not_fast_forward`) |
-| checkout | `git switch <branch>`; remote — `git switch --track <remote>`; новая — `git switch -c <name> [<from>]` |
-| delete worktree | `git worktree remove <path>`; `--force` — только после подтверждения dirty-файлов |
+| unstage | `git restore --staged -- <path>`; for rename/copy both paths are passed (the source only for rename) |
+| discard | `git restore --source=HEAD --staged --worktree -- <path>`; with `side: unstaged` on a partially staged file — `git restore --worktree -- <path>` (the index is kept); both paths for a rename, only the new one for a copy; untracked — `git clean -f -- <path>` |
+| commit | `git commit -m <message>`; with `amend` — `git commit --amend -m <message>` |
+| push | without an upstream — `git push -u <remote> <branch>`; with its own upstream — `git push`; force — `--force-with-lease` after a confirmation; a foreign upstream — `upstream_mismatch`, publishing only with `publish` |
+| log | `git log --max-count=<n+1> --skip=<m> --format=<NUL fields>`; `scope` → `--topo-order --branches --remotes --tags` (`all`), without `--remotes` (`branches`), `HEAD` (`head`) or a checked `<ref>`; `search` → filtering of the parsed page (subject/body/author/email/hash prefix, a 2000-commit scan window); limit 300; no HEAD — an empty page |
+| commit detail | `git log -1 --format=<meta>` + `git diff <parent> <hash>` (the root one — `git show`, a merge — the first parent) |
+| branches | `git for-each-ref --format=... refs/heads refs/remotes` (the format contains `%(worktreepath)`) + `git symbolic-ref --short -q HEAD`, `git remote -v` |
+| files by revision | `git ls-tree -r -z --name-only <ref> --`, the size — `git cat-file -s <ref>:<path>`, the content — `git show <ref>:<path>` |
+| cross-branch diff | `git merge-base <base> <head>` (otherwise `<base>`) + `git diff --no-color -M --unified=3 <from> <head> [-- <path>]` |
+| compare | `git rev-list --left-right --count <base>...<head>`, `git merge-base`, `git log <base>..<head>`, numstat/name-status from the merge base |
+| fetch | `git fetch --prune` (60 s, without remotes — `no_remotes`) |
+| pull | `git pull --ff-only` (120 s, non-ff — `pull_not_fast_forward`) |
+| checkout | `git switch <branch>`; remote — `git switch --track <remote>`; new — `git switch -c <name> [<from>]` |
+| delete worktree | `git worktree remove <path>`; `--force` only after a dirty-file confirmation |
 | list worktrees | `git worktree list --porcelain` |
 
-Все команды — через `node:child_process.execFile` с массивом аргументов, `windowsHide: true`, таймаутом и `maxBuffer`. Долгие (`fetch`, `status` на огромном репо, `diff`) должны уходить в worker thread или дочерний процесс, чтобы не блокировать main.
+Every command goes through `node:child_process.execFile` with an argument array, `windowsHide: true`, a
+timeout and `maxBuffer`. Long ones (`fetch`, `status` on a huge repo, `diff`) must move to a worker
+thread or a child process so that main is not blocked.
 
-Все ref/commit-аргументы проходят `assertRef` (`packages/core/src/git/refs.ts`): allowlist символов, запрет `-` в начале, `..`, `@{`, `//` и `.lock`. Paths для stage/discard дополнительно проверяются на принадлежность workspace и на наличие реальных изменений.
+Every ref/commit argument passes `assertRef` (`packages/core/src/git/refs.ts`): a character allowlist, no
+leading `-`, no `..`, `@{`, `//` or `.lock`. Paths for stage/discard are additionally checked for
+belonging to the workspace and for real changes.
 
-### 7.2.1 Рабочая область центра: Diff, Git Graph и чтение чужих веток
+### 7.2.1 The centre workspace: Diff, Git Graph and reading foreign branches
 
-**Центр — рабочая область задачи, а не только терминал.** В средней колонке (`section.center`) рядом с вкладками сессий живут инструментальные вкладки задачи: `Diff` (патч или read-only сравнение ревизий) и `Graph` (история всего репозитория). Состояние центра (`apps/desktop/src/renderer/src/state/centerTabs.ts`) хранится на задачу: какие вкладки открыты, какая поверхность активна (`terminal` / `diff` / `graph`), охват и ref графа, выбранный коммит, цель межветочного сравнения. Переключение `A → B → A` возвращает ту поверхность, на которой пользователь оставил задачу, а удаление задачи забирает и это состояние (`forgetTaskCenter`), как и снимок git.
+**The centre is the task workspace, not just the terminal.** In the middle column (`section.center`),
+next to the session tabs, live the task's tool tabs: `Diff` (a patch or a read-only comparison of
+revisions) and `Graph` (the history of the whole repository). The centre state
+(`apps/desktop/src/renderer/src/state/centerTabs.ts`) is kept per task: which tabs are open, which
+surface is active (`terminal` / `diff` / `graph`), the graph scope and ref, the selected commit, the
+cross-branch comparison target. Switching `A → B → A` returns to the surface the user left the task on,
+and deleting a task also drops that state (`forgetTaskCenter`), just like the git snapshot.
 
-- **Терминалы не размонтируются.** Слои центра лежат в одном боксе и переключаются CSS-классом (`display: none`), а не условным рендером, поэтому `TerminalPane` и смонтированные `TerminalView` (лимит 8) остаются в DOM под `Diff` и `Graph`. Пока слой скрыт, `ResizeObserver` не отправляет в `sessions.resize` нулевой размер (проверка `cols <= 0 || rows <= 0`), а при возврате на терминал вызывается `applyFit()`. Это дешевле сохранения и восстановления xterm и единственный способ не потерять живой PTY при просмотре патча.
-- **Закрытие вкладки возвращает терминал.** Активная инструментальная вкладка закрывается `Escape`, `×` и средним кликом. Ключ уступает тому, кто владеет им раньше (композер комментария, подтверждение, список изменений со снятием выбора); поверхность `terminal` им не закрывается.
-- **Правая панель остаётся списком.** Клик по строке изменений, `Open diff` и `Graph` открывают вкладку в центре и **не меняют** раздел правой панели: `Source Control` с деревом изменений и блоком коммита остаётся на экране, поэтому патч и список видны одновременно, а клик по второму файлу меняет патч в один клик. Ширина колонки при открытии патча не меняется (`widen` удалён); в узком окне (`drawer`) инструмент центра закрывает drawer, потому что подложка перекрывает центр.
-- **Файл ≠ весь патч.** Клик по строке задаёт `selection = { path, mode }`; `Show all files` в полосе цели сбрасывает выбор, не закрывая вкладку. `Open diff` и команда палитры означают весь патч задачи и снимают запомненный выбор, поэтому «весь diff» всегда один и тот же независимо от того, что открывали раньше.
+- **Terminals are not unmounted.** The centre layers sit in one box and switch with a CSS class
+  (`display: none`), not with conditional rendering, so `TerminalPane` and the mounted `TerminalView`s
+  (limit 8) stay in the DOM under `Diff` and `Graph`. While the layer is hidden, `ResizeObserver` does
+  not send a zero size to `sessions.resize` (a `cols <= 0 || rows <= 0` check), and returning to the
+  terminal calls `applyFit()`. That is cheaper than saving and restoring xterm and the only way not to
+  lose a live PTY while viewing a patch.
+- **Closing the tab returns the terminal.** The active tool tab closes on `Escape`, `×` and a middle
+  click. The key yields to whoever owns it earlier (the comment composer, a confirmation, the change
+  list clearing its selection); the `terminal` surface is not closed by it.
+- **The right panel stays a list.** A click on a change row, `Open diff` and `Graph` open a tab in the
+  centre and **do not change** the right panel section: `Source Control` with the change tree and the
+  commit block stays on screen, so the patch and the list are visible at the same time, and a click on
+  a second file changes the patch in one click. The column width does not change when a patch opens
+  (`widen` was removed); in a narrow window (`drawer`) a centre tool closes the drawer, because the
+  overlay covers the centre.
+- **A file is not the whole patch.** A click on a row sets `selection = { path, mode }`; `Show all
+  files` in the target bar resets the selection without closing the tab. `Open diff` and the palette
+  command mean the whole task patch and clear the remembered selection, so "the whole diff" is always
+  the same regardless of what was opened before.
 
-**`Git Graph` — всё дерево репозитория.** Граф читает `git.log` с `scope`: `all` (по умолчанию) — `--topo-order --branches --remotes --tags`, то есть локальные ветки, remote-tracking и теги, но намеренно не `--all`, чтобы `refs/stash` не засорял дерево; `branches` — без remote-tracking (шумные репозитории); `head` — только история текущей ветки; `ref` — конкретная ветка или тег после `assertRef`/`assertRevision`. Раскладка дорожек считается в renderer (`gitGraph.ts`) по `hash`/`parents[]` в `--topo-order`, без внешних библиотек: обычные merge, octopus-слияния и обрыв на границе пагинации; список виртуализирован (`@tanstack/react-virtual`), предки `HEAD` подсвечены, ref-бейджи кликабельны. Поиск по сообщению, автору и префиксу хеша — параметр `search` в `git.log`, а не фильтрация в UI, поэтому он одинаково работает для загруженных и ещё не загруженных страниц.
+**`Git Graph` — the whole repository tree.** The graph reads `git.log` with a `scope`: `all` (default) —
+`--topo-order --branches --remotes --tags`, that is local branches, remote-tracking ones and tags, but
+deliberately not `--all`, so that `refs/stash` does not clutter the tree; `branches` — without
+remote-tracking (noisy repositories); `head` — the history of the current branch only; `ref` — a
+specific branch or tag after `assertRef`/`assertRevision`. The lane layout is computed in the renderer
+(`gitGraph.ts`) from `hash`/`parents[]` in `--topo-order`, without external libraries: ordinary merges,
+octopus merges and a cut at the pagination boundary; the list is virtualized
+(`@tanstack/react-virtual`), the ancestors of `HEAD` are highlighted, ref badges are clickable. Search by
+message, author and hash prefix is a `search` parameter of `git.log`, not a UI filter, so it works the
+same for loaded and not yet loaded pages.
 
-`GitBranchSchema.worktreePath` заполняется из `%(worktreepath)` в `git for-each-ref`, поэтому UI знает, какая ветка уже открыта в другом worktree, не запуская второй процесс `git worktree list`. Спецификатор есть в Git 2.23 и новее; на более старом Git чтение повторяется форматом без этого атома, поле остаётся `null`, и бейдж `worktree` просто не показывается.
+`GitBranchSchema.worktreePath` is filled from `%(worktreepath)` in `git for-each-ref`, so the UI knows
+which branch is already open in another worktree without running a second `git worktree list` process.
+The specifier exists in Git 2.23 and newer; on older Git the read repeats with a format without that
+atom, the field stays `null` and the `worktree` badge is simply not shown.
 
-**Чужую ветку читают без `checkout`.** Просмотр не трогает рабочее дерево, индекс и живые PTY:
+**A foreign branch is read without `checkout`.** Viewing touches neither the working tree, nor the index,
+nor live PTYs:
 
-- `files.list`/`files.read` принимают `ref`: дерево строится через `git ls-tree -r -z --name-only <ref> --`, содержимое читается из объекта (`git cat-file -s` + `git show <ref>:<path>`), рабочая копия на диске не участвует; путь проходит те же проверки, что и путь workspace, плюс запрет `<rev>:<path>` выражений вне дерева;
-- `git.compareDiff` отдаёт `DiffFile[]` для `git diff <merge-base|base> <head> [-- <path>]` и питает read-only вкладку `Diff` из `Compare` и `Compare with HEAD`; stage/unstage и заметки в этом режиме недоступны, потому что сравнение ревизий — не рабочее дерево, к которому привязаны комментарии;
-- `Compare` открывает коммит в `Graph`, а файл — его межветочный патч в центре; `Browse files` отправляет `Files` в read-only режим ревизии, `New task from branch` открывает диалог с предзаполненным `baseRef`.
+- `files.list`/`files.read` accept a `ref`: the tree is built through
+  `git ls-tree -r -z --name-only <ref> --`, the content is read from the object (`git cat-file -s` +
+  `git show <ref>:<path>`), the working copy on disk is not involved; the path passes the same checks as
+  a workspace path plus a ban on `<rev>:<path>` expressions outside the tree;
+- `git.compareDiff` returns `DiffFile[]` for `git diff <merge-base|base> <head> [-- <path>]` and feeds
+  the read-only `Diff` tab from `Compare` and `Compare with HEAD`; stage/unstage and notes are not
+  available in that mode, because a revision comparison is not the working tree the comments are
+  anchored to;
+- `Compare` opens a commit in `Graph`, and a file — its cross-branch patch in the centre; `Browse files`
+  puts `Files` into the read-only revision mode, `New task from branch` opens the dialog with a
+  pre-filled `baseRef`.
 
-Смена ветки остаётся отдельным явным действием (`Switch here`) и недоступна для ветки, занятой другим worktree.
+Switching a branch stays a separate explicit action (`Switch here`) and is unavailable for a branch
+occupied by another worktree.
 
-**Изменения и сравнения в списке.** `Source Control` показывает изменения деревом (сворачиваемые каталоги, одиночные цепочки схлопываются: `apps/desktop/src/main`) или плоским списком. Дерево строится в renderer (`fileTree.ts`, без запросов к core) из плоских путей `git status`/`git diff`/`files.list`, поэтому одинаково работает для изменений, коммита, сравнения веток и файлов проекта. `Files` показывает tracked и untracked-файлы без ignored (`git ls-files --cached --others --exclude-standard`, лимит 5000); клик открывает read-only превью (первые 512 КБ, бинарные — без текста) с подсветкой Shiki, путь проверяется на принадлежность workspace. `Compare` — три-точечное сравнение `base...head` (как в PR): коммиты, которых нет в базе, и файлы, изменённые относительно merge-base; по умолчанию база — upstream текущей ветки, затем `origin/HEAD`, затем `origin/main`, затем `main`.
+**Changes and comparisons in the list.** `Source Control` shows changes as a tree (collapsible
+directories, single chains collapse: `apps/desktop/src/main`) or as a flat list. The tree is built in the
+renderer (`fileTree.ts`, no core requests) from the flat paths of `git status`/`git diff`/`files.list`,
+so it works the same for changes, a commit, a branch comparison and project files. `Files` shows tracked
+and untracked files without ignored ones (`git ls-files --cached --others --exclude-standard`, limit
+5000); a click opens a read-only preview (the first 512 KB, binary ones without text) with Shiki
+highlighting, and the path is checked for belonging to the workspace. `Compare` is a three-dot
+`base...head` comparison (like a PR): commits missing in the base and files changed relative to the merge
+base; by default the base is the upstream of the current branch, then `origin/HEAD`, then `origin/main`,
+then `main`.
 
-Ветка — состояние git, а не задачи: `git.status` остаётся единственным источником правды для `Source Control`, шапки и статусбара, а core при каждом чтении статуса и после успешного `git.checkout` переносит её в `tasks.branch`. Поэтому `tasks.branch` — зеркало для сайдбара, палитры, уведомлений и перезапуска, а исходная ветка задачи живёт отдельно в `tasks.base_ref`; detached HEAD (`HEAD`) зеркало не перезаписывает.
+The branch is git state, not task state: `git.status` stays the only source of truth for
+`Source Control`, the header and the status bar, and the core copies it into `tasks.branch` on every
+status read and after a successful `git.checkout`. So `tasks.branch` is a mirror for the sidebar, the
+palette, notifications and restart, while the original task branch lives separately in `tasks.base_ref`;
+a detached HEAD (`HEAD`) does not overwrite the mirror.
 
-Pull не создаёт merge-коммитов: при расхождении возвращается `pull_not_fast_forward`, и пользователь решает сам. Push после amend сначала идёт обычным путём, а `--force-with-lease` предлагается только после отклонения и явного подтверждения. Переключение ветки и discard — действия пользователя с подтверждением dirty-изменений в UI; Nest по-прежнему не сбрасывает main checkout сам.
+Pull creates no merge commits: a divergence returns `pull_not_fast_forward` and the user decides. A push
+after an amend first takes the normal path, and `--force-with-lease` is offered only after a rejection
+and an explicit confirmation. Switching a branch and discard are user actions with a dirty-change
+confirmation in the UI; Nest still never resets the main checkout on its own.
 
-PR и checks в MVP нет. Если появятся позже, это отдельный `CodeHostProvider` (GitHub/GitLab), а не часть GitService.
+The MVP has no PRs and checks. If they come later, that is a separate `CodeHostProvider`
+(GitHub/GitLab), not part of GitService.
 
-### 7.2.2 Правая панель — целевое решение ADR-011
+### 7.2.2 The right panel — the target decision of ADR-011
 
-Очерёдность, приёмка и итог — в [плане переработки](right-panel-plan.md); центр, граф и чтение чужих веток — в §7.2.1.
+The order, the acceptance criteria and the outcome are in the [rework plan](right-panel-plan.md); the
+centre, the graph and reading foreign branches are in §7.2.1.
 
-- **Один владелец состояния в renderer.** Контроллер по `taskId` хранит снимок `git.status` для шапки приложения, строки состояния, `Source Control` и счётчиков diff. Чистая проекция `indexStatus`/`worktreeStatus` строит staged/unstaged/untracked/conflict; `staged: boolean` не является исключающим классификатором. Признак `unborn` приходит прямо в `GitStatus` (из `## No commits yet on …`), а не выводится из списка веток: пока `git.branches` грузится или падает, пустой репозиторий не должен выглядеть как репозиторий с `HEAD`. Загружать branches, history, patch и комментарии независимо по запросу UI; их ошибки не превращаются в ошибку статуса.
-- **Счётчики и `Discard` считаются по стороне.** `+/-` приходят по-сторонне (`stagedAdditions`/`unstagedAdditions` из отдельных `--cached` и worktree `numstat`), иначе частично staged файл показывал суммарную разницу `HEAD → worktree` в обеих секциях и терял числа, когда стороны гасили друг друга. `git.discard` принимает `side`: у строки `Unstaged` частично staged файла откатывается только рабочее дерево (`git restore --worktree`), staged-часть остаётся в индексе. Untracked-файл удаляется и на unborn-ветке; tracked-строке без `HEAD` `Discard` запрещён с текстом «сначала unstage».
-- **Мутации одной задачи сериализуются.** `MutationQueue` держит по одному промис-цепочке на workspace, поэтому stage/unstage/discard/commit/checkout/pull/push/fetch не сталкиваются на `.git/index.lock`; чтения не ждут. Неудачная мутация освобождает слот, а не блокирует следующие.
-- **Видимость — счётчик подписчиков, не флаг.** Шапка приложения и `Source Control` читают одну задачу, поэтому видимость хранится как `Map<taskId, count>`: пока панель открыта или свёрнута в рейл, `git:changed` перечитывает статус, и бейдж в рейле не замирает. Инвалидация для задачи без подписчиков только помечает снимок устаревшим.
-- **Инвалидация, не сброс UI.** `git:changed` остаётся сигналом перечитать данную задачу. Объединять watcher, RPC-событие и локальное завершение операции в повторное чтение; помечать запросы ревизией и отбрасывать ответы на запросы, начатые до более свежей инвалидации или мутации. Если данные устарели, показывать это, не выдавать их за текущие и не выполнять по ним опасные действия. Конфликтующие мутации из Nest одной задачи сериализуются в main/core, входы повторно проверяются перед применением; внешние процессы не контролируются, после конфликта/ошибки нужен refresh, а не автоматический повтор записи. Изменения общих refs через watcher инвалидируют и другие затронутые задачи проекта, но скрытые панели не перезапрашиваются сразу.
-- **Один выбор для списка и diff.** Цель `{ taskId, path, mode }` (`staged` / `unstaged` для локальной строки) живёт в памяти задачи, а не в компоненте: список и патч в центре читают её одновременно, поэтому выбор переживает переход в `Diff` и обратно и никогда не требует второго поиска файла. У патча сохраняется дескриптор; область комментариев пользуется тем же сравнением, а заметки вне патча остаются доступными. Когда выбранный файл или сторона исчезли, показываем причину и предлагаем другую сторону, не открывая другой патч молча. Черновик коммита, `Amend`, фильтр и выбор — в памяти renderer на задачу, `Amend` одноразовый и сбрасывается успешным коммитом; ширина и свёрнутость панели — локальные настройки интерфейса. Обязательной миграции SQLite нет.
-- **Граница не меняется.** Сначала переиспользовать typed RPC: `git.status`, `git.diff` с `path` и `mode`, stage/unstage/commit, branches/history/compare и сетевые операции. Если не хватает признака для принятия решения (например, конфликта или доступности upstream), расширять схему в shared и ответ core/IPC под конкретный сценарий, а не парсить stderr в renderer. Main/core валидируют привязку к workspace, литеральные пути и Git-цели; команды остаются массивами аргументов. Обычный commit — без `stageAll`; pull — fast-forward only. Reject push сам по себе не даёт права на force: нужен явный выбор и lease для конкретной цели. Нет reset main checkout или автоматического discard.
+- **One owner of state in the renderer.** A controller per `taskId` holds the `git.status` snapshot for
+  the app header, the status bar, `Source Control` and the diff counters. A pure projection of
+  `indexStatus`/`worktreeStatus` builds staged/unstaged/untracked/conflict; `staged: boolean` is not an
+  exclusive classifier. The `unborn` flag arrives directly in `GitStatus` (from
+  `## No commits yet on …`) instead of being derived from the branch list: while `git.branches` loads or
+  fails, an empty repository must not look like a repository with a `HEAD`. Load branches, history, the
+  patch and the comments independently on UI demand; their errors do not become a status error.
+- **Counters and `Discard` are computed per side.** `+/-` come per side (`stagedAdditions`/
+  `unstagedAdditions` from separate `--cached` and worktree `numstat`), otherwise a partially staged file
+  showed the total `HEAD → worktree` difference in both sections and lost numbers when the sides
+  cancelled out. `git.discard` takes a `side`: on an `Unstaged` row of a partially staged file only the
+  working tree is reverted (`git restore --worktree`), the staged part stays in the index. An untracked
+  file is deleted on an unborn branch too; a tracked row without `HEAD` gets `Discard` refused with the
+  text "unstage first".
+- **Mutations of one task are serialized.** `MutationQueue` keeps one promise chain per workspace, so
+  stage/unstage/discard/commit/checkout/pull/push/fetch do not collide on `.git/index.lock`; reads do not
+  wait. A failed mutation releases the slot instead of blocking the next ones.
+- **Visibility is a subscriber count, not a flag.** The app header and `Source Control` read the same
+  task, so visibility is a `Map<taskId, count>`: while the panel is open or collapsed into the rail,
+  `git:changed` re-reads the status and the badge in the rail does not freeze. Invalidation for a task
+  with no subscribers only marks the snapshot stale.
+- **Invalidation, not a UI reset.** `git:changed` stays a signal to re-read that task. Merge the watcher,
+  the RPC event and the local completion of an operation into one re-read; tag requests with a revision
+  and drop responses to requests started before a newer invalidation or mutation. If the data is stale,
+  show that, do not present it as current and do not run dangerous actions on it. Conflicting mutations
+  from Nest for one task are serialized in main/core and the inputs are re-checked before applying;
+  external processes are not controlled, so a conflict or an error needs a refresh, not an automatic
+  write retry. Changes to shared refs through the watcher invalidate the other affected tasks of the
+  project too, but hidden panels are not re-fetched immediately.
+- **One selection for the list and the diff.** The target `{ taskId, path, mode }` (`staged` / `unstaged`
+  for a local row) lives in the task's memory, not in a component: the list and the patch in the centre
+  read it at the same time, so the selection survives going to `Diff` and back and never needs a second
+  file lookup. The patch keeps its descriptor; the comment area uses the same comparison, and notes
+  outside the patch stay available. When the selected file or side disappears, we show the reason and
+  offer the other side instead of silently opening another patch. The commit draft, `Amend`, the filter
+  and the selection live in renderer memory per task, `Amend` is one-shot and resets on a successful
+  commit; the panel width and collapsed state are local UI settings. No SQLite migration is required.
+- **The boundary does not change.** Reuse the typed RPC first: `git.status`, `git.diff` with `path` and
+  `mode`, stage/unstage/commit, branches/history/compare and the network operations. If a flag needed
+  for a decision is missing (a conflict or upstream availability, for example), extend the schema in
+  shared and the core/IPC response for that scenario instead of parsing stderr in the renderer.
+  Main/core validate workspace binding, literal paths and git targets; commands stay argument arrays. A
+  regular commit is without `stageAll`; a pull is fast-forward only. A rejected push alone does not grant
+  the right to force: an explicit choice and a lease for that target are required. There is no reset of
+  the main checkout and no automatic discard.
 
 ### 7.3 Watcher
 
-`WorkspaceWatcher` (main-процесс) держит набор подписок и пересобирает его при каждом изменении списка проектов/задач (`sync(tasks)`), а не при каждом событии:
+`WorkspaceWatcher` (main process) keeps a set of subscriptions and rebuilds it whenever the list of
+projects/tasks changes (`sync(tasks)`), not on every event:
 
-- **workspace задачи** — рабочее дерево без `node_modules` и `.git`: агент или редактор пишет файл, Nest видит изменение;
-- **git-каталог проекта** один на проект (`git rev-parse --absolute-git-dir`): в нём лежат `index`, `HEAD`, `refs`, `packed-refs`, а также `worktrees/<slug>/…`, поэтому одно наблюдение покрывает и main checkout, и все его worktree. Игнорируем `objects`, `logs`, `lfs` и `*.lock` — от них меняется только служебный шум;
-- debounce 350 мс на задачу: пачка событий от `pnpm install` или сохранения файла даёт одно событие `git:changed` (у события есть `taskId`);
-- renderer по `git:changed` инкрементит версию только этой задачи и перезапрашивает `git.status`/`git.diff`;
-- события не считаются истиной: git остаётся источником правды, watcher лишь говорит «перечитай»;
-- отсутствующий workspace (worktree удалили между sync) просто пропускается, следующий sync уберёт подписку;
-- при выходе `close()` снимает все подписки и таймеры.
+- **the task workspace** — the working tree without `node_modules` and `.git`: an agent or an editor
+  writes a file and Nest sees the change;
+- **the project git directory**, one per project (`git rev-parse --absolute-git-dir`): it holds `index`,
+  `HEAD`, `refs`, `packed-refs` and also `worktrees/<slug>/…`, so one subscription covers both the main
+  checkout and all its worktrees. We ignore `objects`, `logs`, `lfs` and `*.lock` — only service noise
+  changes there;
+- a 350 ms debounce per task: a burst of events from `pnpm install` or a file save gives one
+  `git:changed` event (the event carries a `taskId`);
+- on `git:changed` the renderer bumps the version of that task only and re-fetches `git.status`/`git.diff`;
+- events are not treated as truth: git stays the source of truth, the watcher only says "read again";
+- a missing workspace (a worktree removed between syncs) is simply skipped, the next sync drops the
+  subscription;
+- on exit `close()` removes every subscription and timer.
 
-`@parcel/watcher` — нативный модуль (N-API, prebuild `@parcel/watcher-win32-x64`), поэтому он объявлен зависимостью desktop-приложения, а не core, и распакован из asar (`asarUnpack`).
+`@parcel/watcher` is a native module (N-API, prebuild `@parcel/watcher-win32-x64`), so it is a dependency
+of the desktop app, not of core, and is unpacked from asar (`asarUnpack`).
 
-### 7.4 Краевые случаи
+### 7.4 Edge cases
 
-- пути с пробелами и кириллицей — всегда массив аргументов, не склейка строк;
-- Windows long paths (>260) — включить long path support, предупреждать в настройках;
-- file locks (antivirus, editor) — `git worktree remove` может упасть; предложить `Force delete` и повторить;
-- dirty worktree — удаление возвращает `workspace_dirty` со списком файлов; UI сначала спрашивает подтверждение и только потом передаёт `force: true`;
-- удаление задачи — единый lifecycle: сначала подтверждённая остановка PTY (`sessions_not_stopped` при таймауте), затем `git worktree remove`. Успешный exit-код Git не считается доказательством: строка `tasks` удаляется только когда путь исчез с диска **и** больше не значится в `git worktree list --porcelain`. Ошибка Git или `git status` — `worktree_remove_failed` / `worktree_status_failed` с путём, stderr и подсказкой для повтора; задача, сессии и комментарии остаются. `git worktree prune` выполняется только когда путь уже отсутствует, но регистрация осталась, и после него регистрация перепроверяется; ветки Nest не удаляет;
-- удаление проекта — останавливает и ждёт все PTY задач проекта, включая main checkout; при неподтверждённой остановке проект и все строки остаются. После подтверждённой остановки удаляются только записи (задачи, сессии, комментарии, настройки), а checkout и worktree остаются на диске и не регистрируются заново при повторном добавлении проекта; `git worktree remove` для удаления проекта Nest не запускает;
-- submodules и LFS — не поддерживаем в MVP, показываем предупреждение;
-- detached HEAD в worktree-задаче — задача не создаётся, показываем ошибку;
-- detached HEAD в main checkout — работать можно, но показываем предупреждение и не даём создать worktree-задачу от «detached» base;
-- base ref не существует — предложить `git fetch` или выбрать другой;
-- репозиторий уже имеет worktree на этой ветке — предложить открыть существующий;
-- main checkout грязный — это нормально: не удаляем, не сбрасываем, показываем изменения в Diff;
-- ветку main checkout сменили снаружи — обновляем `branch` при следующем `git.status`, не перезаписываем без предупреждения;
-- попытка создать второй main checkout — возвращаем существующий singleton, а не создаём дубль;
-- `git worktree list --porcelain` включает основной worktree (корень проекта) — при синхронизации пропускаем его, чтобы не создать дубль main checkout;
-- workspace исчез или переименован снаружи — `git()` проверяет `cwd` и возвращает `workspace_missing`, а не вводящий в заблуждение `git_not_found`; панель показывает ошибку с повтором, задача остаётся в списке.
+- paths with spaces and Cyrillic — always an argument array, never string concatenation;
+- Windows long paths (>260) — enable long path support, warn in settings;
+- file locks (antivirus, editor) — `git worktree remove` may fail; offer `Force delete` and retry;
+- dirty worktree — deletion returns `workspace_dirty` with the list of files; the UI asks for a
+  confirmation first and only then passes `force: true`;
+- deleting a task is one lifecycle: first a confirmed PTY stop (`sessions_not_stopped` on a timeout),
+  then `git worktree remove`. A successful git exit code is not treated as proof: the `tasks` row is
+  deleted only when the path is gone from disk **and** no longer listed in
+  `git worktree list --porcelain`. A git or `git status` error gives `worktree_remove_failed` /
+  `worktree_status_failed` with the path, stderr and a retry hint; the task, sessions and comments stay.
+  `git worktree prune` runs only when the path is already gone but the registration remains, and the
+  registration is re-checked afterwards; Nest never deletes branches;
+- deleting a project stops and waits for every PTY of the project's tasks, the main checkout included;
+  if a stop is not confirmed the project and all rows stay. After a confirmed stop only the records are
+  deleted (tasks, sessions, comments, settings), while the checkout and worktrees stay on disk and are
+  not registered again when the project is added back; Nest does not run `git worktree remove` to delete
+  a project;
+- submodules and LFS are not supported in the MVP, we show a warning;
+- a detached HEAD in a worktree task — the task is not created, an error is shown;
+- a detached HEAD in the main checkout — you can work, but we show a warning and refuse to create a
+  worktree task from a "detached" base;
+- the base ref does not exist — offer `git fetch` or another ref;
+- the repository already has a worktree on that branch — offer to open the existing one;
+- the main checkout is dirty — that is normal: we do not delete, do not reset, we show the changes in
+  Diff;
+- the main checkout branch was switched outside — we update `branch` on the next `git.status` and do not
+  overwrite without a warning;
+- an attempt to create a second main checkout returns the existing singleton instead of creating a
+  duplicate;
+- `git worktree list --porcelain` includes the main worktree (the project root) — during a sync we skip
+  it so as not to create a duplicate main checkout;
+- the workspace disappeared or was renamed outside — `git()` checks `cwd` and returns
+  `workspace_missing` instead of a misleading `git_not_found`; the panel shows an error with a retry and
+  the task stays in the list.
 
-### 7.5 Комментарии к diff
+### 7.5 Diff comments
 
-Комментарий — локальная сущность, не git и не PR.
+A comment is a local entity, not git and not a PR.
 
-Поля:
+Fields:
 
-- `task_id`, `file_path`, `side` (`old`/`new`), `line`, `end_line` (`end_line = line` для одной строки);
-- `anchor_text` — текст прокомментированного блока (строки с обрезанными хвостовыми пробелами, склеенные через `\n`);
-- `anchor_mode`, `anchor_base`, `anchor_staged` — сравнение, против которого написана заметка (тот же descriptor, что показал Diff);
+- `task_id`, `file_path`, `side` (`old`/`new`), `line`, `end_line` (`end_line = line` for a single line);
+- `anchor_text` — the text of the commented block (lines with trailing spaces trimmed, joined with `\n`);
+- `anchor_mode`, `anchor_base`, `anchor_staged` — the comparison the note was written against (the same
+  descriptor the Diff showed);
 - `body`, `status` (`open`/`resolved`).
 
 UI:
 
-- `+` на строке открывает композер; Shift+клик по `+` другой строки той же стороны расширяет диапазон, выбранные строки подсвечиваются;
-- комментарий рендерится inline под последней строкой диапазона; в заголовке `file:line-endLine`;
-- можно редактировать текст, resolve/reopen, удалить, отправить в активную сессию или отправить все открытые заметки вне патча одним действием;
-- заметки делятся на три области: строки текущего patch (inline), `stale` (текст якоря пропал) и «Outside this patch» — реальные заметки, чей hunk сейчас не в этом сравнении; они сгруппированы по причине (staged / committed / another mode / file not in this diff / outside the hunks) с видимыми счётчиками, и из этой области заметку можно открыть, отправить, отредактировать и resolve.
-- если якорь не найден, комментарий помечается stale и показывается в начале файла (или под синтетической шапкой, если файла уже нет в диффе).
+- `+` on a line opens the composer; Shift+click on the `+` of another line on the same side extends the
+  range, and the selected lines are highlighted;
+- the comment is rendered inline under the last line of the range; the header reads
+  `file:line-endLine`;
+- you can edit the text, resolve/reopen, delete, send to the active session, or send all open notes
+  outside the patch in one action;
+- notes fall into three areas: the lines of the current patch (inline), `stale` (the anchor text is
+  gone) and "Outside this patch" — real notes whose hunk is not in this comparison; they are grouped by
+  reason (staged / committed / another mode / file not in this diff / outside the hunks) with visible
+  counters, and from that area a note can be opened, sent, edited and resolved.
+- if the anchor is not found, the comment is marked stale and shown at the top of the file (or under a
+  synthetic header if the file is no longer in the diff).
 
 Re-anchor:
 
-1. При создании core читает содержимое нужной стороны **того сравнения, что показал Diff** (`anchor_mode`/`anchor_base`/`anchor_staged`): `unstaged` — old из индекса (`git show :0:<path>`), new из workspace; `staged` — old `HEAD`, new из индекса; `base` — old base ref, new из workspace; `both` — по признаку `staged` строки. Захардкоженного `HEAD` для old больше нет: у частично staged файла old-side якорь цитирует индекс.
-2. `comments.list` перед возвратом сверяет якорь с текущим содержимым: если текст на прежней строке не совпадает, он ищется по всему файлу.
-3. Единственное или ближайшее к прежней позиции совпадение — это новая строка; core обновляет `line`/`end_line` в БД, `updated_at` не трогает.
-4. Совпадений нет — комментарий возвращается со `stale: true`, номера остаются как подсказка; если текст вернётся, stale снимется сам.
-5. `comments.list` принимает режим, который смотрит панель, и возвращает каждой заметке `placement`: `inline`, `stale` или `outside` с причиной (`staged`, `committed`, `other_mode`, `file_not_in_diff`, `not_in_patch`). Решение принимает core: только он читает git. Заметка, чей hunk ушёл из текущего patch, остаётся в списке и отправляется как обычная.
+1. On creation the core reads the content of the needed side **of the comparison the Diff showed**
+   (`anchor_mode`/`anchor_base`/`anchor_staged`): `unstaged` — old from the index
+   (`git show :0:<path>`), new from the workspace; `staged` — old `HEAD`, new from the index; `base` —
+   old base ref, new from the workspace; `both` — by the `staged` flag of the line. There is no
+   hardcoded `HEAD` for old any more: on a partially staged file the old-side anchor quotes the index.
+2. Before returning, `comments.list` compares the anchor with the current content: if the text on the
+   previous line does not match, it is searched across the whole file.
+3. The single or nearest match to the previous position is the new line; the core updates
+   `line`/`end_line` in the database and leaves `updated_at` alone.
+4. No match — the comment is returned with `stale: true`, the numbers stay as a hint; if the text comes
+   back, stale clears itself.
+5. `comments.list` takes the mode the panel is looking at and returns a `placement` for every note:
+   `inline`, `stale` or `outside` with a reason (`staged`, `committed`, `other_mode`,
+   `file_not_in_diff`, `not_in_patch`). The decision is made by the core: only it reads git. A note whose
+   hunk left the current patch stays in the list and is sent like any other.
 
-Отправка:
+Sending:
 
-1. Выбрать сессию: явно или самая свежая `running`/`idle` сессия задачи.
-2. Сформатировать текст:
+1. Choose a session: explicitly or the freshest `running`/`idle` session of the task.
+2. Format the text:
 
 ```
 Review comment — src/checkout/total.ts:20-23 (new)
@@ -758,43 +1027,57 @@ Review comment — src/checkout/total.ts:20-23 (new)
 Should we also cover the negative quantity case here?
 ```
 
-3. Записать в PTY через `sessions.write`.
+3. Write it into the PTY through `sessions.write`.
 
-Многострочная вставка:
+Multi-line insertion:
 
-- предпочтительно bracketed paste (`ESC[200~ ... ESC[201~`), если harness/терминал это поддерживает;
-- fallback — записать текст и завершить `\r` (как обычный ввод);
-- если сессия `running`, предупредить, что текст может встать в очередь; если `exited` — «Copy to clipboard» / «Start session» без скрытой отправки.
+- preferably bracketed paste (`ESC[200~ ... ESC[201~`) if the harness/terminal supports it;
+- fallback — write the text and finish with `\r` (like ordinary input);
+- if the session is `running`, warn that the text may be queued; if it is `exited`, offer
+  "Copy to clipboard" / "Start session" without a hidden send.
 
-Режим вставки берётся из реестра: `HarnessRegistry.inputMode(harnessId)` и `buildPaste` (`packages/core/src/harness/paste.ts`):
+The insertion mode comes from the registry: `HarnessRegistry.inputMode(harnessId)` and `buildPaste`
+(`packages/core/src/harness/paste.ts`):
 
-- `bracketed-paste` (агентские TUI: claude, codex, opencode, pi, copilot, zcode, qwen, fake) — `ESC[200~` + текст + `ESC[201~` + один `\r`;
-- `line` (shell, dsh, custom — профили без подтверждённой поддержки bracketed paste) — без escape-последовательностей, каждая непустая строка завершается `\r`, то есть отправляется отдельно.
+- `bracketed-paste` (agent TUIs: claude, codex, opencode, pi, copilot, zcode, qwen, fake) —
+  `ESC[200~` + text + `ESC[201~` + one `\r`;
+- `line` (shell, dsh, custom — profiles without confirmed bracketed paste support) — no escape
+  sequences, every non-empty line ends with `\r`, so it is sent separately.
 
-Если живой сессии нет, `comments.send` возвращает `sent: false` с причиной и готовым текстом: панель показывает сообщение и копирует заметку в clipboard, ничего не теряя.
+If there is no live session, `comments.send` returns `sent: false` with the reason and the ready text:
+the panel shows the message and copies the note to the clipboard, losing nothing.
 
-Ограничения MVP:
+MVP limitations:
 
-- без GitHub/GitLab sync;
-- без тредов и упоминаний;
-- re-anchor ищет точный текст: переписанная строка делает комментарий stale (предупреждение, без «умного» сопоставления по смыслу).
+- no GitHub/GitLab sync;
+- no threads and mentions;
+- re-anchor looks for the exact text: a rewritten line makes the comment stale (a warning, without
+  "smart" semantic matching).
 
 ### 7.6 Diff viewer
 
-Diff приходит от core уже разобранным на файлы, ханки и строки (unified, `--unified=3`). Viewer:
+The diff arrives from the core already parsed into files, hunks and lines (unified, `--unified=3`). The
+viewer:
 
-- рисует **плоский список строк** (заголовок файла, заголовок ханка, строка, комментарий, композер) через `@tanstack/react-virtual`: в DOM живёт только окно вокруг viewport, высоты измеряются по факту — перенос длинных строк и комментарии разной высоты работают;
-- липкий заголовок файла поверх viewport показывает, в каком файле сейчас находишься, даже если шапка файла уехала вверх;
-- подсветка — Shiki с JavaScript-regex движком (без WASM): грамматика грузится динамическим импортом по расширению файла, а ханк токенизируется по обеим сторонам (old/new), поэтому многострочные строки и комментарии внутри ханка подсвечиваются правильно;
-- токены кешируются по тексту ханка (500 ханков), так что обновление от watcher не пересчитывает цвета;
-- файлы больше 4000 строк и диффы больше 20 000 строк остаются без подсветки, но всё равно виртуализируются;
-- комментарии и композер — обычные строки того же списка, поэтому виртуализация не требует отдельного слоя для review-тредов.
+- renders a **flat list of rows** (file header, hunk header, line, comment, composer) through
+  `@tanstack/react-virtual`: only the window around the viewport lives in the DOM, heights are measured
+  for real — wrapped long lines and comments of different heights work;
+- a sticky file header over the viewport shows which file you are in even when the file header scrolled
+  away;
+- highlighting is Shiki with the JavaScript regex engine (no WASM): the grammar is loaded by dynamic
+  import by file extension, and a hunk is tokenized on both sides (old/new), so multi-line strings and
+  comments inside a hunk are highlighted correctly;
+- tokens are cached by hunk text (500 hunks), so a watcher refresh does not recompute colours;
+- files over 4000 lines and diffs over 20000 lines stay unhighlighted but are still virtualized;
+- comments and the composer are ordinary rows of the same list, so virtualization needs no separate
+  layer for review threads.
 
-## 8. Harness и статусы
+## 8. Harness and statuses
 
-### 8.1 Реестр
+### 8.1 Registry
 
-`HarnessRegistry` (`packages/core/src/harness/registry.ts`) — статический список профилей плюс custom-профиль из настроек. Renderer и core видят один и тот же профиль:
+`HarnessRegistry` (`packages/core/src/harness/registry.ts`) is a static list of profiles plus the custom
+profile from settings. The renderer and the core see the same profile:
 
 ```ts
 export interface HarnessProfile {
@@ -804,33 +1087,43 @@ export interface HarnessProfile {
   command: string;
   args: string[];
   resumeArgs: string[];
-  available: boolean; // команда найдена на PATH или файл существует
+  available: boolean; // the command is on PATH or the file exists
   source: 'builtin' | 'custom';
 }
 ```
 
-Встроенные:
+Built-in:
 
 | id | command | resume |
 |---|---|---|
 | `claude` | `claude` | `--resume <id>` / `--continue` |
 | `codex` | `codex` | `resume <id>` / `resume --last` |
-| `dsh` | `dsh` | не подключён |
+| `dsh` | `dsh` | not wired |
 | `opencode` | `opencode` | `--session <id>` / `--continue` |
 | `pi` | `pi` | `--session-id <id>` / `--continue` |
 | `copilot` | `copilot` | `--resume <id>` / `--continue` |
 | `zcode` | `zcode` | `--resume <id>` / `--continue` |
 | `qwen` | `qwen` | `--resume <id>` / `--continue` |
-| `shell` | `$NEST_SHELL`, `pwsh` / `powershell.exe` / `cmd.exe` или `$SHELL` / `bash` | нет |
+| `shell` | `$NEST_SHELL`, `pwsh` / `powershell.exe` / `cmd.exe` or `$SHELL` / `bash` | no |
 | `fake` | `node scripts/fake-harness.mjs` | `--session-id <id>` / `--continue` |
 
-`fake` скрыт из обычных списков и показывается только при заданном `NEST_FAKE_SESSION_DIR` (так делают e2e) или `NEST_ENABLE_FAKE_HARNESS=1`; через `get()` он остаётся доступен уже сохранённым сессиям и тестам. Профиль `shell` запускает обычный терминал в workspace задачи: команда берётся из настройки `shellCommand`, затем из `NEST_SHELL`, иначе на Windows — первый найденный `pwsh` / `powershell.exe` / `ComSpec`, а на остальных платформах — `$SHELL` или `bash`.
+`fake` is hidden from the regular lists and appears only when `NEST_FAKE_SESSION_DIR` is set (that is
+what e2e does) or `NEST_ENABLE_FAKE_HARNESS=1`; through `get()` it stays available to saved sessions and
+tests. The `shell` profile launches a plain terminal in the task workspace: the command comes from the
+`shellCommand` setting, then from `NEST_SHELL`, otherwise on Windows the first found `pwsh` /
+`powershell.exe` / `ComSpec`, and on other platforms `$SHELL` or `bash`.
 
-Доступность (`where.exe` / `which`) кешируется на процесс; `harnesses.invalidate()` сбрасывает кеш после смены custom-команды. Неустановленный профиль показывается в настройках как `not found` и не даёт себя запустить, но приложение не падает. Discovery conversation id — `harness/discovery.ts`; для `dsh` он пока не реализован.
+Availability (`where.exe` / `which`) is cached per process; `harnesses.invalidate()` resets the cache
+after a custom command change. A missing profile is shown in settings as `not found` and cannot be
+launched, but the app does not crash. Conversation id discovery lives in `harness/discovery.ts`; for
+`dsh` it is not implemented yet.
 
-Custom-команда задаётся в настройках (⚙ в статусбаре), а не отдельным списком профилей: одно поле — имя на PATH или полный путь, второе — необязательные аргументы запуска. Resume не поддерживается; пустое поле убирает профиль из реестра. Env `NEST_CUSTOM_COMMAND` остаётся dev-fallback, если в настройках пусто.
+The custom command is set in settings (⚙ in the status bar), not as a separate list of profiles: one
+field is a name on PATH or a full path, the other is optional launch arguments. Resume is not supported;
+an empty field removes the profile from the registry. The `NEST_CUSTOM_COMMAND` env stays a dev fallback
+when settings are empty.
 
-Настройки — одна JSON-строка в таблице `settings` (ключ `app`):
+Settings are a single JSON string in the `settings` table (key `app`):
 
 ```ts
 {
@@ -855,56 +1148,71 @@ Custom-команда задаётся в настройках (⚙ в стат�
 }
 ```
 
-`terminal` задаёт шрифт, размер, высоту строки, scrollback, курсор и палитру всех xterm-инстансов; изменения применяются к уже открытым вкладкам без перезапуска сессии. `harnessArgs` — дополнительные аргументы CLI для конкретного профиля (разбираются на слова с поддержкой кавычек, Windows-пути сохраняются), они добавляются после команды профиля и перед аргументами resume. Пустые строки аргументов не сохраняются.
+`terminal` sets the font, size, line height, scrollback, cursor and palette of every xterm instance;
+changes apply to already open tabs without restarting a session. `harnessArgs` holds extra CLI arguments
+for a specific profile (split into words with quote support, Windows paths preserved); they are added
+after the profile command and before the resume arguments. Empty argument strings are not saved.
 
-`newSessionDefault` решает, что делает кнопка `+` в панели вкладок: `ask` открывает пикер, значение профиля запускает его сразу (стрелка рядом всё равно открывает пикер). `disabledHarnesses` скрывает профили из пикера новой вкладки и стартового экрана; `harness.list` с `includeDisabled: true` возвращает их для диалога настроек. Запуск новой сессии с выключенным профилем даёт `harness_disabled`, но `sessions.resume` продолжает уже существующую беседу (`get(id, { allowDisabled: true })`): выключение — это про выбор в UI, а не про отзыв доступа к разговору.
+`newSessionDefault` decides what the `+` button in the tab panel does: `ask` opens the picker, a profile
+value launches it right away (the arrow next to it still opens the picker). `disabledHarnesses` hides
+profiles from the new-tab picker and the start screen; `harness.list` with `includeDisabled: true`
+returns them for the settings dialog. Starting a new session with a disabled profile gives
+`harness_disabled`, but `sessions.resume` continues an existing conversation
+(`get(id, { allowDisabled: true })`): disabling is about UI choice, not about revoking access to a
+conversation.
 
-### 8.2 Определение статуса
+### 8.2 Status detection
 
 ```
 spawn ──► starting
            │ first output
            ▼
-        running ──► idle (45s без вывода)
+        running ──► idle (45s without output)
            │             │
            │             └──► needs_input (hook)
            │
            └──► exited (code 0) / failed (code != 0)
 ```
 
-- **running** — процесс жив, вывод идёт;
-- **idle** — процесс жив, вывода нет 45 секунд; это не обязательно «ждёт ввода»;
-- **needs_input** — только по hook-событию от harness (Claude Code hooks, Codex notify) или по явному паттерну профиля;
-- **exited/failed** — процесс завершился.
+- **running** — the process is alive and output flows;
+- **idle** — the process is alive, no output for 45 seconds; that does not necessarily mean "waiting for
+  input";
+- **needs_input** — only from a hook event of the harness ([CC] hooks, Codex notify) or an explicit
+  profile pattern;
+- **exited/failed** — the process ended.
 
-Честность важнее красоты: без hooks мы не показываем «needs input», только `idle`.
+Honesty beats beauty: without hooks we do not show "needs input", only `idle`.
 
 ### 8.3 Hooks
 
-Маленький CLI `nest hook`:
+A small CLI, `nest hook`:
 
 ```bash
 nest hook --event stop --session $NEST_SESSION_ID
 ```
 
-Он пишет JSON в локальный named pipe / HTTP endpoint main-процесса. В env сессии передаём `NEST_SESSION_ID` и `NEST_HOOK_ENDPOINT`.
+It writes JSON into a local named pipe / HTTP endpoint of the main process. The session env carries
+`NEST_SESSION_ID` and `NEST_HOOK_ENDPOINT`.
 
-Для Claude Code можно подключить hooks через `--settings` или проектный `.claude/settings.local.json` (не модифицируя пользовательский репозиторий без согласия). У автора нет доступа к Claude для ручного теста, поэтому hooks/resume для него — best-effort по документации; базовый PTY-запуск от них не зависит. Для Codex — `notify`. Для остальных — generic idle.
+For [CC] hooks can be wired through `--settings` or a project `.claude/settings.local.json` (without
+modifying the user's repository without consent). The author has no access to Claude for a manual test,
+so hooks/resume there are best effort by the documentation; the basic PTY launch does not depend on them.
+For Codex — `notify`. For the rest — generic idle.
 
-## 9. Персистентность
+## 9. Persistence
 
-### 9.1 Пути
+### 9.1 Paths
 
-| Что | Где |
+| What | Where |
 |---|---|
-| БД | `app.getPath('userData')/nest.db` |
-| Worktrees | `worktreeRoot` из настроек, по умолчанию `~/Nest/worktrees` (`NEST_WORKTREES_ROOT` перекрывает путь по умолчанию); `/<project>-<id8>/<task-slug>`, суффикс — первые 8 hex id проекта. Новый корень применяется к новым задачам, старые пути не мигрируются, непригодный каталог даёт `worktree_root_unusable` |
-| Main checkout | путь самого проекта (без копии) |
-| Логи сессий | `userData/sessions/<session-id>.log` |
+| DB | `app.getPath('userData')/nest.db` |
+| Worktrees | `worktreeRoot` from settings, `~/Nest/worktrees` by default (`NEST_WORKTREES_ROOT` overrides the default path); `/<project>-<id8>/<task-slug>`, the suffix being the first 8 hex digits of the project id. A new root applies to new tasks, old paths are not migrated, an unusable directory gives `worktree_root_unusable` |
+| Main checkout | the path of the project itself (no copy) |
+| Session logs | `userData/sessions/<session-id>.log` |
 | Snapshots | `userData/sessions/<session-id>.snapshot` |
-| Настройки | таблица `settings` в БД |
+| Settings | the `settings` table in the database |
 
-### 9.2 Схема
+### 9.2 Schema
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -946,7 +1254,7 @@ CREATE TABLE tasks (
   UNIQUE(project_id, slug)
 );
 
--- Один main checkout на проект. slug '@main' зарезервирован.
+-- One main checkout per project. The slug '@main' is reserved.
 CREATE UNIQUE INDEX one_checkout_per_project
   ON tasks(project_id) WHERE kind = 'checkout';
 
@@ -994,22 +1302,31 @@ CREATE TABLE settings (
 );
 ```
 
-`slug = '@main'` зарезервирован за main checkout; пользовательские задачи не могут его использовать. `workspace_path` для checkout равен пути проекта, для worktree — пути worktree. `review_comments` удаляются каскадом вместе с task.
+`slug = '@main'` is reserved for the main checkout; user tasks cannot use it. `workspace_path` is the
+project path for a checkout and the worktree path for a worktree. `review_comments` are deleted in
+cascade together with the task.
 
-`settings` — пары ключ/значение. Сейчас единственный ключ `app` хранит JSON `AppSettings`, который валидируется `AppSettingsSchema` с дефолтами: новые поля не требуют миграции, а битая строка откатывается к дефолтам.
+`settings` holds key/value pairs. Today the single key `app` stores the JSON `AppSettings`, validated by
+`AppSettingsSchema` with defaults: new fields need no migration, and a broken string falls back to the
+defaults.
 
-Миграции: `PRAGMA user_version`, SQL-файлы в `packages/core/src/db/migrations`. Перед миграцией — копия БД.
+Migrations: `PRAGMA user_version`, SQL files in `packages/core/src/db/migrations`. A database copy is
+taken before a migration.
 
-### 9.3 Восстановление
+### 9.3 Recovery
 
-- при старте читаем projects/tasks/sessions;
-- main checkout восстанавливается как singleton-задача проекта, его `branch` перечитывается из git;
-- комментарии к diff восстанавливаются из SQLite и заново привязываются к file/line;
-- сессии со статусом `running`/`idle` помечаем `exited` — в MVP PTY не переживает закрытие приложения;
-- scrollback восстанавливаем из snapshot/log;
-- `harness_session_id` и `resume_mode` (`exact` / `heuristic` / `latest`) позволяют продолжить именно эту беседу; без id остаётся latest-fallback. Миграция 7 понижает ранее сохранённые `exact` до `heuristic` (они получены каталогом, а не подтверждены процессом) и оставляет один id на проект.
+- on start we read projects/tasks/sessions;
+- the main checkout is restored as the project's singleton task, its `branch` is re-read from git;
+- diff comments are restored from SQLite and re-anchored to file/line;
+- sessions with the status `running`/`idle` are marked `exited` — in the MVP a PTY does not survive an
+  app restart;
+- the scrollback is restored from the snapshot/log;
+- `harness_session_id` and `resume_mode` (`exact` / `heuristic` / `latest`) allow continuing exactly that
+  conversation; without an id the latest fallback remains. Migration 7 downgrades previously saved
+  `exact` ids to `heuristic` (they came from a directory listing, not from the process) and keeps one id
+  per project.
 
-## 10. Структура репозитория
+## 10. Repository layout
 
 ```
 nest/
@@ -1058,120 +1375,160 @@ nest/
 └── electron-builder.yml
 ```
 
-## 11. Безопасность
+## 11. Security
 
 - `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`;
-- renderer не имеет доступа к `fs`, `child_process`, `ipcRenderer`;
-- все IPC-входы валидируются zod;
-- `nest:rpc` принимает вызов только от top-frame окна Nest, чей URL совпадает с URL приложения (`main/boundaries.ts`); остальное — `untrusted_sender`. `setWindowOpenHandler` не открывает окон, `will-navigate`/`will-frame-navigate`/`will-redirect` на чужой документ блокируются;
-- пути, по которым core читает файлы (якоря комментариев, копирование `.env`), разрешаются через `realpath` и проверяются физически, а не по префиксу строки: symlink/junction наружу даёт `path_outside_workspace` (`packages/core/src/paths.ts`);
-- команды запускаются только из реестра harness; custom-профиль добавляет пользователь;
-- текст комментариев рендерится как plain text, без HTML/Markdown-инъекций;
+- the renderer has no access to `fs`, `child_process`, `ipcRenderer`;
+- every IPC input is validated by zod;
+- `nest:rpc` accepts a call only from the top frame of the Nest window whose URL matches the app URL
+  (`main/boundaries.ts`); anything else is `untrusted_sender`. `setWindowOpenHandler` opens no windows,
+  and `will-navigate`/`will-frame-navigate`/`will-redirect` to a foreign document are blocked;
+- paths the core reads files from (comment anchors, `.env` copying) are resolved through `realpath` and
+  checked physically rather than by string prefix: a symlink/junction pointing outside gives
+  `path_outside_workspace` (`packages/core/src/paths.ts`);
+- commands are launched only from the harness registry; the custom profile is added by the user;
+- comment text is rendered as plain text, with no HTML/Markdown injection;
 - CSP: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'`;
-- внешние ссылки — только через `shell.openExternal` и только после единого allowlist (`http:`, `https:`, `mailto:`) в `main/boundaries.ts`; этот же allowlist использует обработчик открытия окон;
-- автообновление — HTTPS;
-- секреты не храним; env наследуем от пользователя, токены harness — их дело;
-- логи не содержат env и токены.
+- external links only through `shell.openExternal` and only after a single allowlist (`http:`, `https:`,
+  `mailto:`) in `main/boundaries.ts`; the same allowlist is used by the window-open handler;
+- auto-update is HTTPS;
+- we store no secrets; the env is inherited from the user and harness tokens are the harness's business;
+- logs contain no env and no tokens.
 
-## 12. Производительность
+## 12. Performance
 
-- cold start < 1.5 с до интерактивного UI; сессии догружаются прогрессивно;
-- git status — debounce + worker, не чаще 1 раза в 300 мс;
-- diff — виртуализация строк; подсветка только для файлов ≤ 4000 строк и ≤ 20 000 строк на дифф, грамматики грузятся по требованию;
-- xterm — `@xterm/addon-webgl` опционально, fallback canvas;
-- списки — виртуализация;
-- SQLite — prepared statements, WAL, батч-записи;
-- watcher — ignore-листы, debounce;
-- память: лимит 8 смонтированных терминалов, остальные — snapshot.
+- cold start under 1.5 s to an interactive UI; sessions load progressively;
+- git status — debounce + worker, at most once per 300 ms;
+- diff — row virtualization; highlighting only for files ≤ 4000 lines and ≤ 20000 lines per diff,
+  grammars loaded on demand;
+- xterm — `@xterm/addon-webgl` optionally, canvas fallback;
+- lists are virtualized;
+- SQLite — prepared statements, WAL, batched writes;
+- watcher — ignore lists, debounce;
+- memory: a limit of 8 mounted terminals, the rest are snapshots.
 
-## 13. Тестирование
+## 13. Testing
 
 **Unit**
 
-- парсер `git status --porcelain=v2`;
-- парсер diff и numstat;
+- the `git status --porcelain=v2` parser;
+- the diff and numstat parsers;
 - slug/branch generation;
-- state machine сессии;
+- the session state machine;
 - path validation;
-- RPC-схемы;
-- форматирование комментариев и anchor file/side/line;
-- `panelPhase`, политика уведомлений/unread, ранжирование команд палитры, допустимость update-feed (HTTPS или loopback HTTP).
+- RPC schemas;
+- comment formatting and the anchor file/side/line;
+- `panelPhase`, the notification/unread policy, palette command ranking, update-feed eligibility
+  (HTTPS or loopback HTTP).
 
 **Integration**
 
-- временный git-репозиторий: create worktree → status → diff → commit → delete;
-- PTY echo-тест (`node -e "process.stdout.write('ok')"`);
-- миграции SQLite с нуля и с предыдущей версии;
-- watcher: изменение файла → событие;
-- comments CRUD, cascade delete вместе с task, отправка в FakeHarness.
+- a temporary git repository: create worktree → status → diff → commit → delete;
+- a PTY echo test (`node -e "process.stdout.write('ok')"`);
+- SQLite migrations from scratch and from the previous version;
+- watcher: a file change → an event;
+- comments CRUD, cascade delete together with the task, sending into FakeHarness.
 
 **E2E (Playwright + Electron)**
 
-- добавить проект;
-- открыть main checkout, запустить сессию, увидеть diff;
-- создать worktree-задачу;
-- запустить `FakeHarness`, увидеть вывод;
-- изменить файл, увидеть diff;
-- большой diff: в DOM только окно строк, подсветка появляется, скролл до конца работает;
-- оставить комментарий к строке, отправить в `FakeHarness`, увидеть prompt;
+- add a project;
+- open the main checkout, start a session, see the diff;
+- create a worktree task;
+- launch `FakeHarness`, see the output;
+- change a file, see the diff;
+- a large diff: only the row window is in the DOM, highlighting appears, scrolling to the end works;
+- leave a comment on a line, send it to `FakeHarness`, see the prompt;
 - commit;
-- переключить задачу, вернуться, увидеть scrollback;
-- закрыть приложение, открыть снова, увидеть задачу и scrollback, но не живой процесс;
-- настройки harness: отключить профиль, сохранить, убедиться, что он скрыт из старта, но resume работает;
-- уведомления: завершение сессии без фокуса даёт unread и системный тост (в e2e тосты отключены, проверяется unread и клик);
-- палитра: поиск, стрелки, запуск harness и переключение панели;
-- ошибки панелей: скрытый `.git` → inline `ErrorState`, retry после восстановления;
-- упакованное приложение: generic-feed с `latest.yml` → `Nest is up to date`; insecure HTTP-feed отклоняется.
+- switch tasks, come back, see the scrollback;
+- close the app, open it again, see the task and the scrollback but not a live process;
+- harness settings: disable a profile, save, make sure it is hidden from the launch list but resume
+  still works;
+- notifications: a session finishing without focus gives unread and a system toast (toasts are disabled
+  in e2e, unread and the click are checked);
+- the palette: search, arrows, launching a harness and switching a panel;
+- panel errors: a hidden `.git` → inline `ErrorState`, retry after recovery;
+- the packaged app: a generic feed with `latest.yml` → `Nest is up to date`; an insecure HTTP feed is
+  rejected.
 
-**Harness-совместимость**
+**Harness compatibility**
 
-- `FakeHarness` — маленький Node-скрипт, который печатает ANSI, ждёт ввода, завершается с кодом 0/1. Используется в e2e вместо реальных агентов.
-- Smoke-тест для каждого профиля: команда найдена, PTY стартует, первый вывод приходит, процесс завершается.
-- Claude Code: базовый smoke-тест через `FakeHarness` + проверка команды `claude`; реальный запуск проверяют коллеги после MVP. Отдельно фиксируем версию CLI, на которой проверяли.
-- Матрица в [`docs/harness-compat.md`](harness-compat.md): профиль, версия, launch, resume, hooks, кто тестировал.
+- `FakeHarness` — a small Node script that prints ANSI, waits for input and exits with code 0/1. It is
+  used in e2e instead of real agents.
+- A smoke test per profile: the command is found, the PTY starts, the first output arrives, the process
+  exits.
+- [CC]: a basic smoke test through `FakeHarness` + a check of the `claude` command; a real launch is
+  verified by colleagues after the MVP. We record the CLI version it was verified on separately.
+- The matrix in [`docs/harness-compat.md`](harness-compat.md): profile, version, launch, resume, hooks,
+  who tested it.
 
-**Ручная матрица**
+**Manual matrix**
 
 - Windows 11 (ConPTY), macOS arm64, Ubuntu;
 - PowerShell, cmd, bash, zsh;
-- пути с пробелами и кириллицей;
+- paths with spaces and Cyrillic;
 - long paths;
-- 10 параллельных сессий;
-- репозиторий 10k файлов;
-- main checkout: грязный, сменённая снаружи ветка, detached HEAD.
+- 10 parallel sessions;
+- a repository with 10k files;
+- the main checkout: dirty, branch switched outside, detached HEAD.
 
-## 14. Сборка и поставка
+## 14. Build and delivery
 
 Windows-first:
 
-- **Windows 11** — основной таргет: NSIS x64 (arm64 — позже), блокирующий CI и ручная матрица;
-- **macOS** — вторичный таргет: dmg universal, notarization;
-- **Linux** — best effort: AppImage + deb, без блокирующего CI в MVP.
+- **Windows 11** — the primary target: NSIS x64 (arm64 later), the blocking CI and the manual matrix;
+- **macOS** — a secondary target: dmg universal, notarization;
+- **Linux** — best effort: AppImage + deb, without a blocking CI in the MVP.
 
-- `electron-builder` для всех платформ;
-- `node-pty` — native module; prebuilds для Electron win32-x64 уже входят в пакет, `@electron/rebuild` нужен только при смене ABI/архитектуры, поэтому в конфиге стоит `npmRebuild: false` и Visual Studio на сборочной машине не требуется;
-- `node:sqlite` — встроен в Node 24, отдельной native-сборки нет;
-- `pnpm dist` собирает NSIS x64 и `latest.yml`; `apps/desktop/e2e/packaged.spec.ts` проверяет упакованную и установленную сборку (asar, распакованный `node-pty`, ресурсный `fake-harness.mjs`, PTY, БД);
-- CI: Windows обязателен; `.github/workflows/ci.yml` гоняет проверки на push/PR, `.github/workflows/release.yml` по тегу `v*` (или ручному запуску с этим тегом) собирает установщик и создаёт черновик GitHub Release;
-- auto-update: `electron-updater` + generic feed (см. ниже);
-- crash reporting — opt-in, локальные логи по умолчанию.
+- `electron-builder` for all platforms;
+- `node-pty` is a native module; prebuilds for Electron win32-x64 already ship in the package,
+  `@electron/rebuild` is needed only on an ABI/architecture change, hence `npmRebuild: false` in the
+  config and no Visual Studio on the build machine;
+- `node:sqlite` is built into Node 24, there is no separate native build;
+- `pnpm dist` builds the NSIS x64 installer and `latest.yml`; `apps/desktop/e2e/packaged.spec.ts` checks
+  the packaged and installed build (asar, unpacked `node-pty`, the `fake-harness.mjs` resource, PTY,
+  database);
+- CI: Windows is mandatory; `.github/workflows/ci.yml` runs the checks on push/PR,
+  `.github/workflows/release.yml` builds the installer on a `v*` tag (or a manual run with that tag) and
+  creates a draft GitHub Release;
+- auto-update: `electron-updater` + generic feed (see below);
+- crash reporting is opt-in, local logs by default.
 
 ### 14.1 Auto-update
 
-Обновления работают только в упакованной сборке (`app.isPackaged`), в dev и e2e — отключены (`NEST_DISABLE_UPDATES=1` для принудительного отключения). Источник — статический каталог с `latest.yml` и установщиком (generic provider), URL задаётся в Settings → Updates и хранится в `app_settings.updateFeedUrl` (пустое значение = встроенный GitHub Releases feed); `NEST_UPDATE_URL` перекрывает настройку для экспериментов. Выключатель `app_settings.updatesEnabled` (по умолчанию `true`) полностью прекращает проверки: статус `disabled`, текущий run устаревает, артефакт сбрасывается. Публичный feed обязан быть HTTPS — обновление исполняет скачанный установщик; HTTP допускается только для loopback при локальной проверке.
+Updates work only in a packaged build (`app.isPackaged`), in dev and e2e they are disabled
+(`NEST_DISABLE_UPDATES=1` forces them off). The source is a static directory with `latest.yml` and the
+installer (generic provider); the URL is set in Settings → Updates and stored in
+`app_settings.updateFeedUrl` (an empty value means the built-in GitHub Releases feed); `NEST_UPDATE_URL`
+overrides the setting for experiments. The `app_settings.updatesEnabled` switch (default `true`) stops
+checks entirely: the status becomes `disabled`, the current run goes stale and the artifact is dropped.
+A public feed must be HTTPS — an update executes the downloaded installer; HTTP is allowed only for
+loopback during a local check.
 
-- main: `UpdateService` в `apps/desktop/src/main/updates.ts`; первый check через 20 с после старта, дальше раз в 6 часов; `autoDownload = true`, `autoInstallOnAppQuit = false` — установщик запускает только `updates.install`, чтобы на выходе не сработал артефакт от прежнего feed;
-- контракт: `updates.status` / `updates.check` / `updates.install` и событие `updates:status`; renderer показывает статус в Settings и бейдж «Update ready» в статусбаре;
-- статус, проверка, загрузка и скачанный артефакт привязаны к feed URL, который их породил. Смена URL прерывает загрузку (CancellationToken) или помечает текущий run устаревшим, снимает его подписки на события, очищает артефакт и публикует `idle`; новый check стартует, когда updater освободился (события и результат устаревшего run игнорируются). `updates.install` требует артефакт именно текущего feed, файл на диске и отсутствие активного run, иначе `update_not_ready`;
-- при сохранении нового feed URL или включении выключателя `settings.update` вызывает `UpdateService.applySettings()` и сразу запускает проверку, не дожидаясь таймера;
-- `pnpm dist` после `electron-builder` вызывает `scripts/make-latest-yml.mjs`, который считает sha512/size установщика и пишет `latest.yml`; `.blockmap` создаёт electron-builder для дифференциальных обновлений;
-- `quitAndInstall` перезапускает Nest и тем самым завершает PTY-сессии — это ожидаемо при установке обновления.
+- main: `UpdateService` in `apps/desktop/src/main/updates.ts`; the first check 20 s after start, then
+  every 6 hours; `autoDownload = true`, `autoInstallOnAppQuit = false` — only `updates.install` launches
+  the installer, so that an artifact from a previous feed does not fire on exit;
+- contract: `updates.status` / `updates.check` / `updates.install` and the `updates:status` event; the
+  renderer shows the status in Settings and an "Update ready" badge in the status bar;
+- the status, the check, the download and the downloaded artifact are bound to the feed URL that
+  produced them. Changing the URL interrupts the download (CancellationToken) or marks the current run
+  stale, drops its event subscriptions, clears the artifact and publishes `idle`; the new check starts
+  when the updater is free (events and the result of a stale run are ignored). `updates.install`
+  requires an artifact of the current feed, a file on disk and no active run, otherwise
+  `update_not_ready`;
+- saving a new feed URL or flipping the switch makes `settings.update` call `UpdateService.applySettings()`
+  and start a check immediately without waiting for the timer;
+- after `electron-builder`, `pnpm dist` calls `scripts/make-latest-yml.mjs`, which computes the sha512/size
+  of the installer and writes `latest.yml`; the `.blockmap` is produced by electron-builder for
+  differential updates;
+- `quitAndInstall` restarts Nest and thereby ends the PTY sessions — that is expected when installing an
+  update.
 
-## 15. Долгий ящик: daemon и remote
+## 15. Long box: daemon and remote
 
-В MVP нет ни daemon, ни remote. Сценария «агент на другой машине» нет, поэтому не проектируем под него UI и не строим `SshHost`.
+The MVP has neither a daemon nor remote. There is no "agent on another machine" scenario, so we do not
+design a UI for it and do not build `SshHost`.
 
-Оставляем только тонкую границу, чтобы не размазывать процессы по UI:
+We only keep a thin boundary so that processes are not smeared across the UI:
 
 ```ts
 export interface HostAdapter {
@@ -1183,28 +1540,31 @@ export interface HostAdapter {
 }
 ```
 
-Сейчас есть только `LocalHost`. Если когда-нибудь понадобится:
+Only `LocalHost` exists today. If it is ever needed:
 
-- `nestd` — тот же core в отдельном процессе, сессии переживают закрытие окна;
-- транспорт: named pipe (Windows) / Unix socket (macOS/Linux);
-- remote/SSH/mobile — отдельный проект, не «ещё одна кнопка».
+- `nestd` — the same core in a separate process, sessions survive the window closing;
+- transport: named pipe (Windows) / Unix socket (macOS/Linux);
+- remote/SSH/mobile is a separate project, not "one more button".
 
-**Tauri 2** остаётся отдельным future experiment, а не частью MVP. Если понадобится установщик < 30 МБ, делаем spike: Tauri shell + `portable-pty` + xterm, сравниваем с Electron по размеру, памяти, задержке ввода и Windows-краям. Важно: это не бесплатная замена shell — Node-core придётся переписать на Rust или запускать как sidecar.
+**Tauri 2** stays a separate future experiment, not part of the MVP. If an installer under 30 MB is
+needed, we do a spike: a Tauri shell + `portable-pty` + xterm, compared with Electron on size, memory,
+input latency and Windows edge cases. Important: it is not a free shell replacement — the Node core
+would have to be rewritten in Rust or run as a sidecar.
 
-## 16. Рассмотренные альтернативы
+## 16. Alternatives considered
 
-| Вариант | Плюсы | Минусы | Решение |
+| Option | Pros | Cons | Decision |
 |---|---|---|---|
-| Electron + React | зрелый PTY/xterm, TS, скорость разработки | размер, память | **выбран** |
-| Tauri 2 + Rust | маленький бинарник, память | больше Rust-кода, PTY/git edge cases | future experiment, отдельный spike; не MVP |
-| Web + локальный сервер | remote из коробки | доступ к файлам/PTY, desktop-интеграция | долгий ящик, remote не планируем |
-| VS Code extension | дешёвый UI | чужие ограничения layout | нет |
-| Форк Orca | быстрый старт | наследуем сложность, которую хотим убрать | нет |
+| Electron + React | mature PTY/xterm, TS, development speed | size, memory | **chosen** |
+| Tauri 2 + Rust | small binary, memory | more Rust code, PTY/git edge cases | future experiment, a separate spike; not the MVP |
+| Web + local server | remote out of the box | file/PTY access, desktop integration | long box, remote is not planned |
+| VS Code extension | cheap UI | someone else's layout limits | no |
+| Forking Orca | a fast start | we inherit the complexity we want to remove | no |
 
-## 17. Главный риск
+## 17. The main risk
 
-Не архитектурный, а продуктовый: **расползание в Orca**. Каждая новая функция должна проходить фильтр:
+Not architectural but product: **drifting into Orca**. Every new feature has to pass the filter:
 
-> Это можно сделать командой в терминале или git? Если да — не добавляем кнопку.
+> Can this be done with a command in the terminal or with git? If yes, we do not add a button.
 
-Если фильтр не срабатывает, Nest теряет смысл.
+If the filter stops working, Nest loses its point.

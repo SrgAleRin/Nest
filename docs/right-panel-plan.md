@@ -1,6 +1,8 @@
 # Правая панель Nest — план переработки
 
-Статус: P0.1–P0.3 реализованы; из P1 сделаны граф веток и просмотр чужих веток без `checkout` — итог в §5 и §6. Осмотр 26.11.2026: Nest 0.1.3 / исходники `b57cfb1`, Orca 1.4.277, Windows. Сценарии — в [продукте](product.md#54-ревью-изменений), границы реализации — в [архитектуре](architecture.md#722-правая-панель--целевое-решение-adr-011).
+> Internal document. Russian is fine here; see [docs/language-policy.md](../docs/language-policy.md).
+
+Статус: P0.1–P0.3 реализованы; из P1 сделаны граф веток и просмотр чужих веток без `checkout` — итог в §5 и §6. Осмотр 26.11.2026: Nest 0.1.3 / исходники `b57cfb1`, Orca 1.4.277, Windows. Сценарии — в [продукте](product.md#54-reviewing-changes), границы реализации — в [архитектуре](architecture.md#722-the-right-panel--the-target-decision-of-adr-011).
 
 ## 1. Что не работает как надо
 
