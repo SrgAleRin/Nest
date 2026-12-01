@@ -105,6 +105,15 @@ export interface GitSnapshotStore {
    * stale; the read that shows it again refetches it.
    */
   release(taskId: string): void;
+  /**
+   * Marks one on-screen holder that needs the line counts. Only the `Source
+   * Control` panel asks for them: counting reads extra numstat diffs, so the
+   * header, the status bar and hidden tasks keep the cheap `git.status`. The
+   * first holder upgrades the snapshot already on screen.
+   */
+  retainCounts(taskId: string): void;
+  /** Drops one counts holder; the next read falls back to `git.status`. */
+  releaseCounts(taskId: string): void;
   requestStatus(taskId: string): Promise<void>;
   requestBranches(taskId: string): Promise<void>;
   requestLog(taskId: string, limit?: number): Promise<void>;
@@ -159,10 +168,22 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   const listeners = new Set<() => void>();
   /** Tasks on screen and how many holders each has; only these refetch. */
   const visible = new Map<string, number>();
+  /**
+   * Holders that need line counts, counted like `visible`: the panel is the
+   * only one, so the cheap read comes back as soon as it unmounts.
+   */
+  const countsVisible = new Map<string, number>();
+  /** Tasks whose in-flight status read already asked for the counts. */
+  const countedReads = new Set<string>();
 
   function isVisible(taskId: string): boolean {
     return (visible.get(taskId) ?? 0) > 0;
   }
+
+  function hasCountsHolder(taskId: string): boolean {
+    return (countsVisible.get(taskId) ?? 0) > 0;
+  }
+
   /** Invalidations that arrived while the task was hidden, coalesced. */
   const pendingReload = new Set<string>();
   /** The same burst, for the branch list: it has its own slice and its own read. */
@@ -213,8 +234,15 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       revision: entry.revision + 1,
       status: { ...entry.status, loading: true, error: null },
     })).revision;
+    // The counts are only asked for while a holder needs them; the answer is
+    // the same shape, so the snapshot stays interchangeable.
+    const counted = hasCountsHolder(taskId);
+    if (counted) countedReads.add(taskId);
+    else countedReads.delete(taskId);
     try {
-      const status = await deps.invoke('git.status', { taskId });
+      const status = counted
+        ? await deps.invoke('git.statusWithCounts', { taskId })
+        : await deps.invoke('git.status', { taskId });
       if (!isCurrent(taskId, revision)) return;
       write(taskId, (entry) => ({
         ...entry,
@@ -229,6 +257,8 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
         ...entry,
         status: { ...entry.status, loading: false, error: errorMessage(error) },
       }));
+    } finally {
+      if (counted) countedReads.delete(taskId);
     }
   }
 
@@ -388,6 +418,8 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       pendingReload.delete(taskId);
       pendingBranches.delete(taskId);
       visible.delete(taskId);
+      countsVisible.delete(taskId);
+      countedReads.delete(taskId);
       if (!entryOf(taskId)) return;
       const next: Record<string, GitSnapshot> = { ...state };
       delete next[taskId];
@@ -419,6 +451,26 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       }
       // The last holder is gone: invalidations are deferred, unchanged.
       visible.delete(taskId);
+    },
+    retainCounts(taskId) {
+      const holders = countsVisible.get(taskId) ?? 0;
+      countsVisible.set(taskId, holders + 1);
+      if (holders > 0) return;
+      // The first counts holder upgrades the snapshot already on screen: the
+      // revision bump drops a plain answer still in flight, so the counted one
+      // wins. A read that already asks for the counts needs no second one.
+      if (countedReads.has(taskId)) return;
+      void requestStatus(taskId);
+    },
+    releaseCounts(taskId) {
+      const holders = countsVisible.get(taskId) ?? 0;
+      if (holders <= 0) return;
+      if (holders > 1) {
+        countsVisible.set(taskId, holders - 1);
+        return;
+      }
+      // The last counts holder is gone: the next read is the cheap one again.
+      countsVisible.delete(taskId);
     },
     requestStatus,
     requestBranches,
@@ -465,6 +517,8 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       pendingReload.clear();
       pendingBranches.clear();
       visible.clear();
+      countsVisible.clear();
+      countedReads.clear();
       listeners.clear();
     },
   };

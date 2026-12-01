@@ -125,6 +125,8 @@ export function registerIpc(context: IpcContext): void {
 
     'git.status': async ({ taskId }) => core.git.status(taskId),
 
+    'git.statusWithCounts': async ({ taskId }) => core.git.statusWithCounts(taskId),
+
     'git.diff': async ({ taskId, path, mode }) => core.git.diff(taskId, { path, mode }),
 
     'git.stage': async ({ taskId, paths }) => core.git.stage(taskId, paths),

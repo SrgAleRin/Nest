@@ -44,9 +44,9 @@ test.afterAll(async () => {
   }
 });
 
-test('keeps at most eight terminals mounted and replays scrollback for the rest', async () => {
-  // Nine PTY sessions are noticeably slower on a shared Windows runner.
-  test.setTimeout(240_000);
+test('keeps at most sixteen terminals mounted and replays scrollback for the rest', async () => {
+  // Seventeen PTY sessions are noticeably slower on a shared Windows runner.
+  test.setTimeout(300_000);
 
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -77,21 +77,21 @@ test('keeps at most eight terminals mounted and replays scrollback for the rest'
   await page.waitForSelector('.app', { timeout: 60_000 });
   await expect(page.locator('.project-name')).toHaveText('demo-repo');
 
-  // Nine sessions on the same task: only eight xterm instances may stay mounted.
-  for (let index = 0; index < 9; index += 1) {
+  // Seventeen sessions on the same task: only sixteen xterm instances may stay mounted.
+  for (let index = 0; index < 17; index += 1) {
     await startHarness(page, 'fake');
     await expect(page.locator('.terminal-tab')).toHaveCount(index + 1, { timeout: 30_000 });
   }
 
-  await expect(page.locator('.terminal-tab')).toHaveCount(9);
-  await expect(page.locator('.terminal-view')).toHaveCount(8);
+  await expect(page.locator('.terminal-tab')).toHaveCount(17);
+  await expect(page.locator('.terminal-view')).toHaveCount(16);
 
   // The first tab was evicted; selecting it remounts from stored scrollback.
   await page.locator('.terminal-tab').first().click();
   await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('FakeHarness', {
     timeout: 30_000,
   });
-  await expect(page.locator('.terminal-view')).toHaveCount(8);
+  await expect(page.locator('.terminal-view')).toHaveCount(16);
 
   await app.close();
   app = null;

@@ -157,6 +157,10 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
       updateFeedUrl: 'https://updates.example.com/nest/',
       updatesEnabled: true,
       newSessionDefault: 'ask',
+      uiDensity: 1,
+      uiTheme: 'dark',
+      uiFontFamily: '',
+      uiAccent: '#7aa2f7',
     });
 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
@@ -167,6 +171,81 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
     await expect(page.getByLabel('Fake harness launch arguments')).toHaveValue('--demo');
     await expect(fontSizeField.locator('input')).toHaveValue('15');
     await expect(page.locator('.update-meta')).toContainText('feed configured');
+  } finally {
+    await app.close();
+  }
+});
+
+test('previews, saves, and restores UI appearance settings (theme, density, accent)', async () => {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  const app: ElectronApplication = await electron.launch({
+    args: ['.'],
+    cwd: appDir,
+    env: {
+      ...env,
+      NEST_USER_DATA: path.join(tempRoot, 'user-data-appearance'),
+      NEST_DB_PATH: path.join(tempRoot, 'nest-appearance.db'),
+      NEST_WORKTREES_ROOT: path.join(tempRoot, 'worktrees-appearance'),
+      NEST_FAKE_SESSION_DIR: path.join(tempRoot, 'fake-sessions-appearance'),
+      NEST_DISABLE_SINGLE_INSTANCE: '1',
+      NEST_DISABLE_TRAY: '1',
+      NEST_DISABLE_UPDATES: '1',
+    },
+  });
+
+  try {
+    const page = await app.firstWindow();
+    await page.waitForSelector('.app', { timeout: 60_000 });
+    await page.evaluate(async (projectPath) => {
+      const response = await window.nest!.invoke('projects.add', { path: projectPath });
+      if (!response.ok) throw new Error(response.error.message);
+    }, repoPath);
+    await page.reload();
+    await page.waitForSelector('.app', { timeout: 60_000 });
+
+    // Open Settings -> preview Light + 1.2 density -> Escape cancels and restores dark + 1.0.
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(page.locator('.settings-modal')).toBeVisible();
+    await page.getByRole('button', { name: 'Light', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await page.getByLabel('UI density').fill('1.2');
+
+    const lightPreview = await page.evaluate(() => ({
+      bg: getComputedStyle(document.body).backgroundColor,
+      modalBg: getComputedStyle(document.querySelector('.settings-modal')!).backgroundColor,
+      titlebarH: document.querySelector('.titlebar')!.getBoundingClientRect().height,
+      bodyFontSize: parseFloat(getComputedStyle(document.body).fontSize),
+    }));
+    expect(lightPreview.bg).toBe('rgb(255, 255, 255)');
+    expect(lightPreview.modalBg).toBe('rgb(246, 248, 250)');
+    expect(lightPreview.titlebarH).toBeGreaterThan(53);
+    expect(lightPreview.bodyFontSize).toBeGreaterThan(15.5);
+
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.settings-modal')).toHaveCount(0);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+    // Reopen, apply Light + 1.15 density + Teal accent + Save -> survives reload.
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Light', exact: true }).click();
+    await page.getByLabel('UI density').fill('1.15');
+    await page.getByRole('button', { name: 'Teal accent' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.settings-modal')).toHaveCount(0);
+
+    await page.reload();
+    await page.waitForSelector('.app', { timeout: 60_000 });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    const savedVars = await page.evaluate(() => ({
+      density: document.documentElement.style.getPropertyValue('--density'),
+      blue: getComputedStyle(document.documentElement).getPropertyValue('--blue').trim(),
+      bg: getComputedStyle(document.body).backgroundColor,
+    }));
+    expect(savedVars.density).toBe('1.15');
+    expect(savedVars.blue).toBe('#2ac3de');
+    expect(savedVars.bg).toBe('rgb(255, 255, 255)');
   } finally {
     await app.close();
   }

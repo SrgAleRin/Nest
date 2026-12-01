@@ -97,6 +97,11 @@ function branchCalls(calls: Call[]): Call[] {
   return calls.filter((call) => call.method === 'git.branches');
 }
 
+/** The counted read: only the `Source Control` panel is allowed to ask for it. */
+function countedCalls(calls: Call[]): Call[] {
+  return calls.filter((call) => call.method === 'git.statusWithCounts');
+}
+
 describe('git snapshot store', () => {
   let store: GitSnapshotStore | null = null;
 
@@ -657,5 +662,92 @@ describe('git snapshot store', () => {
     expect(branchCalls(calls)).toHaveLength(2);
     expect(snapshots.getTask('t1')?.branches.error).toBeNull();
     expect(snapshots.getTask('t1')?.branches.data?.current).toBe('external-branch');
+  });
+
+  it('never asks for counts when no holder needs them', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    await snapshots.requestStatus('t1');
+
+    expect(statusCalls(calls)).toHaveLength(3);
+    expect(countedCalls(calls)).toHaveLength(0);
+  });
+
+  it('upgrades the snapshot to the counted read while the panel holds it', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(countedCalls(calls)).toHaveLength(0);
+
+    // The panel mounts: the plain snapshot already on screen is read again with
+    // its counts instead of waiting for the next watcher event.
+    snapshots.retainCounts('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(countedCalls(calls)).toHaveLength(1);
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.additions).toBe(1);
+
+    // A watcher event reloads through the counted read too.
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(countedCalls(calls)).toHaveLength(2);
+    expect(statusCalls(calls)).toHaveLength(1);
+
+    // The panel unmounts: the next reload is the cheap single-process read.
+    snapshots.releaseCounts('t1');
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(countedCalls(calls)).toHaveLength(2);
+    expect(statusCalls(calls)).toHaveLength(2);
+    expect(snapshots.getTask('t1')?.stale).toBe(false);
+  });
+
+  it('counts the panel once per holder, not once per retain', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1');
+    snapshots.retainCounts('t1');
+    snapshots.retainCounts('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    // The first holder upgraded the read; the second only raised the count.
+    expect(countedCalls(calls)).toHaveLength(1);
+
+    snapshots.releaseCounts('t1');
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(countedCalls(calls)).toHaveLength(2);
+
+    // An unbalanced release of a task nobody counts is harmless.
+    snapshots.releaseCounts('gone');
+    expect(countedCalls(calls)).toHaveLength(2);
+  });
+
+  it('forgets the counts holder together with the task', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1');
+    snapshots.retainCounts('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(countedCalls(calls)).toHaveLength(1);
+
+    snapshots.forgetTask('t1');
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(countedCalls(calls)).toHaveLength(1);
+    expect(statusCalls(calls)).toHaveLength(2);
   });
 });

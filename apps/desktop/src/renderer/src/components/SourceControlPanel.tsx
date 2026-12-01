@@ -138,6 +138,14 @@ export function SourceControlPanel({
     void store.requestBranches(taskId);
   }, [branches, branchesError, branchesLoading, store, taskId]);
 
+  // The line counts are the panel's own need: counting reads extra diffs, so
+  // the store only asks for them while this panel is on screen.
+  useEffect(() => {
+    if (!taskId) return;
+    store.retainCounts(taskId);
+    return () => store.releaseCounts(taskId);
+  }, [store, taskId]);
+
   // Back from a patch: the row that was open takes the focus again if it still
   // has a change on that side. The list may still be loading, so the focus is
   // retried once the status lands, and only once.

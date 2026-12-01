@@ -970,6 +970,7 @@ export function createMockClient(): NestClient {
         };
       }
       case 'git.status':
+      case 'git.statusWithCounts':
         return status;
       case 'git.diff': {
         const mode = (params.mode as DiffMode | undefined) ?? 'both';

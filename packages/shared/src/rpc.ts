@@ -159,6 +159,7 @@ export const rpcMethods = {
   'tasks.reveal': { params: z.object({ taskId: id }), result: z.void() },
 
   'git.status': { params: z.object({ taskId: id }), result: GitStatusSchema },
+  'git.statusWithCounts': { params: z.object({ taskId: id }), result: GitStatusSchema },
   'git.diff': {
     params: z.object({
       taskId: id,
