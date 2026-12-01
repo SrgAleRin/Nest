@@ -28,10 +28,6 @@ export function BootSkeleton() {
   return (
     <div className="boot-shell" role="status" aria-busy="true" aria-label="Starting Nest">
       <header className="titlebar">
-        <div className="brand">
-          <div className="logo">n</div>
-          <span className="brand-name">Nest</span>
-        </div>
         <Skeleton width={170} height={9} />
         <div className="titlebar-actions">
           <Skeleton width={18} height={18} radius={4} />

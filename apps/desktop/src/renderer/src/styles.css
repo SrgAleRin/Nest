@@ -204,19 +204,6 @@ code,
   background: var(--titlebar-bg);
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-right: 10px;
-  border-right: 1px solid var(--border-soft);
-}
-
-.brand-name {
-  font-size: calc(12.5px * var(--density));
-  font-weight: 600;
-}
-
 .logo {
   width: 26px;
   height: 26px;

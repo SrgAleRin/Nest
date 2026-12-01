@@ -619,11 +619,6 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   return (
     <div className="app">
       <header className="titlebar">
-        <div className="brand">
-          <div className="logo">n</div>
-          <span className="brand-name">Nest</span>
-        </div>
-
         <div className="breadcrumb">
           {selectedProject ? (
             <>
