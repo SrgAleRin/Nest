@@ -19,4 +19,4 @@ PR providers and checks, split terminal panes, a background daemon, native chat,
 plugins, remote/SSH workspaces and mobile are outside the current scope. Closing the window keeps
 PTYs running in the tray; fully quitting ends them.
 
-See the [documentation index](README.md) for historical plans and audits.
+See the [documentation index](README.md) for historical plans.

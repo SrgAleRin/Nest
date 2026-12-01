@@ -25,11 +25,9 @@ they stay in the language they were written in.
 
 | Document | What it covers |
 | --- | --- |
-| [audit-2026-11-26.md](audit-2026-11-26.md) | the requirements and code audit of 26.11.2026 |
 | [left-panel-plan.md](left-panel-plan.md) | the left workspace panel rework (ADR-012) |
 | [right-panel-plan.md](right-panel-plan.md) | the right panel rework (ADR-011) |
 | [right-panel-review-plan.md](right-panel-review-plan.md) | the right panel review and the follow-up work plan |
-| [`../plan/`](../plan) | dated working plans |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.
