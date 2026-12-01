@@ -1,5 +1,10 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { buildFileTree, type TreeNode } from '../fileTree';
+import {
+  buildFileTree,
+  readCollapsedDirectories,
+  writeCollapsedDirectories,
+  type TreeNode,
+} from '../fileTree';
 import { ChevronIcon, FolderIcon, FolderOpenIcon } from './Icons';
 
 interface FileTreeProps<T extends { path: string }> {
@@ -7,6 +12,7 @@ interface FileTreeProps<T extends { path: string }> {
   /** Row for one file; `depth` is the nesting level, starting at 0. */
   renderFile: (entry: T, depth: number) => ReactNode;
   emptyLabel: string;
+  storageKey?: string;
 }
 
 /**
@@ -18,8 +24,9 @@ export function FileTree<T extends { path: string }>({
   entries,
   renderFile,
   emptyLabel,
+  storageKey,
 }: FileTreeProps<T>) {
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useState(() => readCollapsedDirectories(storageKey));
   const tree = useMemo(() => buildFileTree(entries), [entries]);
 
   if (entries.length === 0) {
@@ -27,12 +34,11 @@ export function FileTree<T extends { path: string }>({
   }
 
   const toggle = (path: string): void => {
-    setCollapsed((previous) => {
-      const next = new Set(previous);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
+    const next = new Set(collapsed);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    setCollapsed(next);
+    writeCollapsedDirectories(storageKey, next);
   };
 
   const renderNodes = (nodes: TreeNode<T>[], depth: number): ReactNode[] =>

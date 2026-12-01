@@ -132,6 +132,8 @@ export function FilesPanel({ client, task, refreshKey, onOpenFile }: FilesPanelP
     return <FilesPanelSkeleton />;
   }
 
+  const treeKey = `nest.files.collapsed:${JSON.stringify([task.id, inspectedRef])}`;
+
   return (
     <div className="files-panel">
       <FilesHead
@@ -154,6 +156,8 @@ export function FilesPanel({ client, task, refreshKey, onOpenFile }: FilesPanelP
           <div className="panel-empty">No files</div>
         ) : (
           <FileTree
+            key={treeKey}
+            storageKey={treeKey}
             entries={list.files}
             emptyLabel="No files"
             renderFile={(file, depth) => (

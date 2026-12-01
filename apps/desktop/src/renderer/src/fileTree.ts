@@ -119,3 +119,35 @@ function compactChains<T>(nodes: Array<TreeDir<T> | TreeFile<T>>): Array<TreeDir
 export function isTreeFile<T>(node: TreeNode<T>): node is TreeFile<T> {
   return node.kind === 'file';
 }
+
+export function readCollapsedDirectories(
+  key: string | undefined,
+  getStorage: () => Pick<Storage, 'getItem'> = () => window.localStorage,
+): ReadonlySet<string> {
+  if (key) {
+    try {
+      const value: unknown = JSON.parse(getStorage().getItem(key) ?? '[]');
+      if (Array.isArray(value)) {
+        return new Set(value.filter((path): path is string => typeof path === 'string'));
+      }
+    } catch {
+      // A corrupt preference or unavailable storage must not block the tree.
+    }
+  }
+  return new Set();
+}
+
+export function writeCollapsedDirectories(
+  key: string | undefined,
+  paths: ReadonlySet<string>,
+  getStorage: () => Pick<Storage, 'setItem' | 'removeItem'> = () => window.localStorage,
+): void {
+  if (!key) return;
+  try {
+    const storage = getStorage();
+    if (paths.size) storage.setItem(key, JSON.stringify([...paths]));
+    else storage.removeItem(key);
+  } catch {
+    // The current tree still works without persistence.
+  }
+}
