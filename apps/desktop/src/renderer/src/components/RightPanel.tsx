@@ -5,9 +5,10 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import type { NestClient, Session, Task } from '@nest/shared';
+import type { HarnessConversation, HarnessProfile, NestClient, Session, Task } from '@nest/shared';
 import { ComparePanel } from './ComparePanel';
 import { FilesPanel } from './FilesPanel';
+import { HarnessHistory } from './HarnessHistory';
 import { SessionsPanel } from './SessionsPanel';
 import { SourceControlPanel } from './SourceControlPanel';
 import { ChevronIcon, FolderIcon, SourceControlIcon, TerminalIcon } from './Icons';
@@ -43,7 +44,11 @@ export const RIGHT_SECTIONS: readonly RightSection[] = [
     label: 'Source Control',
     title: 'Changes, staging, commits and the remote actions of this workspace',
   },
-  { id: 'sessions', label: 'Sessions', title: 'Sessions running in this workspace' },
+  {
+    id: 'sessions',
+    label: 'Sessions',
+    title: 'Saved conversations and terminal tabs in this workspace',
+  },
 ];
 
 /** The section a tab belongs to; a sub-view keeps its owner selected. */
@@ -57,6 +62,13 @@ export interface RightPanelProps {
   client: NestClient;
   task: Task | null;
   sessions: Session[];
+  harnesses: HarnessProfile[];
+  sessionBusy: boolean;
+  onOpenConversation: (
+    taskId: string,
+    conversation: HarnessConversation,
+    targetHarnessId?: string,
+  ) => Promise<void>;
   selectedSessionId: string | null;
   unread: Record<string, number>;
   tab: RightTab;
@@ -298,6 +310,18 @@ export function RightPanel(props: RightPanelProps) {
           <SessionsPanel
             sessions={props.sessions}
             hasTask={props.task !== null}
+            history={
+              taskId ? (
+                <HarnessHistory
+                  key={taskId}
+                  taskId={taskId}
+                  client={props.client}
+                  harnesses={props.harnesses}
+                  busy={props.sessionBusy}
+                  onOpen={props.onOpenConversation}
+                />
+              ) : null
+            }
             selectedSessionId={props.selectedSessionId}
             unread={props.unread}
             resumableHarnesses={props.resumableHarnesses}

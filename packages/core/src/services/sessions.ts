@@ -2,6 +2,7 @@ import * as pty from 'node-pty';
 import {
   newId,
   nowIso,
+  type HarnessConversation,
   type HarnessId,
   type HarnessProfile,
   type NestEvent,
@@ -11,7 +12,12 @@ import {
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
-import { HarnessDiscovery, type DiscoveryResult } from '../harness/discovery.js';
+import {
+  HarnessDiscovery,
+  isNativeConversationId,
+  samePath,
+  type DiscoveryResult,
+} from '../harness/discovery.js';
 import { buildPaste } from '../harness/paste.js';
 import { HarnessRegistry } from '../harness/registry.js';
 import { stopSessionsAndWait, type SessionStopper, type StopSessionsOptions } from './lifecycle.js';
@@ -123,6 +129,7 @@ interface Runtime {
   processOutput: string;
   discovery: DiscoveryState | null;
   exactResume: boolean;
+  keepExactId: boolean;
   startedAt: number;
 }
 
@@ -191,41 +198,148 @@ export class SessionService {
     return null;
   }
 
+  async history(taskId: string): Promise<HarnessConversation[]> {
+    const task = this.tasks.get(taskId);
+    const profiles = this.harnesses.list({ includeDisabled: true });
+    const groups = await Promise.all(
+      profiles
+        .filter(({ id, available }) => available && this.harnesses.supportsDiscovery(id))
+        .map(({ id }) => this.discovery.history(id, task.workspacePath)),
+    );
+    return groups.flat().sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+  }
+
+  async conversationContext(
+    taskId: string,
+    harnessId: HarnessId,
+    conversationId: string,
+  ): Promise<{ text: string }> {
+    const { workspacePath } = this.tasks.get(taskId);
+    const text = await this.discovery.context(harnessId, workspacePath, conversationId);
+    if (!text)
+      throw new NestError(
+        'context_unavailable',
+        'No recent text is available for this conversation.',
+      );
+    return { text };
+  }
+
+  async openConversation(
+    taskId: string,
+    harnessId: HarnessId,
+    conversationId: string,
+  ): Promise<Session> {
+    const { workspacePath } = this.tasks.get(taskId);
+    const harness = this.harnesses.get(harnessId, { allowDisabled: true });
+    const extraArgs = isNativeConversationId(conversationId)
+      ? this.harnesses.exactResumeArgs(harnessId, conversationId)
+      : null;
+    if (!extraArgs || !this.harnesses.supportsDiscovery(harnessId)) {
+      throw new NestError('resume_unsupported', 'This conversation cannot be opened by ID.');
+    }
+    const conversation = (await this.discovery.history(harnessId, workspacePath)).find(
+      (entry) => entry.id === conversationId,
+    );
+    const task = this.tasks.get(taskId);
+    if (!conversation || !samePath(task.workspacePath, workspacePath)) {
+      throw new NestError(
+        'conversation_not_found',
+        'Conversation was not found in this workspace. Refresh the list.',
+      );
+    }
+    const existing = this.list(taskId).find(
+      (session) =>
+        session.harnessId === harnessId &&
+        session.harnessSessionId === conversationId &&
+        samePath(session.cwd, workspacePath),
+    );
+    if (existing) {
+      const runtime = this.runtimes.get(existing.id);
+      if (runtime) {
+        if (runtime.exactId && !runtime.stopping) return existing;
+        throw new NestError(
+          'session_running',
+          'Stop the existing tab before reopening this conversation by ID.',
+        );
+      }
+      return this.resume(existing.id, { exactOnly: true });
+    }
+    const claimed = this.db
+      .prepare(
+        `SELECT 1 FROM sessions JOIN tasks ON tasks.id = sessions.task_id
+        WHERE tasks.project_id = ? AND sessions.harness_session_id = ? LIMIT 1`,
+      )
+      .get(task.projectId, conversationId);
+    if (
+      claimed ||
+      [...this.runtimes.values()].some((runtime) => runtime.harnessSessionId === conversationId)
+    ) {
+      throw new NestError(
+        'conversation_claimed',
+        `Conversation ${conversationId} already belongs to another tab`,
+      );
+    }
+    return this.launch({ taskId, harnessId }, workspacePath, harness, conversation, extraArgs);
+  }
+
   async start(input: StartSessionInput): Promise<Session> {
     const task = this.tasks.get(input.taskId);
     const harness = this.harnesses.get(input.harnessId);
+    return this.launch(input, task.workspacePath, harness);
+  }
 
+  private launch(
+    input: StartSessionInput,
+    cwd: string,
+    harness: HarnessProfile,
+    conversation?: HarnessConversation,
+    extraArgs: string[] = [],
+  ): Session {
     const id = newId();
     const timestamp = nowIso();
-    const title = harness.label;
+    const title = conversation?.title ?? harness.label;
 
     this.db
       .prepare(
-        `INSERT INTO sessions (id, task_id, harness_id, title, status, cwd, exit_code, scrollback, stream_position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'starting', ?, NULL, '', 0, ?, ?)`,
+        `INSERT INTO sessions (id, task_id, harness_id, title, status, cwd, exit_code, scrollback, stream_position, created_at, updated_at, harness_session_id, resume_mode)
+         VALUES (?, ?, ?, ?, 'starting', ?, NULL, '', 0, ?, ?, ?, ?)`,
       )
-      .run(id, task.id, harness.id, title, task.workspacePath, timestamp, timestamp);
+      .run(
+        id,
+        input.taskId,
+        harness.id,
+        title,
+        cwd,
+        timestamp,
+        timestamp,
+        conversation?.id ?? null,
+        conversation ? 'exact' : 'latest',
+      );
 
     this.spawnRuntime({
       sessionId: id,
-      taskId: task.id,
-      cwd: task.workspacePath,
+      taskId: input.taskId,
+      cwd,
       harness,
-      extraArgs: [],
+      extraArgs,
       initialBuffer: '',
       initialPosition: 0,
       cols: input.cols,
       rows: input.rows,
-      discovery: { since: new Date(timestamp), includeUpdated: false },
-      exactResume: false,
-      harnessSessionId: null,
-      exactId: false,
+      discovery: conversation ? undefined : { since: new Date(timestamp), includeUpdated: false },
+      exactResume: Boolean(conversation),
+      keepExactId: Boolean(conversation),
+      harnessSessionId: conversation?.id ?? null,
+      exactId: Boolean(conversation),
     });
 
     return this.get(id);
   }
 
-  async resume(sessionId: string, options: { auto?: boolean } = {}): Promise<Session> {
+  async resume(
+    sessionId: string,
+    options: { auto?: boolean; exactOnly?: boolean } = {},
+  ): Promise<Session> {
     const session = this.get(sessionId);
     if (
       this.runtimes.has(sessionId) ||
@@ -268,6 +382,8 @@ export class SessionService {
     }
 
     if (!extraArgs) {
+      if (options.exactOnly)
+        throw new NestError('resume_unsupported', 'This conversation cannot be opened by ID.');
       if (harness.resumeArgs.length === 0) {
         throw new NestError(
           'resume_unsupported',
@@ -305,10 +421,17 @@ export class SessionService {
       .prepare(
         `UPDATE sessions
             SET status = ?, scrollback = ?, stream_position = ?, stop_requested = 0,
-                resume_on_start = 0, updated_at = ?
+                resume_on_start = 0, updated_at = ?, resume_mode = ?
           WHERE id = ?`,
       )
-      .run('starting', initialBuffer, initialPosition, nowIso(), sessionId);
+      .run(
+        'starting',
+        initialBuffer,
+        initialPosition,
+        nowIso(),
+        options.exactOnly ? 'exact' : session.resumeMode,
+        sessionId,
+      );
     this.emit({ type: 'session:status', session: this.get(sessionId) });
     this.emit({
       type: 'session:data',
@@ -328,6 +451,7 @@ export class SessionService {
       initialPosition,
       discovery,
       exactResume,
+      keepExactId: options.exactOnly,
       harnessSessionId: exactResume ? storedId : null,
       exactId: exactResume,
     });
@@ -348,6 +472,7 @@ export class SessionService {
     rows?: number;
     discovery?: { since: Date; includeUpdated: boolean };
     exactResume: boolean;
+    keepExactId?: boolean;
     harnessSessionId: string | null;
     exactId: boolean;
   }): void {
@@ -404,6 +529,7 @@ export class SessionService {
       processOutput: '',
       discovery: null,
       exactResume: input.exactResume,
+      keepExactId: input.keepExactId ?? false,
       startedAt: Date.now(),
     };
     this.runtimes.set(sessionId, runtime);
@@ -440,6 +566,7 @@ export class SessionService {
       if (
         failed &&
         active.exactResume &&
+        !active.keepExactId &&
         active.harnessSessionId &&
         Date.now() - active.startedAt < EXACT_RESUME_GRACE_MS
       ) {

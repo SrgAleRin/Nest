@@ -7,6 +7,8 @@ import {
   HarnessProfileSchema,
   ProjectSchema,
   ReviewCommentSchema,
+  HarnessConversationSchema,
+  HarnessIdSchema,
   SessionSchema,
   TaskSchema,
   TaskWorkflowStatusSchema,
@@ -348,6 +350,18 @@ export const rpcMethods = {
   'sessions.list': {
     params: z.object({ taskId: id.optional() }),
     result: z.array(SessionSchema),
+  },
+  'sessions.history': {
+    params: z.object({ taskId: id }),
+    result: z.array(HarnessConversationSchema),
+  },
+  'sessions.openConversation': {
+    params: z.object({ taskId: id, harnessId: HarnessIdSchema, conversationId: id }),
+    result: SessionSchema,
+  },
+  'sessions.conversationContext': {
+    params: z.object({ taskId: id, harnessId: HarnessIdSchema, conversationId: id }),
+    result: z.object({ text: z.string() }),
   },
   'sessions.start': {
     params: z.object({

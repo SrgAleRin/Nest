@@ -64,6 +64,45 @@ describe('harness session discovery', () => {
     });
   });
 
+  it('lists old native conversations and limits context to text for the requested cwd', async () => {
+    const directory = path.join(root, 'pi-history');
+    const line = (value: object) => JSON.stringify(value) + '\n';
+    const header = (id: string, cwd: string) => line({ type: 'session', id, cwd });
+    const message = (role: string, content: unknown) =>
+      line({ type: 'message', message: { role, content } });
+    writeFile(
+      path.join(directory, 'older.jsonl'),
+      header('older', repo) +
+        message('user', 'Fix the tests') +
+        message('assistant', [
+          { type: 'thinking', text: 'Private reasoning' },
+          { type: 'toolCall', name: 'read', arguments: { path: 'secret' } },
+          { type: 'text', text: 'The fixture needs updating.' },
+        ]) +
+        message('toolResult', 'Tool output'),
+      3_600_000,
+    );
+    writeFile(
+      path.join(directory, 'newer.jsonl'),
+      header('newer', repo) + message('user', 'Next task'),
+    );
+    writeFile(
+      path.join(directory, 'foreign.jsonl'),
+      header('foreign', otherRepo) + message('user', 'Other workspace'),
+    );
+    writeFile(path.join(directory, 'invalid.jsonl'), header('bad&id', repo));
+    const discovery = new HarnessDiscovery({ env: { PI_CODING_AGENT_SESSION_DIR: directory } });
+
+    await expect(discovery.history('pi', repo)).resolves.toMatchObject([
+      { id: 'newer', title: 'Next task', canCopyContext: true },
+      { id: 'older', title: 'Fix the tests', canCopyContext: true },
+    ]);
+    await expect(discovery.context('pi', repo, 'older')).resolves.toBe(
+      'User:\nFix the tests\n\nAssistant:\nThe fixture needs updating.',
+    );
+    await expect(discovery.context('pi', repo, 'foreign')).resolves.toBe('');
+  });
+
   it('finds a pi session by its recorded cwd', async () => {
     const home = path.join(root, 'pi-home');
     const directory = path.join(home, '.pi', 'agent', 'sessions', '--repo--');
@@ -177,6 +216,37 @@ describe('harness session discovery', () => {
     await expect(
       discovery.find('qwen', path.join(root, 'missing-repo'), since()),
     ).resolves.toMatchObject({ id: null, reason: 'no_candidates' });
+  });
+
+  it('exports OpenCode text only after checking the conversation and its workspace', async () => {
+    const now = Date.now();
+    let exportedCwd = repo;
+    const discovery = new HarnessDiscovery({
+      env: {},
+      run: async (_command, args) =>
+        JSON.stringify(
+          args.includes('list')
+            ? [{ id: 'ses-example', directory: repo, created: now, updated: now }]
+            : {
+                info: { id: 'ses-example', location: { directory: exportedCwd } },
+                messages: [
+                  { type: 'user', text: 'Fix the tests' },
+                  {
+                    type: 'assistant',
+                    content: [
+                      { type: 'tool', text: 'ignored' },
+                      { type: 'text', text: 'Done' },
+                    ],
+                  },
+                ],
+              },
+        ),
+    });
+    await expect(discovery.context('opencode', repo, 'ses-example')).resolves.toBe(
+      'User:\nFix the tests\n\nAssistant:\nDone',
+    );
+    exportedCwd = otherRepo;
+    await expect(discovery.context('opencode', repo, 'ses-example')).resolves.toBe('');
   });
 
   it('asks OpenCode for recent sessions and picks the newest for cwd', async () => {

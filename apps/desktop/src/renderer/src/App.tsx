@@ -141,6 +141,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     selectedSessions,
     selectedSession,
     startSession,
+    openConversation,
     restartSession,
     resumeSession,
     stopSession,
@@ -764,6 +765,9 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
 
         <RightPanel
           client={client}
+          harnesses={visibleHarnesses}
+          sessionBusy={busy}
+          onOpenConversation={openConversation}
           task={selectedTask}
           sessions={selectedSessions}
           selectedSessionId={selectedSessionId}

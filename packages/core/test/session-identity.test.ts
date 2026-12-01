@@ -16,7 +16,7 @@ import { migrate, openDatabase, type Db } from '../src/db/database.js';
 import { HarnessDiscovery, type DiscoveryResult } from '../src/harness/discovery.js';
 import { HarnessRegistry } from '../src/harness/registry.js';
 import { ProjectService } from '../src/services/projects.js';
-import { SessionService } from '../src/services/sessions.js';
+import { SessionService, type SpawnPty } from '../src/services/sessions.js';
 import { TaskService } from '../src/services/tasks.js';
 import './gitEnv.js';
 import { spawnPipedPty } from './pipedPty.js';
@@ -95,7 +95,7 @@ process.stdin.on('data', (chunk) => {
 `;
 }
 
-async function setup(mode: StubMode): Promise<Fixture> {
+async function setup(mode: StubMode, spawnPty?: SpawnPty): Promise<Fixture> {
   // realpath expands Windows 8.3 names (RUNNER~1) so paths match git output.
   const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'nest-identity-')));
   const repo = path.join(root, 'repo');
@@ -128,7 +128,7 @@ async function setup(mode: StubMode): Promise<Fixture> {
     db,
     projects,
     tasks,
-    sessions: createSessions(db, tasks, stub, sessionsDir, events),
+    sessions: createSessions(db, tasks, stub, sessionsDir, events, undefined, spawnPty),
     checkout,
     events,
     stub,
@@ -157,6 +157,7 @@ function createSessions(
   sessionsDir: string,
   events: NestEvent[],
   discovery?: HarnessDiscovery,
+  spawnPty = spawnPipedPty,
 ): SessionService {
   const harnesses = new HarnessRegistry({ fakeHarnessScript: stub });
   const resolved =
@@ -164,6 +165,7 @@ function createSessions(
     new HarnessDiscovery({
       homeDir: path.dirname(sessionsDir),
       env: { NEST_FAKE_SESSION_DIR: sessionsDir },
+      run: async () => '[]',
     });
   const sessions = new SessionService(
     db,
@@ -171,7 +173,7 @@ function createSessions(
     harnesses,
     resolved,
     (event) => events.push(event),
-    { spawnPty: spawnPipedPty },
+    { spawnPty },
   );
   cleanup.push(() => {
     try {
@@ -249,6 +251,46 @@ async function waitFor(check: () => boolean, timeoutMs = 15_000): Promise<void> 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('session conversation identity', () => {
+  it('opens a saved external conversation by ID and reuses its tab', async () => {
+    const launches: string[][] = [];
+    const { sessions, sessionsDir, checkout } = await setup('silent', (_command, args) => {
+      launches.push(args);
+      return { onData() {}, onExit() {}, write() {}, resize() {}, kill() {} };
+    });
+    mkdirSync(sessionsDir);
+    writeFileSync(
+      path.join(sessionsDir, 'external.json'),
+      JSON.stringify({ id: 'external', cwd: checkout.workspacePath }),
+    );
+    writeFileSync(
+      path.join(sessionsDir, 'foreign.json'),
+      JSON.stringify({ id: 'foreign', cwd: path.join(checkout.workspacePath, 'other') }),
+    );
+
+    expect(sessions.list(checkout.id)).toEqual([]);
+    expect(await sessions.history(checkout.id)).toMatchObject([
+      { harnessId: 'fake', id: 'external' },
+    ]);
+    await expect(sessions.openConversation(checkout.id, 'fake', 'foreign')).rejects.toMatchObject({
+      code: 'conversation_not_found',
+    });
+    const [opened, reused] = await Promise.all([
+      sessions.openConversation(checkout.id, 'fake', 'external'),
+      sessions.openConversation(checkout.id, 'fake', 'external'),
+    ]);
+    expect(opened).toMatchObject({ harnessSessionId: 'external', resumeMode: 'exact' });
+    expect(reused.id).toBe(opened.id);
+    expect(launches.map((args) => args.slice(1))).toEqual([['--session-id', 'external']]);
+    sessions.close(opened.id);
+    const reopened = await sessions.openConversation(checkout.id, 'fake', 'external');
+    expect(reopened.id).not.toBe(opened.id);
+    expect(reopened.harnessSessionId).toBe('external');
+    expect(launches.map((args) => args.slice(1))).toEqual([
+      ['--session-id', 'external'],
+      ['--session-id', 'external'],
+    ]);
+  });
+
   it('gives each parallel tab its own conversation', async () => {
     const fixture = await setup('print');
     const first = await fixture.sessions.start({

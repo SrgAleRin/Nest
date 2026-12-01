@@ -343,6 +343,15 @@ export const SessionSchema = z.object({
 });
 export type Session = z.infer<typeof SessionSchema>;
 
+export const HarnessConversationSchema = z.object({
+  harnessId: HarnessIdSchema,
+  id: z.string().min(1),
+  title: z.string().min(1),
+  updatedAt: z.string().nullable(),
+  canCopyContext: z.boolean(),
+});
+export type HarnessConversation = z.infer<typeof HarnessConversationSchema>;
+
 export const CommentSideSchema = z.enum(['old', 'new']);
 export type CommentSide = z.infer<typeof CommentSideSchema>;
 

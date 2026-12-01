@@ -177,6 +177,11 @@ export function registerIpc(context: IpcContext): void {
     'comments.send': ({ commentId, sessionId }) => core.comments.send(commentId, sessionId),
 
     'sessions.list': ({ taskId }) => core.sessions.list(taskId),
+    'sessions.history': ({ taskId }) => core.sessions.history(taskId),
+    'sessions.openConversation': ({ taskId, harnessId, conversationId }) =>
+      core.sessions.openConversation(taskId, harnessId, conversationId),
+    'sessions.conversationContext': ({ taskId, harnessId, conversationId }) =>
+      core.sessions.conversationContext(taskId, harnessId, conversationId),
 
     'sessions.start': async ({ taskId, harnessId, cols, rows }) =>
       core.sessions.start({ taskId, harnessId, cols, rows }),

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
-import type { NestClient, Session, SessionStatus, Task } from '@nest/shared';
+import type { HarnessConversation, NestClient, Session, SessionStatus, Task } from '@nest/shared';
 import { unreadTotal } from '../notifications';
 import type { CenterTabsStore } from '../state/centerTabs';
 import {
@@ -40,6 +40,11 @@ export interface SessionLifecycle {
   selectedSession: Session | null;
   unreadCount: number;
   startSession: (harnessId: string, taskId?: string) => Promise<void>;
+  openConversation: (
+    taskId: string,
+    conversation: HarnessConversation,
+    targetHarnessId?: string,
+  ) => Promise<void>;
   restartSession: (session: Session) => void;
   resumeSession: (session: Session) => Promise<void>;
   stopSession: (sessionId: string) => Promise<void>;
@@ -175,6 +180,38 @@ export function useSessionLifecycle({
     [client, notify, selectedTaskId, setSelectedTaskId, setSessionState],
   );
 
+  const openConversation = useCallback(
+    async (taskId: string, conversation: HarnessConversation, targetHarnessId?: string) => {
+      const key = { taskId, harnessId: conversation.harnessId, conversationId: conversation.id };
+      setBusy(true);
+      try {
+        let session: Session;
+        if (targetHarnessId) {
+          const { text } = await client.invoke('sessions.conversationContext', key);
+          await client.invoke('clipboard.write', {
+            text: `Context from a previous ${conversation.harnessId} conversation (recent text, may be incomplete):\n\n${text}`,
+          });
+          session = await client.invoke('sessions.start', { taskId, harnessId: targetHarnessId });
+          notify(
+            'info',
+            'Context copied. Paste it into the new session, review it, and add your next request.',
+          );
+        } else {
+          session = await client.invoke('sessions.openConversation', key);
+        }
+        setSessionState((prev) => upsertSession(prev, session));
+        setSelectedTaskId(taskId);
+        setSessionTabs((prev) => rememberSession(prev, taskId, session.id));
+        centerTabs.activateCenterSurface(taskId, 'terminal');
+      } catch (error) {
+        notify('error', errorMessage(error));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [centerTabs, client, notify, setSelectedTaskId, setSessionState],
+  );
+
   const restartSession = useCallback(
     (session: Session) => {
       void startSession(session.harnessId, session.taskId);
@@ -299,6 +336,7 @@ export function useSessionLifecycle({
     selectedSession,
     unreadCount,
     startSession,
+    openConversation,
     restartSession,
     resumeSession,
     stopSession,

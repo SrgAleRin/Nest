@@ -236,7 +236,7 @@ export class HarnessRegistry {
       case 'opencode':
         return ['--session', sessionId];
       case 'pi':
-        return ['--session-id', sessionId];
+        return ['--session', sessionId];
       case 'copilot':
         return ['--resume', sessionId];
       case 'zcode':
@@ -277,7 +277,9 @@ export class HarnessRegistry {
       : this.builtins;
     const withArgs = (definition: Definition): Definition => {
       const extra = splitArgs(settings.harnessArgs?.[definition.id] ?? '');
-      return extra.length > 0 ? { ...definition, args: [...definition.args, ...extra] } : definition;
+      return extra.length > 0
+        ? { ...definition, args: [...definition.args, ...extra] }
+        : definition;
     };
 
     if (!custom) return builtins.map(withArgs);

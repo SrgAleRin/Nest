@@ -17,7 +17,7 @@ Nest запускает harness как обычный CLI в PTY. Поэтому
 | Codex | `codex` | `codex` | PTY | `codex resume <id>` / `codex resume --last` | `notify` | tested |
 | DeepSeek Harness | `dsh` | `dsh --profile <tui>` | PTY | `dsh --profile <tui> --continue` / `dsh --profile <tui> --resume <session>` | generic | tested |
 | OpenCode | `opencode` | `opencode` | PTY | `opencode --session <id>` / `opencode --continue` | generic | tested: exact resume проверен вручную |
-| pi | `pi` | `pi` | PTY | `pi --session-id <id>` / `pi --continue` | generic | supported |
+| pi | `pi` | `pi` | PTY | `pi --session <id>` / `pi --continue` | generic | supported |
 | GitHub Copilot CLI | `copilot` | `copilot` | PTY | `copilot --resume <id>` / `copilot --continue` | generic | supported |
 | ZCode | `zcode` | `zcode` | PTY | `zcode --resume <id>` / `zcode --continue` | generic | supported |
 | Qwen Code | `qwen` | `qwen` | PTY | `qwen --resume <id>` / `qwen --continue` | generic | supported |
@@ -42,6 +42,12 @@ Nest пишет многострочный блок в PTY сам; свобод�
 Почему так: агентские TUI включают bracketed paste и держат весь блок как один ввод — один `Enter` отправляет заметку целиком. `shell` (особенно `cmd.exe`), `dsh` и произвольная `custom`-команда такой режим не подтверждают: literal `ESC[200~` попал бы в транскрипт, поэтому им уходит текст без escape-последовательностей. Профиль без регистрации получает `bracketed-paste` — общий случай не регрессирует.
 
 Проверка: `packages/core/test/paste.test.ts` фиксирует точные байты для обоих режимов и выбор режима по `harnessId`; смоук реальных CLI (строки 1–7 протокола ниже) — всё ещё после MVP.
+
+## История бесед
+
+В правой панели **Sessions → Harness history** показано до 50 последних бесед каждого поддерживаемого установленного CLI для выбранной рабочей папки. Это история самого CLI: в неё попадают и беседы, запущенные вне Nest или после закрытия вкладки. **Open conversation** открывает выбранную беседу по ID, переиспользуя её вкладку, если она уже есть. Вкладки Nest остаются в **Terminal tabs**.
+
+История поддерживается для Claude Code, Codex, Copilot, OpenCode, pi и Qwen Code. Если из беседы можно прочитать текст, через **Continue in… → Copy context & open** можно открыть другой CLI и вставить туда недавние сообщения пользователя и ассистента из буфера обмена. Nest не отправляет их автоматически. Это новая беседа: ID, состояние инструментов и вложения не переносятся.
 
 ## Resume в Nest
 
@@ -80,7 +86,7 @@ Nest пишет многострочный блок в PTY сам; свобод�
 - для `dsh` discovery не подключён, поэтому exact-id не появляется и доступен только latest (`--continue`); на случай ручного id exact-команда в реестре уже есть;
 - Claude-адаптер написан по формату `~/.claude/projects`, но вручную не проверялся;
 - автоматический resume не запускает `--continue`, если на том же `cwd` есть другая вкладка того же harness, и никогда не подставляет `heuristic` id;
-- если exact resume падает в первые 20 секунд, Nest сбрасывает id и предлагает `Resume latest`.
+- если обычный exact resume падает в первые 20 секунд, Nest сбрасывает id и предлагает `Resume latest`; при открытии из истории по конкретному ID запасной переход на последнюю беседу не используется.
 
 > Важно: «supported» не значит «проверено на всех версиях». Версию CLI фиксируем в отчёте о smoke-тесте.
 

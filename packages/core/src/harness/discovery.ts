@@ -3,7 +3,8 @@ import { promises as fs } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { HarnessId } from '@nest/shared';
+import type { HarnessConversation, HarnessId } from '@nest/shared';
+import { conversationContext, openCodeContext, transcriptTurn } from './transcript.js';
 
 /**
  * How far before the launch we still look for a conversation that an explicit
@@ -79,6 +80,13 @@ interface Conversation {
   id: string;
   createdAtMs: number | null;
   updatedAtMs: number | null;
+  transcriptPath?: string;
+  title?: string;
+}
+
+// Native ids become process arguments, including on Windows through cmd.exe.
+export function isNativeConversationId(id: string): boolean {
+  return /^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,199}$/.test(id);
 }
 
 /**
@@ -121,6 +129,49 @@ export class HarnessDiscovery {
       processOutput: options.processOutput ?? '',
       hasSiblingSession: options.hasSiblingSession ?? false,
     });
+  }
+
+  async history(harnessId: HarnessId, cwd: string): Promise<HarnessConversation[]> {
+    const entries = await this.historyEntries(harnessId, cwd);
+    return entries.slice(0, 50).map((entry) => ({
+      harnessId,
+      id: entry.id,
+      title: entry.title || entry.id,
+      updatedAt: entry.updatedAtMs ? new Date(entry.updatedAtMs).toISOString() : null,
+      canCopyContext: Boolean(entry.transcriptPath) || harnessId === 'opencode',
+    }));
+  }
+
+  async context(harnessId: HarnessId, cwd: string, id: string): Promise<string> {
+    const entry = (await this.historyEntries(harnessId, cwd)).find((item) => item.id === id);
+    if (!entry) return '';
+    if (entry.transcriptPath) return conversationContext(harnessId, entry.transcriptPath);
+    if (harnessId === 'opencode') {
+      for (const args of [
+        ['session', 'export', id],
+        ['export', id],
+      ]) {
+        try {
+          const output = await this.run('opencode', args, cwd);
+          return openCodeContext(output, id, (directory) => samePath(directory, cwd));
+        } catch {
+          // Older versions expose export as a top-level command.
+        }
+      }
+    }
+    return '';
+  }
+
+  private async historyEntries(harnessId: HarnessId, cwd: string): Promise<Conversation[]> {
+    const entries = await this.collect(harnessId, cwd, 0, true);
+    const seen = new Set<string>();
+    return entries
+      .sort((a, b) => stamp(b, true) - stamp(a, true))
+      .filter(({ id }) => {
+        if (!isNativeConversationId(id) || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
   }
 
   private collect(
@@ -184,14 +235,16 @@ export class HarnessDiscovery {
       if (typeof id !== 'string') continue;
       if (typeof directory !== 'string' || !samePath(directory, cwd)) continue;
 
-      const createdAtMs = typeof created === 'number' ? created : null;
-      const updatedAtMs = typeof updated === 'number' ? updated : createdAtMs;
+      const createdAtMs = validTimestamp(created);
+      const updatedAtMs = validTimestamp(updated) ?? createdAtMs;
       const fresh =
         (createdAtMs !== null && createdAtMs >= sinceMs) ||
         (includeUpdated && updatedAtMs !== null && updatedAtMs >= sinceMs);
       if (!fresh) continue;
 
-      found.push({ id, createdAtMs, updatedAtMs });
+      const title =
+        typeof record.title === 'string' ? record.title.trim().slice(0, 160) : undefined;
+      found.push({ id, createdAtMs, updatedAtMs, title });
     }
     return found;
   }
@@ -221,7 +274,8 @@ export class HarnessDiscovery {
         const id = payload.id;
         const sessionCwd = payload.cwd;
         if (typeof id === 'string' && typeof sessionCwd === 'string' && samePath(sessionCwd, cwd)) {
-          found.push(fileConversation(id, file));
+          found.push(transcriptConversation('codex', id, file, head));
+          break;
         }
       }
     }
@@ -229,7 +283,12 @@ export class HarnessDiscovery {
   }
 
   private async findPi(cwd: string, sinceMs: number): Promise<Conversation[]> {
-    const root = path.join(this.homeDir, '.pi', 'agent', 'sessions');
+    const root =
+      this.env.PI_CODING_AGENT_SESSION_DIR ||
+      path.join(
+        this.env.PI_CODING_AGENT_DIR || path.join(this.homeDir, '.pi', 'agent'),
+        'sessions',
+      );
     const files = await recentFiles(root, sinceMs, (candidate) =>
       candidate.path.endsWith('.jsonl'),
     );
@@ -244,7 +303,8 @@ export class HarnessDiscovery {
         const id = record.id;
         const sessionCwd = record.cwd;
         if (typeof id === 'string' && typeof sessionCwd === 'string' && samePath(sessionCwd, cwd)) {
-          found.push(fileConversation(id, file));
+          found.push(transcriptConversation('pi', id, file, head));
+          break;
         }
       }
     }
@@ -275,7 +335,13 @@ export class HarnessDiscovery {
       // recently it was updated, so a session that already existed before this
       // tab started can never be adopted as `exact`.
       const createdAtMs = parseTimestamp(yamlField(text, 'created_at')) ?? file.mtimeMs;
-      found.push({ id, createdAtMs, updatedAtMs: file.mtimeMs });
+      found.push({
+        id,
+        createdAtMs,
+        updatedAtMs: file.mtimeMs,
+        title: yamlField(text, 'summary')?.slice(0, 160) || undefined,
+        transcriptPath: file.path,
+      });
     }
     return found;
   }
@@ -304,7 +370,7 @@ export class HarnessDiscovery {
 
       const id = sessionId ?? path.basename(file.path, '.jsonl');
       if (sessionCwd && samePath(sessionCwd, cwd)) {
-        found.push(fileConversation(id, file));
+        found.push(transcriptConversation('claude', id, file, head));
       } else if (!sessionCwd && path.basename(path.dirname(file.path)) === encodedDir) {
         found.push(fileConversation(id, file));
       }
@@ -321,7 +387,23 @@ export class HarnessDiscovery {
     const files = await recentFiles(path.join(projectDir, 'chats'), sinceMs, (candidate) =>
       candidate.path.endsWith('.jsonl'),
     );
-    return files.map((file) => fileConversation(path.basename(file.path, '.jsonl'), file));
+    const found: Conversation[] = [];
+    for (const file of files) {
+      const head = await readHead(file.path);
+      const sessionCwd =
+        head &&
+        firstLines(head, 30)
+          .map((line) => parseJsonObject(line)?.cwd)
+          .find((value): value is string => typeof value === 'string');
+      const id = path.basename(file.path, '.jsonl');
+      if (sessionCwd && !samePath(sessionCwd, cwd)) continue;
+      // Older logs may only be scoped by their encoded directory. Do not
+      // export text unless the original, unencoded cwd is recorded.
+      found.push(
+        sessionCwd ? transcriptConversation('qwen', id, file, head) : fileConversation(id, file),
+      );
+    }
+    return found;
   }
 
   private async findFake(cwd: string, sinceMs: number): Promise<Conversation[]> {
@@ -457,6 +539,20 @@ function fileConversation(id: string, file: Candidate): Conversation {
   return { id, createdAtMs: file.mtimeMs, updatedAtMs: file.mtimeMs };
 }
 
+function transcriptConversation(
+  harnessId: HarnessId,
+  id: string,
+  file: Candidate,
+  head: string,
+): Conversation {
+  const title = firstLines(head, 30)
+    .map((line) => transcriptTurn(harnessId, line))
+    .find((turn) => turn?.role === 'user' && !turn.text.startsWith('<'))
+    ?.text.replace(/\s+/g, ' ')
+    .slice(0, 160);
+  return { ...fileConversation(id, file), transcriptPath: file.path, title };
+}
+
 function stripAnsi(value: string): string {
   // eslint-disable-next-line no-control-regex
   return value.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
@@ -578,6 +674,10 @@ function yamlField(text: string, key: string): string | null {
   const match = new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(text);
   if (!match?.[1]) return null;
   return match[1].trim().replace(/^['"]|['"]$/g, '');
+}
+
+function validTimestamp(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(new Date(value).getTime()) ? value : null;
 }
 
 function parseTimestamp(value: string | null): number | null {

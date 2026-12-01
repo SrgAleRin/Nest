@@ -897,6 +897,11 @@ export function createMockClient(): NestClient {
       }
       case 'sessions.list':
         return sessions;
+      case 'sessions.history':
+        return [];
+      case 'sessions.openConversation':
+      case 'sessions.conversationContext':
+        throw new Error('Conversation not found');
       case 'sessions.start': {
         const task = tasks.find((candidate) => candidate.id === params.taskId);
         const harness = harnesses.find((candidate) => candidate.id === params.harnessId);
