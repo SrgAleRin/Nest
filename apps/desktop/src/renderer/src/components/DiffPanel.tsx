@@ -16,7 +16,7 @@ import type {
   Task,
 } from '@nest/shared';
 import { Button, EmptyState, ErrorState } from '@nest/ui';
-import { CheckIcon, ChevronIcon, SendIcon, TrashIcon } from './Icons';
+import { CheckIcon, ChevronIcon, PlusIcon, SendIcon, TrashIcon } from './Icons';
 import { DiffPanelSkeleton } from './PanelSkeletons';
 import { panelPhase } from '../panelState';
 import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
@@ -635,10 +635,26 @@ function WorkingDiffPanel({
           row.anchor !== null &&
           row.anchor >= composer.line &&
           row.anchor <= composer.endLine;
+        const renderCommentButton = (edge: 'left' | 'right') => {
+          if (row.anchor === null) return null;
+          const label = `Comment on ${row.side} line ${row.anchor}`;
+          return (
+            <button
+              type="button"
+              className={`diff-comment-btn diff-comment-btn-${edge}`}
+              aria-label={label}
+              title={`${label} (Shift+click to extend a range)`}
+              onClick={(event) => openComposer(row.file, row.line, event.shiftKey)}
+            >
+              <PlusIcon size={12} />
+            </button>
+          );
+        };
         return (
           <div
-            className={`diff-line diff-${row.line.type} ${selected ? 'diff-line-selected' : ''}`}
+            className={`diff-line diff-line-reviewable diff-${row.line.type} ${selected ? 'diff-line-selected' : ''}`}
           >
+            {renderCommentButton('left')}
             <span className="diff-num old">{row.line.oldLine ?? ''}</span>
             <span className="diff-num new">{row.line.newLine ?? ''}</span>
             <span className="diff-sign">
@@ -653,15 +669,7 @@ function WorkingDiffPanel({
                   ))
                 : row.line.text || ' '}
             </span>
-            {row.anchor !== null ? (
-              <button
-                className="diff-comment-btn"
-                title={`Comment on ${row.side} line ${row.anchor} (Shift+click to extend a range)`}
-                onClick={(event) => openComposer(row.file, row.line, event.shiftKey)}
-              >
-                +
-              </button>
-            ) : null}
+            {renderCommentButton('right')}
           </div>
         );
       }

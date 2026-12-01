@@ -109,10 +109,10 @@ test('virtualizes a large diff, keeps comments working and highlights syntax', a
   // A range comment: + on the added line, then Shift+click + on the next one.
   const addedLine = page.locator('.diff-line.diff-add').first();
   await addedLine.hover();
-  await addedLine.locator('.diff-comment-btn').click();
+  await addedLine.locator('.diff-comment-btn-left').click();
   const contextLine = page.locator('.diff-line').filter({ hasText: 'three' }).first();
   await contextLine.hover();
-  await contextLine.locator('.diff-comment-btn').click({ modifiers: ['Shift'] });
+  await contextLine.locator('.diff-comment-btn-right').click({ modifiers: ['Shift'] });
   await expect(page.locator('.comment-composer-head')).toContainText('a-small.ts:2-3');
 
   await page.locator('.comment-composer textarea').fill('range note');

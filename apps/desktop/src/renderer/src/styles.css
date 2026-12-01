@@ -2826,6 +2826,14 @@ code,
   word-break: break-word;
 }
 
+.diff-line-reviewable {
+  grid-template-columns: [comment-left] 18px 38px 38px 14px minmax(0, 1fr) 18px;
+}
+
+.diff-line-reviewable .diff-num.old {
+  grid-column: 2;
+}
+
 .diff-line.diff-add {
   background: color-mix(in srgb, var(--green) 7%, transparent);
 }
@@ -2867,17 +2875,23 @@ code,
 }
 
 .diff-comment-btn {
+  display: grid;
+  place-items: center;
   padding: 0;
   border: 0;
   background: none;
   color: var(--blue);
-  font-size: calc(13px * var(--density));
-  line-height: 1.1;
+  align-self: stretch;
   cursor: pointer;
   opacity: 0;
 }
 
-.diff-line:hover .diff-comment-btn {
+.diff-comment-btn-left {
+  grid-column: comment-left;
+}
+
+.diff-line:hover .diff-comment-btn,
+.diff-line:focus-within .diff-comment-btn {
   opacity: 1;
 }
 

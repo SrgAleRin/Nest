@@ -211,7 +211,7 @@ test('task workflow: UI creation, staged review, note, commit, first push, resta
   });
   const changedLine = page.locator('.diff-line.diff-add, .diff-line.diff-del').first();
   await changedLine.hover();
-  await changedLine.locator('.diff-comment-btn').click();
+  await changedLine.locator('.diff-comment-btn-right').click();
   await page.locator('.comment-composer textarea').fill('please fix this line');
   // The composer unmounts itself once the note is stored. Playwright would read
   // that detach as a failed click and retry against a button that no longer

@@ -994,7 +994,7 @@ test('keeps a note written on the staged side outside the unstaged patch and sen
     await openPatch(page, 'mixed.txt', 'staged');
     const stagedLine = page.locator('.diff-line.diff-add').first();
     await stagedLine.hover();
-    await stagedLine.locator('.diff-comment-btn').click();
+    await stagedLine.locator('.diff-comment-btn-right').click();
     await page.locator('.comment-composer textarea').fill('this side is staged');
     const addComment = page.getByRole('button', { name: 'Add comment' });
     await expect(addComment).toBeEnabled();
