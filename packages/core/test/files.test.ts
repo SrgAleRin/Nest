@@ -9,6 +9,9 @@ import './gitEnv.js';
 const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'nest-files-'));
 const repoPath = path.join(tempRoot, 'repo');
 const largeContent = 'x'.repeat(600 * 1024);
+const largeBinarySize = 64 * 1024;
+const largeBinary = Buffer.alloc(largeBinarySize, 0x41);
+largeBinary[0] = 0;
 let core: Core | null = null;
 let taskId = '';
 
@@ -24,6 +27,7 @@ beforeAll(async () => {
   writeFileSync(path.join(repoPath, 'src', 'app.ts'), 'export const answer = 42;\n', 'utf8');
   writeFileSync(path.join(repoPath, 'blob.bin'), Buffer.from([0, 1, 2, 3, 0]));
   writeFileSync(path.join(repoPath, 'large.txt'), largeContent, 'utf8');
+  writeFileSync(path.join(repoPath, 'large-blob.bin'), largeBinary);
   git(['add', '.'], repoPath);
   git(
     ['-c', 'user.name=Nest', '-c', 'user.email=nest@example.com', 'commit', '-m', 'init'],
@@ -75,6 +79,13 @@ describe('workspace files', () => {
 
     expect(content).toMatchObject({ binary: true, text: '', truncated: false });
     expect(content.size).toBe(5);
+  });
+
+  it('detects a large binary file without reading the preview', async () => {
+    const content = await core!.files.read(taskId, 'large-blob.bin');
+
+    expect(content).toMatchObject({ binary: true, text: '', truncated: false });
+    expect(content.size).toBe(largeBinarySize);
   });
 
   it('truncates a large preview but reports the full size', async () => {

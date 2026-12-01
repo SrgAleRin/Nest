@@ -110,7 +110,8 @@ export interface GitSnapshotStore {
   requestLog(taskId: string, limit?: number): Promise<void>;
   /**
    * `git:changed` from main: the last snapshot stays readable as `stale` and
-   * bursts in the same tick coalesce into one reload for a visible task.
+   * bursts in the same tick — or within the 50 ms debounce window — coalesce
+   * into one reload for a visible task.
    */
   invalidate(taskId: string): void;
   stage(taskId: string, paths: string[]): Promise<GitStatus>;
@@ -356,7 +357,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     pendingReload.add(taskId);
     pendingBranches.add(taskId);
     if (reloadTimer !== null) return;
-    reloadTimer = setTimeout(flushReloads, 0);
+    reloadTimer = setTimeout(flushReloads, 50);
   }
 
   return {

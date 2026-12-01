@@ -68,18 +68,31 @@ export class FilesService {
         throw new NestError('not_a_file', `${filePath} is not a file`);
       }
 
-      const length = Math.min(stat.size, MAX_PREVIEW_BYTES);
-      const buffer = Buffer.alloc(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, 0);
-      const bytes = buffer.subarray(0, bytesRead);
-      const binary = bytes.subarray(0, BINARY_CHECK_BYTES).includes(0);
+      // The binary sniff needs a few kilobytes, so a huge blob must not be
+      // allocated and read only to be thrown away as binary.
+      const checkLen = Math.min(stat.size, BINARY_CHECK_BYTES);
+      const checkBuf = Buffer.alloc(checkLen);
+      const { bytesRead: checkRead } = await handle.read(checkBuf, 0, checkLen, 0);
+      const checkSlice = checkBuf.subarray(0, checkRead);
+      if (checkSlice.includes(0)) {
+        return { path: filePath, size: stat.size, text: '', binary: true, truncated: false };
+      }
+
+      // Text: read only the bytes the sniff did not cover, up to the preview cap.
+      let bytes = checkSlice;
+      if (stat.size > checkRead) {
+        const restLen = Math.min(stat.size, MAX_PREVIEW_BYTES) - checkRead;
+        const restBuf = Buffer.alloc(restLen);
+        const { bytesRead: restRead } = await handle.read(restBuf, 0, restLen, checkRead);
+        bytes = Buffer.concat([checkSlice, restBuf.subarray(0, restRead)]);
+      }
 
       return {
         path: filePath,
         size: stat.size,
-        text: binary ? '' : bytes.toString('utf8'),
-        binary,
-        truncated: stat.size > bytesRead,
+        text: bytes.toString('utf8'),
+        binary: false,
+        truncated: stat.size > bytes.length,
       };
     } finally {
       await handle.close();

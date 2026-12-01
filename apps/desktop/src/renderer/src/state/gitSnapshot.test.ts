@@ -169,7 +169,7 @@ describe('git snapshot store', () => {
     expect(stale?.status.data?.branch).toBe('main');
     expect(statusCalls(calls)).toHaveLength(1);
 
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(statusCalls(calls)).toHaveLength(2);
     expect(snapshots.getTask('t1')?.stale).toBe(false);
   });
@@ -186,7 +186,29 @@ describe('git snapshot store', () => {
     snapshots.invalidate('t1');
     snapshots.invalidate('t1');
     snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(2);
+  });
+
+  it('coalesces invalidations spread across the debounce window', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main'));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1');
     await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(1);
+
+    // `git:changed` lands on consecutive ticks: the burst is still one read.
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(20);
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(20);
+    snapshots.invalidate('t1');
+    expect(statusCalls(calls)).toHaveLength(1);
+
+    // The window opened by the first event closes 50 ms later, not per event.
+    await vi.advanceTimersByTimeAsync(10);
     expect(statusCalls(calls)).toHaveLength(2);
   });
 
@@ -208,7 +230,7 @@ describe('git snapshot store', () => {
     // branch, and so must the list of branches the head reads.
     current = 'external-branch';
     snapshots.invalidate('t1');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(snapshots.getTask('t1')?.status.data?.branch).toBe('external-branch');
     expect(snapshots.getTask('t1')?.branches.data?.current).toBe('external-branch');
@@ -232,7 +254,7 @@ describe('git snapshot store', () => {
     snapshots.invalidate('t1');
     snapshots.invalidate('t1');
     snapshots.invalidate('t1');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(statusCalls(calls)).toHaveLength(2);
     expect(branchCalls(calls)).toHaveLength(2);
@@ -257,7 +279,7 @@ describe('git snapshot store', () => {
     // The panel's own refresh asks for the status before the coalesced reload
     // runs; that direct read must not swallow the branch reload.
     await snapshots.requestStatus('t1');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(statusCalls(calls)).toHaveLength(2);
     expect(branchCalls(calls)).toHaveLength(2);
@@ -276,7 +298,7 @@ describe('git snapshot store', () => {
     snapshots.retain('t1');
     await vi.advanceTimersByTimeAsync(0);
     snapshots.invalidate('t1');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(statusCalls(calls)).toHaveLength(2);
     expect(branchCalls(calls)).toHaveLength(0);
@@ -301,14 +323,14 @@ describe('git snapshot store', () => {
     snapshots.release('t1');
     current = 'external-branch';
     snapshots.invalidate('t1');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(statusCalls(calls)).toHaveLength(1);
     expect(branchCalls(calls)).toHaveLength(1);
     expect(snapshots.getTask('t1')?.branches.data?.current).toBe('main');
 
     // Reading the task again catches up on both slices.
     snapshots.retain('t1');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(statusCalls(calls)).toHaveLength(2);
     expect(branchCalls(calls)).toHaveLength(2);
     expect(snapshots.getTask('t1')?.branches.data?.current).toBe('external-branch');
@@ -377,7 +399,7 @@ describe('git snapshot store', () => {
     // with the newer tree, so the mutation's older answer must lose.
     snapshots.invalidate('t1');
     statusAnswer = status('main', ['a.ts', 'b.ts']);
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     staged.resolve(status('main', ['a.ts']));
     await mutation;
 
@@ -533,14 +555,14 @@ describe('git snapshot store', () => {
     // fetched, and A's last snapshot stays readable as stale.
     snapshots.release('a');
     snapshots.invalidate('a');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(statusCalls(calls)).toHaveLength(1);
     expect(snapshots.getTask('a')?.stale).toBe(true);
     expect(snapshots.getTask('a')?.status.data?.branch).toBe('main');
 
     // Reading A again catches up on the missed reload.
     snapshots.retain('a');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(statusCalls(calls)).toHaveLength(2);
     expect(snapshots.getTask('a')?.stale).toBe(false);
   });
@@ -551,12 +573,12 @@ describe('git snapshot store', () => {
     const snapshots = makeStore(invoke);
 
     snapshots.invalidate('a');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(statusCalls(calls)).toHaveLength(0);
     expect(snapshots.getTask('a')).toBeNull();
 
     snapshots.retain('a');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(statusCalls(calls)).toHaveLength(1);
   });
 
@@ -575,7 +597,7 @@ describe('git snapshot store', () => {
     // Collapsing the panel releases one holder, the shell keeps watching.
     snapshots.release('t1');
     snapshots.invalidate('t1');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(statusCalls(calls)).toHaveLength(2);
     expect(snapshots.getTask('t1')?.stale).toBe(false);
   });
@@ -594,13 +616,13 @@ describe('git snapshot store', () => {
     snapshots.release('t1');
     snapshots.release('t1');
     snapshots.invalidate('t1');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(statusCalls(calls)).toHaveLength(1);
     expect(snapshots.getTask('t1')?.stale).toBe(true);
 
     // Reading the task again catches up on the coalesced reload.
     snapshots.retain('t1');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
     expect(statusCalls(calls)).toHaveLength(2);
 
     // An unbalanced release of a task nobody holds is harmless.
@@ -630,7 +652,7 @@ describe('git snapshot store', () => {
     failing = false;
     current = 'external-branch';
     snapshots.invalidate('t1');
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(branchCalls(calls)).toHaveLength(2);
     expect(snapshots.getTask('t1')?.branches.error).toBeNull();

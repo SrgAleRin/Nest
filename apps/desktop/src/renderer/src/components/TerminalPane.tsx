@@ -16,6 +16,7 @@ import {
 import { Button, EmptyState } from '@nest/ui';
 import { PlayIcon, TerminalIcon } from './Icons';
 import { onSessionData } from '../state/terminalBus';
+import { replayTerminal } from '../state/chunkReplay';
 import { errorMessage, resumeActionLabel, resumeShortLabel, resumeTone } from '../utils';
 
 const SEARCH_DECORATIONS = {
@@ -82,7 +83,7 @@ export const TERMINAL_THEMES: Record<TerminalTheme, ITheme> = {
  * Mounted xterm instances. A PTY keeps running regardless; evicted terminals
  * are disposed and replayed from scrollback when the tab is selected again.
  */
-const MOUNT_LIMIT = 8;
+const MOUNT_LIMIT = 16;
 
 interface TerminalPaneProps {
   client: NestClient;
@@ -501,7 +502,33 @@ function TerminalView({
     // Subscribe before asking for history: chunks that arrive while the
     // snapshot is in flight are buffered and only the part the snapshot does
     // not cover is written afterwards, in arrival order.
-    const replay = new TerminalReplay((data) => term.write(data));
+    //
+    // A large replay is written in slices across frames; output that arrives
+    // meanwhile is queued behind it, so the two never interleave in xterm.
+    let pendingOutput = '';
+    let cancelReplay: (() => void) | null = null;
+    let replayToken = 0;
+    const drainOutput = (): void => {
+      if (pendingOutput.length === 0) return;
+      const data = pendingOutput;
+      pendingOutput = '';
+      const token = (replayToken += 1);
+      let remaining = data.length;
+      const cancel = replayTerminal((chunk) => {
+        remaining -= chunk.length;
+        term.write(chunk);
+        if (remaining > 0) return;
+        cancelReplay = null;
+        drainOutput();
+      }, data);
+      // A payload that fits in one slice was already written, and may have
+      // started the next replay: only a still-running one keeps its canceller.
+      if (replayToken === token) cancelReplay = cancel;
+    };
+    const replay = new TerminalReplay((data) => {
+      pendingOutput += data;
+      drainOutput();
+    });
     const offData = onSessionData(session.id, (chunk) => replay.push(chunk));
     const input = term.onData((data) => {
       if (statusRef.current === 'exited' || statusRef.current === 'failed') {
@@ -572,6 +599,10 @@ function TerminalView({
       // A late chunk or a snapshot that resolves after unmount must not touch
       // the disposed xterm.
       replay.dispose();
+      // Stop a chunked replay that is still scheduled: the xterm below is gone.
+      cancelReplay?.();
+      cancelReplay = null;
+      pendingOutput = '';
       input.dispose();
       term.dispose();
       termRef.current = null;
