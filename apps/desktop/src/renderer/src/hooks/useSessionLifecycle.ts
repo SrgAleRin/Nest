@@ -1,0 +1,311 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Dispatch, RefObject, SetStateAction } from 'react';
+import type { NestClient, Session, SessionStatus, Task } from '@nest/shared';
+import { unreadTotal } from '../notifications';
+import type { CenterTabsStore } from '../state/centerTabs';
+import {
+  forgetSession,
+  rememberSession,
+  resolveSelectedSession,
+  type SessionTabs,
+} from '../state/sessionTabs';
+import { removeSession, upsertSession, type SessionsState } from '../state/sessions';
+import { errorMessage } from '../utils';
+import type { Notify } from './useAppBootstrap';
+
+export interface SessionLifecycleDeps {
+  client: NestClient;
+  notify: Notify;
+  sessions: Session[];
+  setSessionState: Dispatch<SetStateAction<SessionsState>>;
+  selectedTaskId: string | null;
+  setSelectedTaskId: Dispatch<SetStateAction<string | null>>;
+  centerTabs: CenterTabsStore;
+}
+
+/** Session tabs, unread badges and the start/stop/resume actions. */
+export interface SessionLifecycle {
+  sessionTabs: SessionTabs;
+  setSessionTabs: Dispatch<SetStateAction<SessionTabs>>;
+  unread: Record<string, number>;
+  setUnread: Dispatch<SetStateAction<Record<string, number>>>;
+  busy: boolean;
+  activateSessionId: string | null;
+  setActivateSessionId: Dispatch<SetStateAction<string | null>>;
+  selectedSessionId: string | null;
+  selectedSessionIdRef: RefObject<string | null>;
+  /** Previous status per session, for the end-of-session policy. */
+  sessionStatusRef: RefObject<Map<string, SessionStatus>>;
+  selectedSessions: Session[];
+  selectedSession: Session | null;
+  unreadCount: number;
+  startSession: (harnessId: string, taskId?: string) => Promise<void>;
+  restartSession: (session: Session) => void;
+  resumeSession: (session: Session) => Promise<void>;
+  stopSession: (sessionId: string) => Promise<void>;
+  closeSession: (session: Session) => Promise<void>;
+  selectSession: (sessionId: string) => void;
+  selectSessionTab: (sessionId: string) => void;
+  focusTerminal: () => void;
+  stopTaskSessions: (task: Task) => Promise<void>;
+}
+
+/**
+ * The session slice: which tab each task shows, the unread badges, the busy
+ * flag of a start/resume, and every action that moves a session between
+ * starting, running, stopped and closed.
+ */
+export function useSessionLifecycle({
+  client,
+  notify,
+  sessions,
+  setSessionState,
+  selectedTaskId,
+  setSelectedTaskId,
+  centerTabs,
+}: SessionLifecycleDeps): SessionLifecycle {
+  const [sessionTabs, setSessionTabs] = useState<SessionTabs>({});
+  const [unread, setUnread] = useState<Record<string, number>>({});
+  const [busy, setBusy] = useState(false);
+  const [activateSessionId, setActivateSessionId] = useState<string | null>(null);
+
+  // The selected tab is the one remembered for this task. A global id would
+  // forget task A as soon as task B opens.
+  const selectedSessionId = useMemo(
+    () => resolveSelectedSession(sessionTabs, sessions, selectedTaskId),
+    [sessionTabs, sessions, selectedTaskId],
+  );
+
+  // The status event handler runs outside the render cycle, so it reads the
+  // selected session from a ref.
+  const selectedSessionIdRef = useRef<string | null>(null);
+  const sessionStatusRef = useRef<Map<string, SessionStatus>>(new Map());
+  selectedSessionIdRef.current = selectedSessionId;
+
+  const selectedSessions = useMemo(
+    () => sessions.filter((session) => session.taskId === selectedTaskId),
+    [sessions, selectedTaskId],
+  );
+  const selectedSession =
+    selectedSessions.find((session) => session.id === selectedSessionId) ?? null;
+  const unreadCount = useMemo(() => Math.min(999, unreadTotal(unread)), [unread]);
+
+  // Keep the transition map in sync with sessions loaded from the database, so
+  // a session that was already running when the window opened still reports its
+  // exit once.
+  useEffect(() => {
+    const statuses = sessionStatusRef.current;
+    const known = new Set<string>();
+    for (const session of sessions) {
+      statuses.set(session.id, session.status);
+      known.add(session.id);
+    }
+    for (const id of statuses.keys()) {
+      if (!known.has(id)) statuses.delete(id);
+    }
+  }, [sessions]);
+
+  useEffect(() => {
+    if (!selectedSessionId) return;
+    setUnread((prev) => {
+      if (!prev[selectedSessionId]) return prev;
+      const next = { ...prev };
+      delete next[selectedSessionId];
+      return next;
+    });
+  }, [selectedSessionId]);
+
+  useEffect(() => {
+    const clearSelected = () => {
+      const sessionId = selectedSessionIdRef.current;
+      if (!sessionId) return;
+      setUnread((prev) => {
+        if (!prev[sessionId]) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+    };
+    const onVisibility = () => {
+      if (!document.hidden) clearSelected();
+    };
+    window.addEventListener('focus', clearSelected);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', clearSelected);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // A clicked notification brings the window forward and opens its session.
+  useEffect(() => {
+    if (!activateSessionId) return;
+    const session = sessions.find((candidate) => candidate.id === activateSessionId);
+    if (!session) return;
+    setSelectedTaskId(session.taskId);
+    setSessionTabs((prev) => rememberSession(prev, session.taskId, session.id));
+    setActivateSessionId(null);
+  }, [activateSessionId, sessions, setSelectedTaskId]);
+
+  useEffect(() => {
+    void client.invoke('notifications.badge', { count: unreadCount }).catch(() => {});
+  }, [client, unreadCount]);
+
+  const startSession = useCallback(
+    async (harnessId: string, taskId?: string) => {
+      const targetTaskId = taskId ?? selectedTaskId;
+      if (!targetTaskId) return;
+      setBusy(true);
+      try {
+        const session = await client.invoke('sessions.start', {
+          taskId: targetTaskId,
+          harnessId,
+          cols: 120,
+          rows: 30,
+        });
+        setSessionState((prev) => upsertSession(prev, session));
+        setSelectedTaskId(targetTaskId);
+        setSessionTabs((prev) => rememberSession(prev, targetTaskId, session.id));
+      } catch (error) {
+        notify('error', errorMessage(error));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [client, notify, selectedTaskId, setSelectedTaskId, setSessionState],
+  );
+
+  const restartSession = useCallback(
+    (session: Session) => {
+      void startSession(session.harnessId, session.taskId);
+    },
+    [startSession],
+  );
+
+  const resumeSession = useCallback(
+    async (session: Session) => {
+      setBusy(true);
+      try {
+        const resumed = await client.invoke('sessions.resume', { sessionId: session.id });
+        setSessionState((prev) => upsertSession(prev, resumed));
+        setSelectedTaskId(session.taskId);
+        setSessionTabs((prev) => rememberSession(prev, session.taskId, session.id));
+      } catch (error) {
+        notify('error', errorMessage(error));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [client, notify, setSelectedTaskId, setSessionState],
+  );
+
+  const stopSession = useCallback(
+    async (sessionId: string) => {
+      try {
+        await client.invoke('sessions.stop', { sessionId });
+      } catch (error) {
+        notify('error', errorMessage(error));
+      }
+    },
+    [client, notify],
+  );
+
+  const closeSession = useCallback(
+    async (session: Session) => {
+      try {
+        await client.invoke('sessions.close', { sessionId: session.id });
+        // Functional updates: the row and the tab go away exactly once, no
+        // matter what the render cycle saw before the await returned.
+        setSessionState((prev) => removeSession(prev, session.id));
+        setSessionTabs((prev) => forgetSession(prev, session.taskId, session.id));
+        setUnread((prev) => {
+          if (!(session.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[session.id];
+          return next;
+        });
+      } catch (error) {
+        notify('error', errorMessage(error));
+      }
+    },
+    [client, notify, setSessionState],
+  );
+
+  const selectSession = useCallback(
+    (sessionId: string) => {
+      const session = sessions.find((candidate) => candidate.id === sessionId);
+      if (!session) return;
+      setSelectedTaskId(session.taskId);
+      setSessionTabs((prev) => rememberSession(prev, session.taskId, session.id));
+      centerTabs.activateCenterSurface(session.taskId, 'terminal');
+    },
+    [centerTabs, sessions, setSelectedTaskId],
+  );
+
+  // A click inside the terminal pane stays in the current task, so the tab is
+  // remembered under the task the pane belongs to.
+  const selectSessionTab = useCallback(
+    (sessionId: string) => {
+      if (!selectedTaskId) return;
+      setSessionTabs((prev) => rememberSession(prev, selectedTaskId, sessionId));
+    },
+    [selectedTaskId],
+  );
+
+  /**
+   * Puts the caret back into the selected terminal (Ctrl + backtick). The terminal
+   * layer may be behind a tool tab, so the surface switches first and the focus
+   * lands after the layer is on screen again.
+   */
+  const focusTerminal = useCallback(() => {
+    if (selectedTaskId) centerTabs.activateCenterSurface(selectedTaskId, 'terminal');
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('.terminal-view.active .xterm-helper-textarea')?.focus();
+    });
+  }, [centerTabs, selectedTaskId]);
+
+  const stopTaskSessions = useCallback(
+    async (task: Task) => {
+      const live = sessions.filter(
+        (session) =>
+          session.taskId === task.id &&
+          (session.status === 'starting' ||
+            session.status === 'running' ||
+            session.status === 'idle'),
+      );
+      for (const session of live) {
+        try {
+          await client.invoke('sessions.stop', { sessionId: session.id });
+        } catch (error) {
+          notify('error', errorMessage(error));
+        }
+      }
+    },
+    [client, notify, sessions],
+  );
+
+  return {
+    sessionTabs,
+    setSessionTabs,
+    unread,
+    setUnread,
+    busy,
+    activateSessionId,
+    setActivateSessionId,
+    selectedSessionId,
+    selectedSessionIdRef,
+    sessionStatusRef,
+    selectedSessions,
+    selectedSession,
+    unreadCount,
+    startSession,
+    restartSession,
+    resumeSession,
+    stopSession,
+    closeSession,
+    selectSession,
+    selectSessionTab,
+    focusTerminal,
+    stopTaskSessions,
+  };
+}
