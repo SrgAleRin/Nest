@@ -161,15 +161,10 @@ export function NewTabControl({
     };
   }, [open]);
 
-  // Terminal first, agents after it; the registry order is kept otherwise.
-  const ordered = [...harnesses].sort((left, right) => {
-    if (left.id === 'shell') return -1;
-    if (right.id === 'shell') return 1;
-    return 0;
-  });
-  const terminal = ordered.find((harness) => harness.id === 'shell') ?? null;
-  const agents = ordered.filter((harness) => harness.id !== 'shell');
-  const defaultHarness = harnesses.find((harness) => harness.id === defaultId) ?? null;
+  const available = harnesses.filter((harness) => harness.available);
+  const terminal = available.find((harness) => harness.id === 'shell');
+  const agents = available.filter((harness) => harness.id !== 'shell');
+  const defaultHarness = available.find((harness) => harness.id === defaultId);
 
   const start = (harnessId: string) => {
     setOpen(false);
@@ -177,7 +172,7 @@ export function NewTabControl({
   };
 
   const startDefault = () => {
-    if (defaultId !== 'ask' && defaultHarness?.available) start(defaultHarness.id);
+    if (defaultHarness) start(defaultHarness.id);
     else setOpen((current) => !current);
   };
 
@@ -188,18 +183,17 @@ export function NewTabControl({
       role="menuitem"
       className="new-tab-item"
       data-harness-id={harness.id}
-      disabled={busy || !harness.available}
+      disabled={busy}
       onClick={() => start(harness.id)}
-      title={harness.available ? harness.description : `${harness.command} was not found on PATH`}
+      title={harness.description}
     >
       <span className="new-tab-item-icon">
         <TerminalIcon size={13} />
       </span>
       <span className="new-tab-item-text">
         <strong>{harness.label}</strong>
-        <em>{harness.available ? harness.description : 'Not found on PATH'}</em>
+        <em>{harness.description}</em>
       </span>
-      {!harness.available ? <span className="new-tab-item-badge">not found</span> : null}
     </button>
   );
 
@@ -211,9 +205,9 @@ export function NewTabControl({
         disabled={disabled || busy}
         onClick={startDefault}
         title={
-          defaultId === 'ask'
-            ? 'New tab'
-            : `New ${defaultHarness?.label ?? 'session'} (right arrow for other profiles)`
+          defaultHarness
+            ? `New ${defaultHarness.label} (right arrow for other profiles)`
+            : 'New tab'
         }
         aria-label="New tab"
       >
@@ -233,19 +227,20 @@ export function NewTabControl({
 
       {open ? (
         <div className="new-tab-menu" role="menu" aria-label="New tab">
-          <div className="new-tab-heading">Terminal</div>
-          {terminal ? renderItem(terminal) : null}
+          {terminal ? (
+            <>
+              <div className="new-tab-heading">Terminal</div>
+              {renderItem(terminal)}
+            </>
+          ) : null}
           <div className="new-tab-heading">Agents</div>
           {agents.length > 0 ? (
             agents.map(renderItem)
           ) : (
-            <div className="new-tab-empty">No agent profiles are enabled.</div>
+            <div className="new-tab-empty">No agent profiles are available.</div>
           )}
           <div className="new-tab-foot">
-            <span>
-              Default:{' '}
-              {defaultId === 'ask' ? 'ask every time' : (defaultHarness?.label ?? defaultId)}
-            </span>
+            <span>Default: {defaultHarness?.label ?? 'ask every time'}</span>
             <button
               type="button"
               className="link-btn"

@@ -837,13 +837,6 @@ code,
   white-space: nowrap;
 }
 
-.new-tab-item-badge {
-  flex: 0 0 auto;
-  color: var(--amber);
-  font-size: 9px;
-  text-transform: uppercase;
-}
-
 .new-tab-empty {
   padding: 8px;
   color: var(--dim);
@@ -2030,8 +2023,14 @@ code,
   color: var(--text);
 }
 
+.tree-dir > svg,
+.tree-file-icon {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
 .tree-caret {
-  display: inline-block;
+  display: inline-flex;
   flex: 0 0 auto;
   width: 9px;
   color: var(--dim);
@@ -2500,6 +2499,7 @@ code,
 .files-row {
   display: flex;
   align-items: center;
+  gap: 6px;
   width: 100%;
   padding: 4px 8px;
   border: 0;

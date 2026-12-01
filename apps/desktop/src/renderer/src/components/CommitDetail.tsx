@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { DiffFile, DiffHunk, GitCommitDetail, NestClient } from '@nest/shared';
 import { FileTree } from './FileTree';
+import { FileTextIcon } from './Icons';
 import { highlightHunk, tokenStyle, type HunkHighlight } from '../highlight';
 import { absoluteTime, diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
 
@@ -148,6 +149,7 @@ function CommitFileRow({
         <span className={`git-letter ${diffStatusTone(file.status)}`}>
           {diffStatusLetter(file.status)}
         </span>
+        <FileTextIcon size={13} className="tree-file-icon" />
         <span className="git-path">{name}</span>
         {file.oldPath ? <span className="commit-old-path">← {file.oldPath}</span> : null}
         <span className="git-stat">

@@ -225,9 +225,9 @@ export function AlertCircleIcon({ size = 14 }: IconProps) {
   );
 }
 
-export function FileTextIcon({ size = 14 }: IconProps) {
+export function FileTextIcon({ size = 14, className }: IconProps) {
   return (
-    <svg {...svgProps(size)}>
+    <svg {...svgProps(size)} className={className}>
       <path d="M4 2.5h5l3 3v8H4z" />
       <path d="M9 2.5v3h3" />
       <path d="M6 8.5h4M6 10.8h4" />

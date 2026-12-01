@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { buildFileTree, type TreeNode } from '../fileTree';
+import { ChevronIcon, FolderIcon, FolderOpenIcon } from './Icons';
 
 interface FileTreeProps<T extends { path: string }> {
   entries: readonly T[];
@@ -53,8 +54,12 @@ export function FileTree<T extends { path: string }>({
             style={{ paddingLeft: 4 + depth * 11 }}
             onClick={() => toggle(node.path)}
             title={node.path}
+            aria-expanded={open}
           >
-            <span className={`tree-caret ${open ? 'open' : ''}`}>▸</span>
+            <span className={`tree-caret ${open ? 'open' : ''}`}>
+              <ChevronIcon size={9} />
+            </span>
+            {open ? <FolderOpenIcon size={13} /> : <FolderIcon size={13} />}
             <span className="tree-name">{node.name}</span>
             <span className="tree-count">{node.fileCount}</span>
           </button>

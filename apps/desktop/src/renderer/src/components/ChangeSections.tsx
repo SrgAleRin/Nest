@@ -9,7 +9,7 @@ import { canDiscardRow, rowTone } from '../sourceControl';
 import type { GitFileView, GitSelection } from '../state/gitSnapshot';
 import { basename } from '../utils';
 import { FileTree } from './FileTree';
-import { CheckIcon, PlusIcon, TrashIcon } from './Icons';
+import { CheckIcon, FileTextIcon, PlusIcon, TrashIcon } from './Icons';
 
 type AnyRow = ChangeRow | ConflictRow;
 
@@ -262,6 +262,7 @@ function ChangeRowView({
         onClick={() => onOpen(row.path, isConflict ? 'unstaged' : side)}
       >
         <span className={`git-letter ${rowTone(row)}`}>{row.letter}</span>
+        {view === 'tree' ? <FileTextIcon size={13} className="tree-file-icon" /> : null}
         <span className="git-path">{label}</span>
         {row.additions !== null && row.deletions !== null ? (
           <span className="git-stat" title={`${row.additions} added, ${row.deletions} deleted`}>
