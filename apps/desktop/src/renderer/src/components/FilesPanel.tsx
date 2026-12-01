@@ -11,7 +11,7 @@ import type {
 import { EmptyState, ErrorState } from '@nest/ui';
 import { FileTree } from './FileTree';
 import { FilesPanelSkeleton } from './PanelSkeletons';
-import { ChevronIcon, FileTextIcon } from './Icons';
+import { ChevronIcon, TreeFileIcon } from './Icons';
 import { highlightLines, tokenStyle } from '../highlight';
 import { panelPhase } from '../panelState';
 import { filesViewActions, useInspectedRef } from '../state/filesView';
@@ -303,7 +303,7 @@ export function FilesPanel({ client, task, refreshKey }: FilesPanelProps) {
                 title={file.path}
                 onClick={() => setSelected(file.path)}
               >
-                <FileTextIcon size={13} className="tree-file-icon" />
+                <TreeFileIcon path={file.path} />
                 <span className="files-name">{basename(file.path)}</span>
               </button>
             )}

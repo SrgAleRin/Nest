@@ -1,3 +1,5 @@
+import { fileIconKind } from '../fileIcon';
+
 type IconProps = { size?: number; className?: string };
 
 function svgProps(size: number) {
@@ -231,6 +233,31 @@ export function FileTextIcon({ size = 14, className }: IconProps) {
       <path d="M4 2.5h5l3 3v8H4z" />
       <path d="M9 2.5v3h3" />
       <path d="M6 8.5h4M6 10.8h4" />
+    </svg>
+  );
+}
+
+const treeFileGlyphs = {
+  code: 'm5.5 4.5-3.5 3.5 3.5 3.5m5-7 3.5 3.5-3.5 3.5M9 3l-2 10',
+  markup: 'm6 4-4 4 4 4m4-8 4 4-4 4',
+  style: 'M3 4h10M3 8h7m-7 4h4m4-1v3m-1.5-1.5h3',
+  config: 'M3 4h10M3 8h10M3 12h10M6 2.5v3m4 1v3m-4 1v3',
+  data: 'M5.5 2.5H5a1 1 0 0 0-1 1v2.5L2 8l2 2v2.5a1 1 0 0 0 1 1h.5m5-11h.5a1 1 0 0 1 1 1v2.5l2 2-2 2v2.5a1 1 0 0 1-1 1h-.5',
+  document: 'M3 2.5h10v11H3zM5.5 5.5h5m-5 2.5h5m-5 2.5h3',
+  image: 'M2 3h12v10H2zm0 8 3.5-3.5L9 11l2-2 3 3M11 6h.01',
+  audio:
+    'M6 11V4l7-1.5v7M6 11a2 1.5 0 1 1-4 0 2 1.5 0 0 1 4 0zm7-1.5a2 1.5 0 1 1-4 0 2 1.5 0 0 1 4 0z',
+  video: 'M2 3h12v10H2zm4.5 2.5 4 2.5-4 2.5z',
+  archive: 'M2.5 5h11v8h-11zm-1-2.5h13V5h-13zM6 8h4',
+};
+
+export function TreeFileIcon({ path }: { path: string }) {
+  const kind = fileIconKind(path);
+  if (kind === 'file') return <FileTextIcon size={13} className="tree-file-icon" />;
+
+  return (
+    <svg {...svgProps(13)} className="tree-file-icon">
+      <path d={treeFileGlyphs[kind]} />
     </svg>
   );
 }
