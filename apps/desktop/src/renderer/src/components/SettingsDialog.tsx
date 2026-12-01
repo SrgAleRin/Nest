@@ -3,6 +3,7 @@ import {
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   DEFAULT_UPDATE_FEED_URL,
+  normalizeTerminalFontFamily,
   UI_ACCENT_PRESETS,
   type AppInfo,
   type AppSettings,
@@ -43,6 +44,22 @@ const UI_FONT_PRESETS = [
   "'IBM Plex Sans', system-ui, sans-serif",
 ];
 
+const TERMINAL_FONT_PRESETS = [
+  { label: 'Automatic', stack: DEFAULT_TERMINAL_PREFERENCES.fontFamily },
+  { label: 'Cascadia Code', stack: "'Cascadia Code', Consolas, monospace" },
+  { label: 'JetBrains Mono', stack: "'JetBrains Mono', Consolas, monospace" },
+  { label: 'Fira Code', stack: "'Fira Code', Consolas, monospace" },
+  {
+    label: 'CaskaydiaCove Nerd Font',
+    stack: "'CaskaydiaCove Nerd Font', 'Cascadia Code', monospace",
+  },
+  {
+    label: 'JetBrainsMono Nerd Font',
+    stack: "'JetBrainsMono Nerd Font', 'JetBrains Mono', monospace",
+  },
+  { label: 'FiraCode Nerd Font', stack: "'FiraCode Nerd Font', 'Fira Code', monospace" },
+];
+
 /**
  * Writes an appearance onto <html>. Mirrors `applyAppearance` in `App.tsx`; the
  * dialog previews with it, and the same rules keep the boot injection in
@@ -75,6 +92,9 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
   const [terminal, setTerminal] = useState<TerminalPreferences>({
     ...DEFAULT_TERMINAL_PREFERENCES,
   });
+  const [fontPreset, setFontPreset] = useState(DEFAULT_TERMINAL_PREFERENCES.fontFamily);
+  const [customFontStack, setCustomFontStack] = useState('');
+  const fontStack = fontPreset || customFontStack;
   const [updateFeedUrl, setUpdateFeedUrl] = useState('');
   const [updatesEnabled, setUpdatesEnabled] = useState(true);
   const [worktreeRoot, setWorktreeRoot] = useState('');
@@ -124,6 +144,10 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
       setHarnessArgs(settings.harnessArgs);
       setShellCommand(settings.shellCommand);
       setTerminal(settings.terminal);
+      const savedFontStack = settings.terminal.fontFamily;
+      const preset = TERMINAL_FONT_PRESETS.find(({ stack }) => stack === savedFontStack);
+      setFontPreset(preset?.stack ?? '');
+      setCustomFontStack(preset ? '' : savedFontStack);
       setWorktreeRoot(settings.worktreeRoot);
       setCopyEnvFiles(settings.copyEnvFiles);
       setUpdateFeedUrl(settings.updateFeedUrl);
@@ -206,9 +230,7 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
       const normalizedTerminal: TerminalPreferences = {
         ...terminal,
         // An empty stack would leave xterm without any family to fall back to.
-        fontFamily: terminal.fontFamily.trim()
-          ? terminal.fontFamily
-          : DEFAULT_TERMINAL_PREFERENCES.fontFamily,
+        fontFamily: fontStack.trim() || DEFAULT_TERMINAL_PREFERENCES.fontFamily,
         // xterm rejects a line height under 1 outright.
         lineHeight: Math.min(2, Math.max(1, terminal.lineHeight)),
       };
@@ -403,28 +425,27 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
               <span className="section-label">Terminal</span>
               <label className="field">
                 <span>Font family</span>
-                <input
-                  value={terminal.fontFamily}
-                  onChange={(event) => setTerminalValue('fontFamily', event.target.value)}
-                  placeholder={DEFAULT_TERMINAL_PREFERENCES.fontFamily}
-                  list="terminal-font-presets"
-                  maxLength={300}
-                  spellCheck={false}
-                />
-                <datalist id="terminal-font-presets">
-                  <option value={DEFAULT_TERMINAL_PREFERENCES.fontFamily} />
-                  <option value="'Cascadia Code', Consolas, monospace" />
-                  <option value="'JetBrains Mono', Consolas, monospace" />
-                  <option value="'Fira Code', Consolas, monospace" />
-                  <option value="'CaskaydiaCove Nerd Font', 'Cascadia Code', monospace" />
-                  <option value="'JetBrainsMono Nerd Font', 'JetBrains Mono', monospace" />
-                  <option value="'FiraCode Nerd Font', 'Fira Code', monospace" />
-                </datalist>
-                <small className="field-hint">
-                  A CSS font stack. Install the font on this machine; missing families fall back to
-                  the next one in the list.
-                </small>
+                <select value={fontPreset} onChange={(event) => setFontPreset(event.target.value)}>
+                  {TERMINAL_FONT_PRESETS.map(({ label, stack }) => (
+                    <option key={label} value={stack}>
+                      {label}
+                    </option>
+                  ))}
+                  <option value="">Custom</option>
+                </select>
               </label>
+              {fontPreset === '' ? (
+                <label className="field">
+                  <span>Custom font stack</span>
+                  <input
+                    value={customFontStack}
+                    onChange={(event) => setCustomFontStack(event.target.value)}
+                    placeholder="Consolas, monospace"
+                    maxLength={300}
+                    spellCheck={false}
+                  />
+                </label>
+              ) : null}
               <div className="settings-grid">
                 <NumberField
                   label="Font size"
@@ -489,6 +510,7 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
                     style={{
                       background: TERMINAL_THEMES[terminal.theme].background,
                       color: TERMINAL_THEMES[terminal.theme].foreground,
+                      fontFamily: normalizeTerminalFontFamily(fontStack),
                     }}
                     aria-hidden="true"
                   >
