@@ -21,6 +21,7 @@
   --purple: #bb9af7;
   --amber: #e0af68;
   --red: #f7768e;
+  --teal: #73cfc3;
   /* Surfaces: inputs, popovers and hover/selected washes, never raw hexes. */
   --surface-input: #0b0e13;
   --surface-elevated: #0e141d;
@@ -60,6 +61,7 @@
   --purple: #bb9af7;
   --amber: #e0af68;
   --red: #f7768e;
+  --teal: #73cfc3;
   --surface-input: #141a24;
   --surface-elevated: #1a2130;
   --surface-hover: #1e2534;
@@ -91,6 +93,7 @@
   --purple: #8250df;
   --amber: #9a6700;
   --red: #cf222e;
+  --teal: #08766e;
   --surface-input: #ffffff;
   --surface-elevated: #ffffff;
   --surface-hover: #eef1f5;
@@ -2119,6 +2122,34 @@ code,
 .tree-file-icon {
   flex: 0 0 auto;
   color: var(--muted);
+}
+
+.tree-file-icon[data-kind='code'],
+.tree-file-icon[data-kind='document'] {
+  color: var(--blue);
+}
+
+.tree-file-icon[data-kind='markup'],
+.tree-file-icon[data-kind='archive'] {
+  color: var(--red);
+}
+
+.tree-file-icon[data-kind='style'],
+.tree-file-icon[data-kind='audio'] {
+  color: var(--purple);
+}
+
+.tree-file-icon[data-kind='config'],
+.tree-file-icon[data-kind='data'] {
+  color: var(--amber);
+}
+
+.tree-file-icon[data-kind='image'] {
+  color: var(--green);
+}
+
+.tree-file-icon[data-kind='video'] {
+  color: var(--teal);
 }
 
 .tree-caret {

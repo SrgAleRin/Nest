@@ -280,7 +280,7 @@ export function TreeFileIcon({ path }: { path: string }) {
   if (kind === 'file') return <FileTextIcon size={13} className="tree-file-icon" />;
 
   return (
-    <svg {...svgProps(13)} className="tree-file-icon">
+    <svg {...svgProps(13)} className="tree-file-icon" data-kind={kind}>
       <path d={treeFileGlyphs[kind]} />
     </svg>
   );
