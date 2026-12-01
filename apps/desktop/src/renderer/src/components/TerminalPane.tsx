@@ -507,23 +507,26 @@ function TerminalView({
     // meanwhile is queued behind it, so the two never interleave in xterm.
     let pendingOutput = '';
     let cancelReplay: (() => void) | null = null;
-    let replayToken = 0;
+    let replaying = false;
     const drainOutput = (): void => {
-      if (pendingOutput.length === 0) return;
+      // A chunked replay in flight owns the terminal: a live chunk that arrives
+      // now only joins `pendingOutput` and is written after the last slice.
+      if (replaying || pendingOutput.length === 0) return;
       const data = pendingOutput;
       pendingOutput = '';
-      const token = (replayToken += 1);
+      replaying = true;
       let remaining = data.length;
       const cancel = replayTerminal((chunk) => {
         remaining -= chunk.length;
         term.write(chunk);
         if (remaining > 0) return;
+        replaying = false;
         cancelReplay = null;
         drainOutput();
       }, data);
-      // A payload that fits in one slice was already written, and may have
-      // started the next replay: only a still-running one keeps its canceller.
-      if (replayToken === token) cancelReplay = cancel;
+      // A payload that fits in one slice was written synchronously and has
+      // already cleared `replaying`: only a replay still in flight is cancelled.
+      if (replaying) cancelReplay = cancel;
     };
     const replay = new TerminalReplay((data) => {
       pendingOutput += data;
@@ -602,6 +605,7 @@ function TerminalView({
       // Stop a chunked replay that is still scheduled: the xterm below is gone.
       cancelReplay?.();
       cancelReplay = null;
+      replaying = false;
       pendingOutput = '';
       input.dispose();
       term.dispose();

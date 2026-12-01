@@ -23,6 +23,7 @@ function isLoneSurrogate(text: string): boolean {
 
 describe('replayTerminal', () => {
   afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('writes a small payload synchronously in one call', () => {
