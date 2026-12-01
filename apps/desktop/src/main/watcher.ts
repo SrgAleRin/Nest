@@ -1,9 +1,6 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { subscribe, type AsyncSubscription } from '@parcel/watcher';
+import { gitDir } from '@nest/core';
 import type { NestEvent, Task } from '@nest/shared';
-
-const execFileAsync = promisify(execFile);
 
 /** File events arrive in bursts; one refresh per burst is enough. */
 const DEBOUNCE_MS = 350;
@@ -55,6 +52,7 @@ export class WorkspaceWatcher {
     this.timers.clear();
     const targets = [...this.targets.values()];
     this.targets.clear();
+    this.gitDirs.clear();
     await Promise.all(targets.map((target) => target.subscription?.unsubscribe().catch(() => {})));
   }
 
@@ -77,18 +75,27 @@ export class WorkspaceWatcher {
       list.push(task);
       byProject.set(task.projectId, list);
     }
+    const activeRepos = new Set<string>();
     await Promise.all(
       [...byProject].map(async ([projectId, projectTasks]) => {
         const repoPath = projectTasks.find((task) => task.kind === 'checkout')?.workspacePath;
         if (!repoPath) return;
-        const gitDir = await this.gitDirFor(repoPath);
-        if (!gitDir) return;
+        activeRepos.add(repoPath);
+        const resolved = await this.gitDirFor(repoPath);
+        if (!resolved) return;
         desired.set(`git:${projectId}`, {
-          dir: gitDir,
+          dir: resolved,
           taskIds: projectTasks.map((task) => task.id),
         });
       }),
     );
+
+    // A removed project would otherwise keep its resolved git dir forever; a
+    // project re-added at the same path must resolve again instead of reusing
+    // a stale entry.
+    for (const repoPath of [...this.gitDirs.keys()]) {
+      if (!activeRepos.has(repoPath)) this.gitDirs.delete(repoPath);
+    }
 
     for (const [key, target] of [...this.targets]) {
       const next = desired.get(key);
@@ -143,14 +150,7 @@ export class WorkspaceWatcher {
   private gitDirFor(repoPath: string): Promise<string | null> {
     const cached = this.gitDirs.get(repoPath);
     if (cached) return cached;
-    const resolved = execFileAsync('git', ['rev-parse', '--absolute-git-dir'], {
-      cwd: repoPath,
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 10_000,
-    })
-      .then((result) => result.stdout.trim() || null)
-      .catch(() => null);
+    const resolved = gitDir(repoPath);
     this.gitDirs.set(repoPath, resolved);
     return resolved;
   }

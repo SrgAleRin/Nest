@@ -105,3 +105,4 @@ export { migrate, openDatabase } from './db/database.js';
 export { migrations } from './db/migrations.js';
 export { DEFAULT_SETTINGS, SettingsService, resolveWorktreesRoot } from './services/settings.js';
 export { parseUnifiedDiff, buildUntrackedDiff } from './git/diff.js';
+export { gitDir } from './git/exec.js';

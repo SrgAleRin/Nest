@@ -44,6 +44,17 @@ export async function git(
   }
 }
 
+/**
+ * Absolute path of the repository's git dir, or null when `repoPath` is not a
+ * git repository (or git is unavailable).
+ */
+export async function gitDir(repoPath: string): Promise<string | null> {
+  const result = await gitOrNull(repoPath, ['rev-parse', '--absolute-git-dir'], {
+    timeout: 10_000,
+  });
+  return result || null;
+}
+
 export async function gitOrNull(
   cwd: string,
   args: string[],
