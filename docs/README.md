@@ -11,7 +11,7 @@ split is [language-policy.md](language-policy.md).
 | [`../README.ru.md`](../README.ru.md) | the Russian translation of the README |
 | [architecture.md](architecture.md) | decisions (ADR), layers, RPC contract, PTY, git, persistence, security, testing, delivery |
 | [product.md](product.md) | positioning, data model, user scenarios, screens, functional and non-functional requirements, UX rules |
-| [roadmap.md](roadmap.md) | MVP boundaries, phases, priorities after the MVP, risks, open questions, Definition of Done |
+| [roadmap.md](roadmap.md) | open work and current scope boundaries |
 | [release.md](release.md) | build, CI release, installer verification, update feed, clean Windows checklist |
 | [harness-compat.md](harness-compat.md) | supported CLI agents, resume, hooks, multi-line input, smoke test protocol |
 | [privacy.md](privacy.md) | what Nest stores and which network requests it makes |

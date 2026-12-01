@@ -6,7 +6,7 @@ auto-update.
 ## 1. Requirements
 
 - Windows 10/11 x64;
-- Node.js 24 and pnpm 12.18 (`corepack enable` or an installed pnpm);
+- Node.js 24 and pnpm 12.18;
 - git on `PATH`;
 - Visual Studio is **not** needed: `node-pty` installs from prebuilds, and the config has
   `npmRebuild: false`.
@@ -18,6 +18,7 @@ pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm lint
 pnpm test
+pnpm check:language
 pnpm dist
 ```
 
@@ -65,8 +66,9 @@ The repository has two workflows:
 
 ### Publishing a version
 
-1. Bump `version` in `apps/desktop/package.json` (and in the root `package.json` for consistency), commit
-   and push `main`. Wait for a green `ci`.
+1. Bump `version` in `apps/desktop/package.json` (and in the root `package.json` for consistency).
+   Add [bilingual release notes](releases/README.md) for the tag, commit and push `main`. Wait for a
+   green `ci`.
 2. Tag exactly that version and push the tag:
 
    ```powershell

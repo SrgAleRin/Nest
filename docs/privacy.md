@@ -19,18 +19,21 @@ The SQLite database contains:
 
 Nest does not create an account and does not upload this database anywhere.
 
+Panel preferences, including collapsed folders in Files, are stored in local browser storage in the
+same user data directory.
+
 ## Network requests
 
 Nest itself makes the following network requests:
 
 - **Update checks.** Nest checks for updates by default in packaged builds: 20 seconds after launch and every six hours. With an empty **Settings → Updates → Update feed** the request goes to the built-in GitHub Releases feed; a saved URL (or `NEST_UPDATE_URL`) replaces it. Each request fetches `latest.yml` from that feed and contains no personal data beyond ordinary HTTP metadata (IP address, user agent, timestamp), which is processed by the feed host. The switch in Settings → Updates turns checks off completely: no request is made, a run in flight is cancelled and a downloaded installer is dropped.
-- **Git operations.** Fetch, push and other git commands contact the remotes configured in your repository. These operations are initiated by you.
+- **Git operations.** Fetch, push and other networked git commands contact the remotes configured in your repository. Creating a worktree also attempts a fetch before choosing its base.
 
 Nest does not include telemetry, analytics, crash reporting, advertising or cloud sync.
 
 ## Coding agents
 
-Claude Code, Codex, DeepSeek Harness, OpenCode, pi, GitHub Copilot CLI and custom commands are separate programs launched in a terminal. Nest passes your input to those programs and displays their output, but it does not proxy or inspect their network traffic. Anything you send to an agent is handled by that agent and its provider under their own terms and privacy policy.
+CLI agents are separate programs launched in a terminal. Nest passes your input to those programs and displays their output, but it does not proxy or inspect their network traffic. Anything you send to an agent is handled by that agent and its provider under their own terms and privacy policy.
 
 ## Removing your data
 

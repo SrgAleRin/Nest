@@ -9,21 +9,20 @@ what each CLI supports.
 - **tested** — the author ran it manually and the scenario works.
 - **supported** — the profile exists and a basic PTY launch should work; no manual test has been done.
 - **generic** — launched as an arbitrary command, without an adapter.
-- **planned** — the profile is planned but not in the MVP.
 
-## MVP matrix
+## Compatibility matrix
 
 | Harness | id | Command | Launch | Resume | Hooks / status | Test |
 |---|---|---|---|---|---|---|
-| [CC] | `claude` | `claude` | PTY | `claude --resume <id>` / `claude --continue` | best effort per the docs | supported; a real smoke test after the MVP, colleagues |
+| Claude Code | `claude` | `claude` | PTY | `claude --resume <id>` / `claude --continue` | best effort | supported |
 | Codex | `codex` | `codex` | PTY | `codex resume <id>` / `codex resume --last` | `notify` | tested |
-| [DSH] | `dsh` | `dsh --profile <tui>` | PTY | `dsh --profile <tui> --continue` / `dsh --profile <tui> --resume <session>` | generic | tested |
+| DeepSeek Harness | `dsh` | `dsh --profile <tui>` | PTY | `dsh --profile <tui> --continue`; no automatic ID discovery | generic | tested |
 | OpenCode | `opencode` | `opencode` | PTY | `opencode --session <id>` / `opencode --continue` | generic | tested: exact resume verified manually |
 | pi | `pi` | `pi` | PTY | `pi --session <id>` / `pi --continue` | generic | supported |
 | GitHub Copilot CLI | `copilot` | `copilot` | PTY | `copilot --resume <id>` / `copilot --continue` | generic | supported |
 | ZCode | `zcode` | `zcode` | PTY | `zcode --resume <id>` / `zcode --continue` | generic | supported |
 | Qwen Code | `qwen` | `qwen` | PTY | `qwen --resume <id>` / `qwen --continue` | generic | supported |
-| Blank terminal | `shell` | `$NEST_SHELL` / `pwsh` / `$SHELL` | PTY | — | — | tested |
+| Terminal | `shell` | Shell command in Settings, or auto-detected | PTY | — | — | tested |
 | Custom | `custom` | any | PTY | — | — | generic |
 
 `fake` is a service profile for e2e and development; it is hidden from the regular lists and appears
@@ -37,7 +36,7 @@ bundle (`@deepseek-harness-tui/dsh-tui`; in some releases the profile is called 
 profiles the profile stays empty and the launcher prints its own error. Launcher flags always come
 first, arguments from Settings after them.
 
-For `shell` the command is resolved as follows: `NEST_SHELL` if set; on Windows `pwsh` when it is on
+If **Shell command** is empty, `shell` uses `NEST_SHELL` if set; on Windows `pwsh` when it is on
 `PATH`, otherwise `powershell.exe`, otherwise `ComSpec`/`cmd.exe`; on other platforms `$SHELL` or
 `bash`.
 
@@ -58,7 +57,7 @@ escape sequences. A profile that is not registered gets `bracketed-paste` — th
 regress.
 
 Verification: `packages/core/test/paste.test.ts` pins the exact bytes for both modes and the mode choice
-by `harnessId`; a smoke test of the real CLIs (steps 1–7 of the protocol below) is still after the MVP.
+by `harnessId`. Use the protocol below to verify input against a real CLI and record its version.
 
 ## Conversation history
 
@@ -67,7 +66,7 @@ installed CLI for the selected working directory. That is the CLI's own history:
 outside Nest or after a tab was closed appear there too. **Open conversation** opens the selected
 conversation by ID, reusing its tab if one already exists. Nest's own tabs stay in **Terminal tabs**.
 
-History is supported for [CC], Codex, Copilot, OpenCode, pi and Qwen Code. If text can be read from a
+History is supported for Claude Code, Codex, Copilot, OpenCode, pi and Qwen Code. If text can be read from a
 conversation, **Continue in… → Copy context & open** can open another CLI and paste the recent user and
 assistant messages from the clipboard. Nest does not send them automatically. It is a new conversation:
 the ID, the tool state and attachments are not carried over.
@@ -77,7 +76,8 @@ the ID, the tool state and attachments are not carried over.
 A finished session continues **in the same tab and the same database row**; no new session is created:
 
 1. closing the window does not end the session: Nest stays in the tray and the PTY keeps running;
-2. if a session was alive at a **full quit**, it **resumes automatically** on the next start;
+2. sessions alive at a **full quit** are eligible for automatic resume on the next start if the
+   profile supports it and Nest can choose a resume command without claiming another tab's conversation;
 3. other finished sessions get a **Resume exact**, **Resume unverified** (a heuristic id) or
    **Resume latest** button;
 4. if a confirmed `harness_session_id` is saved (or the user pressed the button for a heuristic one), the
@@ -137,24 +137,6 @@ Limitations:
 > Important: "supported" does not mean "verified on every version". The CLI version is recorded in the
 > smoke test report.
 
-## [CC] without author access
-
-[CC] does not block the MVP because:
-
-1. the basic launch is a plain PTY (`claude`), with no API and no chat parsing;
-2. the profile can be verified through `FakeHarness` and by any user with an account;
-3. resume/hooks are optional improvements that do not affect the launch or the terminal.
-
-The verification plan:
-
-- e2e today: `FakeHarness` with ANSI, input and an exit code;
-- a real smoke test — **after the MVP**, by colleagues with Claude access;
-- the CLI version and the `--resume` behaviour are recorded in this table;
-- if the hooks do not fire, the session stays `running`/`idle` and nothing breaks.
-
-Claude does not block the MVP: the profile can ship as `supported` and a real launch can be confirmed
-after the release.
-
 ## Smoke test protocol
 
 For every profile:
@@ -172,7 +154,7 @@ For every profile:
 ```json
 {
   "id": "claude",
-  "name": "[CC]",
+  "name": "Claude Code",
   "command": "claude",
   "args": [],
   "env": {},
@@ -189,10 +171,10 @@ custom profile does not support exact resume.
 
 ## Adding your own harness
 
-Your CLI is connected in **Settings** (⚙ in the status bar):
+Configure your CLI under **Settings → Custom command**:
 
-- the **Custom command** field — an executable name on `PATH` or a full path; there are no arguments, and
-  the process starts in the task workspace;
+- **Command** takes an executable name on `PATH` or a full path; **Launch arguments** is a separate
+  field. The process starts in the task workspace;
 - an empty field removes the profile from the new-tab picker and the start screen;
 - the built-in profiles are switched off with checkboxes: they disappear from the selection, but existing
   sessions keep resuming;
@@ -200,7 +182,7 @@ Your CLI is connected in **Settings** (⚙ in the status bar):
 
 The settings live in the local SQLite database, so they survive a restart; the `NEST_CUSTOM_COMMAND` env
 is a dev fallback for an empty field. Exact resume and discovery are not supported for custom, only a new
-session. Arguments, env and the icon are not editable in the UI yet (P2).
+session. Environment variables and the icon are not editable in the UI.
 
 The renderer cannot pass an arbitrary shell command: the only entry is a `harnessId` from the registry,
 and the custom command is stored in the database.

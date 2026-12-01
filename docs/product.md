@@ -56,7 +56,7 @@ separate button.
 
 - A solo developer running 2–5 tasks in parallel.
 - A small team where everyone has their own set of worktrees and agents.
-- People who already use [CC] / Codex / [DSH] / OpenCode and do not want to change their CLI.
+- People who already use Claude Code, Codex, DeepSeek Harness or OpenCode and want to keep their CLI.
 - Windows first, macOS second, Linux where possible.
 
 The main scenario: "I start an agent on a task, go do something else, come back and see what it did".
@@ -65,7 +65,7 @@ The main scenario: "I start an agent on a task, go do something else, come back 
 
 - **Desktop: Electron.** Tauri 2 is not in the MVP but stays as a separate future experiment: if an
   installer under 30 MB or a mobile client is needed, a spike can compare the numbers.
-- **Windows-first.** Windows 11 is the primary target; macOS is supported, Linux is best effort.
+- **Windows-first.** The packaged release targets Windows 10 and 11 x64.
 - **The main checkout is supported.** One singleton workspace per project, without a worktree.
 - **No daemon in the MVP.** Closing the window hides Nest in the tray and the CLI/PTY keep working; a
   full quit ends the PTYs, and sessions that were alive resume automatically on the next start through
@@ -74,8 +74,6 @@ The main scenario: "I start an agent on a task, go do something else, come back 
 - **PR providers later.** The MVP has commit/push only; GitHub/GitLab PRs and checks are out.
 - **Remote/SSH/mobile is a long box.** There is no scenario; we do not design a UI for it and do not
   spend time on it.
-- **No separate spike.** Orca has already proven Electron + PTY + worktrees; we start with Phase 1.
-- **MVP harness profiles:** [CC], Codex, [DSH], OpenCode, pi, GitHub Copilot CLI, custom.
 
 ## 4. Data model
 
@@ -141,26 +139,10 @@ A CLI agent profile.
 - the resume command;
 - optional hooks for an exact status.
 
-Built-in profiles:
+Supported profiles, commands and test status are listed in [Harness compatibility](harness-compat.md).
 
-| Harness | Command | MVP status |
-|---|---|---|
-| [CC] | `claude` | support exists; the author has no access, a real smoke test comes after the MVP from colleagues + stub tests |
-| Codex | `codex` | support and a manual test |
-| [DSH] | `dsh` | support and a manual test |
-| OpenCode | `opencode` | support and a manual test |
-| pi | `pi` | support |
-| GitHub Copilot CLI | `copilot` | support |
-| Blank terminal | `$SHELL` / `pwsh` | support |
-| Custom command | any | support |
-
-> [CC] needs no separate API integration: the basic scenario is a plain PTY launch of `claude`. The
-> specific parts (resume, hooks, an exact `needs_input` status) are best effort by the documentation; a
-> real smoke test comes after the MVP from colleagues. The matrix and the protocol are in
-> [harness-compat.md](harness-compat.md).
-
-> Important: a session is not a chat. The transcript of a session is the terminal scrollback. We do not
-> parse messages and do not build our own feed.
+A Nest session is a terminal tab with PTY scrollback, not a native chat. Harness history reads saved
+conversations from supported CLIs separately from that scrollback.
 
 ## 5. User scenarios
 
@@ -298,20 +280,20 @@ The target scenario:
 
 ### 6.1 Workspace
 
-![Workspace](mockups/main.png)
-
 Three zones:
 
 - **Left** — the card-based workspace panel modelled on Orca: search, appearance settings (`Group by`,
   `Sort by`, `Detailed` / `Compact`, filters), the `Pinned` section, collapsible projects with `main` and
   task cards, and a footer with `Add project` and `Archived` (see §6.1.1 and the
   [left panel plan](left-panel-plan.md)).
-- **Centre** — the task (or the main checkout), the branch, session tabs and the terminal; the `Diff` and
-  `Graph` tool tabs open above them. Terminals stay alive underneath: switching the surface does not kill
+- **Centre** — terminal tabs and read-only `File`, `Diff` and `Graph` tool tabs.
+  Terminals stay alive underneath: switching the surface does not kill
   the PTY.
 - **Right** — `Files`, `Source Control`, `Sessions` for the current workspace and `Compare` as a sub-mode
   of `Source Control`. The patch and the history no longer take panel tabs: `Diff` and `Graph` live in the
   centre, so the change list and the patch are visible at the same time.
+- **Files** remembers collapsed folders separately for each task and inspected revision. File previews
+  support Git blame.
 
 Details:
 
@@ -340,7 +322,7 @@ Details:
 - resizing (`220…440 px`), collapsing into a `28 px` rail and an automatic drawer in a narrow window;
   details and stages are in the [left panel plan](left-panel-plan.md).
 
-### 6.2 Source Control (rework target)
+### 6.2 Source Control
 
 - a pinned header: branch, upstream, synchronisation and the `Main checkout` marker;
 - scrollable changes: `Staged`, `Unstaged`, `Untracked`, conflicts, a filter and a jump to the patch;
@@ -350,16 +332,11 @@ Details:
 
 ### 6.3 Sessions
 
-![Sessions](mockups/sessions.png)
-
-- session cards: harness, model, PID, tokens, path, last activity;
-- actions: Focus, Stop, Resume, View log;
-- the list is limited to the sessions of the current task; other tasks open from the tree on the left;
-- the `idle` status without an invented reason: an exact `needs_input` is unavailable without hooks.
+- **Terminal tabs** lists the selected workspace's tabs with status and controls to focus, stop or resume.
+- **Harness history** lists saved conversations for that workspace, including conversations started
+  outside Nest. Open one by ID or copy its recent messages and open another harness.
 
 ### 6.4 New task
-
-![New task](mockups/new-task.png)
 
 - project, **location** (`New worktree` / `Main checkout`), title, base branch;
 - a preview of the branch, the path and the effective base (the project default or the explicit one);
@@ -403,7 +380,7 @@ terminal):
 
 ### 6.7 Settings and updates
 
-⚙ in the status bar opens the settings:
+The gear in the window header opens **Settings**:
 
 - on/off for the built-in harness profiles; a disabled profile is hidden from the start lists, but
   existing sessions keep resuming;
@@ -414,7 +391,7 @@ terminal):
 - copying `.env` and `.env.local` into a new worktree — off by default: copies of keys may end up in a
   workspace that does not ignore them. When enabled, the copy still refuses files that lead outside the
   project or the worktree;
-- custom command: a path or a name on `PATH`, launched without arguments;
+- custom command: a path or a name on `PATH`, with optional launch arguments in a separate field;
 - the update feed — the URL of a static directory with `latest.yml`; an empty value means the built-in
   GitHub Releases feed; a public feed is HTTPS only, HTTP is allowed for localhost;
 - the update check switch (on by default): turning it off cancels the current check or download, drops the
@@ -445,7 +422,7 @@ Priorities: **P0** — no MVP without it, **P1** — right after the MVP, **P2**
 | FR-09 | Commit and push as separate actions; a failed push does not roll back the commit | P0 |
 | FR-10 | Sessions panel: list, focus, stop, restart/resume, view log | P0 |
 | FR-11 | SQLite persistence for tasks and sessions; scrollback recovery. A PTY ends with the app, live sessions resume automatically through resume | P0 |
-| FR-12 | Settings: harness profiles ([CC], Codex, DSH, OpenCode, pi, Copilot, custom), worktree root, theme, setup hooks | P0 |
+| FR-12 | Settings: harness profiles, worktree root, theme, setup hooks | P0 |
 | FR-13 | PR provider (GitHub/GitLab) and checks — later | P2 |
 | FR-14 | System notifications: exit and failure (needs input is not detected) | P1 |
 | FR-15 | Command palette | P1 |
