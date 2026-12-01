@@ -96,6 +96,23 @@ export type NewSessionDefault = z.infer<typeof NewSessionDefaultSchema>;
 export const TerminalThemeSchema = z.enum(['nest', 'solarized', 'paper']);
 export type TerminalTheme = z.infer<typeof TerminalThemeSchema>;
 
+/** Chrome colour scheme, applied to `document.documentElement[data-theme]`. */
+export const UiThemeSchema = z.enum(['dark', 'dim', 'light']);
+export type UiTheme = z.infer<typeof UiThemeSchema>;
+
+/** Accent used when the user has not picked a swatch; also the dark default. */
+export const DEFAULT_UI_ACCENT = '#7aa2f7';
+
+/** Swatches offered in Settings > Appearance. */
+export const UI_ACCENT_PRESETS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '#7aa2f7', label: 'Blue' },
+  { value: '#2ac3de', label: 'Teal' },
+  { value: '#9ece6a', label: 'Green' },
+  { value: '#bb9af7', label: 'Purple' },
+  { value: '#e0af68', label: 'Amber' },
+  { value: '#f7768e', label: 'Rose' },
+];
+
 export const TerminalCursorStyleSchema = z.enum(['block', 'underline', 'bar']);
 export type TerminalCursorStyle = z.infer<typeof TerminalCursorStyleSchema>;
 
@@ -237,6 +254,17 @@ export const AppSettingsSchema = z.object({
   updatesEnabled: z.boolean().default(true),
   /** What the new-tab plus button starts: ask every time or a specific profile. */
   newSessionDefault: NewSessionDefaultSchema.default('ask'),
+  /** UI scale multiplier for type, rows and chrome heights. */
+  uiDensity: z.number().min(0.85).max(1.2).default(1),
+  /** Chrome colour scheme; the terminal has its own theme. */
+  uiTheme: UiThemeSchema.default('dark'),
+  /** UI font stack; empty keeps the built-in sans stack. */
+  uiFontFamily: z.string().max(300).default(''),
+  /** Accent colour for selections, links and focus rings. */
+  uiAccent: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .default(DEFAULT_UI_ACCENT),
 });
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
 
@@ -251,6 +279,13 @@ export const AppSettingsPatchSchema = z.object({
   updateFeedUrl: z.string().max(2000).optional(),
   updatesEnabled: z.boolean().optional(),
   newSessionDefault: NewSessionDefaultSchema.optional(),
+  uiDensity: z.number().min(0.85).max(1.2).optional(),
+  uiTheme: UiThemeSchema.optional(),
+  uiFontFamily: z.string().max(300).optional(),
+  uiAccent: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .optional(),
 });
 export type AppSettingsPatch = z.infer<typeof AppSettingsPatchSchema>;
 

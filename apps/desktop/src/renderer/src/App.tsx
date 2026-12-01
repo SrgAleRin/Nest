@@ -10,7 +10,7 @@ import type {
   Task,
   UpdateStatus,
 } from '@nest/shared';
-import { DEFAULT_TERMINAL_PREFERENCES, newId } from '@nest/shared';
+import { DEFAULT_TERMINAL_PREFERENCES, DEFAULT_UI_ACCENT, newId } from '@nest/shared';
 import { Badge, IconButton } from '@nest/ui';
 import { BootSkeleton, FatalScreen } from './components/Boot';
 import { CenterPane } from './components/CenterPane';
@@ -74,6 +74,32 @@ import { eventSessionData } from './state/terminalBus';
 import { filesViewActions } from './state/filesView';
 import { sessionEndEffect, unreadTotal } from './notifications';
 import { errorMessage, resumeTone, shortPath, upsert } from './utils';
+
+/** The four settings that repaint the window chrome. */
+type Appearance = Pick<AppSettings, 'uiTheme' | 'uiDensity' | 'uiFontFamily' | 'uiAccent'>;
+
+/**
+ * Writes an appearance onto <html>. `main/index.ts` injects the same rules
+ * before the first paint, so a restored window never flashes the wrong theme;
+ * `SettingsDialog` mirrors them for its live preview.
+ */
+function applyAppearance(appearance: Appearance): void {
+  const root = document.documentElement;
+  root.dataset.theme = appearance.uiTheme;
+  root.style.setProperty('--density', String(appearance.uiDensity));
+  if (appearance.uiFontFamily.trim()) {
+    root.style.setProperty('--sans', appearance.uiFontFamily);
+  } else {
+    root.style.removeProperty('--sans');
+  }
+  // The light theme ships a darker accent than the dark default, so an untouched
+  // blue keeps the theme's own --blue; a chosen swatch always wins.
+  if (appearance.uiTheme === 'light' && appearance.uiAccent === DEFAULT_UI_ACCENT) {
+    root.style.removeProperty('--blue');
+  } else {
+    root.style.setProperty('--blue', appearance.uiAccent);
+  }
+}
 
 interface Toast {
   id: number;
@@ -293,6 +319,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       setInfo(nextInfo);
       setHarnesses(nextHarnesses);
       setSettings(nextSettings);
+      applyAppearance(nextSettings);
       setProjects(nextProjects);
       setTasks(nextTasks);
       setSessionState((prev) => applySnapshot(prev, nextSessions, baseline));
@@ -1982,6 +2009,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onClose={() => setSettingsOpen(false)}
           onSaved={(nextSettings) => {
             setSettings(nextSettings);
+            applyAppearance(nextSettings);
             setSettingsOpen(false);
             notify('info', 'Settings saved');
             void refreshHarnesses();

@@ -1,4 +1,8 @@
-import { DEFAULT_TERMINAL_PREFERENCES, DEFAULT_UPDATE_FEED_URL } from '@nest/shared';
+import {
+  DEFAULT_TERMINAL_PREFERENCES,
+  DEFAULT_UI_ACCENT,
+  DEFAULT_UPDATE_FEED_URL,
+} from '@nest/shared';
 import type {
   AppInfo,
   AppSettings,
@@ -230,6 +234,10 @@ export function createMockClient(): NestClient {
     updateFeedUrl: '',
     updatesEnabled: true,
     newSessionDefault: 'ask',
+    uiDensity: 1,
+    uiTheme: 'dark',
+    uiFontFamily: '',
+    uiAccent: DEFAULT_UI_ACCENT,
   };
 
   const updateStatus = (): UpdateStatus => ({
@@ -637,6 +645,20 @@ export function createMockClient(): NestClient {
             params.newSessionDefault === undefined
               ? settings.newSessionDefault
               : (params.newSessionDefault as AppSettings['newSessionDefault']),
+          uiDensity:
+            typeof params.uiDensity === 'number'
+              ? Math.min(1.2, Math.max(0.85, params.uiDensity))
+              : settings.uiDensity,
+          uiTheme:
+            typeof params.uiTheme === 'string'
+              ? (params.uiTheme as AppSettings['uiTheme'])
+              : settings.uiTheme,
+          uiFontFamily:
+            typeof params.uiFontFamily === 'string'
+              ? params.uiFontFamily.trim()
+              : settings.uiFontFamily,
+          uiAccent:
+            typeof params.uiAccent === 'string' ? params.uiAccent.toLowerCase() : settings.uiAccent,
         };
         return settings;
       }

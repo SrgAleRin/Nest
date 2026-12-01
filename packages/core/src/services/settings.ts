@@ -3,11 +3,16 @@ import type { AppSettings, AppSettingsPatch } from '@nest/shared';
 import {
   AppSettingsSchema,
   DEFAULT_TERMINAL_PREFERENCES,
+  DEFAULT_UI_ACCENT,
   normalizeTerminalFontFamily,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 
 const SETTINGS_KEY = 'app';
+
+/** Bounds of the UI scale slider; the schema rejects anything outside them. */
+const UI_DENSITY_MIN = 0.85;
+const UI_DENSITY_MAX = 1.2;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   disabledHarnesses: [],
@@ -20,6 +25,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   updateFeedUrl: '',
   updatesEnabled: true,
   newSessionDefault: 'ask',
+  uiDensity: 1,
+  uiTheme: 'dark',
+  uiFontFamily: '',
+  uiAccent: DEFAULT_UI_ACCENT,
 };
 
 /**
@@ -55,9 +64,10 @@ export class SettingsService {
     }
 
     // Rows written by older builds can keep a line height the strict schema now
-    // rejects (xterm throws below 1) or an empty font family. Repair just those
-    // fields so the rest of the row survives instead of falling back to defaults.
-    const result = AppSettingsSchema.safeParse(upgradeLegacyTerminal(parsed));
+    // rejects (xterm throws below 1), an empty font family or a UI density the
+    // slider cannot reach. Repair just those fields so the rest of the row
+    // survives instead of falling back to defaults.
+    const result = AppSettingsSchema.safeParse(upgradeLegacyRow(parsed));
     return result.success ? normalize(result.data) : cloneDefaults();
   }
 
@@ -86,9 +96,21 @@ function cloneDefaults(): AppSettings {
 }
 
 /**
- * Pre-clamps terminal values a legacy row may hold, keeping
- * `TerminalPreferencesSchema` strict for RPC input while old rows still load.
+ * Pre-clamps values a legacy row may hold, keeping the strict schemas for RPC
+ * input while old rows still load.
  */
+function upgradeLegacyRow(parsed: unknown): unknown {
+  const upgraded = upgradeLegacyTerminal(parsed);
+  if (!upgraded || typeof upgraded !== 'object') return upgraded;
+  const row: Record<string, unknown> = { ...(upgraded as Record<string, unknown>) };
+  const density = row.uiDensity;
+  if (typeof density === 'number' && Number.isFinite(density)) {
+    row.uiDensity = clampDensity(density);
+  }
+  return row;
+}
+
+/** Pre-clamps terminal values a legacy row may hold. */
 function upgradeLegacyTerminal(parsed: unknown): unknown {
   if (!parsed || typeof parsed !== 'object') return parsed;
   const row = parsed as Record<string, unknown>;
@@ -127,5 +149,15 @@ function normalize(settings: AppSettings): AppSettings {
     updateFeedUrl: settings.updateFeedUrl.trim(),
     updatesEnabled: settings.updatesEnabled,
     newSessionDefault: settings.newSessionDefault,
+    uiDensity: clampDensity(settings.uiDensity),
+    uiTheme: settings.uiTheme,
+    uiFontFamily: settings.uiFontFamily.trim(),
+    uiAccent: settings.uiAccent.toLowerCase(),
   };
+}
+
+/** Keeps the scale inside what the slider and the CSS both expect. */
+function clampDensity(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(UI_DENSITY_MAX, Math.max(UI_DENSITY_MIN, value));
 }

@@ -2,7 +2,7 @@ import { app, BrowserWindow, Menu, nativeImage, shell, Tray } from 'electron';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { createCore, resolveWorktreesRoot, type Core } from '@nest/core';
-import type { AppInfo, NestEvent } from '@nest/shared';
+import { DEFAULT_UI_ACCENT, type AppInfo, type AppSettings, type NestEvent } from '@nest/shared';
 import { currentAppUrl } from './appUrl';
 import { decideExternalLink, decideNavigation, isAppUrl } from './boundaries';
 import { registerIpc } from './ipc';
@@ -52,14 +52,43 @@ function broadcast(event: NestEvent): void {
   }
 }
 
+/**
+ * Window paint behind the renderer. A light window with the dark default would
+ * flash black on restore, so the background follows the saved theme.
+ */
+function windowBackground(theme: AppSettings['uiTheme']): string {
+  if (theme === 'light') return '#ffffff';
+  if (theme === 'dim') return '#11151d';
+  return '#080a0e';
+}
+
+/**
+ * The same rules `applyAppearance` in `App.tsx` writes, run before React mounts
+ * so a restored window never flashes the wrong theme, density or accent.
+ */
+function appearanceScript(settings: AppSettings): string {
+  return `(() => {
+  const root = document.documentElement;
+  root.dataset.theme = ${JSON.stringify(settings.uiTheme)};
+  root.style.setProperty('--density', ${JSON.stringify(String(settings.uiDensity))});
+  const font = ${JSON.stringify(settings.uiFontFamily.trim())};
+  if (font) root.style.setProperty('--sans', font);
+  else root.style.removeProperty('--sans');
+  if (${JSON.stringify(settings.uiTheme === 'light' && settings.uiAccent === DEFAULT_UI_ACCENT)})
+    root.style.removeProperty('--blue');
+  else root.style.setProperty('--blue', ${JSON.stringify(settings.uiAccent)});
+})();`;
+}
+
 function createWindow(): void {
+  const savedSettings = core?.settings.get();
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 720,
     minHeight: 640,
     show: false,
-    backgroundColor: '#080a0e',
+    backgroundColor: windowBackground(savedSettings?.uiTheme ?? 'dark'),
     title: 'Nest',
     autoHideMenuBar: true,
     webPreferences: {
@@ -89,6 +118,16 @@ function createWindow(): void {
   });
 
   const appUrl = currentAppUrl();
+
+  // The document is ready but React has not painted yet: apply the saved
+  // appearance now instead of waiting for the first `settings.get` round trip.
+  mainWindow.webContents.on('dom-ready', () => {
+    const settings = core?.settings.get();
+    if (!settings || !mainWindow || mainWindow.isDestroyed()) return;
+    void mainWindow.webContents.executeJavaScript(appearanceScript(settings)).catch(() => {
+      // A refused injection only costs the pre-paint theme; React still applies it.
+    });
+  });
 
   // Nest is a single window. A new window request never opens one; the URL is
   // handed to the same link policy the renderer's `app.openExternal` uses.

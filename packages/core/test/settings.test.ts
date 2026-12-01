@@ -83,6 +83,10 @@ describe('settings service', () => {
       updateFeedUrl: '',
       updatesEnabled: true,
       newSessionDefault: 'ask',
+      uiDensity: 1,
+      uiTheme: 'dark',
+      uiFontFamily: '',
+      uiAccent: '#7aa2f7',
     });
 
     second.db.prepare('UPDATE settings SET value = ? WHERE key = ?').run('{not json', 'app');
@@ -107,7 +111,62 @@ describe('settings service', () => {
       updateFeedUrl: '',
       updatesEnabled: true,
       newSessionDefault: 'ask',
+      uiDensity: 1,
+      uiTheme: 'dark',
+      uiFontFamily: '',
+      uiAccent: '#7aa2f7',
     });
+    db.close();
+  });
+
+  it('round-trips the UI appearance and clamps a legacy density', () => {
+    const { db, settings } = openSettings('appearance.db');
+
+    // Old rows fill the appearance fields with their defaults.
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(
+      'app',
+      JSON.stringify({ disabledHarnesses: [], customCommand: 'agent' }),
+    );
+    expect(settings.get()).toMatchObject({
+      uiDensity: 1,
+      uiTheme: 'dark',
+      uiFontFamily: '',
+      uiAccent: '#7aa2f7',
+    });
+
+    const updated = settings.update({
+      uiDensity: 1.15,
+      uiTheme: 'light',
+      uiFontFamily: '  IBM Plex Sans, system-ui  ',
+      uiAccent: '#2AC3DE',
+    });
+    expect(updated).toMatchObject({
+      uiDensity: 1.15,
+      uiTheme: 'light',
+      uiFontFamily: 'IBM Plex Sans, system-ui',
+      uiAccent: '#2ac3de',
+    });
+    // An unrelated patch keeps the appearance as it is.
+    expect(settings.update({ customCommand: 'other' })).toMatchObject({
+      uiDensity: 1.15,
+      uiTheme: 'light',
+      uiAccent: '#2ac3de',
+    });
+
+    // A density outside the slider range is clamped instead of rejected.
+    db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(
+      JSON.stringify({ disabledHarnesses: [], customCommand: 'agent', uiDensity: 3 }),
+      'app',
+    );
+    expect(settings.get().uiDensity).toBe(1.2);
+    db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(
+      JSON.stringify({ disabledHarnesses: [], customCommand: 'agent', uiDensity: 0.1 }),
+      'app',
+    );
+    expect(settings.get().uiDensity).toBe(0.85);
+
+    // The schema still rejects a density outside the range on the way in.
+    expect(() => settings.update({ uiDensity: 2 })).toThrow();
     db.close();
   });
 

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_TERMINAL_PREFERENCES,
+  DEFAULT_UI_ACCENT,
   DEFAULT_UPDATE_FEED_URL,
+  UI_ACCENT_PRESETS,
   type AppInfo,
   type AppSettings,
   type HarnessId,
@@ -9,17 +11,59 @@ import {
   type NestClient,
   type NewSessionDefault,
   type TerminalPreferences,
+  type UiTheme,
   type UpdateStatus,
 } from '@nest/shared';
 import { Button } from '@nest/ui';
 import { CloseIcon } from './Icons';
 import { SettingsListSkeleton } from './PanelSkeletons';
+import { TERMINAL_THEMES } from './TerminalPane';
 import { errorMessage } from '../utils';
 
 interface SettingsDialogProps {
   client: NestClient;
   onClose: () => void;
   onSaved: (settings: AppSettings) => void;
+}
+
+/** The four settings that repaint the window chrome. */
+type Appearance = Pick<AppSettings, 'uiTheme' | 'uiDensity' | 'uiFontFamily' | 'uiAccent'>;
+
+const UI_THEMES: ReadonlyArray<{ value: UiTheme; label: string }> = [
+  { value: 'dark', label: 'Dark' },
+  { value: 'dim', label: 'Dim' },
+  { value: 'light', label: 'Light' },
+];
+
+const UI_FONT_PRESETS = [
+  "'Segoe UI', 'Inter', system-ui, sans-serif",
+  "'Inter', system-ui, sans-serif",
+  "'Segoe UI', sans-serif",
+  "'SF Pro Text', system-ui, sans-serif",
+  "'IBM Plex Sans', system-ui, sans-serif",
+];
+
+/**
+ * Writes an appearance onto <html>. Mirrors `applyAppearance` in `App.tsx`; the
+ * dialog previews with it, and the same rules keep the boot injection in
+ * `main/index.ts` in step.
+ */
+function applyAppearance(appearance: Appearance): void {
+  const root = document.documentElement;
+  root.dataset.theme = appearance.uiTheme;
+  root.style.setProperty('--density', String(appearance.uiDensity));
+  if (appearance.uiFontFamily.trim()) {
+    root.style.setProperty('--sans', appearance.uiFontFamily);
+  } else {
+    root.style.removeProperty('--sans');
+  }
+  // The light theme ships a darker accent than the dark default, so an untouched
+  // blue keeps the theme's own --blue; a chosen swatch always wins.
+  if (appearance.uiTheme === 'light' && appearance.uiAccent === DEFAULT_UI_ACCENT) {
+    root.style.removeProperty('--blue');
+  } else {
+    root.style.setProperty('--blue', appearance.uiAccent);
+  }
 }
 
 export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps) {
@@ -37,15 +81,25 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
   const [copyEnvFiles, setCopyEnvFiles] = useState(false);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [newSessionDefault, setNewSessionDefault] = useState<NewSessionDefault>('ask');
+  const [uiTheme, setUiTheme] = useState<UiTheme>('dark');
+  const [uiDensity, setUiDensity] = useState(1);
+  const [uiFontFamily, setUiFontFamily] = useState('');
+  const [uiAccent, setUiAccent] = useState(DEFAULT_UI_ACCENT);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const aliveRef = useRef(true);
+  /** The appearance the dialog opened with; cancelling puts it back. */
+  const savedAppearanceRef = useRef<Appearance | null>(null);
+  /** True once the preview may touch the document, and false again on save. */
+  const previewRef = useRef(false);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      // Closing without saving drops the live preview, including Escape.
+      if (savedAppearanceRef.current) applyAppearance(savedAppearanceRef.current);
     };
   }, []);
 
@@ -75,6 +129,17 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
       setUpdateFeedUrl(settings.updateFeedUrl);
       setUpdatesEnabled(settings.updatesEnabled);
       setNewSessionDefault(settings.newSessionDefault);
+      setUiTheme(settings.uiTheme);
+      setUiDensity(settings.uiDensity);
+      setUiFontFamily(settings.uiFontFamily);
+      setUiAccent(settings.uiAccent);
+      savedAppearanceRef.current = {
+        uiTheme: settings.uiTheme,
+        uiDensity: settings.uiDensity,
+        uiFontFamily: settings.uiFontFamily,
+        uiAccent: settings.uiAccent,
+      };
+      previewRef.current = true;
       if (status) setUpdateStatus(status);
       if (appInfo) setInfo(appInfo);
     } catch (loadError) {
@@ -85,6 +150,13 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
   useEffect(() => {
     void load();
   }, [load]);
+
+  // D1/D2/D3/D9: every appearance control previews on the real window, so the
+  // user judges the density, theme and accent on the layout they will keep.
+  useEffect(() => {
+    if (!previewRef.current) return;
+    applyAppearance({ uiTheme, uiDensity, uiFontFamily, uiAccent });
+  }, [uiTheme, uiDensity, uiFontFamily, uiAccent]);
 
   useEffect(() => {
     return client.on((event) => {
@@ -152,7 +224,14 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
         updateFeedUrl: updateFeedUrl.trim(),
         updatesEnabled,
         newSessionDefault,
+        uiDensity,
+        uiTheme,
+        uiFontFamily: uiFontFamily.trim(),
+        uiAccent,
       });
+      // The saved values are the new baseline: unmounting must not undo them.
+      previewRef.current = false;
+      savedAppearanceRef.current = null;
       onSaved(settings);
     } catch (saveError) {
       setError(errorMessage(saveError));
@@ -199,9 +278,9 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
           <div>
             <h2>Settings</h2>
             <p>
-              Terminal appearance, workspace paths, harness launch arguments and updates. Disabling
-              a profile only hides it from the start pickers — sessions that already exist keep
-              resuming.
+              UI and terminal appearance, workspace paths, harness launch arguments and updates.
+              Disabling a profile only hides it from the start pickers — sessions that already
+              exist keep resuming.
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close settings">
@@ -228,6 +307,98 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
           )
         ) : (
           <>
+            <div className="settings-section">
+              <span className="section-label">Appearance</span>
+              <div className="field">
+                <span>Theme</span>
+                <div className="theme-segmented" role="group" aria-label="UI theme">
+                  {UI_THEMES.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={`theme-seg${uiTheme === option.value ? ' active' : ''}`}
+                      aria-pressed={uiTheme === option.value}
+                      onClick={() => setUiTheme(option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+                <small className="field-hint">
+                  Paints the whole window. The terminal keeps its own colours, set below.
+                </small>
+              </div>
+
+              <div className="field">
+                <span>UI density</span>
+                <div className="density-row">
+                  <span className="density-edge">Compact</span>
+                  <input
+                    type="range"
+                    className="density-slider"
+                    min={0.85}
+                    max={1.2}
+                    step={0.05}
+                    value={uiDensity}
+                    aria-label="UI density"
+                    onChange={(event) => setUiDensity(Number(event.target.value))}
+                  />
+                  <span className="density-edge">Comfortable</span>
+                  <span className="density-value">{Math.round(uiDensity * 100)}%</span>
+                </div>
+                <small className="field-hint">
+                  Scales text, rows and both chrome bars together. 100% is the default.
+                </small>
+              </div>
+
+              <label className="field">
+                <span>
+                  UI font <em>optional</em>
+                </span>
+                <input
+                  value={uiFontFamily}
+                  onChange={(event) => setUiFontFamily(event.target.value)}
+                  placeholder="Default: Segoe UI, Inter, system UI"
+                  list="ui-font-presets"
+                  maxLength={300}
+                  spellCheck={false}
+                />
+                <datalist id="ui-font-presets">
+                  {UI_FONT_PRESETS.map((preset) => (
+                    <option key={preset} value={preset} />
+                  ))}
+                </datalist>
+                <small className="field-hint">
+                  A CSS font stack for the interface. Empty keeps the default; the terminal font is
+                  separate.
+                </small>
+              </label>
+
+              <div className="field">
+                <span>Accent colour</span>
+                <div className="accent-swatches" role="group" aria-label="Accent colour">
+                  {UI_ACCENT_PRESETS.map((preset) => {
+                    const active = uiAccent.toLowerCase() === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        className={`accent-swatch${active ? ' active' : ''}`}
+                        style={{ background: preset.value }}
+                        aria-pressed={active}
+                        aria-label={`${preset.label} accent`}
+                        title={preset.label}
+                        onClick={() => setUiAccent(preset.value)}
+                      />
+                    );
+                  })}
+                </div>
+                <small className="field-hint">
+                  Used by selections, focus rings and the selected row marker.
+                </small>
+              </div>
+            </div>
+
             <div className="settings-section">
               <span className="section-label">Terminal</span>
               <label className="field">
@@ -311,6 +482,23 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
                     <option value="bar">Bar</option>
                   </select>
                 </label>
+                <div className="field">
+                  <span>Preview</span>
+                  <div
+                    className="terminal-preview"
+                    style={{
+                      background: TERMINAL_THEMES[terminal.theme].background,
+                      color: TERMINAL_THEMES[terminal.theme].foreground,
+                    }}
+                    aria-hidden="true"
+                  >
+                    <span className="terminal-preview-text">$ nest</span>
+                    <span
+                      className="terminal-preview-cursor"
+                      style={{ background: TERMINAL_THEMES[terminal.theme].cursor }}
+                    />
+                  </div>
+                </div>
               </div>
               <label className="settings-check">
                 <input
