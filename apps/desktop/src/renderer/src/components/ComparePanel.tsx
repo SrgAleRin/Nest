@@ -3,7 +3,7 @@ import type { GitCompare, GitCompareFile, NestClient, Task } from '@nest/shared'
 import { EmptyState, ErrorState } from '@nest/ui';
 import { CommitRow } from './CommitList';
 import { FileTree } from './FileTree';
-import { FileTextIcon } from './Icons';
+import { TreeFileIcon } from './Icons';
 import { applyCompareSeed, type CompareSelection } from '../comparePanel';
 import { panelPhase } from '../panelState';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
@@ -346,7 +346,7 @@ function CompareFileRow({
       <span className={`git-letter ${diffStatusTone(file.status)}`}>
         {diffStatusLetter(file.status)}
       </span>
-      <FileTextIcon size={13} className="tree-file-icon" />
+      <TreeFileIcon path={file.path} />
       <span className="git-path">{name}</span>
       {file.oldPath ? <span className="commit-old-path">← {file.oldPath}</span> : null}
       {file.additions !== null && file.deletions !== null ? (

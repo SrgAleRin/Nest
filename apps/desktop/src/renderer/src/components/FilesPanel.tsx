@@ -3,7 +3,7 @@ import type { GitBranch, GitBranches, NestClient, Task, WorkspaceFiles } from '@
 import { EmptyState, ErrorState } from '@nest/ui';
 import { FileTree } from './FileTree';
 import { FilesPanelSkeleton } from './PanelSkeletons';
-import { ChevronIcon, FileTextIcon } from './Icons';
+import { ChevronIcon, TreeFileIcon } from './Icons';
 import { panelPhase } from '../panelState';
 import type { FilePreviewTarget } from '../state/centerTabs';
 import { filesViewActions, useInspectedRef } from '../state/filesView';
@@ -164,7 +164,7 @@ export function FilesPanel({ client, task, refreshKey, onOpenFile }: FilesPanelP
                 title={file.path}
                 onClick={() => onOpenFile({ path: file.path, ref: inspectedRef })}
               >
-                <FileTextIcon size={13} className="tree-file-icon" />
+                <TreeFileIcon path={file.path} />
                 <span className="files-name">{basename(file.path)}</span>
               </button>
             )}
