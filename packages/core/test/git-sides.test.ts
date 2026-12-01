@@ -129,7 +129,16 @@ describe('status projection of the two sides', () => {
     git(['add', '--', 'a.txt']);
     write('a.txt', 'one\nTWO\nthree\nfour\n');
 
-    const status = await core!.git.status(taskId);
+    // The cheap read carries the file list but no line counters.
+    const plain = await core!.git.status(taskId);
+    expect(plain.files.find((entry) => entry.path === 'a.txt')).toMatchObject({
+      staged: true,
+      unstaged: true,
+      additions: null,
+      deletions: null,
+    });
+
+    const status = await core!.git.statusWithCounts(taskId);
     const entries = status.files.filter((entry) => entry.path === 'a.txt');
 
     expect(entries).toHaveLength(1);
@@ -232,14 +241,14 @@ describe('status projection of the two sides', () => {
     expect(existsSync(file('copy.txt'))).toBe(true);
   });
 
-  it('handles a binary file, a staged delete, an untracked file and non-ascii paths', async () => {
+  it('handles a binary file, a staged delete, an untracked directory and non-ascii paths', async () => {
     write('blob.bin', Buffer.from([0, 1, 2, 3, 0]));
     unlinkSync(file('gone.txt'));
     git(['add', '--', 'blob.bin', 'gone.txt']);
     write('dir with space/file name.txt', 'one line\n');
     write('кириллица.txt', 'строка\n');
 
-    const status = await core!.git.status(taskId);
+    const status = await core!.git.statusWithCounts(taskId);
     const byPath = new Map(status.files.map((entry) => [entry.path, entry]));
 
     expect(byPath.get('blob.bin')).toMatchObject({
@@ -256,21 +265,29 @@ describe('status projection of the two sides', () => {
       staged: true,
       unstaged: false,
     });
-    expect(byPath.get('dir with space/file name.txt')).toMatchObject({
+    // `normal` untracked-files mode reports the new directory, not its files.
+    expect(byPath.get('dir with space/')).toMatchObject({
       untracked: true,
+      untrackedDir: true,
       staged: false,
       unstaged: true,
-      additions: 1,
-      deletions: 0,
+      additions: null,
+      deletions: null,
     });
+    expect(byPath.get('dir with space/file name.txt')).toBeUndefined();
     expect(byPath.get('кириллица.txt')).toMatchObject({
       untracked: true,
+      untrackedDir: false,
       staged: false,
       unstaged: true,
       additions: 1,
       deletions: 0,
     });
     expect(status.files).toHaveLength(4);
+
+    // The diff still reaches the file inside the untracked directory.
+    const diff = await core!.git.diff(taskId, { mode: 'unstaged', path: 'dir with space/' });
+    expect(diff.files.map((file) => file.path)).toEqual(['dir with space/file name.txt']);
   });
 
   it('leaves the index identical when the status is only read', async () => {

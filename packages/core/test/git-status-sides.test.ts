@@ -79,7 +79,7 @@ afterAll(() => {
 
 describe('per-side status counters', () => {
   it('counts a partially staged file per side and keeps the aggregate sum', async () => {
-    const status = await core!.git.status(taskId);
+    const status = await core!.git.statusWithCounts(taskId);
     const file = status.files.find((entry) => entry.path === 'partial.txt');
 
     expect(file).toMatchObject({
@@ -98,7 +98,7 @@ describe('per-side status counters', () => {
     // `git diff HEAD` is empty here, so a single aggregate read would lose both
     // counters; each side still has its own diff.
     expect(git(['diff', '--numstat', 'HEAD', '--', 'reverted.txt'])).toBe('');
-    const status = await core!.git.status(taskId);
+    const status = await core!.git.statusWithCounts(taskId);
     const file = status.files.find((entry) => entry.path === 'reverted.txt');
 
     expect(file).toMatchObject({
@@ -114,7 +114,7 @@ describe('per-side status counters', () => {
   });
 
   it('reports an untracked file with no staged side and its line count on the worktree side', async () => {
-    const status = await core!.git.status(taskId);
+    const status = await core!.git.statusWithCounts(taskId);
     const file = status.files.find((entry) => entry.path === 'untracked.md');
 
     expect(file).toMatchObject({
@@ -133,7 +133,7 @@ describe('per-side status counters', () => {
   it('leaves the aggregate counter unknown when one side is binary', async () => {
     writeFileSync(path.join(repoPath, 'partial.txt'), Buffer.from([0, 1, 2, 0]));
     try {
-      const status = await core!.git.status(taskId);
+      const status = await core!.git.statusWithCounts(taskId);
       const file = status.files.find((entry) => entry.path === 'partial.txt');
 
       // A binary worktree side has no line counts, so the aggregate of the side

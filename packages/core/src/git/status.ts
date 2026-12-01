@@ -13,6 +13,12 @@ export interface StatusFile {
   /** Worktree side has changes, or the file is untracked. */
   unstaged: boolean;
   untracked: boolean;
+  /**
+   * Untracked *directory* entry (`dir/`), which is what the `normal`
+   * untracked-files mode reports for a newly created tree: the files inside it
+   * are not listed one by one, so a caller that needs them asks git itself.
+   */
+  untrackedDir: boolean;
 }
 
 /** Porcelain v1 status pairs that mean the path is unmerged. */
@@ -29,7 +35,9 @@ export interface ParsedStatus {
 }
 
 /**
- * Parses `git status --porcelain=v1 -z --branch --untracked-files=all` output.
+ * Parses `git status --porcelain=v1 -z --branch` output read with
+ * `-c status.showUntrackedFiles=normal`, so an untracked directory arrives as a
+ * single `dir/` entry instead of one entry per file inside it.
  *
  * Records are NUL-terminated. For a rename or a copy the record holds the new
  * path and the *next* one carries the original path, so both halves stay
@@ -74,6 +82,7 @@ export function parseStatus(raw: string): ParsedStatus {
     const worktreeStatus = token[1] ?? ' ';
     const filePath = token.slice(3);
     const untracked = indexStatus === '?' && worktreeStatus === '?';
+    const untrackedDir = untracked && filePath.endsWith('/');
     const conflict = CONFLICT_PAIRS.has(`${indexStatus}${worktreeStatus}`);
     // Both sides are reported, not one classifier: a partially staged file has
     // staged and unstaged work at the same time. A conflict has neither until
@@ -98,6 +107,7 @@ export function parseStatus(raw: string): ParsedStatus {
       staged,
       unstaged,
       untracked,
+      untrackedDir,
     });
   }
 

@@ -26,6 +26,12 @@ export const GitFileSchema = z.object({
   /** The worktree side has changes, or the file is untracked. */
   unstaged: z.boolean(),
   untracked: z.boolean(),
+  /**
+   * Untracked directory entry (`dir/`): `normal` untracked-files mode collapses
+   * a newly created tree into one entry. Optional so a caller that builds a
+   * status itself does not have to repeat it.
+   */
+  untrackedDir: z.boolean().optional(),
   /** Lines added/deleted against HEAD; null for binary or unreadable files. */
   additions: z.number().int().nonnegative().nullable(),
   deletions: z.number().int().nonnegative().nullable(),

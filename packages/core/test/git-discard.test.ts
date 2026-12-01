@@ -115,7 +115,12 @@ describe('discard', () => {
     const status = await core!.git.discard(taskId, ['partial.txt'], 'unstaged');
     const entry = status.files.find((candidate) => candidate.path === 'partial.txt');
 
-    expect(entry).toMatchObject({
+    // `discard` answers with the plain status, so only the sides are asserted here.
+    expect(entry).toMatchObject({ staged: true, unstaged: false });
+
+    const counted = await core!.git.statusWithCounts(taskId);
+    const countedEntry = counted.files.find((candidate) => candidate.path === 'partial.txt');
+    expect(countedEntry).toMatchObject({
       staged: true,
       unstaged: false,
       stagedAdditions: 5,
@@ -182,7 +187,14 @@ describe('discard', () => {
     const status = await core!.git.discard(unbornTaskId, ['in-index.txt'], 'unstaged');
     const entry = status.files.find((candidate) => candidate.path === 'in-index.txt');
 
-    expect(entry).toMatchObject({ staged: true, unstaged: false, stagedAdditions: 2 });
+    expect(entry).toMatchObject({ staged: true, unstaged: false });
+
+    const counted = await core!.git.statusWithCounts(unbornTaskId);
+    expect(counted.files.find((candidate) => candidate.path === 'in-index.txt')).toMatchObject({
+      staged: true,
+      unstaged: false,
+      stagedAdditions: 2,
+    });
     expect(read('in-index.txt', unbornPath)).toBe('one\ntwo\n');
     expect(git(['status', '--porcelain', '--', 'in-index.txt'], unbornPath)).toBe(
       'A  in-index.txt',

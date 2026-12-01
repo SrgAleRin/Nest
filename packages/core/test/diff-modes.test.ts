@@ -173,6 +173,18 @@ describe('diff modes', () => {
     const diff = await core!.git.diff(worktreeId, { mode: 'staged', path: 'staged-only.ts' });
     expect(diff.files.map((file) => file.path)).toEqual(['staged-only.ts']);
   });
+
+  it('refuses a traversal path instead of reading outside the workspace', async () => {
+    await expect(core!.git.diff(worktreeId, { path: '../outside.txt' })).rejects.toMatchObject({
+      code: 'invalid_path',
+    });
+  });
+
+  it('refuses an absolute path outside the workspace', async () => {
+    await expect(
+      core!.git.diff(worktreeId, { path: path.join(repoPath, 'base.txt') }),
+    ).rejects.toMatchObject({ code: 'invalid_path' });
+  });
 });
 
 describe('stage and unstage from the diff panel', () => {

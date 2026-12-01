@@ -47,8 +47,32 @@ afterAll(() => {
 });
 
 describe('git status line counts', () => {
-  it('reports counts for tracked, staged and untracked files', async () => {
+  it('reads the status with one git process and no line counts', async () => {
     const status = await core!.git.status(taskId);
+
+    // The file list and the branch come from `git status` alone: no numstat diff
+    // and no untracked file read, so every counter stays null and the header
+    // refresh stays cheap.
+    expect(status.files.map((file) => file.path)).toEqual([
+      'blob.bin',
+      'staged.ts',
+      'tracked.txt',
+      'untracked.md',
+    ]);
+    for (const file of status.files) {
+      expect(file).toMatchObject({
+        additions: null,
+        deletions: null,
+        stagedAdditions: null,
+        stagedDeletions: null,
+        unstagedAdditions: null,
+        unstagedDeletions: null,
+      });
+    }
+  });
+
+  it('reports counts for tracked, staged and untracked files', async () => {
+    const status = await core!.git.statusWithCounts(taskId);
     const byPath = new Map(status.files.map((file) => [file.path, file]));
 
     expect(byPath.get('tracked.txt')).toMatchObject({

@@ -138,6 +138,18 @@ export class GitService {
     return this.readAndSync(task);
   }
 
+  /**
+   * The status with the line counts a panel shows. Counting reads two numstat
+   * diffs and, for untracked files, the files themselves, so it is a separate
+   * call: the header and the status bar only need the cheap `status`.
+   */
+  async statusWithCounts(taskId: string): Promise<GitStatus> {
+    const task = this.tasks.get(taskId);
+    const status = await readStatusWithCounts(task.workspacePath);
+    this.tasks.syncBranch(task.id, status.branch);
+    return status;
+  }
+
   /** `git status` plus the branch mirror; the single source of truth is Git. */
   private async readAndSync(task: Task): Promise<GitStatus> {
     const status = await readStatus(task.workspacePath);
@@ -161,6 +173,9 @@ export class GitService {
     const cwd = task.workspacePath;
     const mode = request.mode ?? DEFAULT_DIFF_MODE;
     const pathspec = request.path ? ['--', request.path] : [];
+    if (request.path !== undefined) {
+      assertInsideWorkspace(cwd, request.path);
+    }
 
     switch (mode) {
       case 'staged':
@@ -742,7 +757,9 @@ export class GitService {
         }
       }
       if (untracked.length > 0) {
-        await git(cwd, ['clean', '-f', '--', ...untracked]);
+        // `-d` also removes an untracked directory entry (`dir/`), which the
+        // `normal` untracked-files mode reports instead of its files.
+        await git(cwd, ['clean', '-f', '-d', '--', ...untracked]);
       }
 
       this.emit({ type: 'git:changed', taskId });
@@ -812,14 +829,57 @@ function sortDiffFiles(files: DiffFile[]): DiffFile[] {
 /** Untracked files are missing from `git diff`, so they are built from disk. */
 async function appendUntracked(cwd: string, files: DiffFile[], filePath?: string): Promise<void> {
   const status = await readStatus(cwd);
-  const untracked = status.files
-    .filter((file) => file.untracked && (!filePath || file.path === filePath))
-    .slice(0, MAX_UNTRACKED_FILES);
+  const targets: string[] = [];
 
-  for (const file of untracked) {
-    const synthetic = await buildUntrackedFile(cwd, file.path);
+  const addListed = async (prefix: string): Promise<void> => {
+    const room = MAX_UNTRACKED_FILES - targets.length;
+    if (room <= 0) return;
+    for (const entry of await listUntrackedFiles(cwd, prefix)) {
+      if (targets.length >= MAX_UNTRACKED_FILES) return;
+      targets.push(entry);
+    }
+  };
+
+  for (const file of status.files) {
+    if (!file.untracked || targets.length >= MAX_UNTRACKED_FILES) continue;
+    if (isUntrackedDir(file)) {
+      // A new directory arrives as one `dir/` entry; its files are what the
+      // diff shows, so they are listed from git rather than from the status.
+      if (!filePath) await addListed(file.path);
+      else if (filePath.startsWith(file.path)) await addListed(filePath);
+      continue;
+    }
+    if (filePath && file.path !== filePath) continue;
+    targets.push(file.path);
+  }
+
+  // A path inside an untracked directory is not a status entry of its own.
+  if (filePath && targets.length === 0 && !status.files.some((file) => file.path === filePath)) {
+    await addListed(filePath);
+  }
+
+  for (const target of targets) {
+    const synthetic = await buildUntrackedFile(cwd, target);
     if (synthetic) files.push(synthetic);
   }
+}
+
+/** `normal` untracked-files mode reports a whole new tree as one `dir/` entry. */
+function isUntrackedDir(file: GitFile): boolean {
+  return file.untracked && (file.untrackedDir === true || file.path.endsWith('/'));
+}
+
+/** Files `git ls-files --others` reports under an untracked path. */
+async function listUntrackedFiles(cwd: string, prefix: string): Promise<string[]> {
+  const { stdout } = await git(cwd, [
+    'ls-files',
+    '-z',
+    '--others',
+    '--exclude-standard',
+    '--',
+    prefix,
+  ]);
+  return stdout.split('\0').filter(Boolean);
 }
 
 function combineOutput(result: { stdout: string; stderr: string }): string {
@@ -1002,34 +1062,58 @@ function pushRemote(remotes: readonly string[], upstream: string | null): string
   return remotes.includes('origin') ? 'origin' : (remotes[0] ?? 'origin');
 }
 
+/**
+ * One `git status` read: no numstat and no file counting, so a caller that only
+ * needs the file list and the branch spends a single git process. Every line
+ * counter is null until `readStatusWithCounts` fills it in.
+ */
 async function readStatus(cwd: string): Promise<GitStatus> {
-  const [{ stdout }, stats] = await Promise.all([
-    git(cwd, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all']),
-    readNumstat(cwd),
+  const { stdout } = await git(cwd, [
+    '-c',
+    'status.showUntrackedFiles=normal',
+    'status',
+    '--porcelain=v1',
+    '-z',
+    '--branch',
   ]);
 
   const parsed = parseStatus(stdout);
+  const files: GitFile[] = parsed.files
+    .map((file) => ({
+      ...file,
+      additions: null,
+      deletions: null,
+      stagedAdditions: null,
+      stagedDeletions: null,
+      unstagedAdditions: null,
+      unstagedDeletions: null,
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+
+  return { ...parsed, files };
+}
+
+/** The status plus the line counts of both sides and of untracked files. */
+async function readStatusWithCounts(cwd: string): Promise<GitStatus> {
+  const [status, stats] = await Promise.all([readStatus(cwd), readNumstat(cwd)]);
   const totals = sumNumstat(stats);
-  const files: GitFile[] = parsed.files.map((file) => {
+
+  for (const file of status.files) {
     const total = totals.get(file.path);
     const staged = stats.staged.get(file.path);
     const unstaged = stats.unstaged.get(file.path);
-    return {
-      ...file,
-      additions: total?.additions ?? null,
-      deletions: total?.deletions ?? null,
-      // Each side carries the counters of its own diff; a side without a
-      // numstat record has nothing to report, so the row stays empty there.
-      stagedAdditions: staged?.additions ?? null,
-      stagedDeletions: staged?.deletions ?? null,
-      unstagedAdditions: unstaged?.additions ?? null,
-      unstagedDeletions: unstaged?.deletions ?? null,
-    };
-  });
+    file.additions = total?.additions ?? null;
+    file.deletions = total?.deletions ?? null;
+    // Each side carries the counters of its own diff; a side without a
+    // numstat record has nothing to report, so the row stays empty there.
+    file.stagedAdditions = staged?.additions ?? null;
+    file.stagedDeletions = staged?.deletions ?? null;
+    file.unstagedAdditions = unstaged?.additions ?? null;
+    file.unstagedDeletions = unstaged?.deletions ?? null;
+  }
 
-  files.sort((a, b) => a.path.localeCompare(b.path));
-  await countUntracked(files, cwd);
-  return { ...parsed, files };
+  await countUntracked(status.files, cwd);
+  return status;
 }
 
 /**
@@ -1056,6 +1140,8 @@ async function countUntracked(files: GitFile[], cwd: string): Promise<void> {
   await Promise.all(
     files.map(async (file) => {
       if (!file.untracked || budget <= 0) return;
+      // A directory entry has no content of its own to count.
+      if (file.untrackedDir === true || file.path.endsWith('/')) return;
       budget -= 1;
       const counted = await countLines(path.join(cwd, file.path));
       if (!counted) return;
