@@ -270,6 +270,39 @@ export function CheckCircleIcon({ size = 14 }: IconProps) {
   );
 }
 
+/** A globe: a remote-tracking branch, as opposed to a local one. */
+export function GlobeIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <circle cx="8" cy="8" r="5.8" />
+      <path d="M2.2 8h11.6" />
+      <path d="M8 2.2c1.7 1.6 2.6 3.6 2.6 5.8S9.7 12.2 8 13.8C6.3 12.2 5.4 10.2 5.4 8S6.3 3.8 8 2.2z" />
+    </svg>
+  );
+}
+
+/** A git tag: a pointed label with the pin dot of the tag object. */
+export function TagIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="M2.2 2.2h5.1l6.5 6.5-5.1 5.1-6.5-6.5z" />
+      <circle cx="5.2" cy="5.2" r="1.1" />
+    </svg>
+  );
+}
+
+/** Diagonal corner arrows: grow the small editor into the full one. */
+export function MaximizeIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="M9.5 2.5h4v4" />
+      <path d="m13.5 2.5-5 5" />
+      <path d="M6.5 13.5h-4v-4" />
+      <path d="m2.5 13.5 5-5" />
+    </svg>
+  );
+}
+
 export function GearIcon({ size = 14 }: IconProps) {
   return (
     <svg {...svgProps(size)}>

@@ -10,7 +10,7 @@ import type {
   Task,
 } from '@nest/shared';
 import { EmptyState, ErrorState } from '@nest/ui';
-import { BranchIcon, RefreshIcon } from './Icons';
+import { BranchIcon, GlobeIcon, RefreshIcon, TagIcon } from './Icons';
 import { CommitDetailView } from './CommitDetail';
 import { buildGitGraph, type GraphEdge, type GraphNode } from '../gitGraph';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
@@ -426,6 +426,7 @@ export function GitGraphPanel({
                       actions.onOpenRef(branch.name);
                     }}
                   >
+                    {branch.remote ? <GlobeIcon size={10} /> : <BranchIcon size={10} />}
                     <span className="graph-ref-option-name">{branch.name}</span>
                     {branch.worktreePath ? (
                       <span className="graph-ref-worktree" title={branch.worktreePath}>
@@ -635,7 +636,12 @@ function BranchInspector({
         <BranchIcon size={12} />
         <span className="branch-inspector-name">{inspectedName}</span>
         {branch?.current ? <span className="graph-badge head">HEAD</span> : null}
-        {branch?.remote ? <span className="graph-badge remote">remote</span> : null}
+        {branch?.remote ? (
+          <span className="graph-badge remote">
+            <GlobeIcon size={10} />
+            remote
+          </span>
+        ) : null}
         {taken ? (
           <span className="graph-badge worktree" title={taken}>
             worktree
@@ -719,7 +725,7 @@ function BranchInspector({
 }
 
 /** One commit row: the lanes, the subject and the ref badges of the commit. */
-function GraphRow({
+export function GraphRow({
   node,
   commit,
   width,
@@ -769,6 +775,8 @@ function GraphRow({
                 onOpenRef(refName(ref));
               }}
             >
+              {kind === 'remote' ? <GlobeIcon size={10} /> : null}
+              {kind === 'tag' ? <TagIcon size={10} /> : null}
               {refName(ref)}
             </button>
           );

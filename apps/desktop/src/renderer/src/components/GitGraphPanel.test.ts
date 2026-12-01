@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { GitBranches, GitBranch, GitCommit, GitLog } from '@nest/shared';
 import {
   GRAPH_PAGE_LIMIT,
+  GraphRow,
   graphLogParams,
   mergeLogPage,
   pickerRefs,
   refKind,
   refName,
 } from './GitGraphPanel';
+import { buildGitGraph } from '../gitGraph';
 
 function commit(hash: string): GitCommit {
   return {
@@ -135,6 +139,29 @@ describe('ref badges', () => {
     expect(refName('tag: v1.2.0')).toBe('v1.2.0');
     expect(refName('HEAD -> main')).toBe('main');
     expect(refName('origin/main')).toBe('origin/main');
+  });
+
+  it('gives a remote branch and a tag their own icon, and a local branch none', () => {
+    const tip: GitCommit = { ...commit('a'), refs: ['main', 'origin/main', 'tag: v1.0'] };
+    const [node] = buildGitGraph([tip], { headHash: null, hasMore: false });
+    if (!node) throw new Error('expected one row');
+    const html = renderToStaticMarkup(
+      createElement(GraphRow, {
+        node,
+        commit: tip,
+        width: 60,
+        selected: false,
+        onSelect: () => {},
+        onOpenRef: () => {},
+      }),
+    );
+
+    const badge = (kind: string): string =>
+      html.match(new RegExp(`class="graph-badge ${kind}"[\\s\\S]*?</button>`))?.[0] ?? '';
+    expect(badge('remote')).toContain('<svg');
+    expect(badge('tag')).toContain('<svg');
+    expect(badge('local')).not.toContain('<svg');
+    expect(badge('local')).toContain('main');
   });
 });
 
