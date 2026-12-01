@@ -1,9 +1,11 @@
 import path from 'node:path';
 import { open, type FileHandle } from 'node:fs/promises';
-import type { FileContent, WorkspaceFile, WorkspaceFiles } from '@nest/shared';
+import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
+import type { FileBlameRange, FileContent, WorkspaceFile, WorkspaceFiles } from '@nest/shared';
 import { NestError } from '../errors.js';
 import { git, gitOrNull } from '../git/exec.js';
 import { assertRef } from '../git/refs.js';
+import { resolveInsideWorkspace } from '../paths.js';
 import type { TaskService } from './tasks.js';
 
 /** A huge workspace (generated code, vendored deps) should not freeze the panel. */
@@ -98,6 +100,62 @@ export class FilesService {
       await handle.close();
     }
   }
+
+  async blame(taskId: string, filePath: string, ref?: string): Promise<FileBlameRange[]> {
+    const { workspacePath } = this.tasks.get(taskId);
+    const relative = assertRevisionPath(filePath);
+    const revision = ref ? await assertRevision(workspacePath, ref) : 'HEAD';
+    if (!ref) await resolveInsideWorkspace(workspacePath, relative);
+
+    // Files absent from HEAD (including staged additions) have no attribution yet.
+    const type = await gitOrNull(workspacePath, ['cat-file', '-t', `${revision}:${relative}`], {
+      timeout: LIST_TIMEOUT_MS,
+    });
+    if (type !== 'blob') return [];
+
+    const { stdout } = await git(
+      workspacePath,
+      [
+        'blame',
+        '--incremental',
+        '--no-textconv',
+        '-L',
+        `1,${MAX_FILE_PREVIEW_LINES}`,
+        ...(ref ? [revision] : []),
+        '--',
+        relative,
+      ],
+      { timeout: LIST_TIMEOUT_MS },
+    );
+    return parseBlame(stdout);
+  }
+}
+
+function parseBlame(stdout: string): FileBlameRange[] {
+  const ranges: FileBlameRange[] = [];
+  const commits = new Map<string, NonNullable<FileBlameRange['commit']>>();
+  let range: FileBlameRange | undefined;
+
+  // Incremental blame emits ranges out of order and sends metadata once per hash.
+  for (const line of stdout.split('\n')) {
+    const header = /^([0-9a-f]{40}|[0-9a-f]{64}) \d+ (\d+) (\d+)$/.exec(line);
+    if (header) {
+      const hash = header[1]!;
+      let commit = commits.get(hash) ?? null;
+      if (!commit && !/^0+$/.test(hash)) {
+        commit = { hash, author: '', summary: '' };
+        commits.set(hash, commit);
+      }
+      range = { startLine: Number(header[2]), lineCount: Number(header[3]), commit };
+    } else if (range && line.startsWith('filename ')) {
+      ranges.push(range);
+      range = undefined;
+    } else if (range?.commit) {
+      if (line.startsWith('author ')) range.commit.author = line.slice(7);
+      if (line.startsWith('summary ')) range.commit.summary = line.slice(8);
+    }
+  }
+  return ranges.sort((a, b) => a.startLine - b.startLine);
 }
 
 /**

@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { FileContent, NestClient } from '@nest/shared';
+import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
+import type { FileBlameRange, FileContent, NestClient } from '@nest/shared';
 import { ErrorState } from '@nest/ui';
 import type { ThemedToken } from 'shiki/core';
 import { highlightLines, tokenStyle } from '../highlight';
 import type { FilePreviewTarget } from '../state/centerTabs';
 import { errorMessage } from '../utils';
 
-const MAX_PREVIEW_LINES = 5000;
 const MAX_HIGHLIGHT_LINES = 4000;
+
+type BlameResult = { content: FileContent } & (
+  { ranges: FileBlameRange[]; error?: never } | { ranges?: never; error: string }
+);
 
 export function FilePreviewPanel({
   client,
@@ -24,6 +28,9 @@ export function FilePreviewPanel({
   const [content, setContent] = useState<FileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [readVersion, setReadVersion] = useState(0);
+  const [showBlame, setShowBlame] = useState(false);
+  const [blameResult, setBlameResult] = useState<BlameResult | null>(null);
+  const canBlame = content !== null && !content.binary && content.text !== '';
 
   useEffect(() => {
     let cancelled = false;
@@ -43,21 +50,71 @@ export function FilePreviewPanel({
     };
   }, [client, taskId, path, ref, refreshKey, readVersion]);
 
+  useEffect(() => {
+    if (!showBlame || !canBlame || !content) return;
+    let cancelled = false;
+    void client
+      .invoke('files.blame', { taskId, path, ...(ref ? { ref } : {}) })
+      .then((ranges) => {
+        if (!cancelled) setBlameResult({ content, ranges });
+      })
+      .catch((blameError) => {
+        if (!cancelled) setBlameResult({ content, error: errorMessage(blameError) });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, taskId, path, ref, content, canBlame, showBlame]);
+
+  const blame = showBlame && blameResult?.content === content ? blameResult : null;
+  const blameStatus =
+    showBlame && canBlame
+      ? blame?.error
+        ? `Blame unavailable: ${blame.error}`
+        : !blame
+          ? 'Loading blame...'
+          : blame.ranges?.length === 0
+            ? 'No Git history for this file.'
+            : null
+      : null;
+
   return (
     <div className="files-panel">
       <div className="files-head">
         <span className="files-preview-path" title={path}>
           {path}
         </span>
-        {ref ? <span className="files-size">{ref} (read-only)</span> : null}
+        {ref ? (
+          <span className="files-size files-preview-ref" title={`${ref} (read-only)`}>
+            {ref} (read-only)
+          </span>
+        ) : null}
         {content ? <span className="files-size">{formatBytes(content.size)}</span> : null}
+        <button
+          type="button"
+          className={`mini-btn${showBlame ? ' primary' : ''}`}
+          aria-pressed={showBlame}
+          disabled={!canBlame}
+          title={showBlame ? 'Hide Git blame' : 'Show Git blame'}
+          onClick={() => {
+            setBlameResult(null);
+            setShowBlame(!showBlame);
+          }}
+        >
+          Blame
+        </button>
       </div>
+      {blameStatus ? (
+        <div className="files-note" role="status">
+          {blameStatus}
+        </div>
+      ) : null}
       {error !== null ? (
         <ErrorState title="File unavailable" onRetry={() => setReadVersion((value) => value + 1)}>
           {error}
         </ErrorState>
       ) : content ? (
-        <FilePreview content={content} path={path} />
+        <FilePreview content={content} path={path} blame={blame?.ranges} />
       ) : (
         <div className="files-preview">
           <div className="panel-loading">Loading…</div>
@@ -67,14 +124,34 @@ export function FilePreviewPanel({
   );
 }
 
-function FilePreview({ content, path }: { content: FileContent; path: string }) {
+function FilePreview({
+  content,
+  path,
+  blame,
+}: {
+  content: FileContent;
+  path: string;
+  blame: FileBlameRange[] | undefined;
+}) {
   const { lines, truncated } = useMemo(() => {
     if (content.binary) return { lines: [], truncated: false };
     const text = content.text.replace(/\r\n/g, '\n');
     const all =
       text === '' ? [] : text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n');
-    return { lines: all.slice(0, MAX_PREVIEW_LINES), truncated: all.length > MAX_PREVIEW_LINES };
+    return {
+      lines: all.slice(0, MAX_FILE_PREVIEW_LINES),
+      truncated: all.length > MAX_FILE_PREVIEW_LINES,
+    };
   }, [content]);
+  const attribution = useMemo(() => {
+    if (!blame?.length) return null;
+    const rows: (FileBlameRange | undefined)[] = Array(lines.length);
+    for (const range of blame) {
+      const start = range.startLine - 1;
+      rows.fill(range, start, start + range.lineCount);
+    }
+    return rows;
+  }, [blame, lines.length]);
   const [highlighted, setHighlighted] = useState<{
     lines: string[];
     tokens: ThemedToken[][] | null;
@@ -115,6 +192,7 @@ function FilePreview({ content, path }: { content: FileContent; path: string }) 
       <div className="code-lines">
         {lines.map((line, index) => (
           <div className="code-line" key={index}>
+            {attribution ? <BlameLabel range={attribution[index]} /> : null}
             <span className="code-num">{index + 1}</span>
             <span className="code-text">
               {tokenLines
@@ -130,9 +208,21 @@ function FilePreview({ content, path }: { content: FileContent; path: string }) 
       </div>
       {content.truncated ? <div className="files-note">Preview truncated.</div> : null}
       {truncated ? (
-        <div className="files-note">Showing the first {MAX_PREVIEW_LINES} lines.</div>
+        <div className="files-note">Showing the first {MAX_FILE_PREVIEW_LINES} lines.</div>
       ) : null}
     </div>
+  );
+}
+
+function BlameLabel({ range }: { range: FileBlameRange | undefined }) {
+  const commit = range?.commit;
+  return (
+    <span
+      className="code-blame"
+      title={commit ? `${commit.author}\n${commit.hash}\n${commit.summary}` : undefined}
+    >
+      {commit ? `${commit.hash.slice(0, 8)}  ${commit.author}` : range ? 'Uncommitted' : null}
+    </span>
   );
 }
 

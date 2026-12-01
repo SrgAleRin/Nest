@@ -2631,6 +2631,13 @@ code,
   font: calc(10px * var(--density)) var(--mono);
 }
 
+.files-preview-ref {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .files-preview {
   flex: 1;
   min-height: 0;
@@ -2655,6 +2662,16 @@ code,
 
 .code-line:hover {
   background: color-mix(in srgb, var(--blue) 5%, transparent);
+}
+
+.code-blame {
+  flex: 0 0 calc(190px * var(--density));
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  color: var(--muted);
+  user-select: none;
 }
 
 .code-num {

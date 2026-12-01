@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+export const MAX_FILE_PREVIEW_LINES = 5000;
+
 /** One file of the task workspace; the path is relative to its root. */
 export const WorkspaceFileSchema = z.object({
   path: z.string().min(1),
@@ -24,3 +26,10 @@ export const FileContentSchema = z.object({
   truncated: z.boolean(),
 });
 export type FileContent = z.infer<typeof FileContentSchema>;
+
+export const FileBlameRangeSchema = z.object({
+  startLine: z.number().int().positive(),
+  lineCount: z.number().int().positive(),
+  commit: z.object({ hash: z.string(), author: z.string(), summary: z.string() }).nullable(),
+});
+export type FileBlameRange = z.infer<typeof FileBlameRangeSchema>;

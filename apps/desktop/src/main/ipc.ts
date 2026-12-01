@@ -162,6 +162,7 @@ export function registerIpc(context: IpcContext): void {
     'files.list': ({ taskId, ref }) => core.files.list(taskId, ref),
 
     'files.read': ({ taskId, path, ref }) => core.files.read(taskId, path, ref),
+    'files.blame': ({ taskId, path, ref }) => core.files.blame(taskId, path, ref),
 
     'comments.list': ({ taskId, mode }) => core.comments.list(taskId, { mode }),
 

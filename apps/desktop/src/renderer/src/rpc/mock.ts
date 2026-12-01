@@ -1180,6 +1180,22 @@ export function createMockClient(): NestClient {
         const text = mockFileContent[path] ?? `// ${path}\n`;
         return { path, size: text.length, text, binary: false, truncated: false };
       }
+      case 'files.blame': {
+        const text = mockFileContent[String(params.path ?? '')];
+        return text
+          ? [
+              {
+                startLine: 1,
+                lineCount: text.replace(/\n$/, '').split('\n').length,
+                commit: {
+                  hash: 'a1b2c3d400000000000000000000000000000000',
+                  author: 'Nest',
+                  summary: 'Add preview files',
+                },
+              },
+            ]
+          : [];
+      }
       case 'comments.list':
         return comments;
       case 'comments.create': {

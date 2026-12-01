@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createCore, type Core } from '../src/index.js';
 import './gitEnv.js';
@@ -28,14 +29,18 @@ beforeAll(async () => {
   writeFileSync(path.join(repoPath, 'blob.bin'), Buffer.from([0, 1, 2, 3, 0]));
   writeFileSync(path.join(repoPath, 'large.txt'), largeContent, 'utf8');
   writeFileSync(path.join(repoPath, 'large-blob.bin'), largeBinary);
-  git(['add', '.'], repoPath);
-  git(
-    ['-c', 'user.name=Nest', '-c', 'user.email=nest@example.com', 'commit', '-m', 'init'],
-    repoPath,
+  writeFileSync(path.join(repoPath, 'blame file.txt'), 'first\nlast\n', 'utf8');
+  writeFileSync(
+    path.join(repoPath, 'many-lines.txt'),
+    'line\n'.repeat(MAX_FILE_PREVIEW_LINES + 1),
+    'utf8',
   );
+  git(['add', '.'], repoPath);
+  git(['commit', '--author=Nest <nest@example.com>', '-m', 'init'], repoPath);
 
   // Untracked but not ignored: it belongs in the list. Ignored files do not.
   writeFileSync(path.join(repoPath, 'notes.md'), '# notes\n', 'utf8');
+  writeFileSync(path.join(repoPath, 'blame file.txt'), 'first\nlocal edit\nlast\n', 'utf8');
   writeFileSync(path.join(repoPath, 'ignored.txt'), 'nope\n', 'utf8');
   writeFileSync(path.join(tempRoot, 'outside.txt'), 'outside\n', 'utf8');
 
@@ -110,5 +115,34 @@ describe('workspace files', () => {
       code: 'file_missing',
     });
     await expect(core!.files.read(taskId, 'src')).rejects.toMatchObject({ code: 'not_a_file' });
+  });
+
+  it('attributes working-tree lines and marks uncommitted lines', async () => {
+    const commit = { hash: expect.stringMatching(/^[0-9a-f]+$/), author: 'Nest', summary: 'init' };
+
+    expect(await core!.files.blame(taskId, 'blame file.txt')).toEqual([
+      { startLine: 1, lineCount: 1, commit },
+      { startLine: 2, lineCount: 1, commit: null },
+      { startLine: 3, lineCount: 1, commit },
+    ]);
+  });
+
+  it('attributes a revision without reading working-tree changes', async () => {
+    expect(await core!.files.blame(taskId, 'blame file.txt', 'main')).toMatchObject([
+      { startLine: 1, lineCount: 2, commit: { author: 'Nest', summary: 'init' } },
+    ]);
+  });
+
+  it('only returns blame for preview lines', async () => {
+    expect(await core!.files.blame(taskId, 'many-lines.txt')).toMatchObject([
+      { startLine: 1, lineCount: MAX_FILE_PREVIEW_LINES },
+    ]);
+  });
+
+  it('returns no history for untracked files and rejects paths outside the workspace', async () => {
+    expect(await core!.files.blame(taskId, 'notes.md')).toEqual([]);
+    await expect(core!.files.blame(taskId, '../outside.txt')).rejects.toMatchObject({
+      code: 'invalid_path',
+    });
   });
 });

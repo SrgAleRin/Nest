@@ -24,7 +24,7 @@ import {
   GitLogSchema,
   GitStatusSchema,
 } from './git.js';
-import { FileContentSchema, WorkspaceFilesSchema } from './files.js';
+import { FileBlameRangeSchema, FileContentSchema, WorkspaceFilesSchema } from './files.js';
 
 export const AppInfoSchema = z.object({
   version: z.string(),
@@ -284,6 +284,14 @@ export const rpcMethods = {
       ref: z.string().min(1).max(250).optional(),
     }),
     result: FileContentSchema,
+  },
+  'files.blame': {
+    params: z.object({
+      taskId: id,
+      path: z.string().min(1).max(4096),
+      ref: z.string().min(1).max(250).optional(),
+    }),
+    result: z.array(FileBlameRangeSchema),
   },
 
   'comments.list': {
