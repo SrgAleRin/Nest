@@ -202,7 +202,11 @@ export class ProjectService {
       projectIds.forEach((projectId, index) => update.run(index, projectId));
       this.db.exec('COMMIT');
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // preserve original error
+      }
       throw error;
     }
   }

@@ -225,6 +225,11 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     if (!operationId) return null;
     return operations.find((operation) => operation.operationId === operationId)?.step ?? null;
   }, [operations]);
+  const newTaskWarning = useMemo(() => {
+    const operationId = newTaskOperationRef.current;
+    if (!operationId) return null;
+    return operations.find((operation) => operation.operationId === operationId)?.warning ?? null;
+  }, [operations]);
   // Full harness list drives resume support, while disabled profiles stay out
   // of the start pickers. Both come from the same cached registry.
   const visibleHarnesses = useMemo(
@@ -1904,6 +1909,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           newSessionDefault={settings?.newSessionDefault ?? 'ask'}
           busy={newTaskBusy}
           step={newTaskStep}
+          warning={newTaskWarning}
           error={newTaskError}
           retryStart={newTaskRetry}
           initialBaseRef={newTaskBaseRef}

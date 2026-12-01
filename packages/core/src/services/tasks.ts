@@ -67,7 +67,7 @@ interface Operation {
 const OPERATION_TTL_MS = 5 * 60_000;
 const MAX_SETTLED_OPERATIONS = 20;
 
-const FETCH_TIMEOUT_MS = 60_000;
+const FETCH_TIMEOUT_MS = 10_000;
 
 /** The settings that shape where and how a new worktree is created. */
 export interface TaskWorkspaceSettings {
@@ -269,13 +269,20 @@ export class TaskService {
     if (task.kind === 'checkout') return { aborted: false };
     const project = this.projects.get(task.projectId);
     // The same rollback an interrupted creation uses: worktree, then the row,
-    // then the branch if no worktree uses it any more.
-    await this.rollbackCreate(project.path, task.workspacePath, task.branch, {
-      worktree: existsSync(task.workspacePath),
-      branch: true,
-    });
+    // then the branch if no worktree uses it any more. The row goes first so the
+    // branch check cannot mistake this very task for another owner of it.
     this.operations.delete(operationId);
     this.deleteRow(taskId);
+    await this.rollbackCreate(
+      project.path,
+      task.workspacePath,
+      task.branch,
+      {
+        worktree: existsSync(task.workspacePath),
+        branch: true,
+      },
+      project.id,
+    );
     this.emit({
       type: 'task:operation',
       operationId,
@@ -308,9 +315,19 @@ export class TaskService {
     await ensureWorktreesRoot(worktreesRoot);
 
     // Refresh remote refs so a task created from origin/main does not start on
-    // a stale base. Best effort: offline or remote-less repos still work.
+    // a stale base. Best effort: offline or remote-less repos still work, and a
+    // stale ref only adds a warning to the dialog.
     this.emit({ type: 'task:progress', operationId, projectId: project.id, step: 'fetch' });
-    await this.fetch(project.path);
+    const fetched = await this.fetch(project.path);
+    if (!fetched) {
+      this.emit({
+        type: 'task:progress',
+        operationId,
+        projectId: project.id,
+        step: 'fetch',
+        warning: 'Remote refs may be stale',
+      });
+    }
     this.throwIfAborted(operation);
 
     const base = await this.resolveBase(project, input.baseRef);
@@ -329,10 +346,16 @@ export class TaskService {
       this.throwIfAborted(operation);
     } catch (error) {
       // git may have created the branch or a half-made directory first.
-      await this.rollbackCreate(project.path, worktreePath, branch, {
-        worktree: !worktreeExisted && existsSync(worktreePath),
-        branch: !branchExisted,
-      });
+      await this.rollbackCreate(
+        project.path,
+        worktreePath,
+        branch,
+        {
+          worktree: !worktreeExisted && existsSync(worktreePath),
+          branch: !branchExisted,
+        },
+        project.id,
+      );
       throw error;
     }
 
@@ -366,10 +389,16 @@ export class TaskService {
         this.deleteRow(id);
         operation.taskId = null;
       }
-      await this.rollbackCreate(project.path, worktreePath, branch, {
-        worktree: true,
-        branch: !branchExisted,
-      });
+      await this.rollbackCreate(
+        project.path,
+        worktreePath,
+        branch,
+        {
+          worktree: true,
+          branch: !branchExisted,
+        },
+        project.id,
+      );
       throw error;
     }
 
@@ -392,10 +421,16 @@ export class TaskService {
     if (operation.aborted) {
       this.deleteRow(id);
       operation.taskId = null;
-      await this.rollbackCreate(project.path, worktreePath, branch, {
-        worktree: true,
-        branch: !branchExisted,
-      });
+      await this.rollbackCreate(
+        project.path,
+        worktreePath,
+        branch,
+        {
+          worktree: true,
+          branch: !branchExisted,
+        },
+        project.id,
+      );
       throw new NestError('task_aborted', 'Task creation was cancelled');
     }
 
@@ -589,7 +624,7 @@ export class TaskService {
     if (task.branch === checkout?.branch) return;
     if (task.branch === project.defaultBaseRef) return;
     if (!(await branchExists(project.path, task.branch))) return;
-    if (await this.branchInUse(project.path, task.branch)) return;
+    if (await this.branchInUse(project.path, task.branch, project.id)) return;
     await gitOrNull(project.path, ['branch', '-D', task.branch]);
   }
 
@@ -693,7 +728,11 @@ export class TaskService {
       taskIds.forEach((taskId, index) => update.run(index, taskId));
       this.db.exec('COMMIT');
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // preserve original error
+      }
       throw error;
     }
   }
@@ -727,18 +766,38 @@ export class TaskService {
     worktreePath: string,
     branch: string,
     created: { worktree: boolean; branch: boolean },
+    projectId?: string,
   ): Promise<void> {
     if (created.worktree) {
       await gitOrNull(repoPath, ['worktree', 'remove', '--force', worktreePath]);
       await gitOrNull(repoPath, ['worktree', 'prune']);
     }
-    if (created.branch && !(await this.branchInUse(repoPath, branch))) {
+    if (created.branch && !(await this.branchInUse(repoPath, branch, projectId))) {
       await gitOrNull(repoPath, ['branch', '-D', branch]);
     }
   }
 
-  /** True when any worktree of the repo has this branch checked out. */
-  private async branchInUse(repoPath: string, branch: string): Promise<boolean> {
+  /**
+   * True when the branch is still claimed: by a task row of the project (active,
+   * archived or the main checkout), or by a worktree Git still lists on disk.
+   * The row check comes first because it answers without spawning git at all,
+   * which is the common case for a task that was just deleted.
+   */
+  private async branchInUse(
+    repoPath: string,
+    branch: string,
+    projectId?: string,
+  ): Promise<boolean> {
+    const row = (
+      projectId
+        ? this.db
+            .prepare('SELECT 1 AS found FROM tasks WHERE project_id = ? AND branch = ? LIMIT 1')
+            .get(projectId, branch)
+        : this.db.prepare('SELECT 1 AS found FROM tasks WHERE branch = ? LIMIT 1').get(branch)
+    ) as { found: number } | undefined;
+    if (row) return true;
+
+    // No row holds it: an orphan worktree on disk may still need the branch.
     const listing = await gitOrNull(repoPath, [
       '-c',
       'core.quotepath=false',
@@ -800,10 +859,17 @@ export class TaskService {
       .filter(Boolean);
   }
 
-  private async fetch(repoPath: string): Promise<void> {
+  /**
+   * Fetches and prunes remote refs. Returns false when a remote exists but the
+   * fetch did not succeed, so the caller can warn about a stale base instead of
+   * failing the creation. A repository without remotes has nothing to fetch and
+   * counts as success.
+   */
+  private async fetch(repoPath: string): Promise<boolean> {
     const remotes = await gitOrNull(repoPath, ['remote']);
-    if (!remotes) return;
-    await gitOrNull(repoPath, ['fetch', '--prune'], { timeout: FETCH_TIMEOUT_MS });
+    if (!remotes || !remotes.trim()) return true;
+    const result = await gitOrNull(repoPath, ['fetch', '--prune'], { timeout: FETCH_TIMEOUT_MS });
+    return result !== null;
   }
 }
 

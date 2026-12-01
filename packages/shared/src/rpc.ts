@@ -451,6 +451,8 @@ export type NestEvent =
       operationId: string;
       projectId: string;
       step: TaskProgressStep;
+      /** Non-fatal problem with this step, e.g. a stale base after a failed fetch. */
+      warning?: string;
     }
   | {
       type: 'task:operation';

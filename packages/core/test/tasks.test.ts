@@ -142,6 +142,41 @@ describe('task setup', () => {
     expect(log.trim()).toBe('upstream only');
   });
 
+  it('creates a task from local refs and warns when the remote cannot be fetched', async () => {
+    if (!core) throw new Error('core was not created');
+    const offlineRepo = path.join(tempRoot, 'offline');
+    mkdirSync(offlineRepo, { recursive: true });
+    git(['init', '-b', 'main'], offlineRepo);
+    writeFileSync(path.join(offlineRepo, 'README.md'), '# offline\n', 'utf8');
+    git(['add', '.'], offlineRepo);
+    git(
+      ['-c', 'user.name=Nest', '-c', 'user.email=nest@example.com', 'commit', '-m', 'init'],
+      offlineRepo,
+    );
+    // A configured remote that cannot be reached: the fetch fails, the creation
+    // must not, and the stale base is reported as a warning instead.
+    git(['remote', 'add', 'origin', path.join(tempRoot, 'missing-remote.git')], offlineRepo);
+
+    const { project } = await core.projects.add(offlineRepo);
+    const start = events.length;
+
+    const task = await core.tasks.create({
+      projectId: project.id,
+      title: 'Offline base',
+      setupScript: null,
+    });
+
+    expect(existsSync(task.workspacePath)).toBe(true);
+    const progress = events
+      .slice(start)
+      .flatMap((event) => (event.type === 'task:progress' ? [event] : []));
+    expect(progress).toContainEqual(
+      expect.objectContaining({ step: 'fetch', warning: 'Remote refs may be stale' }),
+    );
+    // The warning never blocks the remaining steps.
+    expect(progress.map((event) => event.step)).toEqual(['fetch', 'fetch', 'worktree', 'setup']);
+  });
+
   it('rejects an unknown base branch', async () => {
     if (!core) throw new Error('core was not created');
     await expect(

@@ -13,6 +13,11 @@ export interface TaskOperation {
   title: string;
   /** Last reported step; null right after submitting. */
   step: TaskProgressStep | null;
+  /**
+   * Non-fatal problem the step reported (a failed fetch, so the base may be
+   * stale). Shown in the dialog while the creation keeps going.
+   */
+  warning?: string | null;
 }
 
 export type TaskOperations = TaskOperation[];
@@ -26,15 +31,19 @@ export function startOperation(
 
 export function applyOperationProgress(
   operations: TaskOperations,
-  progress: { operationId: string; step: TaskProgressStep },
+  progress: { operationId: string; step: TaskProgressStep; warning?: string | null },
 ): TaskOperations {
+  const warning = progress.warning ?? null;
   let changed = false;
   const next = operations.map((operation) => {
-    if (operation.operationId !== progress.operationId || operation.step === progress.step) {
+    if (operation.operationId !== progress.operationId) return operation;
+    // A warning arrives on the same step as its progress event, so the step
+    // alone does not prove nothing changed.
+    if (operation.step === progress.step && (operation.warning ?? null) === warning) {
       return operation;
     }
     changed = true;
-    return { ...operation, step: progress.step };
+    return { ...operation, step: progress.step, warning };
   });
   return changed ? next : operations;
 }

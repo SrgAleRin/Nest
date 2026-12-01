@@ -334,6 +334,45 @@ describe('task sidebar metadata', () => {
     // The main checkout always stays first.
     expect(ids).toEqual([second.id, first.id]);
   });
+
+  it('rolls back a failed reorder and keeps the stored order', async () => {
+    if (!core) throw new Error('core was not created');
+    const project = await addProject('task-reorder-fail');
+    const first = await createTask(project, 'first');
+    const second = await createTask(project, 'second');
+    const stored = () =>
+      new Map(
+        (
+          core!.db
+            .prepare('SELECT id, sort_order FROM tasks WHERE project_id = ?')
+            .all(project.id) as Array<{ id: string; sort_order: number }>
+        ).map((row) => [row.id, Number(row.sort_order)] as const),
+      );
+
+    core.tasks.reorder([second.id, first.id]);
+    const before = stored();
+    expect(before.get(second.id)).toBe(0);
+    expect(before.get(first.id)).toBe(1);
+
+    // The first row of the failed reorder is written before the second one is
+    // refused, so only a real ROLLBACK leaves the stored order untouched.
+    core.db.exec(
+      `CREATE TRIGGER reject_task_sort BEFORE UPDATE OF sort_order ON tasks
+       WHEN NEW.id = '${second.id}'
+       BEGIN SELECT RAISE(ABORT, 'reorder rejected'); END;`,
+    );
+    try {
+      expect(() => core!.tasks.reorder([first.id, second.id])).toThrow(/reorder rejected/);
+    } finally {
+      core.db.exec('DROP TRIGGER reject_task_sort');
+    }
+
+    expect(stored()).toEqual(before);
+    // The connection is usable again: the failed transaction really rolled back.
+    core.tasks.reorder([first.id, second.id]);
+    expect(stored().get(first.id)).toBe(0);
+    expect(stored().get(second.id)).toBe(1);
+  });
 });
 
 describe('task archive and restore', () => {
@@ -443,6 +482,31 @@ describe('task removal with branch cleanup', () => {
     git(['checkout', '--detach'], task.workspacePath);
     const otherWorktree = path.join(tempRoot, 'branch-in-use-other');
     git(['worktree', 'add', otherWorktree, task.branch], project.path);
+
+    await core.tasks.remove(task.id, { deleteBranch: true });
+
+    expect(git(['branch', '--list', task.branch], project.path)).toContain(task.branch);
+  });
+
+  it('keeps the branch while another task row holds it', async () => {
+    if (!core) throw new Error('core was not created');
+    const project = await addProject('branch-row');
+    const task = await createTask(project, 'branch row');
+
+    // A row whose worktree is gone: the row alone must keep the branch, and the
+    // answer must come from the database instead of a git listing.
+    core.db
+      .prepare(
+        `INSERT INTO tasks (id, project_id, kind, slug, title, branch, workspace_path, status, created_at, updated_at)
+         VALUES ('ghost-task', ?, 'worktree', 'ghost', 'Ghost', ?, ?, 'active', ?, ?)`,
+      )
+      .run(
+        project.id,
+        task.branch,
+        path.join(tempRoot, 'ghost-worktree'),
+        '2026-01-01T00:00:00.000Z',
+        '2026-01-01T00:00:00.000Z',
+      );
 
     await core.tasks.remove(task.id, { deleteBranch: true });
 

@@ -34,6 +34,8 @@ interface NewTaskDialogProps {
   busy: boolean;
   /** Current creation step, pushed from the core progress events. */
   step: TaskProgressStep | null;
+  /** Non-fatal problem of the current step, e.g. a stale base after a failed fetch. */
+  warning?: string | null;
   error: string | null;
   /** Set when the task exists but the harness did not start: retry start only. */
   retryStart: { taskId: string; harnessId: string } | null;
@@ -58,6 +60,7 @@ export function NewTaskDialog({
   newSessionDefault,
   busy,
   step,
+  warning = null,
   error,
   retryStart,
   initialBaseRef = null,
@@ -314,6 +317,7 @@ export function NewTaskDialog({
         )}
 
         {blocked && !busy ? <p className="modal-note warn">{blocked}</p> : null}
+        {warning ? <p className="modal-note warn">{warning}</p> : null}
         {error ? <p className="modal-note error">{error}</p> : null}
 
         <footer className="modal-foot">

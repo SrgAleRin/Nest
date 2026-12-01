@@ -46,6 +46,12 @@ describe('baseline migration', () => {
     ).map((row) => row.name);
     expect(commentColumns).toEqual(expect.arrayContaining(['end_line', 'anchor_text']));
 
+    // Removal and archive look a session up by task and status.
+    const indexRows = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'sessions'")
+      .all() as Array<{ name: string }>;
+    expect(indexRows.map((row) => row.name)).toContain('sessions_task_status');
+
     const applied = db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get() as {
       count: number | bigint;
     };

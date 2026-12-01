@@ -39,6 +39,34 @@ describe('task operations', () => {
     expect(applyOperationProgress(started, { operationId: 'op-x', step: 'fetch' })).toBe(started);
   });
 
+  it('keeps a warning that arrives on the step it belongs to', () => {
+    const started = applyOperationProgress(startOperation([], operation), {
+      operationId: 'op-1',
+      step: 'fetch',
+    });
+    const warned = applyOperationProgress(started, {
+      operationId: 'op-1',
+      step: 'fetch',
+      warning: 'Remote refs may be stale',
+    });
+    expect(warned[0]).toMatchObject({
+      step: 'fetch',
+      warning: 'Remote refs may be stale',
+    });
+    // The same warning twice changes nothing, so React does not re-render.
+    expect(
+      applyOperationProgress(warned, {
+        operationId: 'op-1',
+        step: 'fetch',
+        warning: 'Remote refs may be stale',
+      }),
+    ).toBe(warned);
+    // A later step without a warning clears it.
+    expect(
+      applyOperationProgress(warned, { operationId: 'op-1', step: 'worktree' })[0]?.warning,
+    ).toBeNull();
+  });
+
   it('drops the pending row when the operation settles', () => {
     const started = startOperation([], operation);
     expect(settleOperation(started, 'op-1')).toEqual([]);

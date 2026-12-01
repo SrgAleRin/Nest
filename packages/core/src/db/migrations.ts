@@ -234,4 +234,11 @@ export const migrations: Migration[] = [
       CREATE INDEX tasks_project_status ON tasks (project_id, status);
     `,
   },
+  {
+    id: 14,
+    name: 'session_task_status_index',
+    sql: `
+      CREATE INDEX sessions_task_status ON sessions (task_id, status);
+    `,
+  },
 ];
