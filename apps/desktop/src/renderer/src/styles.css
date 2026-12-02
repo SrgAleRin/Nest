@@ -6836,3 +6836,151 @@ code,
   height: calc(13px * var(--density));
   border-radius: 1px;
 }
+
+/* Accent reset: only offered once a swatch replaced the theme's own colour. */
+.accent-row {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--density));
+  flex-wrap: wrap;
+}
+
+.accent-reset {
+  color: var(--muted);
+  font-size: calc(10.5px * var(--density));
+}
+
+.accent-reset:hover {
+  color: var(--text);
+}
+
+/* ---------- settings: extensions ---------- */
+
+.extensions-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--density));
+}
+
+.extensions-status {
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--green) 40%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+  color: var(--text);
+  font-size: calc(10.5px * var(--density));
+}
+
+.extensions-empty {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+}
+
+.extensions-list {
+  gap: 4px;
+}
+
+.extensions-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.extensions-item:last-child {
+  border-bottom: 0;
+}
+
+.extensions-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.extensions-item-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  color: var(--text);
+  font-size: calc(11.5px * var(--density));
+}
+
+.extensions-item-title code {
+  color: var(--dim);
+  font: calc(10px * var(--density)) var(--mono);
+}
+
+.extensions-badge {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font: calc(9.5px * var(--density)) var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.extensions-badge.status-active {
+  border-color: color-mix(in srgb, var(--green) 45%, var(--border));
+  color: var(--green);
+}
+
+.extensions-badge.status-incompatible {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--border));
+  color: var(--amber);
+}
+
+.extensions-badge.status-error {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--border));
+  color: var(--red);
+}
+
+.extensions-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
+}
+
+.extensions-item-meta code {
+  font: calc(10px * var(--density)) var(--mono);
+}
+
+.extensions-item-desc,
+.extensions-item-themes {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(10.5px * var(--density));
+  line-height: 1.45;
+}
+
+.extensions-item-themes {
+  color: var(--dim);
+}
+
+.extensions-item-error {
+  margin: 0;
+  padding: 4px 7px;
+  border-left: 2px solid var(--red);
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+  color: var(--text);
+  font: calc(10px * var(--density)) var(--mono);
+  line-height: 1.45;
+}
+
+.extensions-item-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
