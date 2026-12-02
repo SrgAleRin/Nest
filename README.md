@@ -12,6 +12,7 @@ One git repository, several isolated tasks, each with its own agent terminal, gi
 ## Features
 
 - **Projects and tasks.** Add a git repository once. For risky changes create a task — Nest prepares a worktree and a `nest/<name>` branch.
+- **Folders of repositories.** Add a folder and Nest finds every repository inside it, asks which ones to import, and keeps the tree in the sidebar. A folder is only a grouping: removing it leaves projects, tasks and files alone.
 - **A real terminal.** A full PTY with xterm: TUI agents, colours, interactive input, search over the output and several tabs.
 - **Several agents at once.** A task can host several sessions, such as Claude Code and Codex in parallel.
 - **Sessions and history.** Resume supported conversations in the same tab, or open a conversation from **Sessions → Harness history**. Copy recent messages to continue the work in another CLI.
@@ -83,6 +84,7 @@ Project (git repository)
 ```
 
 - **Project** — a registered git repository.
+- **Folder** — a saved grouping of repositories that sit under one directory. It owns no project, task or file.
 - **Main checkout** — the repository itself, without a worktree. One per project.
 - **Task** — a separate worktree and branch. Agent changes do not reach the main checkout until you merge them.
 - **Session** — a running CLI agent in a PTY. A task or the main checkout can have several sessions.
