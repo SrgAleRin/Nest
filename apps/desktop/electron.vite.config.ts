@@ -16,7 +16,12 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/preload/index.ts') },
+        input: {
+          index: resolve(__dirname, 'src/preload/index.ts'),
+          // Sandboxed plugin host: a separate, tiny preload so the main window
+          // bridge and the plugin bridge never share a context.
+          pluginHost: resolve(__dirname, 'src/preload/pluginHost.ts'),
+        },
       },
     },
   },
@@ -25,7 +30,11 @@ export default defineConfig({
     plugins: [react(), tailwindcss()],
     build: {
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/renderer/index.html') },
+        input: {
+          index: resolve(__dirname, 'src/renderer/index.html'),
+          // The plugin host document is a second, minimal renderer entry.
+          pluginHost: resolve(__dirname, 'src/renderer/pluginHost.html'),
+        },
       },
     },
   },
