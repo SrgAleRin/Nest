@@ -190,7 +190,7 @@ test('installs hello-panel, enforces consent, tests isolation, runs commands and
     // A fresh sandbox plugin is code with permissions, so it arrives paused.
     const row = await installFolder(app, page, helloPanelDir, 'Hello Panel');
     await expect(row.locator('.extensions-badge')).toHaveText('awaiting_consent');
-    await expect(row.locator('.extensions-capabilities')).toContainText('storage:own');
+    await expect(row.locator('.extensions-capabilities')).toContainText('own storage');
     await expect(row.getByLabel('Enabled')).toBeDisabled();
     await closeSettings(page);
 
@@ -373,7 +373,7 @@ test('installs model-prices, asks again when permissions grow, and disables clea
     // The network pilot: four hosts, own storage, own settings.
     const pricesRow = await installFolder(app, page, modelPricesDir, 'Model Prices');
     await expect(pricesRow.locator('.extensions-badge')).toHaveText('awaiting_consent');
-    await expect(pricesRow.locator('.extensions-capabilities')).toContainText('net:https');
+    await expect(pricesRow.locator('.extensions-capabilities')).toContainText('HTTPS:');
     await expect(pricesRow.locator('.extensions-capabilities')).toContainText('api.kodikrouter.ru');
     await approveConsent(pricesRow);
     await closeSettings(page);
