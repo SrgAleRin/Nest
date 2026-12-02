@@ -1,13 +1,14 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppInfo } from '@nest/shared';
+import type { AppInfo, ExtensionInstallResult, ExtensionRecord } from '@nest/shared';
 import type { Core } from '@nest/core';
 import type { UpdateService } from './updates';
 
 const state = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   appUrl: null as unknown as URL,
+  showOpenDialog: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -17,7 +18,7 @@ vi.mock('electron', () => ({
     },
   },
   clipboard: { readText: async () => '', writeText: async () => undefined },
-  dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+  dialog: { showOpenDialog: (...args: unknown[]) => state.showOpenDialog(...args) },
   shell: { openExternal: async () => undefined, openPath: async () => '' },
   BrowserWindow: class {},
 }));
@@ -63,6 +64,41 @@ type Handler = (
   error?: { code: string; message: string };
 }>;
 
+/** The extension service the router talks to; every method is observed. */
+const extensions = {
+  list: vi.fn(),
+  install: vi.fn(),
+  setEnabled: vi.fn(),
+  remove: vi.fn(),
+};
+
+const demoExtension: ExtensionRecord = {
+  id: 'demo-sunset',
+  name: 'Demo Sunset',
+  version: '1.0.0',
+  description: null,
+  publisher: null,
+  license: null,
+  execution: 'data',
+  engineRange: '*',
+  enabled: true,
+  status: 'active',
+  error: null,
+  sourcePath: null,
+  installedAt: '2025-01-01T00:00:00.000Z',
+  updatedAt: '2025-01-01T00:00:00.000Z',
+  themes: [
+    {
+      id: 'sunset',
+      fullId: 'demo-sunset/sunset',
+      title: 'Sunset',
+      base: 'dark',
+      tokens: { '--bg': '#1c1218', '--text': '#fceef5' },
+      terminal: { background: '#1c1218', foreground: '#fceef5' },
+    },
+  ],
+};
+
 function router(): Handler {
   const handler = state.handlers.get('nest:rpc');
   if (!handler) throw new Error('nest:rpc was not registered');
@@ -72,9 +108,16 @@ function router(): Handler {
 beforeEach(() => {
   state.appUrl = appUrl;
   state.handlers.clear();
+  state.showOpenDialog.mockReset();
+  state.showOpenDialog.mockResolvedValue({ canceled: true, filePaths: [] });
+  extensions.list.mockReset();
+  extensions.list.mockReturnValue([]);
+  extensions.install.mockReset();
+  extensions.setEnabled.mockReset();
+  extensions.remove.mockReset();
   window = { webContents, isDestroyed: () => false };
   registerIpc({
-    core: {} as Core,
+    core: { extensions } as unknown as Core,
     info: () => info,
     updates: {} as UpdateService,
     getWindow: () => window as never,
@@ -173,5 +216,65 @@ describe('nest:rpc link policy', () => {
       ok: false,
       error: { code: 'method_not_found' },
     });
+  });
+});
+
+describe('nest:rpc extensions', () => {
+  it('lists the installed extensions', async () => {
+    extensions.list.mockReturnValue([demoExtension]);
+    await expect(router()(event(windowFrame), 'extensions.list', {})).resolves.toEqual({
+      ok: true,
+      data: [demoExtension],
+    });
+    expect(extensions.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('installs nothing when the folder picker is dismissed', async () => {
+    await expect(router()(event(windowFrame), 'extensions.install', {})).resolves.toEqual({
+      ok: true,
+      data: null,
+    });
+    expect(extensions.install).not.toHaveBeenCalled();
+  });
+
+  it('installs the folder the user picked', async () => {
+    const installResult: ExtensionInstallResult = {
+      extension: demoExtension,
+      replacedVersion: null,
+    };
+    state.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ['/tmp/demo-sunset'] });
+    extensions.install.mockResolvedValue(installResult);
+
+    await expect(router()(event(windowFrame), 'extensions.install', {})).resolves.toEqual({
+      ok: true,
+      data: installResult,
+    });
+    expect(extensions.install).toHaveBeenCalledWith('/tmp/demo-sunset');
+  });
+
+  it('rejects an id that could be read as a path before reaching the service', async () => {
+    await expect(
+      router()(event(windowFrame), 'extensions.setEnabled', { id: '../bad', enabled: true }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    expect(extensions.setEnabled).not.toHaveBeenCalled();
+  });
+
+  it('forwards an enable or disable call', async () => {
+    const disabled: ExtensionRecord = { ...demoExtension, enabled: false };
+    extensions.setEnabled.mockReturnValue(disabled);
+
+    await expect(
+      router()(event(windowFrame), 'extensions.setEnabled', { id: 'demo-sunset', enabled: false }),
+    ).resolves.toEqual({ ok: true, data: disabled });
+    expect(extensions.setEnabled).toHaveBeenCalledWith('demo-sunset', false);
+  });
+
+  it('forwards a removal', async () => {
+    extensions.remove.mockResolvedValue(undefined);
+
+    await expect(
+      router()(event(windowFrame), 'extensions.remove', { id: 'demo-sunset' }),
+    ).resolves.toEqual({ ok: true, data: undefined });
+    expect(extensions.remove).toHaveBeenCalledWith('demo-sunset');
   });
 });
