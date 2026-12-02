@@ -92,12 +92,15 @@ Project (git repository)
 
 The gear in the top right corner opens **Settings**:
 
-- **Appearance** — interface theme, density, installed font or custom stack, and accent colour.
+- **Appearance** — interface theme, density, installed font or custom stack, accent colour, and the installed theme packs.
 - **Terminal** — installed font or custom stack, size and line height, colour scheme, cursor, scrollback and shell command.
 - **Workspace** — default worktree location and optional `.env` copying.
 - **Harnesses** — which profiles to show in the launch list and extra launch arguments for each. A disabled agent does not disappear from saved sessions and can still be resumed.
 - **New tab** — what the `+` button does: ask every time or launch the selected profile straight away.
 - **Custom command** — your own command or a full path to an executable, plus its arguments. It runs in the task working directory.
+- **Extensions** — install theme packs and sandboxed plugins from a local folder, approve their
+  permissions, enable, disable and remove them. A theme pack only sets colours; a plugin draws its
+  panels, status bar items and commands through the host and never gets the app's window.
 - **Updates** — the generic-feed URL for auto-updates and a manual check.
 
 ## Updates
