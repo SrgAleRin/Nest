@@ -2,7 +2,13 @@ import { app, BrowserWindow, Menu, nativeImage, shell, Tray } from 'electron';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { createCore, resolveWorktreesRoot, type Core } from '@nest/core';
-import { DEFAULT_UI_ACCENT, type AppInfo, type AppSettings, type NestEvent } from '@nest/shared';
+import {
+  computeAppearanceStylePlan,
+  type AppInfo,
+  type AppSettings,
+  type NestEvent,
+  type ResolvedExtensionTheme,
+} from '@nest/shared';
 import { currentAppUrl } from './appUrl';
 import { decideExternalLink, decideNavigation, isAppUrl } from './boundaries';
 import { registerIpc } from './ipc';
@@ -54,41 +60,48 @@ function broadcast(event: NestEvent): void {
 
 /**
  * Window paint behind the renderer. A light window with the dark default would
- * flash black on restore, so the background follows the saved theme.
+ * flash black on restore, so the background follows the resolved theme. Before
+ * the core exists there is no saved theme, and the dark default is used.
  */
-function windowBackground(theme: AppSettings['uiTheme']): string {
-  if (theme === 'light') return '#ffffff';
-  if (theme === 'dim') return '#11151d';
-  return '#080a0e';
+function windowBackground(
+  settings: AppSettings | undefined,
+  activeThemes: readonly ResolvedExtensionTheme[],
+): string {
+  if (!settings) return '#080a0e';
+  return computeAppearanceStylePlan(settings, activeThemes).windowBackground;
 }
 
 /**
- * The same rules `applyAppearance` in `App.tsx` writes, run before React mounts
- * so a restored window never flashes the wrong theme, density or accent.
+ * The same plan `applyAppearance` in the renderer writes, run before React
+ * mounts so a restored window never flashes the wrong theme, density, accent or
+ * catalog/extension palette. The plan is pure data, so serializing it keeps the
+ * pre-paint document and the first render in agreement.
  */
-function appearanceScript(settings: AppSettings): string {
+function appearanceScript(
+  settings: AppSettings,
+  activeThemes: readonly ResolvedExtensionTheme[],
+): string {
+  const plan = computeAppearanceStylePlan(settings, activeThemes);
   return `(() => {
   const root = document.documentElement;
-  root.dataset.theme = ${JSON.stringify(settings.uiTheme)};
-  root.style.setProperty('--density', ${JSON.stringify(String(settings.uiDensity))});
-  const font = ${JSON.stringify(settings.uiFontFamily.trim())};
-  if (font) root.style.setProperty('--sans', font);
-  else root.style.removeProperty('--sans');
-  if (${JSON.stringify(settings.uiTheme === 'light' && settings.uiAccent === DEFAULT_UI_ACCENT)})
-    root.style.removeProperty('--blue');
-  else root.style.setProperty('--blue', ${JSON.stringify(settings.uiAccent)});
+  root.dataset.theme = ${JSON.stringify(plan.dataTheme)};
+  const set = ${JSON.stringify(plan.setProperties)};
+  for (const [property, value] of Object.entries(set)) root.style.setProperty(property, value);
+  const remove = ${JSON.stringify(plan.removeProperties)};
+  for (const property of remove) root.style.removeProperty(property);
 })();`;
 }
 
 function createWindow(): void {
   const savedSettings = core?.settings.get();
+  const activeThemes = core?.extensions.activeThemes() ?? [];
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 720,
     minHeight: 640,
     show: false,
-    backgroundColor: windowBackground(savedSettings?.uiTheme ?? 'dark'),
+    backgroundColor: windowBackground(savedSettings, activeThemes),
     title: 'Nest',
     autoHideMenuBar: true,
     webPreferences: {
@@ -124,7 +137,8 @@ function createWindow(): void {
   mainWindow.webContents.on('dom-ready', () => {
     const settings = core?.settings.get();
     if (!settings || !mainWindow || mainWindow.isDestroyed()) return;
-    void mainWindow.webContents.executeJavaScript(appearanceScript(settings)).catch(() => {
+    const themes = core?.extensions.activeThemes() ?? [];
+    void mainWindow.webContents.executeJavaScript(appearanceScript(settings, themes)).catch(() => {
       // A refused injection only costs the pre-paint theme; React still applies it.
     });
   });
@@ -241,6 +255,8 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       dbPath,
       worktreesRoot: defaultWorktreesRoot,
       fakeHarnessScript,
+      extensionsRoot: path.join(userData, 'extensions'),
+      appVersion: app.getVersion(),
       customCommand: process.env.NEST_CUSTOM_COMMAND,
       onEvent: broadcast,
     });

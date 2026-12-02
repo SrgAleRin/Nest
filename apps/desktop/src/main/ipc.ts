@@ -228,21 +228,28 @@ export function registerIpc(context: IpcContext): void {
       return settings;
     },
 
-    // Extensions are contract-only for now: the RPC surface exists so the
-    // renderer can be written against it, but nothing can be installed yet.
-    'extensions.list': () => [],
+    // Data-only extension packages: the folder picker hands the chosen
+    // directory to the service, which validates and copies it. A dismissed
+    // picker is not an error and installs nothing.
+    'extensions.list': () => core.extensions.list(),
 
-    'extensions.install': () => {
-      throw new NestError('extensions_unavailable', 'Extension installation is not available yet.');
+    'extensions.install': async () => {
+      const window = context.getWindow();
+      const options = {
+        properties: ['openDirectory'] as 'openDirectory'[],
+        title: 'Install Extension Folder',
+      };
+      const result = window
+        ? await dialog.showOpenDialog(window, options)
+        : await dialog.showOpenDialog(options);
+      const [selected] = result.filePaths;
+      if (result.canceled || !selected) return null;
+      return core.extensions.install(selected);
     },
 
-    'extensions.setEnabled': () => {
-      throw new NestError('extensions_unavailable', 'Extensions are not available yet.');
-    },
+    'extensions.setEnabled': ({ id, enabled }) => core.extensions.setEnabled(id, enabled),
 
-    'extensions.remove': () => {
-      throw new NestError('extensions_unavailable', 'Extensions are not available yet.');
-    },
+    'extensions.remove': async ({ id }) => core.extensions.remove(id),
 
     'updates.status': () => context.updates.getStatus(),
     'updates.check': () => context.updates.check(),
