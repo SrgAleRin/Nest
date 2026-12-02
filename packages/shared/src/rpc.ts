@@ -25,6 +25,11 @@ import {
   GitStatusSchema,
 } from './git.js';
 import { FileBlameRangeSchema, FileContentSchema, WorkspaceFilesSchema } from './files.js';
+import {
+  ExtensionIdSchema,
+  ExtensionInstallResultSchema,
+  ExtensionRecordSchema,
+} from './extensions.js';
 
 export const AppInfoSchema = z.object({
   version: z.string(),
@@ -414,6 +419,14 @@ export const rpcMethods = {
   'settings.get': { params: empty, result: AppSettingsSchema },
   'settings.update': { params: AppSettingsPatchSchema, result: AppSettingsSchema },
 
+  'extensions.list': { params: empty, result: z.array(ExtensionRecordSchema) },
+  'extensions.install': { params: empty, result: ExtensionInstallResultSchema.nullable() },
+  'extensions.setEnabled': {
+    params: z.object({ id: ExtensionIdSchema, enabled: z.boolean() }),
+    result: ExtensionRecordSchema,
+  },
+  'extensions.remove': { params: z.object({ id: ExtensionIdSchema }), result: z.void() },
+
   'updates.status': { params: empty, result: UpdateStatusSchema },
   'updates.check': { params: empty, result: UpdateStatusSchema },
   'updates.install': { params: empty, result: z.void() },
@@ -489,7 +502,8 @@ export type NestEvent =
   | { type: 'git:changed'; taskId: string }
   | { type: 'notification'; level: 'info' | 'warn' | 'error'; message: string }
   | { type: 'notification:activated'; sessionId?: string }
-  | { type: 'updates:status'; status: UpdateStatus };
+  | { type: 'updates:status'; status: UpdateStatus }
+  | { type: 'extensions:changed' };
 
 export interface NestClient {
   invoke<M extends RpcMethod>(method: M, params: RpcParams<M>): Promise<RpcResult<M>>;
