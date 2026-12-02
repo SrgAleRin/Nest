@@ -19,6 +19,7 @@
 | ADR-011 | **One change context per task** (implemented) | `Source Control`, the list and the diff share the state of the selected workspace; git and the existing IPC stay the source of data, see §7.2.2 |
 | ADR-012 | **Card-based left workspace panel** (implemented) | instead of a session tree and a separate `Activity` block the sidebar is built from task cards following the Orca model: aggregated status, `Agent Activity` smart sorting, grouping/filters in `localStorage` and archive/pin/stage in SQLite, see §6.5.1 and the [plan](left-panel-plan.md) |
 | ADR-013 | **Extensions: data themes, sandboxed plugins** (implemented) | a theme pack carries colour values only and falls back to the built-in theme when it is missing; plugin code runs in its own hidden window on its own session partition, contributes declarative UI only, gets explicit capabilities with consent and per-plugin storage, see the [plan](extensions-plan.md) |
+| ADR-014 | **Composite project folders** (implemented) | a project stays exactly one Git repository; a folder the user picked once is stored as a `project_roots` row and the sidebar tree derives its members from the registered project paths, so a grouping owns no project, task or file and removing it changes nothing on disk, see the [plan](composite-projects-plan.md) |
 
 Tauri note: if an installer under 30 MB, a mobile client or a minimal runtime is needed later, we do a
 separate spike on Tauri 2 + `portable-pty` + `xterm`. It is not a one-button migration: the Node core
@@ -246,6 +247,10 @@ export const rpcContract = {
   'projects.update':  { input: z.object({ projectId: z.string(), name: z.string().optional(), setupScript: z.string().nullable().optional(), defaultBaseRef: z.string().nullable().optional(), hidden: z.boolean().optional() }), output: ProjectSchema },
   'projects.reorder': { input: z.object({ projectIds: z.array(z.string()) }), output: z.void() },
   'projects.remove':  { input: z.object({ projectId: z.string() }), output: z.void() },
+  'projects.discover': { input: z.object({ path: z.string() }), output: ProjectDiscoveryResultSchema },
+  'projects.import':  { input: z.object({ rootPath: z.string(), paths: z.array(z.string()), saveRoot: z.boolean().optional() }), output: ProjectImportResultSchema },
+  'projects.listRoots': { input: z.void(), output: z.array(ProjectRootSchema) },
+  'projects.removeRoot': { input: z.object({ rootId: z.string() }), output: z.void() },
 
   'tasks.list':    { input: z.object({ projectId: z.string().optional(), includeArchived: z.boolean().optional() }), output: z.array(TaskSchema) },
   'tasks.create':  { input: z.object({
@@ -506,6 +511,13 @@ The detailed rework plan, the mockup, the stage breakdown and the outcome are in
   (`+/-` from `gitSnapshot`, without blocking the cold start). The separate jumping `Activity` block
   above the projects goes away: tasks that need attention rise through `Agent Activity` sorting, and a
   collapsed group shows a combined indicator of working and unread cards in its header.
+- **The repository tree (ADR-014).** A project is one Git repository, and a saved composite root is a
+  folder, not a project. `planSidebarRows` takes `projects`, `tasks` and `roots` and builds the tree:
+  folder rows come from the saved roots and from the path segments of the projects, a project sits
+  under its nearest containing folder or repository, and equal paths merge into one node. Labels stay
+  short — a relative path qualifier only where the tree does not already explain the directory — and
+  search matches paths too. Folder rows only expand and collapse; a drag reorders a repository among
+  its own siblings.
 - **A pure list planner (`sidebarPlan.ts`).** Filtering, search, the `Pinned` section, grouping
   (`Project` / `Status` / `None`), sorting (`Agent Activity` / `Recent` / `Name` / `Manual`, with a
   5-minute `CREATE_GRACE_MS` protection window so that background output in an old task does not sink a
@@ -1232,6 +1244,15 @@ CREATE TABLE projects (
   sort_order       REAL NOT NULL DEFAULT 0,
   hidden           INTEGER NOT NULL DEFAULT 0,
   created_at       TEXT NOT NULL
+);
+
+-- A composite root: the folder whose subdirectories were imported. Only the
+-- folder is stored; membership is derived from projects.path, so the row never
+-- drifts from the projects and deleting it touches no project or task.
+CREATE TABLE project_roots (
+  id         TEXT PRIMARY KEY,
+  path       TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
 );
 
 CREATE TABLE tasks (
