@@ -1,6 +1,6 @@
 import type { GitStatus, HarnessProfile, Session, Task, TaskWorkflowStatus } from '@nest/shared';
 import { useEffect, useRef, useState } from 'react';
-import type { DragEvent as ReactDragEvent } from 'react';
+import type { CSSProperties, DragEvent as ReactDragEvent } from 'react';
 import type { StartFailure } from '../../newTask';
 import { WORKFLOW_STATUS_LABELS, type WorkspaceItem } from '../../sidebarPlan';
 import type { SidebarShownProperties } from '../../sidebarView';
@@ -72,6 +72,10 @@ export interface WorkspaceCardProps {
   compact: boolean;
   shownProperties: SidebarShownProperties;
   showProjectPrefix: boolean;
+  /** Qualified repository label for the alternate views (`Suite / services/api`). */
+  projectLabel: string;
+  /** Depth of the row in the sidebar tree; 0 for a top-level row. */
+  depth: number;
   /** Manual sorting is the only mode where a card can be dragged. */
   manualSortable: boolean;
   harnesses: HarnessProfile[];
@@ -165,6 +169,8 @@ export function WorkspaceCard({
   compact,
   shownProperties,
   showProjectPrefix,
+  projectLabel,
+  depth,
   manualSortable,
   harnesses,
   startFailure,
@@ -268,6 +274,7 @@ export function WorkspaceCard({
       data-task-id={task.id}
       data-task-kind={task.kind}
       data-status={summary.status}
+      style={{ '--tree-depth': depth } as CSSProperties}
       role="option"
       aria-selected={selected}
       tabIndex={focused ? 0 : -1}
@@ -287,7 +294,11 @@ export function WorkspaceCard({
         />
 
         <div className="ws-card-title">
-          {showProjectPrefix ? <span className="ws-project-prefix">{project.name} /</span> : null}
+          {showProjectPrefix ? (
+            <span className="ws-project-prefix" title={project.path}>
+              {projectLabel} /
+            </span>
+          ) : null}
           {task.kind === 'checkout' ? <span className="task-kind task-kind-main">main</span> : null}
           {renaming ? (
             <RenameInput
@@ -303,9 +314,14 @@ export function WorkspaceCard({
                 if (selected && task.kind === 'worktree') onBeginRename(task.id);
               }}
             >
-              {task.kind === 'checkout' ? 'main checkout' : task.title}
+              {task.kind === 'checkout' ? 'Main checkout' : task.title}
             </span>
           )}
+          {/* The title leads; the type chip follows it, so a narrow card still
+              reads `Fix login  Worktree` instead of a chip-only row. */}
+          {task.kind === 'worktree' ? (
+            <span className="task-kind task-kind-worktree">Worktree</span>
+          ) : null}
         </div>
 
         <div className="ws-card-badges">

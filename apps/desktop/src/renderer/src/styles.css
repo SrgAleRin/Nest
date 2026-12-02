@@ -502,10 +502,10 @@ code,
 }
 
 .task-kind {
-  font: calc(10px * var(--density)) var(--mono);
+  font: calc(9.5px * var(--density)) var(--mono);
   text-transform: uppercase;
-  letter-spacing: 0.06em;
-  padding: 1px 5px;
+  letter-spacing: 0.04em;
+  padding: 0 4px;
   border-radius: 4px;
   flex: 0 0 auto;
 }
@@ -5768,8 +5768,9 @@ code,
   opacity: 0;
 }
 
+/* The row actions appear on hover or focus; selecting a card must not keep
+   them on screen, because they would take the width a narrow title needs. */
 .ws-card:hover .ws-card-actions,
-.ws-card.selected .ws-card-actions,
 .ws-card:focus-within .ws-card-actions {
   opacity: 1;
 }
@@ -7315,4 +7316,229 @@ button.status-plugin-item {
 
 button.status-plugin-item:hover {
   color: var(--text);
+}
+
+/* ---------- left panel: composite tree ---------- */
+
+/*
+ * Depth comes from the row itself (`--tree-depth`), so a nested repository and
+ * its cards step in together and a narrow 220 px panel keeps every label
+ * readable: the label truncates, the row never widens the panel.
+ */
+.ws-group-header {
+  padding-left: calc(7px + var(--tree-depth, 0) * 10px);
+}
+
+.ws-card {
+  padding-left: calc(7px + var(--tree-depth, 0) * 10px);
+}
+
+.ws-pending-row {
+  padding-left: calc(7px + var(--tree-depth, 0) * 10px);
+}
+
+.ws-group-header .ws-group-label,
+.ws-group-header .ws-group-qualifier {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A saved folder is a grouping, not a repository: quieter than a project. */
+.ws-folder-header {
+  color: var(--muted);
+}
+
+.ws-folder-header .ws-group-label {
+  font-weight: 500;
+}
+
+.ws-group-qualifier {
+  flex: 0 1 auto;
+  max-width: 45%;
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
+}
+
+.task-kind-worktree {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--muted) 28%, transparent);
+}
+
+/* ---------- import dialog ---------- */
+
+.import-projects-modal {
+  width: 520px;
+}
+
+.import-projects-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  max-height: min(60vh, 460px);
+  overflow: auto;
+}
+
+.import-projects-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+}
+
+.import-projects-toggle-all {
+  flex: 0 0 auto;
+}
+
+.import-projects-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.import-projects-warning-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.import-projects-warnings {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.import-projects-warnings code {
+  font: calc(10px * var(--density)) var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.import-projects-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.import-projects-candidate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--surface-elevated);
+  font-size: calc(11.5px * var(--density));
+}
+
+.import-projects-candidate label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.import-projects-candidate-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: calc(11px * var(--density)) var(--mono);
+}
+
+.import-projects-badge {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
+  color: var(--blue);
+  font-size: calc(9.5px * var(--density));
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.import-projects-badge-muted {
+  background: color-mix(in srgb, var(--dim) 14%, transparent);
+  color: var(--dim);
+}
+
+.import-projects-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+  line-height: 1.5;
+}
+
+.import-projects-empty p {
+  margin: 0;
+}
+
+.import-projects-empty code {
+  font: calc(10px * var(--density)) var(--mono);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.import-projects-partial {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: calc(11px * var(--density));
+}
+
+.import-projects-partial p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.import-projects-skipped {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.import-projects-skipped li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px;
+  border: 1px solid color-mix(in srgb, var(--red) 32%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--red) 6%, transparent);
+}
+
+.import-projects-skipped code {
+  font: calc(10.5px * var(--density)) var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.import-projects-skipped-reason {
+  color: var(--red);
+  font: calc(10px * var(--density)) var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.import-projects-skipped-message {
+  color: var(--muted);
+  font-size: calc(10.5px * var(--density));
 }

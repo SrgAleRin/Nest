@@ -13,6 +13,7 @@ import { RightPanel, pluginTabOf, type RightTab } from './components/RightPanel'
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar } from './components/Sidebar';
 import { DeleteTaskDialog } from './components/sidebar/DeleteTaskDialog';
+import { ImportProjectsDialog } from './components/sidebar/ImportProjectsDialog';
 import { RemoveProjectDialog } from './components/sidebar/RemoveProjectDialog';
 import { ProjectSettingsDialog } from './components/sidebar/ProjectSettingsDialog';
 import { applyAppearance, useAppBootstrap } from './hooks/useAppBootstrap';
@@ -101,6 +102,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     info,
     projects,
     setProjects,
+    roots,
+    setRoots,
     tasks,
     setTasks,
     tasksRef,
@@ -203,8 +206,13 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     projectSettingsBusy,
     projectSettingsError,
     setProjectSettingsError,
+    importProjects,
     addProjectPath,
     addProject,
+    confirmImport,
+    addEnclosingRepository,
+    closeImportDialog,
+    removeRoot,
     confirmRemoveProject,
     saveProjectSettings,
     openNewTask,
@@ -232,6 +240,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     notify,
     projects,
     setProjects,
+    roots,
+    setRoots,
     setTasks,
     tasksRef,
     selectedTaskId,
@@ -574,7 +584,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       Boolean(newTaskProjectId) ||
       Boolean(deleteTaskTarget) ||
       Boolean(removeProjectTarget) ||
-      Boolean(projectSettingsTarget),
+      Boolean(projectSettingsTarget) ||
+      Boolean(importProjects),
     selectedProjectId: selectedProject?.id ?? null,
     selectedSessionId,
     tabs: selectedSessions,
@@ -729,6 +740,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       >
         <Sidebar
           projects={projects}
+          roots={roots}
           tasks={tasks}
           sessions={sessions}
           harnesses={visibleHarnesses}
@@ -768,6 +780,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
             })
           }
           onReorderProjects={reorderProjects}
+          onRemoveRoot={(rootIds, label) => void removeRoot(rootIds, label)}
           onNewTask={openNewTask}
           onUpdateTask={(task, patch) => void updateTask(task, patch)}
           onReorderTasks={reorderTasks}
@@ -1005,6 +1018,15 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
             setProjectSettingsTarget(null);
             setProjectSettingsError(null);
           }}
+        />
+      ) : null}
+
+      {importProjects ? (
+        <ImportProjectsDialog
+          state={importProjects}
+          onConfirm={(selectedPaths) => void confirmImport(selectedPaths)}
+          onAddEnclosing={() => void addEnclosingRepository()}
+          onClose={closeImportDialog}
         />
       ) : null}
 

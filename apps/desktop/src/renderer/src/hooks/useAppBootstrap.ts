@@ -8,6 +8,7 @@ import type {
   NestClient,
   PluginSlotSnapshot,
   Project,
+  ProjectRoot,
   ResolvedExtensionTheme,
   Session,
   Task,
@@ -96,6 +97,9 @@ export interface AppBootstrap {
   info: AppInfo | null;
   projects: Project[];
   setProjects: Dispatch<SetStateAction<Project[]>>;
+  /** Saved composite roots: sidebar folders, not projects of their own. */
+  roots: ProjectRoot[];
+  setRoots: Dispatch<SetStateAction<ProjectRoot[]>>;
   tasks: Task[];
   setTasks: Dispatch<SetStateAction<Task[]>>;
   /** The rows the status handler reads outside the render cycle. */
@@ -142,6 +146,7 @@ export interface AppBootstrap {
 export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstrap {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [roots, setRoots] = useState<ProjectRoot[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [sessionState, setSessionState] = useState<SessionsState>(emptySessions);
   const sessions = useMemo(() => listSessions(sessionState), [sessionState]);
@@ -168,13 +173,16 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
     // it keep their newer value and rows closed meanwhile stay closed.
     const baseline = snapshotBaseline(sessionStateRef.current);
     try {
-      const [nextProjects, nextTasks, nextSessions] = await Promise.all([
+      const [nextProjects, nextTasks, nextSessions, nextRoots] = await Promise.all([
         client.invoke('projects.list', {}),
         client.invoke('tasks.list', {}),
         client.invoke('sessions.list', {}),
+        // An older preload may not answer: no saved root is not an error.
+        client.invoke('projects.listRoots', {}).catch(() => [] as ProjectRoot[]),
       ]);
       setProjects(nextProjects);
       setTasks(nextTasks);
+      setRoots(nextRoots);
       setSessionState((prev) => applySnapshot(prev, nextSessions, baseline));
       setSelectedTaskId((current) => pickTaskId(nextTasks, current));
     } catch (error) {
@@ -199,10 +207,11 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
           client.invoke('plugins.snapshot', {}).catch(() => EMPTY_PLUGIN_SNAPSHOT),
         ]);
       const baseline = snapshotBaseline(sessionStateRef.current);
-      const [nextProjects, nextTasks, nextSessions] = await Promise.all([
+      const [nextProjects, nextTasks, nextSessions, nextRoots] = await Promise.all([
         client.invoke('projects.list', {}),
         client.invoke('tasks.list', {}),
         client.invoke('sessions.list', {}),
+        client.invoke('projects.listRoots', {}).catch(() => [] as ProjectRoot[]),
       ]);
       setInfo(nextInfo);
       setHarnesses(nextHarnesses);
@@ -212,6 +221,7 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
       applyAppearance(nextSettings, collectActiveExtensionThemes(nextExtensions));
       setProjects(nextProjects);
       setTasks(nextTasks);
+      setRoots(nextRoots);
       setSessionState((prev) => applySnapshot(prev, nextSessions, baseline));
       setSelectedTaskId((current) => pickTaskId(nextTasks, current));
     } catch (error) {
@@ -286,6 +296,8 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
     info,
     projects,
     setProjects,
+    roots,
+    setRoots,
     tasks,
     setTasks,
     tasksRef,

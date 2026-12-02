@@ -2,6 +2,14 @@ import type { Project, Session, Task, TaskWorkflowStatus } from '@nest/shared';
 import type { StartFailure } from './newTask';
 import type { TaskOperation, TaskOperations } from './state/taskOperations';
 import {
+  compactParentQualifier,
+  isCaseInsensitivePath,
+  isPathDescendant,
+  normalizePathKey,
+  pathBasename,
+  relativeDisplayPath,
+} from './sidebarPaths';
+import {
   activeFilterCount,
   type SidebarProjectOrderBy,
   type SidebarSortBy,
@@ -274,6 +282,22 @@ export type SidebarRow =
   | {
       kind: 'pinned-header';
       key: 'pinned';
+      depth: 0;
+      count: number;
+      collapsed: boolean;
+      activeCount: number;
+      unreadCount: number;
+      failedCount: number;
+    }
+  | {
+      kind: 'folder-header';
+      key: string;
+      rootIds: string[];
+      path: string;
+      label: string;
+      qualifier: string | null;
+      depth: number;
+      projectCount: number;
       count: number;
       collapsed: boolean;
       activeCount: number;
@@ -287,19 +311,30 @@ export type SidebarRow =
       project?: Project;
       workflowStatus?: TaskWorkflowStatus;
       label: string;
+      qualifier: string | null;
+      fullPath: string | null;
+      rootIds: string[];
+      depth: number;
       count: number;
       collapsed: boolean;
       activeCount: number;
       unreadCount: number;
       failedCount: number;
     }
-  | { kind: 'pending-task'; key: string; operation: TaskOperation }
+  | {
+      kind: 'pending-task';
+      key: string;
+      operation: TaskOperation;
+      depth: number;
+    }
   | {
       kind: 'workspace-card';
       key: string;
       item: WorkspaceItem;
       section: 'pinned' | 'group' | 'flat';
       showProjectPrefix: boolean;
+      projectLabel: string;
+      depth: number;
     };
 
 export interface SidebarPlanResult {
@@ -313,6 +348,12 @@ export interface SidebarPlanResult {
   selectedTaskHiddenReason: 'search' | 'filters' | 'both' | null;
 }
 
+/** A saved composite root: a sidebar folder, not a Git project of its own. */
+export interface SidebarRootInput {
+  id: string;
+  path: string;
+}
+
 export interface SidebarPlanInput {
   projects: Project[];
   tasks: Task[];
@@ -323,6 +364,8 @@ export interface SidebarPlanInput {
   operations?: TaskOperations;
   /** Task id → why its harness did not start after the task was created. */
   startFailures?: Record<string, StartFailure>;
+  /** Saved composite roots; optional so callers without roots default to []. */
+  roots?: readonly SidebarRootInput[];
   view: SidebarViewState;
   searchQuery: string;
   selectedTaskId: string | null;
@@ -349,31 +392,211 @@ function groupBadges(items: WorkspaceItem[]): GroupBadges {
   return { activeCount, unreadCount, failedCount };
 }
 
-function orderProjects(
-  projects: Project[],
-  items: WorkspaceItem[],
-  orderBy: SidebarProjectOrderBy,
-): Project[] {
-  const recentByProject = new Map<string, number>();
-  for (const item of items) {
-    const current = recentByProject.get(item.task.projectId) ?? 0;
-    recentByProject.set(
-      item.task.projectId,
-      Math.max(current, item.summary.effectiveRecentActivityAt),
-    );
+/**
+ * One node of the sidebar tree: a saved root folder, a repository, or the one
+ * node a saved root and a repository of the same path merge into.
+ */
+interface TreeNode {
+  kind: 'folder' | 'project';
+  key: string;
+  path: string;
+  pathKey: string;
+  segmentCount: number;
+  rootIds: string[];
+  project: Project | null;
+  parent: TreeNode | null;
+  children: TreeNode[];
+  sortOrder: number;
+  depth: number;
+  label: string;
+  qualifier: string | null;
+}
+
+/** A node with the items and rows its visible subtree produced. */
+interface RenderedNode {
+  node: TreeNode;
+  items: WorkspaceItem[];
+  pending: TaskOperation[];
+  children: RenderedNode[];
+  badges: GroupBadges;
+  recentAt: number;
+  collapsed: boolean;
+  visible: boolean;
+}
+
+function segmentCountOf(pathKey: string): number {
+  return pathKey.split('/').filter((segment) => segment.length > 0).length;
+}
+
+function sameName(left: string, right: string, caseInsensitive: boolean): boolean {
+  return caseInsensitive ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+function ancestorsOf(node: TreeNode): TreeNode[] {
+  const chain: TreeNode[] = [];
+  let current = node.parent;
+  while (current) {
+    chain.unshift(current);
+    current = current.parent;
+  }
+  return chain;
+}
+
+/**
+ * The qualified label a card shows for its repository outside the tree:
+ * `Suite / services/api` under an ancestor chain, `Payments API · Suite /
+ * services/api` when the repository was renamed, and `api (team-a)` when it
+ * stands on its own.
+ */
+function qualifiedProjectLabel(node: TreeNode): string {
+  const project = node.project;
+  if (!project) return node.label;
+  const chain = ancestorsOf(node).map((ancestor) => ancestor.label);
+  if (chain.length === 0) {
+    return node.qualifier ? `${project.name} (${node.qualifier})` : project.name;
+  }
+  const pathText = [...chain, node.qualifier ?? node.label].join(' / ');
+  return node.qualifier ? `${project.name} · ${pathText}` : pathText;
+}
+
+/**
+ * Builds the tree from `Project.path` and the saved roots only.
+ *
+ * A root and a repository of the same path become one node, each repository
+ * appears once under its nearest strict containing node, and a hidden
+ * repository is not a parent at all: the visible repositories below it attach
+ * to the nearest visible ancestor instead.
+ */
+function buildTree(visibleProjects: Project[], roots: readonly SidebarRootInput[]): TreeNode[] {
+  const nodes: TreeNode[] = [];
+  const rootNodesByKey = new Map<string, TreeNode>();
+
+  const createNode = (kind: TreeNode['kind'], path: string, project: Project | null): TreeNode => {
+    const pathKey = normalizePathKey(path);
+    return {
+      kind,
+      key: kind === 'folder' ? `folder:${pathKey}` : `project:${project?.id ?? pathKey}`,
+      path,
+      pathKey,
+      segmentCount: segmentCountOf(pathKey),
+      rootIds: [],
+      project,
+      parent: null,
+      children: [],
+      sortOrder: project ? project.sortOrder : 0,
+      depth: 0,
+      label: '',
+      qualifier: null,
+    };
+  };
+
+  for (const root of roots) {
+    const pathKey = normalizePathKey(root.path);
+    const existing = rootNodesByKey.get(pathKey);
+    if (existing) {
+      if (!existing.rootIds.includes(root.id)) existing.rootIds.push(root.id);
+      continue;
+    }
+    const node = createNode('folder', root.path, null);
+    node.rootIds.push(root.id);
+    rootNodesByKey.set(pathKey, node);
+    nodes.push(node);
   }
 
-  const sorted = [...projects];
-  sorted.sort((left, right) => {
-    if (orderBy === 'recent') {
-      const recent = (recentByProject.get(right.id) ?? 0) - (recentByProject.get(left.id) ?? 0);
-      if (recent !== 0) return recent;
+  for (const project of visibleProjects) {
+    const pathKey = normalizePathKey(project.path);
+    const rootNode = rootNodesByKey.get(pathKey);
+    // Equal paths merge: no duplicate folder row next to the repository.
+    if (rootNode && rootNode.kind === 'folder') {
+      rootNode.kind = 'project';
+      rootNode.project = project;
+      rootNode.key = `project:${project.id}`;
+      rootNode.sortOrder = project.sortOrder;
+      continue;
     }
-    const order = left.sortOrder - right.sortOrder;
-    if (order !== 0) return order;
-    return collator.compare(left.name, right.name);
-  });
-  return sorted;
+    nodes.push(createNode('project', project.path, project));
+  }
+
+  for (const node of nodes) {
+    let nearest: TreeNode | null = null;
+    for (const other of nodes) {
+      if (other === node) continue;
+      if (!isPathDescendant(other.path, node.path)) continue;
+      if (!nearest || other.segmentCount > nearest.segmentCount) nearest = other;
+    }
+    if (nearest) {
+      node.parent = nearest;
+      nearest.children.push(node);
+    }
+  }
+
+  const assignDepth = (node: TreeNode): void => {
+    for (const child of node.children) {
+      child.depth = node.depth + 1;
+      assignDepth(child);
+    }
+  };
+  const topLevel = nodes.filter((node) => node.parent === null);
+  for (const node of topLevel) assignDepth(node);
+
+  const topLevelFolderPaths = topLevel
+    .filter((node) => node.kind === 'folder')
+    .map((node) => node.path);
+  const topLevelPaths = topLevel.map((node) => node.path);
+
+  for (const node of nodes) {
+    const parent = node.parent;
+    if (node.kind === 'project' && node.project) {
+      const project = node.project;
+      if (parent) {
+        const relative = relativeDisplayPath(parent.path, node.path) ?? pathBasename(node.path);
+        const base = pathBasename(node.path);
+        if (sameName(project.name, base, isCaseInsensitivePath(node.path))) {
+          node.label = relative;
+          node.qualifier = null;
+        } else {
+          node.label = project.name;
+          node.qualifier = relative;
+        }
+      } else {
+        node.label = project.name;
+        node.qualifier = compactParentQualifier(
+          node.path,
+          project.name,
+          topLevelPaths.filter((path) => normalizePathKey(path) !== node.pathKey),
+        );
+      }
+      continue;
+    }
+
+    if (parent) {
+      node.label = relativeDisplayPath(parent.path, node.path) ?? pathBasename(node.path);
+      node.qualifier = null;
+      continue;
+    }
+
+    const base = pathBasename(node.path);
+    node.label = base.length > 0 ? base : node.path;
+    node.qualifier = null;
+  }
+
+  // A top-level folder is only qualified when a sibling folder reads the same.
+  const folderLabelCounts = new Map<string, number>();
+  const labelKeyOf = (node: TreeNode): string =>
+    isCaseInsensitivePath(node.path) ? node.label.toLowerCase() : node.label;
+  for (const node of topLevel) {
+    if (node.kind !== 'folder') continue;
+    const key = labelKeyOf(node);
+    folderLabelCounts.set(key, (folderLabelCounts.get(key) ?? 0) + 1);
+  }
+  for (const node of topLevel) {
+    if (node.kind !== 'folder') continue;
+    if ((folderLabelCounts.get(labelKeyOf(node)) ?? 0) > 1) {
+      node.qualifier = compactParentQualifier(node.path, node.label, topLevelFolderPaths);
+    }
+  }
+
+  return topLevel;
 }
 
 /**
@@ -421,12 +644,28 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
   }
 
   const hiddenProjects = input.projects.filter((project) => project.hidden);
+  const visibleProjects = input.projects.filter((project) => !project.hidden);
+
+  const topLevelNodes = buildTree(visibleProjects, input.roots ?? []);
+  const nodeByProjectId = new Map<string, TreeNode>();
+  const collect = (node: TreeNode): void => {
+    if (node.project) nodeByProjectId.set(node.project.id, node);
+    for (const child of node.children) collect(child);
+  };
+  for (const node of topLevelNodes) collect(node);
+
+  const projectLabelOf = (project: Project): string => {
+    const node = nodeByProjectId.get(project.id);
+    return node ? qualifiedProjectLabel(node) : project.name;
+  };
 
   const matchesSearch = (item: WorkspaceItem): boolean => {
     if (!hasSearch) return true;
     if (item.task.title.toLowerCase().includes(searchQuery)) return true;
     if (item.task.branch.toLowerCase().includes(searchQuery)) return true;
     if (item.project.name.toLowerCase().includes(searchQuery)) return true;
+    if (item.project.path.toLowerCase().includes(searchQuery)) return true;
+    if (projectLabelOf(item.project).toLowerCase().includes(searchQuery)) return true;
     if ((item.task.notes ?? '').toLowerCase().includes(searchQuery)) return true;
     return item.sessions.some(
       (session) =>
@@ -473,16 +712,25 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
     view.sortBy,
   );
   const unpinnedItems = items.filter((item) => item.task.pinned !== true);
+  const unpinnedByProject = new Map<string, WorkspaceItem[]>();
+  for (const item of unpinnedItems) {
+    const list = unpinnedByProject.get(item.task.projectId);
+    if (list) list.push(item);
+    else unpinnedByProject.set(item.task.projectId, [item]);
+  }
+
+  const showEmptyProjects = !hasSearch && activeFilterCount(filters) === 0;
 
   const rows: SidebarRow[] = [];
   const visibleItems: WorkspaceItem[] = [];
 
-  const pushPending = (operations: TaskOperation[]): void => {
+  const pushPending = (operations: TaskOperation[], depth: number): void => {
     for (const operation of operations) {
       rows.push({
         kind: 'pending-task',
         key: `pending:${operation.operationId}`,
         operation,
+        depth,
       });
     }
   };
@@ -491,6 +739,7 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
     groupItems: WorkspaceItem[],
     section: 'pinned' | 'group' | 'flat',
     showProjectPrefix: boolean,
+    depth: number,
   ): void => {
     for (const item of groupItems) {
       rows.push({
@@ -499,6 +748,8 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
         item,
         section,
         showProjectPrefix,
+        projectLabel: projectLabelOf(item.project),
+        depth,
       });
     }
   };
@@ -508,49 +759,115 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
     rows.push({
       kind: 'pinned-header',
       key: 'pinned',
+      depth: 0,
       count: pinnedItems.length,
       collapsed,
       ...groupBadges(pinnedItems),
     });
     visibleItems.push(...pinnedItems);
-    if (!collapsed) pushCards(pinnedItems, 'pinned', true);
+    if (!collapsed) pushCards(pinnedItems, 'pinned', true, 0);
   }
 
   if (view.groupBy === 'project') {
-    const showEmptyProjects = !hasSearch && activeFilterCount(filters) === 0;
-    const groupProjects = input.projects.filter((project) => {
-      if (project.hidden) return false;
-      if (pendingFor(project.id).length > 0) return true;
-      if (unpinnedItems.some((item) => item.task.projectId === project.id)) return true;
-      return showEmptyProjects;
-    });
+    const render = (node: TreeNode): RenderedNode => {
+      const projectItems =
+        node.kind === 'project' && node.project
+          ? orderMainCheckoutFirst(
+              sortWorkspaceItems(unpinnedByProject.get(node.project.id) ?? [], view.sortBy),
+            )
+          : [];
+      const pending = node.kind === 'project' && node.project ? pendingFor(node.project.id) : [];
+      const children = node.children.map(render);
+      orderSiblings(children, view.projectOrderBy);
 
-    for (const project of orderProjects(groupProjects, unpinnedItems, view.projectOrderBy)) {
-      const projectItems = orderMainCheckoutFirst(
-        sortWorkspaceItems(
-          unpinnedItems.filter((item) => item.task.projectId === project.id),
-          view.sortBy,
-        ),
-      );
-      const key = `project:${project.id}`;
-      const collapsed = hasSearch ? false : view.collapsedGroups[key] === true;
+      const ownAndChildren = [...projectItems, ...children.flatMap(subtreeItemsOf)];
+      const collapsed = hasSearch ? false : view.collapsedGroups[node.key] === true;
+      const hasVisibleChild = children.some((child) => child.visible);
+      const visible =
+        node.kind === 'folder'
+          ? hasVisibleChild || showEmptyProjects
+          : pending.length > 0 || projectItems.length > 0 || showEmptyProjects || hasVisibleChild;
+
+      let recentAt = 0;
+      for (const item of ownAndChildren) {
+        recentAt = Math.max(recentAt, item.summary.effectiveRecentActivityAt);
+      }
+
+      return {
+        node,
+        items: projectItems,
+        pending,
+        children,
+        badges: groupBadges(ownAndChildren),
+        recentAt,
+        collapsed,
+        visible,
+      };
+    };
+
+    const subtreeItemsOf = (rendered: RenderedNode): WorkspaceItem[] => [
+      ...rendered.items,
+      ...rendered.children.flatMap(subtreeItemsOf),
+    ];
+
+    const countProjects = (rendered: RenderedNode): number =>
+      (rendered.node.kind === 'project' ? 1 : 0) +
+      rendered.children.reduce((sum, child) => sum + countProjects(child), 0);
+
+    const emit = (rendered: RenderedNode): void => {
+      if (!rendered.visible) return;
+      const node = rendered.node;
+      if (node.kind === 'folder') {
+        rows.push({
+          kind: 'folder-header',
+          key: node.key,
+          rootIds: [...node.rootIds],
+          path: node.path,
+          label: node.label,
+          qualifier: node.qualifier,
+          depth: node.depth,
+          projectCount: countProjects(rendered),
+          count: subtreeItemsOf(rendered).length,
+          collapsed: rendered.collapsed,
+          ...rendered.badges,
+        });
+        if (rendered.collapsed) {
+          visibleItems.push(...subtreeItemsOf(rendered));
+          return;
+        }
+        for (const child of rendered.children) emit(child);
+        return;
+      }
+
       rows.push({
         kind: 'group-header',
-        key,
+        key: node.key,
         groupType: 'project',
-        project,
-        label: project.name,
-        count: projectItems.length,
-        collapsed,
-        ...groupBadges(projectItems),
+        project: node.project ?? undefined,
+        label: node.label,
+        qualifier: node.qualifier,
+        fullPath: node.path,
+        rootIds: [...node.rootIds],
+        depth: node.depth,
+        count: subtreeItemsOf(rendered).length,
+        collapsed: rendered.collapsed,
+        ...rendered.badges,
       });
-      visibleItems.push(...projectItems);
-      if (collapsed) continue;
-      pushPending(pendingFor(project.id));
-      pushCards(projectItems, 'group', false);
-    }
+      if (rendered.collapsed) {
+        visibleItems.push(...subtreeItemsOf(rendered));
+        return;
+      }
+      visibleItems.push(...rendered.items);
+      pushPending(rendered.pending, node.depth + 1);
+      pushCards(rendered.items, 'group', false, node.depth + 1);
+      for (const child of rendered.children) emit(child);
+    };
+
+    const topLevel = topLevelNodes.map(render);
+    orderSiblings(topLevel, view.projectOrderBy);
+    for (const rendered of topLevel) emit(rendered);
   } else if (view.groupBy === 'status') {
-    pushPending(pendingOperations);
+    pushPending(pendingOperations, 0);
     for (const status of WORKFLOW_STATUS_ORDER) {
       const statusItems = sortWorkspaceItems(
         unpinnedItems.filter((item) => item.task.workflowStatus === status),
@@ -565,18 +882,22 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
         groupType: 'status',
         workflowStatus: status,
         label: WORKFLOW_STATUS_LABELS[status],
+        qualifier: null,
+        fullPath: null,
+        rootIds: [],
+        depth: 0,
         count: statusItems.length,
         collapsed,
         ...groupBadges(statusItems),
       });
       visibleItems.push(...statusItems);
-      if (!collapsed) pushCards(statusItems, 'group', true);
+      if (!collapsed) pushCards(statusItems, 'group', true, 0);
     }
   } else {
-    pushPending(pendingOperations);
+    pushPending(pendingOperations, 0);
     const flatItems = sortWorkspaceItems(unpinnedItems, view.sortBy);
     visibleItems.push(...flatItems);
-    pushCards(flatItems, 'flat', true);
+    pushCards(flatItems, 'flat', true, 0);
   }
 
   return {
@@ -588,4 +909,20 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
     isSelectedTaskHidden: selectedTaskHiddenReason !== null,
     selectedTaskHiddenReason,
   };
+}
+
+/**
+ * Ordering applies within siblings: manual by `sortOrder`, recent by the newest
+ * activity anywhere below the node. Both fall back to the label.
+ */
+function orderSiblings(nodes: RenderedNode[], orderBy: SidebarProjectOrderBy): void {
+  nodes.sort((left, right) => {
+    if (orderBy === 'recent') {
+      const recent = right.recentAt - left.recentAt;
+      if (recent !== 0) return recent;
+    }
+    const order = left.node.sortOrder - right.node.sortOrder;
+    if (order !== 0) return order;
+    return collator.compare(left.node.label, right.node.label);
+  });
 }

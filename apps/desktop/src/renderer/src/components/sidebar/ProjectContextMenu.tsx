@@ -14,6 +14,8 @@ export interface ProjectContextMenuProps {
   onCopyPath: () => void;
   onHideProject: () => void;
   onRemoveProject: () => void;
+  /** Present only when this repository also carries a saved folder grouping. */
+  onRemoveGrouping?: () => void;
 }
 
 /**
@@ -32,6 +34,7 @@ export function ProjectContextMenu({
   onCopyPath,
   onHideProject,
   onRemoveProject,
+  onRemoveGrouping,
 }: ProjectContextMenuProps) {
   const items: ContextMenuItem[] = [
     {
@@ -67,6 +70,15 @@ export function ProjectContextMenu({
       icon: <GearIcon size={12} />,
       onSelect: onHideProject,
     },
+    ...(onRemoveGrouping
+      ? [
+          {
+            label: 'Remove grouping',
+            icon: <TrashIcon size={12} />,
+            onSelect: onRemoveGrouping,
+          },
+        ]
+      : []),
     {
       label: 'Remove project from Nest…',
       icon: <TrashIcon size={12} />,

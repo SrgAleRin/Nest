@@ -19,6 +19,9 @@ import type {
   PluginSettingValues,
   PluginSlotSnapshot,
   Project,
+  ProjectDiscoveryResult,
+  ProjectImportResult,
+  ProjectRoot,
   CommentView,
   ReviewComment,
   RpcMethod,
@@ -31,6 +34,28 @@ import type {
 } from '@nest/shared';
 
 const now = '2026-11-20T10:00:00.000Z';
+
+/** Path key of the mock: separators unified, case dropped, no trailing slash. */
+function mockPathKey(value: string): string {
+  return value
+    .replace(/[\\/]+/g, '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+/** Path of `candidate` below `root`, `.` for the root itself, or null. */
+function mockRelativePath(root: string, candidate: string): string | null {
+  const rootKey = mockPathKey(root);
+  const candidateKey = mockPathKey(candidate);
+  if (rootKey === candidateKey) return '.';
+  if (!candidateKey.startsWith(`${rootKey}/`)) return null;
+  return candidateKey.slice(rootKey.length + 1);
+}
+
+/** True for `D:\dev\x`, `D:/dev/x` and `/home/me/x`. */
+function mockIsAbsolute(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('/') || value.startsWith('\\\\');
+}
 
 const GREETING =
   '\u001b[36mFakeHarness\u001b[0m ready.\r\nCommands: help, echo <text>, exit\r\n\u001b[32m>\u001b[0m ';
@@ -48,6 +73,8 @@ export function createMockClient(): NestClient {
       createdAt: now,
     },
   ];
+  // Saved composite roots: sidebar folders, not projects of their own.
+  const roots: ProjectRoot[] = [];
   let tasks: Task[] = [
     {
       id: 'task-checkout',
@@ -836,6 +863,136 @@ export function createMockClient(): NestClient {
         return null;
       case 'projects.list':
         return projects;
+      case 'projects.listRoots':
+        return roots.map((root) => ({ ...root }));
+      case 'projects.discover': {
+        const rootPath = String(params.path ?? 'D:\\dev');
+        const candidates = projects
+          .map((project) => ({ project, relativePath: mockRelativePath(rootPath, project.path) }))
+          .filter(
+            (entry): entry is { project: Project; relativePath: string } =>
+              entry.relativePath !== null,
+          )
+          .sort((left, right) => {
+            if (left.relativePath === right.relativePath) return 0;
+            if (left.relativePath === '.') return -1;
+            if (right.relativePath === '.') return 1;
+            return left.relativePath < right.relativePath ? -1 : 1;
+          })
+          .map((entry) => ({
+            path: entry.project.path,
+            relativePath: entry.relativePath,
+            name: entry.project.name,
+            alreadyAdded: true,
+            existingProjectId: entry.project.id,
+            eligible: true,
+            reason: null,
+            isSubmodule: false,
+          }));
+        const discovery: ProjectDiscoveryResult = {
+          rootPath,
+          rootName: rootPath.split(/[\\/]/).filter(Boolean).pop() ?? rootPath,
+          rootAlreadySaved: roots.some((root) => mockPathKey(root.path) === mockPathKey(rootPath)),
+          candidates,
+          enclosingRepoPath: null,
+          enclosingProjectId: null,
+          warnings: [],
+          truncated: false,
+          complete: true,
+        };
+        return discovery;
+      }
+      case 'projects.import': {
+        const rootPath = String(params.rootPath);
+        const requested = (params.paths as string[] | undefined) ?? [];
+        const saveRoot = params.saveRoot !== false;
+        let root: ProjectRoot | null = null;
+        if (saveRoot) {
+          const existingRoot = roots.find(
+            (candidate) => mockPathKey(candidate.path) === mockPathKey(rootPath),
+          );
+          root = existingRoot ?? {
+            id: `root-${roots.length + 1}`,
+            path: rootPath,
+            createdAt: new Date().toISOString(),
+          };
+          if (!existingRoot) roots.push(root);
+        }
+
+        const added: ProjectImportResult['added'] = [];
+        const existing: ProjectImportResult['existing'] = [];
+        const skipped: ProjectImportResult['skipped'] = [];
+        for (const entry of requested) {
+          const projectPath = mockIsAbsolute(entry) ? entry : `${rootPath}\\${entry}`;
+          const relativePath = mockRelativePath(rootPath, projectPath);
+          if (relativePath === null) {
+            skipped.push({
+              path: projectPath,
+              relativePath: entry,
+              reason: 'outside_root',
+              message: `${projectPath} is not inside ${rootPath}`,
+            });
+            continue;
+          }
+          const registered = projects.find(
+            (project) => mockPathKey(project.path) === mockPathKey(projectPath),
+          );
+          if (registered) {
+            existing.push({
+              path: registered.path,
+              relativePath,
+              project: registered,
+              checkout:
+                tasks.find(
+                  (task) => task.projectId === registered.id && task.kind === 'checkout',
+                ) ?? null,
+            });
+            continue;
+          }
+          const project: Project = {
+            id: `project-${projects.length + 1}`,
+            name: projectPath.split(/[\\/]/).filter(Boolean).pop() ?? 'project',
+            path: projectPath,
+            setupScript: null,
+            defaultBaseRef: 'origin/main',
+            sortOrder: projects.length,
+            hidden: false,
+            createdAt: new Date().toISOString(),
+          };
+          projects.push(project);
+          const checkout: Task = {
+            id: `task-${tasks.length + 1}`,
+            projectId: project.id,
+            kind: 'checkout',
+            slug: '@main',
+            title: 'main checkout',
+            branch: 'main',
+            baseRef: null,
+            workspacePath: projectPath,
+            status: 'active',
+            setupError: null,
+            workflowStatus: 'in_progress',
+            pinned: false,
+            sortOrder: 0,
+            notes: null,
+            archivedAt: null,
+            unread: false,
+            createdAt: now,
+            updatedAt: now,
+          };
+          tasks.push(checkout);
+          added.push({ path: projectPath, relativePath, project, checkout });
+        }
+
+        const result: ProjectImportResult = { root, added, existing, skipped };
+        return result;
+      }
+      case 'projects.removeRoot': {
+        const rootId = String(params.rootId);
+        const index = roots.findIndex((root) => root.id === rootId);
+        if (index >= 0) roots.splice(index, 1);
+        return undefined;
+      }
       case 'projects.add': {
         const path = String(params.path ?? 'D:\\dev\\new-project');
         const project: Project = {

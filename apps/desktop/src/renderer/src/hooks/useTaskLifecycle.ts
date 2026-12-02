@@ -1,11 +1,20 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
-import type { NestClient, Project, Task, TaskProgressStep } from '@nest/shared';
+import type {
+  NestClient,
+  Project,
+  ProjectDiscoveryResult,
+  ProjectImportResult,
+  ProjectRoot,
+  Task,
+  TaskProgressStep,
+} from '@nest/shared';
 import { newId } from '@nest/shared';
 import type { DeleteTaskOptions } from '../components/sidebar/DeleteTaskDialog';
 import type { ProjectSettingsPatch } from '../components/sidebar/ProjectSettingsDialog';
 import type { NewTaskSubmission } from '../components/NewTaskDialog';
 import { startFailureMessage, taskToSelect, type StartFailure } from '../newTask';
+import { arePathsEqual } from '../sidebarPaths';
 import type { CenterTabsStore } from '../state/centerTabs';
 import { forgetTaskViews } from '../state/centerTabs';
 import { filesViewActions } from '../state/filesView';
@@ -21,6 +30,8 @@ export interface TaskLifecycleDeps {
   notify: Notify;
   projects: Project[];
   setProjects: Dispatch<SetStateAction<Project[]>>;
+  roots: ProjectRoot[];
+  setRoots: Dispatch<SetStateAction<ProjectRoot[]>>;
   setTasks: Dispatch<SetStateAction<Task[]>>;
   tasksRef: RefObject<Task[]>;
   selectedTaskId: string | null;
@@ -30,6 +41,25 @@ export interface TaskLifecycleDeps {
   refreshAll: () => Promise<void>;
   gitStore: GitSnapshotStore;
   centerTabs: CenterTabsStore;
+}
+
+/** Which state the import dialog is in. */
+export type ImportDialogMode = 'preview' | 'no-results' | 'partial';
+
+/**
+ * What the import dialog shows: the discovery preview, the explanation of a
+ * folder without repositories, or the report of an import that skipped some
+ * candidates. Cancelling any of them writes nothing.
+ */
+export interface ImportProjectsState {
+  mode: ImportDialogMode;
+  discovery: ProjectDiscoveryResult;
+  /** Candidates the dialog starts with checked; the user may change them. */
+  selectedPaths: string[];
+  busy: boolean;
+  error: string | null;
+  /** Set in `partial` mode: what the import actually did. */
+  result: ProjectImportResult | null;
 }
 
 /** Task and project mutations, plus the state of the dialogs that ask for them. */
@@ -63,8 +93,14 @@ export interface TaskLifecycle {
   projectSettingsBusy: boolean;
   projectSettingsError: string | null;
   setProjectSettingsError: Dispatch<SetStateAction<string | null>>;
+  /** The composite-folder import dialog, or null while it is closed. */
+  importProjects: ImportProjectsState | null;
   addProjectPath: (path: string) => Promise<void>;
   addProject: () => Promise<void>;
+  confirmImport: (selectedPaths: string[]) => Promise<void>;
+  addEnclosingRepository: () => Promise<void>;
+  closeImportDialog: () => void;
+  removeRoot: (rootIds: string[], label: string) => Promise<void>;
   confirmRemoveProject: () => Promise<void>;
   saveProjectSettings: (patch: ProjectSettingsPatch) => Promise<void>;
   openNewTask: (projectId: string, baseRef?: string | null) => void;
@@ -108,6 +144,7 @@ export function useTaskLifecycle({
   notify,
   projects,
   setProjects,
+  setRoots,
   setTasks,
   tasksRef,
   selectedTaskId,
@@ -142,6 +179,7 @@ export function useTaskLifecycle({
   const [projectSettingsTarget, setProjectSettingsTarget] = useState<Project | null>(null);
   const [projectSettingsBusy, setProjectSettingsBusy] = useState(false);
   const [projectSettingsError, setProjectSettingsError] = useState<string | null>(null);
+  const [importProjects, setImportProjects] = useState<ImportProjectsState | null>(null);
 
   const newTaskProject = projects.find((project) => project.id === newTaskProjectId) ?? null;
   newTaskModalOpenRef.current = Boolean(newTaskProjectId);
@@ -156,20 +194,92 @@ export function useTaskLifecycle({
     return operations.find((operation) => operation.operationId === operationId)?.warning ?? null;
   }, [operations]);
 
-  /** Registers a folder: the picker and a dropped directory share this path. */
+  /** Selects the checkout of a project that is already registered. */
+  const selectExistingCheckout = useCallback(
+    async (projectId: string) => {
+      const task = await client.invoke('tasks.openCheckout', { projectId });
+      setTasks((prev) => upsert(prev, task));
+      setSelectedTaskId(task.id);
+      const project = projects.find((candidate) => candidate.id === projectId);
+      notify('info', `${project?.name ?? 'That repository'} is already in Nest`);
+    },
+    [client, notify, projects, setSelectedTaskId, setTasks],
+  );
+
+  /**
+   * Registers a folder: the picker, a dropped directory and the palette share
+   * this path. Discovery decides whether the folder is one repository (added
+   * straight away) or a composite root that needs a preview before any write.
+   */
   const addProjectPath = useCallback(
     async (path: string) => {
       try {
-        const { project, checkout } = await client.invoke('projects.add', { path });
-        setProjects((prev) => upsert(prev, project));
-        setTasks((prev) => upsert(prev, checkout));
-        setSelectedTaskId(checkout.id);
-        notify('info', `Added ${project.name}`);
+        const discovery = await client.invoke('projects.discover', { path });
+        const candidates = discovery.candidates;
+        const first = candidates[0];
+
+        // The selected folder is exactly one main checkout: nothing to preview.
+        if (discovery.complete && candidates.length === 1 && first?.relativePath === '.') {
+          if (first.alreadyAdded && first.existingProjectId) {
+            await selectExistingCheckout(first.existingProjectId);
+            return;
+          }
+          const { project, checkout } = await client.invoke('projects.add', {
+            path: discovery.rootPath,
+          });
+          setProjects((prev) => upsert(prev, project));
+          setTasks((prev) => upsert(prev, checkout));
+          setSelectedTaskId(checkout.id);
+          notify('info', `Added ${project.name}`);
+          return;
+        }
+
+        // Several repositories, a repository below the folder, or a scan that
+        // could not finish: the user confirms the subset before anything lands.
+        if (candidates.length > 0) {
+          setImportProjects({
+            mode: 'preview',
+            discovery,
+            selectedPaths: candidates
+              .filter((candidate) => candidate.eligible && !candidate.alreadyAdded)
+              .map((candidate) => candidate.path),
+            busy: false,
+            error: null,
+            result: null,
+          });
+          return;
+        }
+
+        // Nothing below the folder: a complete scan of a subdirectory of a main
+        // checkout keeps the old single-project flow.
+        if (discovery.complete && discovery.enclosingRepoPath) {
+          if (discovery.enclosingProjectId) {
+            await selectExistingCheckout(discovery.enclosingProjectId);
+            return;
+          }
+          const { project, checkout } = await client.invoke('projects.add', {
+            path: discovery.enclosingRepoPath,
+          });
+          setProjects((prev) => upsert(prev, project));
+          setTasks((prev) => upsert(prev, checkout));
+          setSelectedTaskId(checkout.id);
+          notify('info', `Added ${project.name}`);
+          return;
+        }
+
+        setImportProjects({
+          mode: 'no-results',
+          discovery,
+          selectedPaths: [],
+          busy: false,
+          error: null,
+          result: null,
+        });
       } catch (error) {
         notify('error', errorMessage(error));
       }
     },
-    [client, notify, setProjects, setSelectedTaskId, setTasks],
+    [client, notify, selectExistingCheckout, setProjects, setSelectedTaskId, setTasks],
   );
 
   const addProject = useCallback(async () => {
@@ -181,6 +291,104 @@ export function useTaskLifecycle({
       notify('error', errorMessage(error));
     }
   }, [addProjectPath, client, notify]);
+
+  /** Closes the import dialog without writing anything. */
+  const closeImportDialog = useCallback(() => {
+    setImportProjects((current) => (current?.busy ? current : null));
+  }, []);
+
+  /**
+   * Registers the confirmed candidates of a composite root.
+   *
+   * The lists are refreshed once after the import, and the first newly added
+   * repository in relative-path order is selected. A skipped candidate keeps
+   * the dialog open so every failure stays visible.
+   */
+  const confirmImport = useCallback(
+    async (selectedPaths: string[]) => {
+      const current = importProjects;
+      if (!current || current.busy) return;
+      const discovery = current.discovery;
+      setImportProjects({ ...current, busy: true, error: null });
+      try {
+        const result = await client.invoke('projects.import', {
+          rootPath: discovery.rootPath,
+          paths: selectedPaths,
+          saveRoot: true,
+        });
+        await refreshAll();
+
+        if (result.added.length > 0) {
+          // Candidates are ordered by relative path, so the first match is the
+          // repository the tree shows first.
+          let checkoutId: string | null = null;
+          for (const candidate of discovery.candidates) {
+            const added = result.added.find((entry) => arePathsEqual(entry.path, candidate.path));
+            if (added) {
+              checkoutId = added.checkout.id;
+              break;
+            }
+          }
+          const next = checkoutId ?? result.added[0]?.checkout.id ?? null;
+          if (next) setSelectedTaskId(next);
+        }
+
+        if (result.skipped.length > 0) {
+          setImportProjects({ ...current, mode: 'partial', busy: false, result });
+          return;
+        }
+
+        setImportProjects(null);
+        const parts: string[] = [];
+        if (result.added.length > 0) {
+          parts.push(
+            `imported ${result.added.length} ${
+              result.added.length === 1 ? 'repository' : 'repositories'
+            }`,
+          );
+        }
+        if (result.existing.length > 0) {
+          parts.push(`${result.existing.length} already in Nest`);
+        }
+        notify(
+          'info',
+          `${discovery.rootName}: ${parts.length > 0 ? parts.join(', ') : 'folder saved'}`,
+        );
+      } catch (error) {
+        setImportProjects((prev) =>
+          prev ? { ...prev, busy: false, error: errorMessage(error) } : prev,
+        );
+      }
+    },
+    [client, importProjects, notify, refreshAll, setSelectedTaskId],
+  );
+
+  /** The no-results dialog offers the checkout that contains the folder. */
+  const addEnclosingRepository = useCallback(async () => {
+    const enclosing = importProjects?.discovery.enclosingRepoPath ?? null;
+    if (!enclosing) return;
+    setImportProjects(null);
+    await addProjectPath(enclosing);
+  }, [addProjectPath, importProjects]);
+
+  /**
+   * Removes saved folder groupings only. Projects, tasks and the folders on
+   * disk are untouched, so the tree falls back to plain repository rows.
+   */
+  const removeRoot = useCallback(
+    async (rootIds: string[], _label: string) => {
+      try {
+        for (const rootId of rootIds) {
+          await client.invoke('projects.removeRoot', { rootId });
+        }
+        setRoots((prev) => prev.filter((root) => !rootIds.includes(root.id)));
+        notify('info', 'Removed folder grouping');
+      } catch (error) {
+        notify('error', errorMessage(error));
+      }
+    },
+    [client, notify, setRoots],
+  );
 
   /** Removal is asked for by a dialog, never by `window.confirm`. */
   const confirmRemoveProject = useCallback(async () => {
@@ -778,8 +986,13 @@ export function useTaskLifecycle({
     projectSettingsBusy,
     projectSettingsError,
     setProjectSettingsError,
+    importProjects,
     addProjectPath,
     addProject,
+    confirmImport,
+    addEnclosingRepository,
+    closeImportDialog,
+    removeRoot,
     confirmRemoveProject,
     saveProjectSettings,
     openNewTask,

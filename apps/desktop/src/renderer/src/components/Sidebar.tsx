@@ -1,4 +1,4 @@
-import type { HarnessProfile, Project, Session, Task } from '@nest/shared';
+import type { HarnessProfile, Project, ProjectRoot, Session, Task } from '@nest/shared';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
@@ -33,6 +33,7 @@ import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import type { TaskOperations } from '../state/taskOperations';
 import { ArchiveIcon, EyeIcon, PanelLeftOpenIcon, PlusIcon } from './Icons';
 import { ArchivedTasksDrawer } from './sidebar/ArchivedTasksDrawer';
+import { FolderContextMenu } from './sidebar/FolderContextMenu';
 import { GroupHeaderRow } from './sidebar/GroupHeaderRow';
 import { PendingTaskRow } from './sidebar/PendingTaskRow';
 import { ProjectContextMenu } from './sidebar/ProjectContextMenu';
@@ -42,6 +43,8 @@ import { SidebarToolbar } from './sidebar/SidebarToolbar';
 
 export interface SidebarProps {
   projects: Project[];
+  /** Saved composite roots: sidebar folders, not projects of their own. */
+  roots: ProjectRoot[];
   tasks: Task[];
   sessions: Session[];
   harnesses: HarnessProfile[];
@@ -83,6 +86,8 @@ export interface SidebarProps {
   onRemoveProject: (project: Project) => void;
   onRevealProject: (project: Project) => void;
   onReorderProjects: (projectIds: string[]) => void;
+  /** Forgets a saved folder grouping; projects, tasks and disk stay. */
+  onRemoveRoot: (rootIds: string[], label: string) => void;
   onNewTask: (projectId: string, baseRef?: string | null) => void;
   onUpdateTask: (
     task: Task,
@@ -120,7 +125,11 @@ type WorkspaceRow = Extract<SidebarRow, { kind: 'workspace-card' }>;
 type SidebarContextMenu = {
   /** Where the menu opened; the menu itself is portalled and clamped. */
   anchor: { x: number; y: number };
-} & ({ kind: 'workspace'; item: WorkspaceItem } | { kind: 'project'; project: Project });
+} & (
+  | { kind: 'workspace'; item: WorkspaceItem }
+  | { kind: 'project'; project: Project; rootIds: string[] }
+  | { kind: 'folder'; label: string; path: string; rootIds: string[] }
+);
 
 /** Manual drag and drop: a card carries its group, a header carries its id. */
 type SidebarDragState =
@@ -184,6 +193,22 @@ function droppedDirectoryPath(data: DataTransfer): string | null {
 }
 
 /**
+ * The nearest header above a row that contains it. A collapsed header focuses
+ * it with ArrowLeft, so the tree is walkable without a pointer.
+ */
+function parentHeaderKey(rows: SidebarRow[], row: SidebarRow): string | null {
+  const index = rows.findIndex((candidate) => candidate.key === row.key);
+  if (index === -1) return null;
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const candidate = rows[cursor];
+    if (!candidate) continue;
+    if (candidate.kind === 'pending-task' || candidate.kind === 'workspace-card') continue;
+    if (candidate.depth < row.depth) return candidate.key;
+  }
+  return null;
+}
+
+/**
  * The left panel: a virtualized list of workspace cards grouped by project or
  * workflow stage, with search, view options, inline editors, context menus,
  * manual reordering, drag-and-drop of folders and an archive drawer.
@@ -194,6 +219,7 @@ function droppedDirectoryPath(data: DataTransfer): string | null {
 export function Sidebar(props: SidebarProps) {
   const {
     projects,
+    roots,
     tasks,
     sessions,
     harnesses,
@@ -250,6 +276,7 @@ export function Sidebar(props: SidebarProps) {
         unread,
         operations,
         startFailures,
+        roots,
         view,
         searchQuery,
         selectedTaskId,
@@ -257,6 +284,7 @@ export function Sidebar(props: SidebarProps) {
     [
       operations,
       projects,
+      roots,
       searchQuery,
       selectedTaskId,
       sessions,
@@ -526,15 +554,31 @@ export function Sidebar(props: SidebarProps) {
     [rows],
   );
 
+  /** The rendered project header of every repository, for sibling-scoped moves. */
+  const projectRows = useMemo(() => {
+    const byProjectId = new Map<string, Extract<SidebarRow, { kind: 'group-header' }>>();
+    for (const row of rows) {
+      if (row.kind === 'group-header' && row.project) byProjectId.set(row.project.id, row);
+    }
+    return byProjectId;
+  }, [rows]);
+
   const dropOnProject = useCallback(
     (targetProjectId: string) => {
       const dragged = dragState;
       endDrag();
       if (!dragged || dragged.kind !== 'project') return;
+      const draggedRow = projectRows.get(dragged.projectId);
+      const targetRow = projectRows.get(targetProjectId);
+      if (!draggedRow || !targetRow) return;
+      // A repository reorders beside its own siblings only: same parent header
+      // and same depth, so a drag never crosses into another folder.
+      if (draggedRow.depth !== targetRow.depth) return;
+      if (parentHeaderKey(rows, draggedRow) !== parentHeaderKey(rows, targetRow)) return;
       const next = reorderIds(projectIdsInOrder, dragged.projectId, targetProjectId);
       if (next !== projectIdsInOrder) props.onReorderProjects(next);
     },
-    [dragState, endDrag, projectIdsInOrder, props],
+    [dragState, endDrag, projectIdsInOrder, projectRows, props, rows],
   );
 
   const onListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
@@ -599,17 +643,32 @@ export function Sidebar(props: SidebarProps) {
         focusRow(parentKey);
         return;
       }
-      if (row.collapsed) return;
+      // An expanded header folds; a folded one walks up to its parent header.
+      if (!row.collapsed) {
+        event.preventDefault();
+        updateView((previous) => setGroupCollapsed(previous, row.key, true));
+        return;
+      }
+      const parentKey = parentHeaderKey(rows, row);
+      if (!parentKey) return;
       event.preventDefault();
-      updateView((previous) => setGroupCollapsed(previous, row.key, true));
+      focusRow(parentKey);
       return;
     }
 
     if (event.key === 'ArrowRight') {
       if (row.kind === 'pending-task' || row.kind === 'workspace-card') return;
-      if (!row.collapsed) return;
+      if (row.collapsed) {
+        event.preventDefault();
+        updateView((previous) => setGroupCollapsed(previous, row.key, false));
+        return;
+      }
+      // Already expanded: ArrowRight steps into the first child.
+      const index = rows.findIndex((candidate) => candidate.key === row.key);
+      const child = index === -1 ? undefined : rows[index + 1];
+      if (!child || child.depth <= row.depth) return;
       event.preventDefault();
-      updateView((previous) => setGroupCollapsed(previous, row.key, false));
+      focusRow(child.key);
       return;
     }
 
@@ -681,8 +740,25 @@ export function Sidebar(props: SidebarProps) {
 
   const renderContextMenu = () => {
     if (!contextMenu) return null;
+    if (contextMenu.kind === 'folder') {
+      const folder = contextMenu;
+      return (
+        <FolderContextMenu
+          label={folder.label}
+          path={folder.path}
+          anchor={folder.anchor}
+          onClose={() => setContextMenu(null)}
+          onCopyPath={() => props.onCopyText(folder.path, 'Path')}
+          onRemoveGrouping={() => {
+            setContextMenu(null);
+            props.onRemoveRoot(folder.rootIds, folder.label);
+          }}
+        />
+      );
+    }
     if (contextMenu.kind === 'project') {
       const project = contextMenu.project;
+      const rootIds = contextMenu.rootIds;
       return (
         <ProjectContextMenu
           project={project}
@@ -695,6 +771,14 @@ export function Sidebar(props: SidebarProps) {
           onCopyPath={() => props.onCopyText(project.path, 'Path')}
           onHideProject={() => props.onUpdateProject(project, { hidden: true })}
           onRemoveProject={() => props.onRemoveProject(project)}
+          {...(rootIds.length > 0
+            ? {
+                onRemoveGrouping: () => {
+                  setContextMenu(null);
+                  props.onRemoveRoot(rootIds, project.name);
+                },
+              }
+            : {})}
         />
       );
     }
@@ -729,7 +813,13 @@ export function Sidebar(props: SidebarProps) {
 
   const renderRow = (row: SidebarRow) => {
     if (row.kind === 'pending-task') {
-      return <PendingTaskRow operation={row.operation} onAbort={props.onAbortOperation} />;
+      return (
+        <PendingTaskRow
+          operation={row.operation}
+          depth={row.depth}
+          onAbort={props.onAbortOperation}
+        />
+      );
     }
 
     if (row.kind === 'workspace-card') {
@@ -744,6 +834,8 @@ export function Sidebar(props: SidebarProps) {
           compact={view.cardLayout === 'compact'}
           shownProperties={view.shownProperties}
           showProjectPrefix={row.showProjectPrefix}
+          projectLabel={row.projectLabel}
+          depth={row.depth}
           manualSortable={view.sortBy === 'manual'}
           harnesses={harnesses}
           startFailure={startFailures[task.id]}
@@ -805,9 +897,19 @@ export function Sidebar(props: SidebarProps) {
           updateView((previous) => toggleCollapsedGroup(previous, key));
         }}
         onNewTask={(projectId) => props.onNewTask(projectId)}
-        onOpenProjectMenu={(project, anchor) =>
-          setContextMenu({ kind: 'project', project, anchor })
+        onOpenProjectMenu={(project, anchor, rootIds) =>
+          setContextMenu({ kind: 'project', project, rootIds, anchor })
         }
+        onOpenFolderMenu={(folder, anchor) => {
+          if (folder.kind !== 'folder-header') return;
+          setContextMenu({
+            kind: 'folder',
+            label: folder.label,
+            path: folder.path,
+            rootIds: folder.rootIds,
+            anchor,
+          });
+        }}
         onDragStartProject={(projectId) => {
           setDragState({ kind: 'project', projectId });
           setDragOverKey(null);

@@ -14,6 +14,7 @@ import {
   sortWorkspaceItems,
   type SidebarPlanInput,
   type SidebarPlanResult,
+  type SidebarRootInput,
   type SidebarRow,
   type TaskActivitySummary,
   type TaskCardStatus,
@@ -159,8 +160,29 @@ function headerFor(result: SidebarPlanResult, key: string): GroupHeader | undefi
   return row?.kind === 'group-header' ? row : undefined;
 }
 
+type FolderHeader = Extract<SidebarRow, { kind: 'folder-header' }>;
+
+function folderHeaderFor(result: SidebarPlanResult, key: string): FolderHeader | undefined {
+  const row = result.rows.find(
+    (candidate) => candidate.kind === 'folder-header' && candidate.key === key,
+  );
+  return row?.kind === 'folder-header' ? row : undefined;
+}
+
 function cardIds(result: SidebarPlanResult): string[] {
   return result.rows.filter(isCard).map((row) => row.item.task.id);
+}
+
+function rowKeys(result: SidebarPlanResult): string[] {
+  return result.rows.map((row) => row.key);
+}
+
+function cardFor(result: SidebarPlanResult, taskId: string) {
+  return result.rows.filter(isCard).find((row) => row.item.task.id === taskId);
+}
+
+function root(id: string, path: string): SidebarRootInput {
+  return { id, path };
 }
 
 function visibleIds(result: SidebarPlanResult): string[] {
@@ -913,5 +935,455 @@ describe('TaskCardStatus typing', () => {
   it('covers every status rank', () => {
     const statuses: TaskCardStatus[] = ['failed', 'working', 'idle', 'unread', 'inactive'];
     expect(statuses.map((status) => TASK_CARD_STATUS_RANK[status])).toEqual([0, 1, 2, 3, 4]);
+  });
+});
+
+describe('planSidebarRows hierarchy', () => {
+  const SUITE = 'D:\\dev\\Suite';
+  const PLATFORM = 'D:\\dev\\Suite\\platform';
+  const PLUGINS_API = 'D:\\dev\\Suite\\platform\\plugins\\api';
+  const SERVICES_API = 'D:\\dev\\Suite\\services\\api';
+
+  const platform = project({ id: 'p-platform', name: 'platform', path: PLATFORM, sortOrder: 0 });
+  const plugins = project({ id: 'p-plugins', name: 'api', path: PLUGINS_API, sortOrder: 0 });
+  const services = project({ id: 'p-services', name: 'api', path: SERVICES_API, sortOrder: 1 });
+
+  /** A main checkout stored on another volume, to prove nesting ignores it. */
+  const platformTask = task({
+    id: 't-platform',
+    projectId: 'p-platform',
+    kind: 'checkout',
+    sortOrder: 0,
+    workspacePath: 'E:\\worktrees\\platform-main',
+  });
+  const pluginsTask = task({ id: 't-plugins', projectId: 'p-plugins', sortOrder: 0 });
+  const servicesTask = task({ id: 't-services', projectId: 'p-services', sortOrder: 0 });
+
+  const suite = {
+    projects: [platform, plugins, services],
+    tasks: [platformTask, pluginsTask, servicesTask],
+    roots: [root('root-suite', SUITE)],
+    view: view({ sortBy: 'manual' as const }),
+  };
+
+  const hierarchyKeys = [
+    'folder:d:/dev/suite',
+    'project:p-platform',
+    'card:t-platform',
+    'project:p-plugins',
+    'card:t-plugins',
+    'project:p-services',
+    'card:t-services',
+  ];
+
+  function headerKeys(result: SidebarPlanResult): string[] {
+    return result.rows
+      .filter((row) => row.kind === 'folder-header' || row.kind === 'group-header')
+      .map((row) => row.key);
+  }
+
+  it('nests repositories under their saved root and labels them by relative path', () => {
+    const result = plan(suite);
+
+    expect(rowKeys(result)).toEqual(hierarchyKeys);
+    expect(folderHeaderFor(result, 'folder:d:/dev/suite')).toMatchObject({
+      label: 'Suite',
+      qualifier: null,
+      depth: 0,
+      projectCount: 3,
+      count: 3,
+      collapsed: false,
+      rootIds: ['root-suite'],
+      path: SUITE,
+    });
+    expect(headerFor(result, 'project:p-platform')).toMatchObject({
+      label: 'platform',
+      qualifier: null,
+      depth: 1,
+      count: 2,
+      fullPath: PLATFORM,
+      rootIds: [],
+    });
+    expect(headerFor(result, 'project:p-plugins')).toMatchObject({
+      label: 'plugins/api',
+      qualifier: null,
+      depth: 2,
+      count: 1,
+    });
+    expect(headerFor(result, 'project:p-services')).toMatchObject({
+      label: 'services/api',
+      qualifier: null,
+      depth: 1,
+      count: 1,
+    });
+    expect(cardFor(result, 't-platform')).toMatchObject({ depth: 2, showProjectPrefix: false });
+    expect(cardFor(result, 't-plugins')?.depth).toBe(3);
+    expect(cardFor(result, 't-services')?.depth).toBe(2);
+    expect(visibleIds(result)).toEqual(['t-platform', 't-plugins', 't-services']);
+  });
+
+  it('shows each repository once under its nearest containing node', () => {
+    const result = plan({
+      ...suite,
+      roots: [root('root-suite', SUITE), root('root-platform', PLATFORM)],
+    });
+
+    expect(rowKeys(result)).toEqual(hierarchyKeys);
+    expect(headerFor(result, 'project:p-platform')).toMatchObject({
+      rootIds: ['root-platform'],
+      depth: 1,
+    });
+    expect(folderHeaderFor(result, 'folder:d:/dev/suite')?.projectCount).toBe(3);
+    expect(result.rows.filter((row) => row.kind === 'folder-header')).toHaveLength(1);
+  });
+
+  it('merges two saved roots of the same path into one folder', () => {
+    const result = plan({
+      ...suite,
+      roots: [root('root-a', SUITE), root('root-b', 'd:/dev/suite/')],
+    });
+
+    expect(result.rows.filter((row) => row.kind === 'folder-header')).toHaveLength(1);
+    expect(folderHeaderFor(result, 'folder:d:/dev/suite')).toMatchObject({
+      label: 'Suite',
+      rootIds: ['root-a', 'root-b'],
+    });
+    expect(rowKeys(result)).toEqual(hierarchyKeys);
+  });
+
+  it('merges a saved root with a repository of the same path', () => {
+    const suiteProject = project({ id: 'p-suite', name: 'Suite', path: SUITE });
+    const result = plan({
+      projects: [suiteProject],
+      tasks: [task({ id: 't-suite', projectId: 'p-suite' })],
+      roots: [root('root-suite', SUITE)],
+      view: view({ sortBy: 'manual' }),
+    });
+
+    expect(result.rows.filter((row) => row.kind === 'folder-header')).toHaveLength(0);
+    expect(rowKeys(result)).toEqual(['project:p-suite', 'card:t-suite']);
+    expect(headerFor(result, 'project:p-suite')).toMatchObject({
+      rootIds: ['root-suite'],
+      label: 'Suite',
+      qualifier: 'dev',
+      depth: 0,
+      fullPath: SUITE,
+    });
+  });
+
+  it('keeps same-name standalone repositories distinguishable', () => {
+    const first = project({ id: 'p-a', name: 'api', path: 'D:\\work\\team-a\\api', sortOrder: 0 });
+    const second = project({ id: 'p-b', name: 'api', path: 'D:\\work\\team-b\\api', sortOrder: 1 });
+    const result = plan({
+      projects: [first, second],
+      tasks: [task({ id: 't-a', projectId: 'p-a' }), task({ id: 't-b', projectId: 'p-b' })],
+      view: view({ sortBy: 'manual' }),
+    });
+
+    expect(rowKeys(result)).toEqual(['project:p-a', 'card:t-a', 'project:p-b', 'card:t-b']);
+    expect(headerFor(result, 'project:p-a')).toMatchObject({
+      label: 'api',
+      qualifier: 'team-a',
+      depth: 0,
+    });
+    expect(headerFor(result, 'project:p-b')).toMatchObject({
+      label: 'api',
+      qualifier: 'team-b',
+      depth: 0,
+    });
+    expect(cardFor(result, 't-a')?.projectLabel).toBe('api (team-a)');
+    expect(cardFor(result, 't-b')?.projectLabel).toBe('api (team-b)');
+  });
+
+  it('exposes the directory name when a standalone repository was renamed', () => {
+    const renamed = project({ id: 'p-pay', name: 'Payments API', path: 'D:\\work\\team-a\\api' });
+    const result = plan({
+      projects: [renamed],
+      tasks: [task({ id: 't-pay', projectId: 'p-pay' })],
+      view: view({ sortBy: 'manual' }),
+    });
+
+    expect(headerFor(result, 'project:p-pay')).toMatchObject({
+      label: 'Payments API',
+      qualifier: 'api',
+      depth: 0,
+    });
+    expect(cardFor(result, 't-pay')?.projectLabel).toBe('Payments API (api)');
+  });
+
+  it('qualifies a renamed repository in the tree with its relative path', () => {
+    const renamed = project({
+      id: 'p-services',
+      name: 'Payments API',
+      path: SERVICES_API,
+      sortOrder: 1,
+    });
+    const result = plan({
+      ...suite,
+      projects: [platform, renamed],
+      tasks: [platformTask, servicesTask],
+    });
+
+    expect(headerFor(result, 'project:p-services')).toMatchObject({
+      label: 'Payments API',
+      qualifier: 'services/api',
+      depth: 1,
+    });
+    expect(cardFor(result, 't-services')?.projectLabel).toBe('Payments API · Suite / services/api');
+  });
+
+  it('never groups unrelated repositories by a guessed common ancestor', () => {
+    const alpha = project({ id: 'p-alpha', name: 'alpha', path: 'C:\\repos\\alpha', sortOrder: 0 });
+    const beta = project({ id: 'p-beta', name: 'beta', path: 'C:\\repos\\beta', sortOrder: 1 });
+    const result = plan({
+      projects: [alpha, beta],
+      tasks: [
+        task({ id: 't-alpha', projectId: 'p-alpha' }),
+        task({ id: 't-beta', projectId: 'p-beta' }),
+      ],
+      view: view({ sortBy: 'manual' }),
+    });
+
+    expect(result.rows.some((row) => row.kind === 'folder-header')).toBe(false);
+    expect(headerKeys(result)).toEqual(['project:p-alpha', 'project:p-beta']);
+  });
+
+  it('does not nest a repository that only shares a name prefix with the root', () => {
+    const other = project({ id: 'p-other', name: 'Suite-other', path: 'D:\\dev\\Suite-other' });
+    const result = plan({
+      ...suite,
+      projects: [platform, other],
+      tasks: [platformTask],
+    });
+
+    expect(rowKeys(result)[0]).toBe('folder:d:/dev/suite');
+    expect(headerFor(result, 'project:p-other')).toMatchObject({
+      label: 'Suite-other',
+      depth: 0,
+    });
+  });
+
+  it('promotes a visible repository out of a hidden parent', () => {
+    const hiddenPlatform = project({
+      id: 'p-platform',
+      name: 'platform',
+      path: PLATFORM,
+      hidden: true,
+    });
+    const result = plan({
+      projects: [hiddenPlatform, plugins],
+      tasks: [pluginsTask],
+      roots: [root('root-suite', SUITE)],
+      view: view({ sortBy: 'manual' }),
+    });
+
+    expect(result.hiddenProjects.map((item) => item.id)).toEqual(['p-platform']);
+    expect(headerFor(result, 'project:p-platform')).toBeUndefined();
+    expect(headerFor(result, 'project:p-plugins')).toMatchObject({
+      label: 'platform/plugins/api',
+      qualifier: null,
+      depth: 1,
+    });
+    expect(folderHeaderFor(result, 'folder:d:/dev/suite')?.projectCount).toBe(1);
+  });
+
+  it('folds a folder subtree but keeps its badges and visible items', () => {
+    const result = plan({
+      projects: [platform, plugins, services],
+      tasks: [
+        platformTask,
+        task({ id: 't-plugins', projectId: 'p-plugins', unread: true }),
+        task({ id: 't-services', projectId: 'p-services', setupError: 'boom' }),
+      ],
+      sessions: [session({ id: 's-platform', taskId: 't-platform', status: 'running' })],
+      roots: [root('root-suite', SUITE)],
+      view: view({ sortBy: 'manual', collapsedGroups: { 'folder:d:/dev/suite': true } }),
+    });
+
+    expect(rowKeys(result)).toEqual(['folder:d:/dev/suite']);
+    expect(folderHeaderFor(result, 'folder:d:/dev/suite')).toMatchObject({
+      collapsed: true,
+      count: 3,
+      projectCount: 3,
+      activeCount: 1,
+      unreadCount: 1,
+      failedCount: 1,
+    });
+    expect(visibleIds(result)).toEqual(['t-platform', 't-plugins', 't-services']);
+  });
+
+  it('folds a parent repository together with its nested repositories', () => {
+    const result = plan({
+      ...suite,
+      view: view({ sortBy: 'manual', collapsedGroups: { 'project:p-platform': true } }),
+    });
+
+    expect(rowKeys(result)).toEqual([
+      'folder:d:/dev/suite',
+      'project:p-platform',
+      'project:p-services',
+      'card:t-services',
+    ]);
+    expect(headerFor(result, 'project:p-platform')).toMatchObject({ collapsed: true, count: 2 });
+    expect(visibleIds(result)).toEqual(['t-platform', 't-plugins', 't-services']);
+  });
+
+  it('opens matching ancestors while searching and matches relative and absolute paths', () => {
+    const collapsedGroups = { 'folder:d:/dev/suite': true, 'project:p-platform': true };
+
+    const byRelativePath = plan({
+      ...suite,
+      view: view({ sortBy: 'manual', collapsedGroups }),
+      searchQuery: 'plugins/api',
+    });
+    expect(folderHeaderFor(byRelativePath, 'folder:d:/dev/suite')).toMatchObject({
+      collapsed: false,
+      count: 1,
+    });
+    expect(headerFor(byRelativePath, 'project:p-platform')).toMatchObject({ collapsed: false });
+    expect(cardIds(byRelativePath)).toEqual(['t-plugins']);
+
+    const byAbsolutePath = plan({
+      ...suite,
+      view: view({ sortBy: 'manual', collapsedGroups }),
+      searchQuery: 'd:\\dev\\suite',
+    });
+    expect(folderHeaderFor(byAbsolutePath, 'folder:d:/dev/suite')?.collapsed).toBe(false);
+    expect(cardIds(byAbsolutePath)).toEqual(['t-platform', 't-plugins', 't-services']);
+  });
+
+  it('hides an empty saved root as soon as a search or filter narrows the list', () => {
+    const roots = [root('root-suite', SUITE), root('root-empty', 'D:\\dev\\Empty')];
+
+    const unfiltered = plan({ ...suite, roots });
+    expect(folderHeaderFor(unfiltered, 'folder:d:/dev/empty')).toMatchObject({
+      label: 'Empty',
+      qualifier: null,
+      count: 0,
+      projectCount: 0,
+    });
+
+    const searching = plan({ ...suite, roots, searchQuery: 'platform' });
+    expect(folderHeaderFor(searching, 'folder:d:/dev/empty')).toBeUndefined();
+
+    const filtered = plan({
+      ...suite,
+      roots,
+      view: view({ sortBy: 'manual', filters: filters({ hideInactive: true }) }),
+    });
+    expect(folderHeaderFor(filtered, 'folder:d:/dev/empty')).toBeUndefined();
+  });
+
+  it('qualifies top-level folders that share a basename', () => {
+    const first = project({ id: 'p-one', name: 'api', path: 'D:\\dev\\one\\Suite\\api' });
+    const second = project({ id: 'p-two', name: 'api', path: 'D:\\dev\\two\\Suite\\api' });
+    const result = plan({
+      projects: [first, second],
+      tasks: [task({ id: 't-one', projectId: 'p-one' }), task({ id: 't-two', projectId: 'p-two' })],
+      roots: [root('r-one', 'D:\\dev\\one\\Suite'), root('r-two', 'D:\\dev\\two\\Suite')],
+      view: view({ sortBy: 'manual' }),
+    });
+
+    expect(folderHeaderFor(result, 'folder:d:/dev/one/suite')).toMatchObject({
+      label: 'Suite',
+      qualifier: 'one',
+    });
+    expect(folderHeaderFor(result, 'folder:d:/dev/two/suite')).toMatchObject({
+      label: 'Suite',
+      qualifier: 'two',
+    });
+    expect(headerFor(result, 'project:p-one')).toMatchObject({ label: 'api', depth: 1 });
+  });
+
+  it('qualifies the repository label in pinned, status and flat views', () => {
+    const pinned = task({ id: 't-pinned', projectId: 'p-services', pinned: true });
+    const pinnedResult = plan({
+      ...suite,
+      tasks: [platformTask, pluginsTask, servicesTask, pinned],
+    });
+    expect(cardFor(pinnedResult, 't-pinned')).toMatchObject({
+      section: 'pinned',
+      depth: 0,
+      showProjectPrefix: true,
+      projectLabel: 'Suite / services/api',
+    });
+
+    const statusResult = plan({ ...suite, view: view({ groupBy: 'status', sortBy: 'manual' }) });
+    expect(cardFor(statusResult, 't-services')).toMatchObject({
+      section: 'group',
+      depth: 0,
+      projectLabel: 'Suite / services/api',
+    });
+
+    const flatResult = plan({ ...suite, view: view({ groupBy: 'none', sortBy: 'manual' }) });
+    expect(cardFor(flatResult, 't-platform')).toMatchObject({
+      section: 'flat',
+      depth: 0,
+      projectLabel: 'Suite / platform',
+    });
+  });
+
+  it('attaches a task by projectId even when its workspace lives elsewhere', () => {
+    const elsewhere = task({
+      id: 't-elsewhere',
+      projectId: 'p-services',
+      workspacePath: 'E:\\worktrees\\nest-1',
+    });
+    const insideOther = task({
+      id: 't-inside',
+      projectId: 'p-platform',
+      workspacePath: `${PLUGINS_API}\\wt`,
+    });
+    const result = plan({
+      ...suite,
+      tasks: [platformTask, pluginsTask, servicesTask, elsewhere, insideOther],
+    });
+
+    expect(cardIds(result)).toEqual([
+      't-platform',
+      't-inside',
+      't-plugins',
+      't-services',
+      't-elsewhere',
+    ]);
+    expect(headerFor(result, 'project:p-platform')).toMatchObject({ count: 3 });
+    expect(headerFor(result, 'project:p-plugins')).toMatchObject({ depth: 2, count: 1 });
+  });
+
+  it('orders siblings manually and by recent activity', () => {
+    const alpha = project({
+      id: 'p-alpha',
+      name: 'alpha',
+      path: 'D:\\dev\\Suite\\alpha',
+      sortOrder: 1,
+    });
+    const beta = project({
+      id: 'p-beta',
+      name: 'beta',
+      path: 'D:\\dev\\Suite\\beta',
+      sortOrder: 0,
+    });
+    const base = {
+      projects: [alpha, beta],
+      tasks: [
+        task({ id: 't-alpha', projectId: 'p-alpha', updatedAt: '2026-04-20T00:00:00.000Z' }),
+        task({ id: 't-beta', projectId: 'p-beta', updatedAt: '2026-04-02T00:00:00.000Z' }),
+      ],
+      roots: [root('root-suite', SUITE)],
+      view: view({ sortBy: 'manual' }),
+    };
+
+    expect(headerKeys(plan(base))).toEqual([
+      'folder:d:/dev/suite',
+      'project:p-beta',
+      'project:p-alpha',
+    ]);
+
+    const recent = plan({ ...base, view: view({ sortBy: 'manual', projectOrderBy: 'recent' }) });
+    expect(headerKeys(recent)).toEqual([
+      'folder:d:/dev/suite',
+      'project:p-alpha',
+      'project:p-beta',
+    ]);
   });
 });

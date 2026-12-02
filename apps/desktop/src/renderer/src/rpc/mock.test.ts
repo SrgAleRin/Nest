@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest';
+import { createMockClient } from './mock';
+
+/**
+ * The browser preview has no filesystem, so discovery answers from the mock
+ * projects themselves. These tests pin the contract the renderer relies on:
+ * candidates are relative to the scanned folder, an import registers what the
+ * user confirmed, roots persist until they are removed, and removal never
+ * touches projects or tasks.
+ */
+describe('mock composite projects', () => {
+  it('reports registered repositories below a scanned folder', async () => {
+    const client = createMockClient();
+
+    const discovery = await client.invoke('projects.discover', { path: 'D:\\dev' });
+
+    expect(discovery.rootName).toBe('dev');
+    expect(discovery.complete).toBe(true);
+    expect(discovery.rootAlreadySaved).toBe(false);
+    expect(discovery.candidates.map((candidate) => candidate.relativePath)).toEqual(['nest-demo']);
+    expect(discovery.candidates[0]).toMatchObject({
+      alreadyAdded: true,
+      eligible: true,
+      existingProjectId: 'project-nest',
+    });
+  });
+
+  it('returns a single candidate of `.` for the repository itself', async () => {
+    const client = createMockClient();
+
+    const discovery = await client.invoke('projects.discover', { path: 'D:/dev/nest-demo/' });
+
+    expect(discovery.candidates.map((candidate) => candidate.relativePath)).toEqual(['.']);
+    expect(discovery.rootAlreadySaved).toBe(false);
+  });
+
+  it('imports new paths, keeps existing ones and saves the root once', async () => {
+    const client = createMockClient();
+
+    const first = await client.invoke('projects.import', {
+      rootPath: 'D:\\dev',
+      paths: ['D:\\dev\\suite\\platform', 'D:\\dev\\nest-demo'],
+      saveRoot: true,
+    });
+
+    expect(first.root?.path).toBe('D:\\dev');
+    expect(first.added.map((entry) => entry.relativePath)).toEqual(['suite/platform']);
+    expect(first.existing.map((entry) => entry.relativePath)).toEqual(['nest-demo']);
+    expect(first.skipped).toEqual([]);
+
+    const roots = await client.invoke('projects.listRoots', {});
+    expect(roots).toHaveLength(1);
+
+    // A second import of the same root reuses the saved row.
+    const second = await client.invoke('projects.import', {
+      rootPath: 'd:/dev/',
+      paths: ['D:\\dev\\suite\\platform'],
+      saveRoot: true,
+    });
+    expect(second.root?.id).toBe(first.root?.id);
+    expect(second.existing).toHaveLength(1);
+    expect(second.added).toEqual([]);
+    expect(await client.invoke('projects.listRoots', {})).toHaveLength(1);
+  });
+
+  it('skips a path outside the root without registering it', async () => {
+    const client = createMockClient();
+
+    const result = await client.invoke('projects.import', {
+      rootPath: 'D:\\dev\\suite',
+      paths: ['D:\\elsewhere\\api'],
+      saveRoot: false,
+    });
+
+    expect(result.added).toEqual([]);
+    expect(result.skipped.map((entry) => entry.reason)).toEqual(['outside_root']);
+    expect(await client.invoke('projects.listRoots', {})).toEqual([]);
+  });
+
+  it('removes only the grouping, never the projects it grouped', async () => {
+    const client = createMockClient();
+    const imported = await client.invoke('projects.import', {
+      rootPath: 'D:\\dev\\suite',
+      paths: ['D:\\dev\\suite\\platform'],
+      saveRoot: true,
+    });
+    const rootId = imported.root?.id;
+    expect(rootId).toBeTruthy();
+
+    await client.invoke('projects.removeRoot', { rootId: rootId ?? '' });
+
+    expect(await client.invoke('projects.listRoots', {})).toEqual([]);
+    const projects = await client.invoke('projects.list', {});
+    expect(projects.some((project) => project.path === 'D:\\dev\\suite\\platform')).toBe(true);
+    const tasks = await client.invoke('tasks.list', {});
+    expect(tasks.some((task) => task.projectId === imported.added[0]?.project.id)).toBe(true);
+  });
+});
