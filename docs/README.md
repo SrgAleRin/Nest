@@ -28,6 +28,7 @@ they stay in the language they were written in.
 | [left-panel-plan.md](left-panel-plan.md) | the left workspace panel rework (ADR-012) |
 | [right-panel-plan.md](right-panel-plan.md) | the right panel rework (ADR-011) |
 | [right-panel-review-plan.md](right-panel-review-plan.md) | the right panel review and the follow-up work plan |
+| [extensions-plan.md](extensions-plan.md) | proposed implementation of plugin packages, themes and the plugin API |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.
