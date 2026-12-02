@@ -97,6 +97,14 @@ const demoExtension: ExtensionRecord = {
       terminal: { background: '#1c1218', foreground: '#fceef5' },
     },
   ],
+  pluginApi: null,
+  capabilities: [],
+  consentGranted: true,
+  panels: [],
+  commands: [],
+  statusBarItems: [],
+  settingsSchema: [],
+  runtimeError: null,
 };
 
 function router(): Handler {

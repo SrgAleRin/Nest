@@ -251,6 +251,26 @@ export function registerIpc(context: IpcContext): void {
 
     'extensions.remove': async ({ id }) => core.extensions.remove(id),
 
+    // Placeholders for the sandboxed plugin surface: the renderer gets an
+    // empty snapshot and a clear error instead of a missing handler.
+    'extensions.grantConsent': () => {
+      throw new NestError('plugin_unsupported', 'Sandboxed plugins are not available yet');
+    },
+
+    'extensions.getPluginSettings': () => {
+      throw new NestError('plugin_unsupported', 'Sandboxed plugins are not available yet');
+    },
+
+    'extensions.updatePluginSettings': () => {
+      throw new NestError('plugin_unsupported', 'Sandboxed plugins are not available yet');
+    },
+
+    'plugins.snapshot': () => ({ safeMode: true, panels: [], statusBarItems: [], commands: [] }),
+
+    'plugins.runCommand': () => {
+      throw new NestError('plugin_unsupported', 'Sandboxed plugins are not available yet');
+    },
+
     'updates.status': () => context.updates.getStatus(),
     'updates.check': () => context.updates.check(),
     'updates.install': () => context.updates.install(),
