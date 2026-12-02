@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 /**
  * Narrow window: the panel is a drawer over the terminal, not a column.
@@ -181,6 +181,9 @@ export function useRightPanelLayout(): RightPanelLayout {
     readRightPanelUi(browserStorage(), typeof window === 'undefined' ? 1440 : window.innerWidth),
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // A window that starts narrow folds the column into the rail, and that fold is
+  // not a preference about the column: widening the window again gives it back.
+  const foldedByNarrowRef = useRef(isNarrowRightPanel(viewportWidth));
 
   useEffect(() => {
     const onResize = (): void => setViewportWidth(window.innerWidth);
@@ -193,7 +196,13 @@ export function useRightPanelLayout(): RightPanelLayout {
   // Crossing into a narrow window folds the column away instead of squeezing
   // the terminal; the user opens it again on demand.
   useEffect(() => {
-    if (narrow) setDrawerOpen(false);
+    if (narrow) {
+      setDrawerOpen(false);
+      return;
+    }
+    if (!foldedByNarrowRef.current) return;
+    foldedByNarrowRef.current = false;
+    setUi((previous) => (previous.collapsed ? { ...previous, collapsed: false } : previous));
   }, [narrow]);
 
   const width = clampRightPanelWidth(ui.width, viewportWidth);
