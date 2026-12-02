@@ -163,6 +163,10 @@ export const TerminalPreferencesSchema = z.object({
   cursorStyle: TerminalCursorStyleSchema.default(DEFAULT_TERMINAL_PREFERENCES.cursorStyle),
   cursorBlink: z.boolean().default(DEFAULT_TERMINAL_PREFERENCES.cursorBlink),
   theme: TerminalThemeSchema.default(DEFAULT_TERMINAL_PREFERENCES.theme),
+  /** Catalog or extension theme id; null keeps the built-in `theme`. */
+  themeId: z.string().trim().min(1).max(200).nullable().optional(),
+  /** Follow the chrome theme instead of `theme`/`themeId`. */
+  linkToUiTheme: z.boolean().optional(),
 });
 export type TerminalPreferences = z.infer<typeof TerminalPreferencesSchema>;
 
@@ -258,6 +262,8 @@ export const AppSettingsSchema = z.object({
   uiDensity: z.number().min(0.85).max(1.2).default(1),
   /** Chrome colour scheme; the terminal has its own theme. */
   uiTheme: UiThemeSchema.default('dark'),
+  /** Catalog or extension theme id layered over `uiTheme`; null keeps the scheme. */
+  uiThemeId: z.string().trim().min(1).max(200).nullable().optional(),
   /** UI font stack; empty keeps the built-in sans stack. */
   uiFontFamily: z.string().max(300).default(''),
   /** Accent colour for selections, links and focus rings. */
@@ -281,6 +287,7 @@ export const AppSettingsPatchSchema = z.object({
   newSessionDefault: NewSessionDefaultSchema.optional(),
   uiDensity: z.number().min(0.85).max(1.2).optional(),
   uiTheme: UiThemeSchema.optional(),
+  uiThemeId: z.string().trim().min(1).max(200).nullable().optional(),
   uiFontFamily: z.string().max(300).optional(),
   uiAccent: z
     .string()

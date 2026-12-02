@@ -228,6 +228,22 @@ export function registerIpc(context: IpcContext): void {
       return settings;
     },
 
+    // Extensions are contract-only for now: the RPC surface exists so the
+    // renderer can be written against it, but nothing can be installed yet.
+    'extensions.list': () => [],
+
+    'extensions.install': () => {
+      throw new NestError('extensions_unavailable', 'Extension installation is not available yet.');
+    },
+
+    'extensions.setEnabled': () => {
+      throw new NestError('extensions_unavailable', 'Extensions are not available yet.');
+    },
+
+    'extensions.remove': () => {
+      throw new NestError('extensions_unavailable', 'Extensions are not available yet.');
+    },
+
     'updates.status': () => context.updates.getStatus(),
     'updates.check': () => context.updates.check(),
     'updates.install': () => context.updates.install(),

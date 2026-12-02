@@ -1,4 +1,6 @@
 export * from './comments.js';
+export * from './extensions.js';
+export * from './themes.js';
 export * from './schemas.js';
 export * from './files.js';
 export * from './git.js';

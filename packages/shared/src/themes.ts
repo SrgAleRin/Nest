@@ -1,0 +1,467 @@
+import {
+  ALLOWED_THEME_TOKENS,
+  ThemeFileSchema,
+  type ExtensionRecord,
+  type ResolvedExtensionTheme,
+  type ThemeBase,
+  type ThemeTerminalPalette,
+  type ThemeTokenKey,
+} from './extensions.js';
+import {
+  DEFAULT_UI_ACCENT,
+  type TerminalPreferences,
+  type TerminalTheme,
+  type UiTheme,
+} from './schemas.js';
+
+/**
+ * Built-in palettes, catalog themes and the resolvers that turn settings into
+ * CSS custom properties and an xterm palette. Everything is pure data plus
+ * pure functions so the renderer, main process and tests share one answer.
+ */
+
+/** xterm palettes for the three built-in terminal themes. */
+export const BUILTIN_TERMINAL_THEMES: Record<TerminalTheme, ThemeTerminalPalette> = {
+  nest: {
+    background: '#080a0e',
+    foreground: '#e7ecf6',
+    cursor: '#7aa2f7',
+    selectionBackground: 'rgba(122, 162, 247, 0.25)',
+    black: '#1b2230',
+    red: '#f7768e',
+    green: '#9ece6a',
+    yellow: '#e0af68',
+    blue: '#7aa2f7',
+    magenta: '#bb9af7',
+    cyan: '#7dcfff',
+    white: '#c3cbd9',
+    brightBlack: '#5d6676',
+    brightWhite: '#e7ecf6',
+  },
+  solarized: {
+    background: '#002b36',
+    foreground: '#93a1a1',
+    cursor: '#b58900',
+    selectionBackground: 'rgba(147, 161, 161, 0.25)',
+    black: '#073642',
+    red: '#dc322f',
+    green: '#859900',
+    yellow: '#b58900',
+    blue: '#268bd2',
+    magenta: '#d33682',
+    cyan: '#2aa198',
+    white: '#eee8d5',
+    brightBlack: '#586e75',
+    brightWhite: '#fdf6e3',
+  },
+  paper: {
+    background: '#fbfbfa',
+    foreground: '#24292f',
+    cursor: '#0969da',
+    selectionBackground: 'rgba(9, 105, 218, 0.2)',
+    black: '#24292f',
+    red: '#cf222e',
+    green: '#116329',
+    yellow: '#9a6700',
+    blue: '#0969da',
+    magenta: '#8250df',
+    cyan: '#1b7c83',
+    white: '#6e7781',
+    brightBlack: '#57606a',
+    brightWhite: '#24292f',
+  },
+};
+
+/**
+ * Window background per chrome scheme. The window is painted before the
+ * renderer runs, so this value cannot come from a CSS custom property.
+ */
+export const BUILTIN_WINDOW_BACKGROUNDS: Record<UiTheme, string> = {
+  dark: '#080a0e',
+  dim: '#11151d',
+  light: '#ffffff',
+};
+
+export interface BuiltinCatalogTheme {
+  id: string;
+  title: string;
+  base: ThemeBase;
+  tokens: Partial<Record<ThemeTokenKey, string>>;
+  terminal: ThemeTerminalPalette;
+}
+
+/**
+ * The adapted themes shipped with Nest. `satisfies` keeps the token names and
+ * terminal keys checked at compile time; `ThemeFileSchema` then validates the
+ * same data at load, so a bad value fails loudly instead of painting the UI.
+ */
+const CATALOG_THEME_SOURCES = [
+  {
+    id: 'tokyo-night',
+    title: 'Tokyo Night',
+    base: 'dark',
+    tokens: {
+      '--bg': '#1a1b26',
+      '--panel': '#16161e',
+      '--panel-2': '#1f2335',
+      '--border': '#292e42',
+      '--border-soft': '#1f2335',
+      '--text': '#c0caf5',
+      '--muted': '#8c95bd',
+      '--dim': '#757da8',
+      '--blue': '#7aa2f7',
+      '--green': '#9ece6a',
+      '--purple': '#bb9af7',
+      '--amber': '#e0af68',
+      '--red': '#f7768e',
+      '--teal': '#73daca',
+      '--surface-input': '#14151e',
+      '--surface-elevated': '#1b1d2b',
+      '--surface-hover': '#24283b',
+      '--surface-sunken': '#13141c',
+      '--titlebar-bg': '#16161e',
+      '--scrollbar-thumb': '#292e42',
+      '--scrollbar-thumb-hover': '#3b4261',
+      '--border-strong': '#3d59a1',
+      '--accent-btn-bg': '#385191',
+      '--accent-btn-bg-hover': '#4462ad',
+      '--accent-btn-border': '#4e6ec0',
+      '--accent-btn-text': '#ffffff',
+      '--scrim': 'rgba(10, 11, 18, 0.62)',
+      '--scrim-strong': 'rgba(10, 11, 18, 0.78)',
+    },
+    terminal: {
+      background: '#16161e',
+      foreground: '#a9b1d6',
+      cursor: '#c0caf5',
+      selectionBackground: '#282b3b',
+      black: '#363b54',
+      red: '#f7768e',
+      green: '#73daca',
+      yellow: '#e0af68',
+      blue: '#7aa2f7',
+      magenta: '#bb9af7',
+      cyan: '#7dcfff',
+      white: '#a9b1d6',
+      brightBlack: '#565f89',
+      brightRed: '#f7768e',
+      brightGreen: '#73daca',
+      brightYellow: '#e0af68',
+      brightBlue: '#7aa2f7',
+      brightMagenta: '#bb9af7',
+      brightCyan: '#7dcfff',
+      brightWhite: '#c0caf5',
+    },
+  },
+  {
+    id: 'catppuccin-mocha',
+    title: 'Catppuccin Mocha',
+    base: 'dark',
+    tokens: {
+      '--bg': '#1e1e2e',
+      '--panel': '#181825',
+      '--panel-2': '#313244',
+      '--border': '#313244',
+      '--border-soft': '#242536',
+      '--text': '#cdd6f4',
+      '--muted': '#a6adc8',
+      '--dim': '#7f849c',
+      '--blue': '#89b4fa',
+      '--green': '#a6e3a1',
+      '--purple': '#cba6f7',
+      '--amber': '#f9e2af',
+      '--red': '#f38ba8',
+      '--teal': '#94e2d5',
+      '--surface-input': '#181825',
+      '--surface-elevated': '#232336',
+      '--surface-hover': '#313244',
+      '--surface-sunken': '#11111b',
+      '--titlebar-bg': '#181825',
+      '--scrollbar-thumb': '#45475a',
+      '--scrollbar-thumb-hover': '#585b70',
+      '--border-strong': '#585b70',
+      '--accent-btn-bg': '#89b4fa',
+      '--accent-btn-bg-hover': '#74c7ec',
+      '--accent-btn-border': '#b4befe',
+      '--accent-btn-text': '#11111b',
+      '--scrim': 'rgba(17, 17, 27, 0.62)',
+      '--scrim-strong': 'rgba(17, 17, 27, 0.78)',
+    },
+    terminal: {
+      background: '#1e1e2e',
+      foreground: '#cdd6f4',
+      cursor: '#f5e0dc',
+      selectionBackground: 'rgba(180, 190, 254, 0.25)',
+      black: '#45475a',
+      red: '#f38ba8',
+      green: '#a6e3a1',
+      yellow: '#f9e2af',
+      blue: '#89b4fa',
+      magenta: '#f5c2e7',
+      cyan: '#94e2d5',
+      white: '#bac2de',
+      brightBlack: '#585b70',
+      brightRed: '#f38ba8',
+      brightGreen: '#a6e3a1',
+      brightYellow: '#f9e2af',
+      brightBlue: '#89b4fa',
+      brightMagenta: '#f5c2e7',
+      brightCyan: '#94e2d5',
+      brightWhite: '#a6adc8',
+    },
+  },
+  {
+    id: 'catppuccin-latte',
+    title: 'Catppuccin Latte',
+    base: 'light',
+    tokens: {
+      '--bg': '#eff1f5',
+      '--panel': '#e6e9ef',
+      '--panel-2': '#dce0e8',
+      '--border': '#ccd0da',
+      '--border-soft': '#d9dde6',
+      '--text': '#4c4f69',
+      '--muted': '#5c5f77',
+      '--dim': '#62657c',
+      '--blue': '#195de6',
+      '--green': '#2c7a26',
+      '--purple': '#8839ef',
+      '--amber': '#9a5300',
+      '--red': '#d20f39',
+      '--teal': '#0f767c',
+      '--surface-input': '#ffffff',
+      '--surface-elevated': '#ffffff',
+      '--surface-hover': '#dce0e8',
+      '--surface-sunken': '#e6e9ef',
+      '--titlebar-bg': '#e6e9ef',
+      '--scrollbar-thumb': '#bcc0cc',
+      '--scrollbar-thumb-hover': '#acb0be',
+      '--border-strong': '#7287fd',
+      '--accent-btn-bg': '#1e66f5',
+      '--accent-btn-bg-hover': '#1654d4',
+      '--accent-btn-border': '#1654d4',
+      '--accent-btn-text': '#ffffff',
+      '--scrim': 'rgba(76, 79, 105, 0.32)',
+      '--scrim-strong': 'rgba(76, 79, 105, 0.45)',
+    },
+    terminal: {
+      background: '#eff1f5',
+      foreground: '#4c4f69',
+      cursor: '#dc8a78',
+      selectionBackground: 'rgba(114, 135, 253, 0.22)',
+      black: '#5c5f77',
+      red: '#d20f39',
+      green: '#40a02b',
+      yellow: '#df8e1d',
+      blue: '#1e66f5',
+      magenta: '#ea76cb',
+      cyan: '#179299',
+      white: '#acb0be',
+      brightBlack: '#6c6f85',
+      brightRed: '#d20f39',
+      brightGreen: '#40a02b',
+      brightYellow: '#df8e1d',
+      brightBlue: '#1e66f5',
+      brightMagenta: '#ea76cb',
+      brightCyan: '#179299',
+      brightWhite: '#bcc0cc',
+    },
+  },
+] as const satisfies ReadonlyArray<BuiltinCatalogTheme>;
+
+export const BUILTIN_CATALOG_THEMES: ReadonlyArray<BuiltinCatalogTheme> = Object.freeze(
+  CATALOG_THEME_SOURCES.map((theme) => {
+    const parsed = ThemeFileSchema.parse({
+      schemaVersion: 1,
+      base: theme.base,
+      tokens: theme.tokens,
+      terminal: theme.terminal,
+    });
+    return {
+      id: theme.id,
+      title: theme.title,
+      base: parsed.base,
+      tokens: parsed.tokens as Partial<Record<ThemeTokenKey, string>>,
+      terminal: theme.terminal,
+    };
+  }),
+);
+
+export type ThemeOptionSource = 'builtin-catalog' | 'extension';
+
+export interface ThemeOption {
+  /** Catalog id, or `packageId/themeId` for an extension theme. */
+  id: string;
+  title: string;
+  base: ThemeBase;
+  source: ThemeOptionSource;
+}
+
+/** Every theme the Appearance picker may offer: built-ins first, then extensions. */
+export function listAvailableThemeOptions(extensions: readonly ExtensionRecord[]): ThemeOption[] {
+  const options: ThemeOption[] = BUILTIN_CATALOG_THEMES.map((theme) => ({
+    id: theme.id,
+    title: theme.title,
+    base: theme.base,
+    source: 'builtin-catalog',
+  }));
+
+  for (const extension of extensions) {
+    if (!extension.enabled || extension.status !== 'active') continue;
+    for (const theme of extension.themes) {
+      options.push({
+        id: theme.fullId,
+        title: theme.title,
+        base: theme.base,
+        source: 'extension',
+      });
+    }
+  }
+
+  return options;
+}
+
+export interface ResolvedUiTheme {
+  base: ThemeBase;
+  tokens: Partial<Record<ThemeTokenKey, string>>;
+  terminal: ThemeTerminalPalette | undefined;
+  /** The catalog id or extension theme full id that was applied; null for a plain scheme. */
+  resolvedThemeId: string | null;
+}
+
+/** The chrome theme a settings pair actually resolves to. */
+export function resolveUiTheme(
+  uiTheme: UiTheme,
+  uiThemeId: string | null | undefined,
+  activeThemes: readonly ResolvedExtensionTheme[] = [],
+): ResolvedUiTheme {
+  if (uiThemeId) {
+    const builtin = BUILTIN_CATALOG_THEMES.find((theme) => theme.id === uiThemeId);
+    if (builtin) {
+      return {
+        base: builtin.base,
+        tokens: builtin.tokens,
+        terminal: builtin.terminal,
+        resolvedThemeId: builtin.id,
+      };
+    }
+
+    const extension = activeThemes.find((theme) => theme.fullId === uiThemeId);
+    if (extension) {
+      return {
+        base: extension.base,
+        tokens: extension.tokens,
+        terminal: extension.terminal,
+        resolvedThemeId: extension.fullId,
+      };
+    }
+  }
+
+  return { base: uiTheme, tokens: {}, terminal: undefined, resolvedThemeId: null };
+}
+
+export interface AppearanceInput {
+  uiTheme: UiTheme;
+  uiThemeId?: string | null;
+  uiDensity: number;
+  uiFontFamily: string;
+  uiAccent: string;
+}
+
+export interface AppearanceStylePlan {
+  /** Value for `document.documentElement[data-theme]`. */
+  dataTheme: UiTheme;
+  resolvedThemeId: string | null;
+  /** Custom properties to write, including the ones that are always set. */
+  setProperties: Record<string, string>;
+  /** Custom properties to clear, so a previous theme cannot leak through. */
+  removeProperties: string[];
+  /** Colour the window is painted with before the renderer styles anything. */
+  windowBackground: string;
+}
+
+/**
+ * Turns appearance settings into the CSS custom properties the renderer writes.
+ *
+ * Precedence is base scheme, then the selected theme, then an explicit accent:
+ * a user-picked accent wins over the theme's `--blue`, and every token the
+ * theme does not define is cleared so the base scheme shows through.
+ */
+export function computeAppearanceStylePlan(
+  appearance: AppearanceInput,
+  activeThemes: readonly ResolvedExtensionTheme[] = [],
+): AppearanceStylePlan {
+  const resolved = resolveUiTheme(appearance.uiTheme, appearance.uiThemeId, activeThemes);
+
+  const setProperties: Record<string, string> = {
+    '--density': String(appearance.uiDensity),
+  };
+  const removeProperties: string[] = [];
+
+  const fontFamily = appearance.uiFontFamily.trim();
+  if (fontFamily) {
+    setProperties['--sans'] = fontFamily;
+  } else {
+    removeProperties.push('--sans');
+  }
+
+  const accent = appearance.uiAccent.toLowerCase();
+  const hasExplicitAccent = accent !== DEFAULT_UI_ACCENT.toLowerCase();
+
+  for (const key of ALLOWED_THEME_TOKENS) {
+    if (key === '--blue' && hasExplicitAccent) {
+      setProperties[key] = accent;
+      continue;
+    }
+    const value = resolved.tokens[key];
+    if (value) {
+      setProperties[key] = value;
+    } else {
+      removeProperties.push(key);
+    }
+  }
+
+  return {
+    dataTheme: resolved.base,
+    resolvedThemeId: resolved.resolvedThemeId,
+    setProperties,
+    removeProperties,
+    windowBackground: resolved.tokens['--bg'] ?? BUILTIN_WINDOW_BACKGROUNDS[resolved.base],
+  };
+}
+
+function terminalFallback(base: ThemeBase): ThemeTerminalPalette {
+  return base === 'light' ? BUILTIN_TERMINAL_THEMES.paper : BUILTIN_TERMINAL_THEMES.nest;
+}
+
+/**
+ * The xterm palette for the terminal settings. A terminal may follow the chrome
+ * theme or pick its own; in both cases the theme's terminal colours are merged
+ * over the built-in palette for the matching base scheme.
+ */
+export function resolveTerminalPalette(
+  terminal: Pick<TerminalPreferences, 'theme' | 'themeId' | 'linkToUiTheme'>,
+  uiTheme: UiTheme,
+  uiThemeId: string | null | undefined,
+  activeThemes: readonly ResolvedExtensionTheme[] = [],
+): ThemeTerminalPalette {
+  if (terminal.linkToUiTheme) {
+    const resolved = resolveUiTheme(uiTheme, uiThemeId, activeThemes);
+    const fallback = terminalFallback(resolved.base);
+    return resolved.terminal ? { ...fallback, ...resolved.terminal } : fallback;
+  }
+
+  if (terminal.themeId) {
+    const builtin = BUILTIN_CATALOG_THEMES.find((theme) => theme.id === terminal.themeId);
+    if (builtin) {
+      return { ...terminalFallback(builtin.base), ...builtin.terminal };
+    }
+
+    const extension = activeThemes.find((theme) => theme.fullId === terminal.themeId);
+    if (extension?.terminal) {
+      return { ...terminalFallback(extension.base), ...extension.terminal };
+    }
+  }
+
+  return BUILTIN_TERMINAL_THEMES[terminal.theme];
+}

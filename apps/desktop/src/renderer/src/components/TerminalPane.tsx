@@ -3,15 +3,14 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
-import type { ITheme } from '@xterm/xterm';
 import {
+  BUILTIN_TERMINAL_THEMES,
   TerminalReplay,
   type HarnessProfile,
   type NestClient,
   type Session,
   type Task,
   type TerminalPreferences,
-  type TerminalTheme,
 } from '@nest/shared';
 import { Button, EmptyState } from '@nest/ui';
 import { HarnessIcon, TerminalIcon } from './Icons';
@@ -28,56 +27,8 @@ const SEARCH_DECORATIONS = {
   activeMatchColorOverviewRuler: '#e0af68',
 } as const;
 
-export const TERMINAL_THEMES: Record<TerminalTheme, ITheme> = {
-  nest: {
-    background: '#080a0e',
-    foreground: '#e7ecf6',
-    cursor: '#7aa2f7',
-    selectionBackground: 'rgba(122, 162, 247, 0.25)',
-    black: '#1b2230',
-    red: '#f7768e',
-    green: '#9ece6a',
-    yellow: '#e0af68',
-    blue: '#7aa2f7',
-    magenta: '#bb9af7',
-    cyan: '#7dcfff',
-    white: '#c3cbd9',
-    brightBlack: '#5d6676',
-    brightWhite: '#e7ecf6',
-  },
-  solarized: {
-    background: '#002b36',
-    foreground: '#93a1a1',
-    cursor: '#b58900',
-    selectionBackground: 'rgba(147, 161, 161, 0.25)',
-    black: '#073642',
-    red: '#dc322f',
-    green: '#859900',
-    yellow: '#b58900',
-    blue: '#268bd2',
-    magenta: '#d33682',
-    cyan: '#2aa198',
-    white: '#eee8d5',
-    brightBlack: '#586e75',
-    brightWhite: '#fdf6e3',
-  },
-  paper: {
-    background: '#fbfbfa',
-    foreground: '#24292f',
-    cursor: '#0969da',
-    selectionBackground: 'rgba(9, 105, 218, 0.2)',
-    black: '#24292f',
-    red: '#cf222e',
-    green: '#116329',
-    yellow: '#9a6700',
-    blue: '#0969da',
-    magenta: '#8250df',
-    cyan: '#1b7c83',
-    white: '#6e7781',
-    brightBlack: '#57606a',
-    brightWhite: '#24292f',
-  },
-};
+/** Palettes live in `@nest/shared` so settings previews and xterm agree. */
+export const TERMINAL_THEMES = BUILTIN_TERMINAL_THEMES;
 
 /**
  * Mounted xterm instances. A PTY keeps running regardless; evicted terminals
