@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { NestClient } from '@nest/shared';
-import { DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
+import { DEFAULT_TERMINAL_PREFERENCES, resolveTerminalPalette } from '@nest/shared';
 import { Badge, IconButton } from '@nest/ui';
 import { BootSkeleton, FatalScreen } from './components/Boot';
 import { CenterPane } from './components/CenterPane';
@@ -108,6 +108,9 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     sessions,
     settings,
     setSettings,
+    extensions,
+    activeExtensionThemes,
+    refreshExtensions,
     selectedTaskId,
     setSelectedTaskId,
     loading,
@@ -121,6 +124,20 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     refreshAll,
     refreshHarnesses,
   } = useAppBootstrap(client, notify);
+
+  // The xterm palette follows the terminal settings and, when linked, the
+  // chrome theme. One answer for every terminal, computed from the same
+  // resolver the settings preview uses.
+  const resolvedTerminalTheme = useMemo(
+    () =>
+      resolveTerminalPalette(
+        settings?.terminal ?? DEFAULT_TERMINAL_PREFERENCES,
+        settings?.uiTheme ?? 'dark',
+        settings?.uiThemeId,
+        activeExtensionThemes,
+      ),
+    [settings, activeExtensionThemes],
+  );
 
   // Which surface of the center workbench each task shows. The terminals are
   // never part of it: they stay mounted under every surface.
@@ -462,6 +479,11 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         case 'updates:status':
           setUpdateStatus(event.status);
           return;
+        case 'extensions:changed':
+          // Installing, toggling or removing a package changes the themes the
+          // Appearance and Terminal pickers may offer.
+          void refreshExtensions();
+          return;
         default:
           return;
       }
@@ -471,6 +493,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     client,
     gitStore,
     notify,
+    refreshExtensions,
     sessionStatusRef,
     setActivateSessionId,
     setOperations,
@@ -730,6 +753,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           harnesses={visibleHarnesses}
           allHarnessesDisabled={allHarnessesDisabled}
           terminal={settings?.terminal ?? DEFAULT_TERMINAL_PREFERENCES}
+          terminalTheme={resolvedTerminalTheme}
           busy={busy}
           newSessionDefault={settings?.newSessionDefault ?? 'ask'}
           resumableHarnesses={resumableHarnesses}
@@ -858,13 +882,16 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       {settingsOpen ? (
         <SettingsDialog
           client={client}
+          extensions={extensions}
+          activeExtensionThemes={activeExtensionThemes}
           onClose={() => setSettingsOpen(false)}
           onSaved={(nextSettings) => {
             setSettings(nextSettings);
-            applyAppearance(nextSettings);
+            applyAppearance(nextSettings, activeExtensionThemes);
             setSettingsOpen(false);
             notify('info', 'Settings saved');
             void refreshHarnesses();
+            void refreshExtensions();
           }}
         />
       ) : null}

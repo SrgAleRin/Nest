@@ -8,6 +8,7 @@ import type {
   AppSettings,
   DiffDescriptor,
   DiffMode,
+  ExtensionRecord,
   GitBranches,
   GitCommit,
   GitDiff,
@@ -23,6 +24,7 @@ import type {
   RpcResult,
   Session,
   Task,
+  TerminalPreferences,
   UpdateStatus,
 } from '@nest/shared';
 
@@ -236,8 +238,40 @@ export function createMockClient(): NestClient {
     newSessionDefault: 'ask',
     uiDensity: 1,
     uiTheme: 'dark',
+    uiThemeId: null,
     uiFontFamily: '',
     uiAccent: DEFAULT_UI_ACCENT,
+  };
+
+  // Extensions are data-only packages installed by the main process. A browser
+  // tab cannot read a folder, so the list starts empty and only shrinks when
+  // the user removes or disables something.
+  let extensions: ExtensionRecord[] = [];
+
+  const copyExtensions = (): ExtensionRecord[] =>
+    extensions.map((extension) => ({
+      ...extension,
+      themes: extension.themes.map((theme) => ({ ...theme })),
+    }));
+
+  /** The terminal preferences a patch carries, with empty ids cleared. */
+  const mergeTerminal = (value: unknown, previous: TerminalPreferences): TerminalPreferences => {
+    if (!value || typeof value !== 'object') return previous;
+    const input = value as TerminalPreferences;
+    const themeId = typeof input.themeId === 'string' ? input.themeId.trim() : '';
+    return {
+      ...previous,
+      ...input,
+      themeId: themeId ? themeId : null,
+      linkToUiTheme: input.linkToUiTheme ? true : undefined,
+    };
+  };
+
+  /** A theme id from a patch: `null`/empty clears it, a string is trimmed. */
+  const mergeUiThemeId = (value: unknown, previous: string | null | undefined) => {
+    if (value === null) return null;
+    if (typeof value === 'string') return value.trim() || null;
+    return previous;
   };
 
   const updateStatus = (): UpdateStatus => ({
@@ -624,7 +658,7 @@ export function createMockClient(): NestClient {
           terminal:
             params.terminal === undefined
               ? settings.terminal
-              : (params.terminal as AppSettings['terminal']),
+              : mergeTerminal(params.terminal, settings.terminal),
           worktreeRoot:
             typeof params.worktreeRoot === 'string'
               ? params.worktreeRoot.trim()
@@ -653,6 +687,7 @@ export function createMockClient(): NestClient {
             typeof params.uiTheme === 'string'
               ? (params.uiTheme as AppSettings['uiTheme'])
               : settings.uiTheme,
+          uiThemeId: mergeUiThemeId(params.uiThemeId, settings.uiThemeId),
           uiFontFamily:
             typeof params.uiFontFamily === 'string'
               ? params.uiFontFamily.trim()
@@ -662,6 +697,31 @@ export function createMockClient(): NestClient {
         };
         return settings;
       }
+      case 'extensions.list':
+        return copyExtensions();
+      case 'extensions.install':
+        // A browser tab has no folder picker and no profile directory.
+        return null;
+      case 'extensions.setEnabled': {
+        const id = String(params.id);
+        const enabled = Boolean(params.enabled);
+        const extension = extensions.find((candidate) => candidate.id === id);
+        if (!extension) throw new Error(`Extension ${id} is not installed`);
+        const updated: ExtensionRecord = {
+          ...extension,
+          enabled,
+          status: enabled ? 'active' : 'disabled',
+          error: enabled ? extension.error : null,
+          updatedAt: new Date().toISOString(),
+        };
+        extensions = extensions.map((candidate) => (candidate.id === id ? updated : candidate));
+        emit({ type: 'extensions:changed' });
+        return { ...updated, themes: updated.themes.map((theme) => ({ ...theme })) };
+      }
+      case 'extensions.remove':
+        extensions = extensions.filter((candidate) => candidate.id !== String(params.id));
+        emit({ type: 'extensions:changed' });
+        return undefined;
       case 'updates.status':
       case 'updates.check':
         return updateStatus();
