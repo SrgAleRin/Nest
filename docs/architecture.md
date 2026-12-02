@@ -18,6 +18,7 @@
 | ADR-010 | **SQLite through `node:sqlite`** | built into Node 24 inside Electron 45: no native rebuild, WAL, synchronous API; moving to `better-sqlite3` later stays behind the thin `Db` interface |
 | ADR-011 | **One change context per task** (implemented) | `Source Control`, the list and the diff share the state of the selected workspace; git and the existing IPC stay the source of data, see §7.2.2 |
 | ADR-012 | **Card-based left workspace panel** (implemented) | instead of a session tree and a separate `Activity` block the sidebar is built from task cards following the Orca model: aggregated status, `Agent Activity` smart sorting, grouping/filters in `localStorage` and archive/pin/stage in SQLite, see §6.5.1 and the [plan](left-panel-plan.md) |
+| ADR-013 | **Extensions: data themes, sandboxed plugins** (implemented) | a theme pack carries colour values only and falls back to the built-in theme when it is missing; plugin code runs in its own hidden window on its own session partition, contributes declarative UI only, gets explicit capabilities with consent and per-plugin storage, see the [plan](extensions-plan.md) |
 
 Tauri note: if an installer under 30 MB, a mobile client or a minimal runtime is needed later, we do a
 separate spike on Tauri 2 + `portable-pty` + `xterm`. It is not a one-button migration: the Node core
@@ -133,7 +134,9 @@ Plain Node, no Electron imports.
 | `git` | status, diff, stage, commit, push, worktree list; the project root for a checkout |
 | `comments` | review comments: CRUD, anchor task/file/line, sending into a session |
 | `sessions` | PTY launch, lifecycle, statuses, scrollback; no daemon in the MVP |
-| `settings` | application settings: disabled harness profiles, custom command |
+| `settings` | application settings: disabled harness profiles, custom command, theme selection |
+| `extensions` | extension packages: validation, install/enable/remove, theme resolution, consent |
+| `plugins` | per-plugin storage and settings, scoped to the extension id |
 | `harness` | profile registry, installed detection, resume |
 | `hosts` | `HostAdapter`; only `LocalHost` today |
 | `rpc` | method registration, validation, errors |
@@ -148,6 +151,8 @@ keeps dependencies external, so `packages/core` stays plain Node code without na
 - the IPC router;
 - `WorkspaceWatcher`: `@parcel/watcher` on every workspace and on the project's common git directory,
   debounce and `git:changed`;
+- `PluginHost`: one hidden `BrowserWindow` and session partition per sandboxed plugin, message
+  validation, rate limits and the HTTPS allowlist behind `net:https`;
 - tray and system notifications: a click on a notification shows the window and opens the session;
   deep links later;
 - graceful shutdown: stop the PTYs, close the watcher, checkpoint the database.
