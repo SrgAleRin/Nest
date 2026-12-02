@@ -5,13 +5,22 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import type { HarnessConversation, HarnessProfile, NestClient, Session, Task } from '@nest/shared';
+import type {
+  HarnessConversation,
+  HarnessProfile,
+  NestClient,
+  PluginCommandArgs,
+  PluginPanelState,
+  Session,
+  Task,
+} from '@nest/shared';
 import { ComparePanel } from './ComparePanel';
 import { FilesPanel } from './FilesPanel';
 import { HarnessHistory } from './HarnessHistory';
+import { PluginPanelView } from './PluginPanelView';
 import { SessionsPanel } from './SessionsPanel';
 import { SourceControlPanel } from './SourceControlPanel';
-import { ChevronIcon, FolderIcon, SourceControlIcon, TerminalIcon } from './Icons';
+import { ChevronIcon, FolderIcon, PluginIcon, SourceControlIcon, TerminalIcon } from './Icons';
 import type { CompareDiffTarget, FilePreviewTarget, GraphFocus } from '../state/centerTabs';
 import {
   RIGHT_PANEL_MIN_WIDTH,
@@ -25,7 +34,12 @@ import {
  * the center workbench owns them now, so the column keeps the change list next
  * to the patch instead of replacing it.
  */
-export type RightTab = 'files' | 'source-control' | 'sessions' | 'compare';
+export type BuiltInRightTab = 'files' | 'source-control' | 'sessions' | 'compare';
+
+/** A tab that shows one plugin panel: `plugin:<extensionId>/<panelId>`. */
+export type PluginRightTab = `plugin:${string}`;
+
+export type RightTab = BuiltInRightTab | PluginRightTab;
 
 export type RightSectionId = 'files' | 'source-control' | 'sessions';
 
@@ -51,11 +65,24 @@ export const RIGHT_SECTIONS: readonly RightSection[] = [
   },
 ];
 
-/** The section a tab belongs to; a sub-view keeps its owner selected. */
-export function rightSectionOf(tab: RightTab): RightSectionId {
+/** The section a tab belongs to; a plugin tab is its own section. */
+export function rightSectionOf(tab: RightTab): RightSectionId | PluginRightTab {
+  // A plugin tab is selected by its own full id, so the column can tell which
+  // panel is on screen without a second lookup table.
+  if (tab.startsWith('plugin:')) return tab as PluginRightTab;
   if (tab === 'files') return 'files';
   if (tab === 'sessions') return 'sessions';
   return 'source-control';
+}
+
+/** The tab value of one plugin panel. */
+export function pluginTabOf(panel: Pick<PluginPanelState, 'fullId'>): PluginRightTab {
+  return `plugin:${panel.fullId}`;
+}
+
+/** DOM id of a plugin tab button; a slash is not an id character. */
+function pluginTabDomId(fullId: string): string {
+  return `right-tab-plugin-${fullId.replace('/', '-')}`;
 }
 
 export interface RightPanelProps {
@@ -99,6 +126,10 @@ export interface RightPanelProps {
   onWidthChange: (width: number) => void;
   onClose: () => void;
   onOpenPanel: () => void;
+  /** Panels the plugin host offers, in the order they were contributed. */
+  pluginPanels?: readonly PluginPanelState[];
+  /** Runs a command a plugin contributed, from a panel button. */
+  onRunPluginCommand?: (extensionId: string, command: string, args?: PluginCommandArgs) => void;
 }
 
 export function RightPanel(props: RightPanelProps) {
@@ -185,7 +216,15 @@ export function RightPanel(props: RightPanelProps) {
 
   if (!props.open) return rail;
 
-  const section = rightSectionOf(tab);
+  const pluginPanels = props.pluginPanels ?? [];
+  const pluginTab = tab.startsWith('plugin:');
+  const activePlugin = pluginTab
+    ? (pluginPanels.find((candidate) => pluginTabOf(candidate) === tab) ?? null)
+    : null;
+  // A plugin that was disabled or removed takes its tab with it: the column
+  // falls back to Source Control instead of showing an empty body.
+  const section = pluginTab && activePlugin === null ? 'source-control' : rightSectionOf(tab);
+  const labelledBy = activePlugin ? pluginTabDomId(activePlugin.fullId) : `right-tab-${section}`;
 
   const panel = (
     <aside className={`right ${props.drawer ? 'right-drawer' : ''}`} aria-label="Right panel">
@@ -248,6 +287,28 @@ export function RightPanel(props: RightPanelProps) {
               </button>
             );
           })}
+          {pluginPanels.map((item) => {
+            const selected = activePlugin?.fullId === item.fullId;
+            return (
+              <button
+                key={item.fullId}
+                type="button"
+                role="tab"
+                id={pluginTabDomId(item.fullId)}
+                aria-selected={selected}
+                aria-controls="right-panel-body"
+                aria-label={item.title}
+                title={`${item.title} · plugin ${item.extensionId}`}
+                className={`right-tab right-tab-plugin ${selected ? 'selected' : ''}`}
+                onClick={() => setTab(pluginTabOf(item))}
+              >
+                <span className="right-tab-icon" aria-hidden="true">
+                  <PluginIcon name={item.icon ?? 'info'} size={12} />
+                </span>
+                <span className="right-tab-label">{item.title}</span>
+              </button>
+            );
+          })}
         </div>
         <button
           type="button"
@@ -267,7 +328,7 @@ export function RightPanel(props: RightPanelProps) {
         className="right-body"
         id="right-panel-body"
         role="tabpanel"
-        aria-labelledby={`right-tab-${section}`}
+        aria-labelledby={labelledBy}
       >
         {subview === 'compare' ? (
           <div className="right-subhead">
@@ -341,6 +402,16 @@ export function RightPanel(props: RightPanelProps) {
             onOpenCommit={(hash) => props.onOpenGraph({ commitHash: hash })}
             onOpenDiff={props.onOpenCompareDiff}
             onNotify={props.onNotify}
+          />
+        ) : null}
+
+        {activePlugin ? (
+          <PluginPanelView
+            key={activePlugin.fullId}
+            panel={activePlugin}
+            onRunCommand={(command, args) =>
+              props.onRunPluginCommand?.(activePlugin.extensionId, command, args)
+            }
           />
         ) : null}
       </div>

@@ -6984,3 +6984,317 @@ code,
   justify-content: space-between;
   gap: 8px;
 }
+
+/* ---------- settings: plugin consent and settings ---------- */
+
+.extensions-safe-mode {
+  margin: 0;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+  color: var(--text);
+  font-size: calc(10.5px * var(--density));
+  line-height: 1.45;
+}
+
+.extensions-tag {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--blue) 40%, var(--border));
+  border-radius: 999px;
+  color: var(--blue);
+  font: calc(9.5px * var(--density)) var(--mono);
+}
+
+.extensions-capabilities {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.extensions-consent-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--amber) 40%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--amber) 8%, transparent);
+}
+
+.extensions-consent-box p {
+  margin: 0;
+  color: var(--text);
+  font-size: calc(10.5px * var(--density));
+  line-height: 1.45;
+}
+
+.extensions-settings-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.extensions-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+
+.extensions-settings-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.extensions-settings-loading {
+  margin: 0;
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+}
+
+.extensions-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.extensions-settings-status {
+  color: var(--green);
+  font-size: calc(10px * var(--density));
+}
+
+/* ---------- plugin slots: panels and status bar ---------- */
+
+.plugin-panel {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--density));
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: calc(10px * var(--density));
+}
+
+.plugin-nodes {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--density));
+}
+
+.plugin-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+}
+
+.plugin-error {
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--red) 40%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+  color: var(--text);
+  font: calc(10.5px * var(--density)) var(--mono);
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.plugin-stack {
+  display: flex;
+  min-width: 0;
+}
+
+.plugin-stack.dir-vertical {
+  flex-direction: column;
+}
+
+.plugin-stack.dir-horizontal {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.plugin-stack.gap-sm {
+  gap: calc(6px * var(--density));
+}
+
+.plugin-stack.gap-md {
+  gap: calc(12px * var(--density));
+}
+
+.plugin-text {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.plugin-text.variant-title {
+  color: var(--text);
+  font-size: calc(12.5px * var(--density));
+  font-weight: 600;
+}
+
+.plugin-text.variant-body {
+  font-size: calc(11.5px * var(--density));
+}
+
+.plugin-text.variant-caption {
+  font-size: calc(10.5px * var(--density));
+}
+
+.plugin-text.variant-mono {
+  font: calc(11px * var(--density)) var(--mono);
+}
+
+.plugin-text.tone-default {
+  color: var(--text);
+}
+
+.plugin-text.tone-muted {
+  color: var(--muted);
+}
+
+.plugin-text.tone-accent {
+  color: var(--blue);
+}
+
+.plugin-text.tone-success {
+  color: var(--green);
+}
+
+.plugin-text.tone-warn {
+  color: var(--amber);
+}
+
+.plugin-text.tone-danger {
+  color: var(--red);
+}
+
+.plugin-indicator {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--density));
+  min-width: 0;
+  font-size: calc(11.5px * var(--density));
+}
+
+.plugin-indicator-label {
+  color: var(--muted);
+}
+
+.plugin-indicator-value {
+  margin-left: auto;
+  color: var(--text);
+  font: calc(11px * var(--density)) var(--mono);
+}
+
+.plugin-dot,
+.status-plugin-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--dim);
+}
+
+.plugin-dot.tone-accent,
+.status-plugin-dot.tone-accent {
+  background: var(--blue);
+}
+
+.plugin-dot.tone-success,
+.status-plugin-dot.tone-success {
+  background: var(--green);
+}
+
+.plugin-dot.tone-warn,
+.status-plugin-dot.tone-warn {
+  background: var(--amber);
+}
+
+.plugin-dot.tone-danger,
+.status-plugin-dot.tone-danger {
+  background: var(--red);
+}
+
+.plugin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: calc(11px * var(--density));
+}
+
+.plugin-table th,
+.plugin-table td {
+  padding: calc(3px * var(--density)) calc(6px * var(--density));
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.plugin-table th {
+  color: var(--dim);
+  font-size: calc(9.5px * var(--density));
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.plugin-table .align-left {
+  text-align: left;
+}
+
+.plugin-table .align-right {
+  text-align: right;
+}
+
+.plugin-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.plugin-table-empty {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+}
+
+.plugin-divider {
+  margin: calc(2px * var(--density)) 0;
+  border: 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.status-plugin-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: calc(220px * var(--density));
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+button.status-plugin-item {
+  cursor: pointer;
+}
+
+button.status-plugin-item:hover {
+  color: var(--text);
+}

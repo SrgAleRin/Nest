@@ -16,6 +16,8 @@ import type {
   HarnessProfile,
   NestClient,
   NestEvent,
+  PluginSettingValues,
+  PluginSlotSnapshot,
   Project,
   CommentView,
   ReviewComment,
@@ -247,6 +249,72 @@ export function createMockClient(): NestClient {
   // tab cannot read a folder, so the list starts empty and only shrinks when
   // the user removes or disables something.
   let extensions: ExtensionRecord[] = [];
+
+  // The sandbox host lives in the main process, so the preview keeps its own
+  // plugin slots: one demo panel, one status item and one command. Every node
+  // is declarative, exactly like the real host's snapshot.
+  const DEMO_EXTENSION_ID = 'hello-panel';
+  const DEMO_COMMAND = 'refresh';
+  let demoRuns = 0;
+
+  const demoSnapshot = (runs: number): PluginSlotSnapshot => ({
+    safeMode: false,
+    panels: [
+      {
+        extensionId: DEMO_EXTENSION_ID,
+        panelId: 'hello',
+        fullId: `${DEMO_EXTENSION_ID}/hello`,
+        title: 'Hello',
+        icon: 'sparkles',
+        nodes: [
+          {
+            type: 'stack',
+            gap: 'sm',
+            children: [
+              {
+                type: 'text',
+                text: 'This panel is drawn from declarative nodes, never from HTML.',
+                variant: 'body',
+                tone: 'muted',
+              },
+              { type: 'indicator', label: 'Commands run', value: String(runs), tone: 'accent' },
+              { type: 'button', label: 'Run command', command: DEMO_COMMAND },
+              { type: 'divider' },
+              {
+                type: 'table',
+                columns: [
+                  { key: 'name', label: 'Name' },
+                  { key: 'value', label: 'Value', align: 'right' },
+                ],
+                rows: [
+                  { name: 'plugin API', value: 'v1' },
+                  { name: 'slot', value: 'right panel' },
+                ],
+                emptyText: 'No rows',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    statusBarItems: [
+      {
+        extensionId: DEMO_EXTENSION_ID,
+        itemId: 'status',
+        fullId: `${DEMO_EXTENSION_ID}/status`,
+        text: 'Hello',
+        tooltip: 'Demo plugin status item; click it to run its command',
+        command: DEMO_COMMAND,
+        tone: 'success',
+      },
+    ],
+    commands: [
+      { extensionId: DEMO_EXTENSION_ID, commandId: DEMO_COMMAND, title: 'Run the hello panel' },
+    ],
+  });
+
+  let pluginSnapshot: PluginSlotSnapshot = demoSnapshot(demoRuns);
+  const pluginSettings = new Map<string, PluginSettingValues>();
 
   const copyExtensions = (): ExtensionRecord[] =>
     extensions.map((extension) => ({
@@ -722,6 +790,39 @@ export function createMockClient(): NestClient {
         extensions = extensions.filter((candidate) => candidate.id !== String(params.id));
         emit({ type: 'extensions:changed' });
         return undefined;
+      case 'extensions.grantConsent': {
+        const id = String(params.id);
+        const extension = extensions.find((candidate) => candidate.id === id);
+        if (!extension) throw new Error(`Extension ${id} is not installed`);
+        const approved: ExtensionRecord = {
+          ...extension,
+          consentGranted: true,
+          status: extension.enabled ? 'active' : 'disabled',
+          error: null,
+          updatedAt: new Date().toISOString(),
+        };
+        extensions = extensions.map((candidate) => (candidate.id === id ? approved : candidate));
+        emit({ type: 'extensions:changed' });
+        return { ...approved, themes: approved.themes.map((theme) => ({ ...theme })) };
+      }
+      case 'extensions.getPluginSettings':
+        return { ...(pluginSettings.get(String(params.id)) ?? {}) };
+      case 'extensions.updatePluginSettings': {
+        const values = (params.values ?? {}) as PluginSettingValues;
+        pluginSettings.set(String(params.id), { ...values });
+        return { ...values };
+      }
+      case 'plugins.snapshot':
+        return structuredClone(pluginSnapshot);
+      case 'plugins.runCommand': {
+        const command = String(params.command);
+        if (String(params.extensionId) === DEMO_EXTENSION_ID && command === DEMO_COMMAND) {
+          demoRuns += 1;
+          pluginSnapshot = demoSnapshot(demoRuns);
+          emit({ type: 'plugins:updated', snapshot: structuredClone(pluginSnapshot) });
+        }
+        return undefined;
+      }
       case 'updates.status':
       case 'updates.check':
         return updateStatus();

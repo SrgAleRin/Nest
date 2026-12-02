@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import type {
   HarnessProfile,
   NestClient,
+  PluginCommandState,
   Project,
   Session,
   Task,
@@ -65,6 +66,9 @@ export interface PaletteCommandDeps {
   openWholeDiff: () => void;
   openGraph: (focus?: GraphFocus) => void;
   inspectBranch: () => void;
+  /** Commands the active plugins contribute; they run in the sandbox host. */
+  pluginCommands?: readonly PluginCommandState[];
+  onRunPluginCommand?: (extensionId: string, command: string) => void;
 }
 
 /**
@@ -109,6 +113,8 @@ export function usePaletteCommands({
   openWholeDiff,
   openGraph,
   inspectBranch,
+  pluginCommands,
+  onRunPluginCommand,
 }: PaletteCommandDeps): CommandItem[] {
   return useMemo(() => {
     const paletteCommands: CommandItem[] = [];
@@ -442,6 +448,16 @@ export function usePaletteCommands({
       kind: 'action',
       run: () => setPaletteOpen(true),
     });
+    for (const command of pluginCommands ?? []) {
+      paletteCommands.push({
+        id: `plugin:${command.extensionId}:${command.commandId}`,
+        title: command.title,
+        detail: command.extensionId,
+        keywords: `plugin ${command.extensionId} ${command.commandId}`,
+        kind: 'action',
+        run: () => onRunPluginCommand?.(command.extensionId, command.commandId),
+      });
+    }
 
     return paletteCommands;
   }, [
@@ -453,9 +469,11 @@ export function usePaletteCommands({
     inspectBranch,
     leftLayout,
     notify,
+    onRunPluginCommand,
     openGraph,
     openNewTask,
     openWholeDiff,
+    pluginCommands,
     projects,
     resumableHarnesses,
     resumeSession,
