@@ -13,6 +13,7 @@ import { currentAppUrl } from './appUrl';
 import { decideExternalLink, decideNavigation, isAppUrl } from './boundaries';
 import { registerIpc } from './ipc';
 import { setAppBadge, showNotification } from './notifications';
+import { PluginRuntimeManager } from './pluginHost';
 import { resolveProfileName } from './profile';
 import { trayIconDataUrl } from './trayIcon';
 import { UpdateService } from './updates';
@@ -38,8 +39,7 @@ const userData = app.getPath('userData');
 const dbPath = process.env.NEST_DB_PATH ?? path.join(userData, 'nest.db');
 // The default root: the environment override or the platform user-data folder.
 // A path saved in Settings replaces it for new worktrees only.
-const defaultWorktreesRoot =
-  process.env.NEST_WORKTREES_ROOT ?? path.join(userData, 'worktrees');
+const defaultWorktreesRoot = process.env.NEST_WORKTREES_ROOT ?? path.join(userData, 'worktrees');
 const fakeHarnessScript = app.isPackaged
   ? path.join(process.resourcesPath, 'fake-harness.mjs')
   : path.resolve(app.getAppPath(), '../../scripts/fake-harness.mjs');
@@ -49,8 +49,14 @@ let tray: Tray | null = null;
 let core: Core | null = null;
 let watcher: WorkspaceWatcher | null = null;
 let updates: UpdateService | null = null;
+let plugins: PluginRuntimeManager | null = null;
 let shuttingDown = false;
 let quitting = false;
+
+// Safe mode keeps every plugin window closed: the renderer then shows only
+// built-in UI, and nothing untrusted is evaluated.
+const pluginSafeMode =
+  process.env.NEST_DISABLE_PLUGINS === '1' || process.argv.includes('--disable-plugins');
 
 function broadcast(event: NestEvent): void {
   for (const window of BrowserWindow.getAllWindows()) {
@@ -258,7 +264,12 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       extensionsRoot: path.join(userData, 'extensions'),
       appVersion: app.getVersion(),
       customCommand: process.env.NEST_CUSTOM_COMMAND,
-      onEvent: broadcast,
+      // A plugin that appears, changes or goes away changes what may run, so
+      // the runtime is resynchronized on the same event the renderer reloads on.
+      onEvent: (event) => {
+        broadcast(event);
+        if (event.type === 'extensions:changed') void plugins?.sync();
+      },
     });
 
     watcher = new WorkspaceWatcher(broadcast);
@@ -266,6 +277,17 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
 
     const updateService = new UpdateService(() => core!.settings.get(), broadcast);
     updates = updateService;
+
+    const pluginRuntime = new PluginRuntimeManager({
+      core,
+      safeMode: pluginSafeMode,
+      onSnapshotChanged: (snapshot) => broadcast({ type: 'plugins:updated', snapshot }),
+      showNotification: (input) =>
+        showNotification(input, () => {
+          showWindow();
+        }),
+    });
+    plugins = pluginRuntime;
 
     registerIpc({
       core,
@@ -290,10 +312,13 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
         setAppBadge(count);
         tray?.setToolTip(count > 0 ? `Nest — ${count} unread` : 'Nest');
       },
+      plugins: pluginRuntime,
     });
     createWindow();
     createTray();
     updates?.start();
+    // After the window exists so the first snapshot reaches a live renderer.
+    void pluginRuntime.sync();
 
     app.on('activate', () => {
       showWindow();
@@ -313,6 +338,8 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
     shuttingDown = true;
     updates?.stop();
     updates = null;
+    plugins?.stopAll();
+    plugins = null;
     void watcher?.close();
     watcher = null;
     core?.close();

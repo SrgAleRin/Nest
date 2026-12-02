@@ -2,6 +2,7 @@ import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import {
   rpcMethods,
   type AppInfo,
+  type ExtensionRecord,
   type NestEvent,
   type RpcErrorShape,
   type RpcHandlers,
@@ -12,6 +13,7 @@ import { NestError, type Core } from '@nest/core';
 import { currentAppUrl } from './appUrl';
 import { decideExternalLink, isTrustedSenderFrame } from './boundaries';
 import type { NotificationInput } from './notifications';
+import type { PluginRuntimeManager } from './pluginHost';
 import type { UpdateService } from './updates';
 
 export interface IpcContext {
@@ -23,6 +25,18 @@ export interface IpcContext {
   onTasksChanged?: () => void;
   showNotification?: (input: NotificationInput) => boolean;
   setBadge?: (count: number) => void;
+  /** Sandboxed plugin runtime; absent in tests and when plugins are off. */
+  plugins?: PluginRuntimeManager;
+}
+
+/** The installed sandbox plugin `id`, or a refusal. */
+function sandboxExtension(core: Core, id: string): ExtensionRecord {
+  const record = core.extensions.list().find((candidate) => candidate.id === id);
+  if (!record) throw new NestError('extension_not_found', `Extension ${id} is not installed`);
+  if (record.execution !== 'sandbox') {
+    throw new NestError('invalid_extension', `Extension ${id} is not a sandbox plugin`);
+  }
+  return record;
 }
 
 export function registerIpc(context: IpcContext): void {
@@ -244,31 +258,55 @@ export function registerIpc(context: IpcContext): void {
         : await dialog.showOpenDialog(options);
       const [selected] = result.filePaths;
       if (result.canceled || !selected) return null;
-      return core.extensions.install(selected);
+      const installed = await core.extensions.install(selected);
+      void context.plugins?.sync();
+      return installed;
     },
 
-    'extensions.setEnabled': ({ id, enabled }) => core.extensions.setEnabled(id, enabled),
-
-    'extensions.remove': async ({ id }) => core.extensions.remove(id),
-
-    // Placeholders for the sandboxed plugin surface: the renderer gets an
-    // empty snapshot and a clear error instead of a missing handler.
-    'extensions.grantConsent': () => {
-      throw new NestError('plugin_unsupported', 'Sandboxed plugins are not available yet');
+    'extensions.setEnabled': ({ id, enabled }) => {
+      const record = core.extensions.setEnabled(id, enabled);
+      void context.plugins?.sync();
+      return record;
     },
 
-    'extensions.getPluginSettings': () => {
-      throw new NestError('plugin_unsupported', 'Sandboxed plugins are not available yet');
+    'extensions.remove': async ({ id }) => {
+      await core.extensions.remove(id);
+      void context.plugins?.sync();
     },
 
-    'extensions.updatePluginSettings': () => {
-      throw new NestError('plugin_unsupported', 'Sandboxed plugins are not available yet');
+    // Approving a plugin's capability set is what makes it runnable, so the
+    // runtime is resynchronized before the renderer sees the record.
+    'extensions.grantConsent': ({ id }) => {
+      const record = core.extensions.grantConsent(id);
+      void context.plugins?.sync();
+      return record;
     },
 
-    'plugins.snapshot': () => ({ safeMode: true, panels: [], statusBarItems: [], commands: [] }),
+    'extensions.getPluginSettings': ({ id }) => {
+      const extension = sandboxExtension(core, id);
+      return core.pluginStore.getSettings(id, extension.settingsSchema);
+    },
 
-    'plugins.runCommand': () => {
-      throw new NestError('plugin_unsupported', 'Sandboxed plugins are not available yet');
+    'extensions.updatePluginSettings': ({ id, values }) => {
+      const extension = sandboxExtension(core, id);
+      const saved = core.pluginStore.updateSettings(id, extension.settingsSchema, values);
+      context.plugins?.notifySettingsChanged(id, saved);
+      return saved;
+    },
+
+    'plugins.snapshot': () =>
+      context.plugins?.snapshot() ?? {
+        safeMode: true,
+        panels: [],
+        statusBarItems: [],
+        commands: [],
+      },
+
+    'plugins.runCommand': async ({ extensionId, command, args }) => {
+      if (!context.plugins) {
+        throw new NestError('plugin_unsupported', 'Sandboxed plugins are not available');
+      }
+      await context.plugins.runCommand(extensionId, command, args);
     },
 
     'updates.status': () => context.updates.getStatus(),
