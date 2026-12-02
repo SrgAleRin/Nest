@@ -63,9 +63,22 @@ function sidebarRows(page: Page) {
   return page.locator('.ws-folder-header, .ws-group-header, [data-testid="workspace-card"]');
 }
 
-/** Windows paths compare without case and with one separator. */
+/**
+ * Windows paths compare without case, with one separator, and with 8.3 short
+ * names expanded, because the app stores the real path of a directory.
+ */
 function normalizeComparablePath(value: string | null): string {
-  return (value ?? '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const expanded = value === null ? '' : (longPath(value) ?? value);
+  return expanded.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+/** The long form of an existing path; the input itself when it does not exist. */
+function longPath(value: string): string | null {
+  try {
+    return realpathSync.native(value);
+  } catch {
+    return null;
+  }
 }
 
 /** The inline `--tree-depth` a row carries. */
@@ -126,22 +139,25 @@ async function tasksOfProject(
   page: Page,
   projectPath: string,
 ): Promise<Array<{ id: string; kind: string; workspacePath: string; title: string }>> {
-  return page.evaluate(async (wanted) => {
-    const key = (value: string): string =>
-      value.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
-    const projects = await window.nest!.invoke('projects.list', {});
-    if (!projects.ok) throw new Error(projects.error.message);
-    const project = projects.data.find((candidate) => key(candidate.path) === key(wanted));
-    if (!project) throw new Error(`missing project ${wanted}`);
-    const tasks = await window.nest!.invoke('tasks.list', { projectId: project.id });
-    if (!tasks.ok) throw new Error(tasks.error.message);
-    return tasks.data.map((task) => ({
-      id: task.id,
-      kind: task.kind,
-      workspacePath: task.workspacePath,
-      title: task.title,
-    }));
-  }, projectPath);
+  return page.evaluate(
+    async (wanted) => {
+      const key = (value: string): string =>
+        value.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+      const projects = await window.nest!.invoke('projects.list', {});
+      if (!projects.ok) throw new Error(projects.error.message);
+      const project = projects.data.find((candidate) => key(candidate.path) === key(wanted));
+      if (!project) throw new Error(`missing project ${wanted}`);
+      const tasks = await window.nest!.invoke('tasks.list', { projectId: project.id });
+      if (!tasks.ok) throw new Error(tasks.error.message);
+      return tasks.data.map((task) => ({
+        id: task.id,
+        kind: task.kind,
+        workspacePath: task.workspacePath,
+        title: task.title,
+      }));
+    },
+    longPath(projectPath) ?? projectPath,
+  );
 }
 
 /** Creates a worktree task through the dialog of one project header. */
@@ -163,10 +179,11 @@ async function createWorktreeTask(page: Page, projectLabel: string, title: strin
  * Discovery stores the real path of a repository, and a CI runner hands out an
  * 8.3 short name (`C:\Users\RUNNER~1\...`) for its temp directory. Resolving the
  * name here keeps every path this spec builds comparable with what the app
- * writes, instead of comparing a short name with a long one.
+ * writes, instead of comparing a short name with a long one. The `.native` form
+ * expands short names; the JavaScript one leaves them alone.
  */
 function scratchDirectory(prefix: string): string {
-  return realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
+  return realpathSync.native(mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 test('imports a composite folder, nests repositories, labels workspaces and survives a restart', async () => {
