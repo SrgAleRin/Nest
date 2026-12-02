@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   BUILTIN_CATALOG_THEMES,
   DEFAULT_TERMINAL_PREFERENCES,
@@ -15,6 +15,9 @@ import {
   type HarnessProfile,
   type NestClient,
   type NewSessionDefault,
+  type PluginCapability,
+  type PluginSettingDefinition,
+  type PluginSettingValues,
   type ResolvedExtensionTheme,
   type TerminalPreferences,
   type UiTheme,
@@ -39,6 +42,8 @@ interface SettingsDialogProps {
   extensions?: ExtensionRecord[];
   /** Themes the shell resolved, used until the dialog's own list arrives. */
   activeExtensionThemes?: ResolvedExtensionTheme[];
+  /** True after a plugin fault: sandbox plugins stay paused until a restart. */
+  safeMode?: boolean;
 }
 
 const UI_THEMES: ReadonlyArray<{ value: UiTheme; label: string }> = [
@@ -56,12 +61,34 @@ function belongsTo(id: string | null | undefined, extensionId: string): boolean 
   return Boolean(id && id.startsWith(`${extensionId}/`));
 }
 
+const CAPABILITY_LABELS: Record<Exclude<PluginCapability['kind'], 'net:https'>, string> = {
+  'storage:own': 'own storage',
+  'settings:own': 'own settings',
+  'notifications:show': 'notifications',
+};
+
+/**
+ * The permissions a sandbox plugin asked for, in the words the consent box
+ * uses. The list comes from the manifest, so the user approves exactly what the
+ * plugin may do and nothing else.
+ */
+export function describeCapabilities(capabilities: readonly PluginCapability[]): string {
+  if (capabilities.length === 0) return 'Permissions: none';
+  const parts = capabilities.map((capability) =>
+    capability.kind === 'net:https'
+      ? `HTTPS: ${capability.hosts.join(', ')}`
+      : CAPABILITY_LABELS[capability.kind],
+  );
+  return `Permissions: ${parts.join(', ')}`;
+}
+
 export function SettingsDialog({
   client,
   onClose,
   onSaved,
   extensions: initialExtensions,
   activeExtensionThemes: bootstrapThemes,
+  safeMode = false,
 }: SettingsDialogProps) {
   const [profiles, setProfiles] = useState<HarnessProfile[] | null>(null);
   const [disabled, setDisabled] = useState<Set<string>>(new Set());
@@ -86,6 +113,10 @@ export function SettingsDialog({
   const [extensionsLoaded, setExtensionsLoaded] = useState(false);
   const [installBusy, setInstallBusy] = useState(false);
   const [installStatus, setInstallStatus] = useState<string | null>(null);
+  /** The extension whose consent request is in flight, if any. */
+  const [consentBusyId, setConsentBusyId] = useState<string | null>(null);
+  /** The extension whose plugin settings form is open, if any. */
+  const [pluginSettingsId, setPluginSettingsId] = useState<string | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -334,6 +365,27 @@ export function SettingsDialog({
       setInstallStatus(`Removed ${extension.name}`);
     } catch (removeError) {
       setError(errorMessage(removeError));
+    }
+  };
+
+  /**
+   * Approving the declared permissions is what lets a sandbox plugin run: the
+   * host keeps it paused until the user agrees to the manifest's capability set.
+   */
+  const grantConsent = async (extension: ExtensionRecord): Promise<void> => {
+    setError(null);
+    setConsentBusyId(extension.id);
+    try {
+      const approved = await client.invoke('extensions.grantConsent', { id: extension.id });
+      if (aliveRef.current) {
+        setExtensionList((prev) => prev.map((item) => (item.id === approved.id ? approved : item)));
+      }
+      await refreshExtensions();
+      if (aliveRef.current) setInstallStatus(`Approved ${approved.name}`);
+    } catch (consentError) {
+      setError(errorMessage(consentError));
+    } finally {
+      if (aliveRef.current) setConsentBusyId(null);
     }
   };
 
@@ -703,9 +755,15 @@ export function SettingsDialog({
                 </Button>
               </div>
               <small className="field-hint">
-                Install data theme packages from a local folder. Packages are stored per profile and
-                never execute code.
+                Install theme packs and sandboxed plugins from a local folder. A theme pack only
+                sets colour values; a plugin runs in its own sandbox process and only draws the
+                declarative panels it contributes, never markup of its own.
               </small>
+              {safeMode ? (
+                <p className="extensions-safe-mode" role="status">
+                  Plugins are paused (Safe Mode). Only data themes are active.
+                </p>
+              ) : null}
               {installStatus ? <p className="extensions-status">{installStatus}</p> : null}
               {extensionList.length === 0 ? (
                 <p className="extensions-empty">
@@ -736,6 +794,62 @@ export function SettingsDialog({
                           Themes: {extension.themes.map((theme) => theme.title).join(', ')}
                         </p>
                       ) : null}
+                      {extension.execution === 'sandbox' ? (
+                        <>
+                          <div className="extensions-item-meta">
+                            <span className="extensions-tag">
+                              Sandbox API v{extension.pluginApi ?? 1}
+                            </span>
+                            <span className="extensions-capabilities">
+                              {describeCapabilities(extension.capabilities)}
+                            </span>
+                          </div>
+                          {extension.status === 'awaiting_consent' ? (
+                            <div className="extensions-consent-box">
+                              <p>
+                                This plugin stays paused until you approve the permissions above.
+                              </p>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="primary"
+                                disabled={busy || consentBusyId === extension.id}
+                                onClick={() => void grantConsent(extension)}
+                              >
+                                {consentBusyId === extension.id ? 'Approving…' : 'Approve & Enable'}
+                              </Button>
+                            </div>
+                          ) : null}
+                          {extension.runtimeError ? (
+                            <p className="extensions-item-error">{extension.runtimeError}</p>
+                          ) : null}
+                          {extension.settingsSchema.length > 0 && extension.consentGranted ? (
+                            <div className="extensions-settings-block">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() =>
+                                  setPluginSettingsId((current) =>
+                                    current === extension.id ? null : extension.id,
+                                  )
+                                }
+                              >
+                                {pluginSettingsId === extension.id
+                                  ? 'Hide plugin settings'
+                                  : 'Plugin settings'}
+                              </Button>
+                              {pluginSettingsId === extension.id ? (
+                                <PluginSettingsForm
+                                  client={client}
+                                  extension={extension}
+                                  onError={setError}
+                                />
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </>
+                      ) : null}
                       {extension.error ? (
                         <p className="extensions-item-error">{extension.error}</p>
                       ) : null}
@@ -744,7 +858,7 @@ export function SettingsDialog({
                           <input
                             type="checkbox"
                             checked={extension.enabled}
-                            disabled={busy}
+                            disabled={busy || !extension.consentGranted}
                             onChange={(event) =>
                               void setExtensionEnabled(extension, event.target.checked)
                             }
@@ -995,6 +1109,236 @@ export function SettingsDialog({
         </footer>
       </div>
     </div>
+  );
+}
+
+/**
+ * The typed form of one plugin's settings. The host draws the inputs, so a
+ * plugin declares keys, types and defaults but never renders a field itself.
+ */
+function PluginSettingsForm({
+  client,
+  extension,
+  onError,
+}: {
+  client: NestClient;
+  extension: ExtensionRecord;
+  onError: (message: string) => void;
+}) {
+  const [values, setValues] = useState<PluginSettingValues | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void client
+      .invoke('extensions.getPluginSettings', { id: extension.id })
+      .then((loaded) => {
+        if (cancelled) return;
+        // Declared defaults fill the keys the plugin has not written yet.
+        const next: PluginSettingValues = {};
+        for (const definition of extension.settingsSchema) {
+          next[definition.key] = definition.default;
+        }
+        setValues({ ...next, ...loaded });
+      })
+      .catch((loadError: unknown) => {
+        if (!cancelled) onError(errorMessage(loadError));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, extension.id, extension.settingsSchema, onError]);
+
+  const setValue = (key: string, value: string | number | boolean): void => {
+    setValues((prev) => (prev ? { ...prev, [key]: value } : prev));
+  };
+
+  const save = async (): Promise<void> => {
+    if (!values) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const saved = await client.invoke('extensions.updatePluginSettings', {
+        id: extension.id,
+        values,
+      });
+      if (!aliveRef.current) return;
+      setValues(saved);
+      setStatus('Plugin settings saved');
+    } catch (saveError) {
+      if (aliveRef.current) onError(errorMessage(saveError));
+    } finally {
+      if (aliveRef.current) setBusy(false);
+    }
+  };
+
+  if (!values) return <p className="extensions-settings-loading">Loading plugin settings…</p>;
+
+  return (
+    <div className="extensions-settings">
+      {extension.settingsSchema.map((definition) => (
+        <PluginSettingField
+          key={definition.key}
+          definition={definition}
+          value={values[definition.key] ?? definition.default}
+          onChange={(value) => setValue(definition.key, value)}
+        />
+      ))}
+      <div className="extensions-settings-actions">
+        <Button
+          type="button"
+          size="sm"
+          variant="primary"
+          disabled={busy}
+          onClick={() => void save()}
+        >
+          {busy ? 'Saving…' : 'Save plugin settings'}
+        </Button>
+        {status ? <span className="extensions-settings-status">{status}</span> : null}
+      </div>
+    </div>
+  );
+}
+
+/** One declared setting, drawn as the input its type asks for. */
+function PluginSettingField({
+  definition,
+  value,
+  onChange,
+}: {
+  definition: PluginSettingDefinition;
+  value: string | number | boolean;
+  onChange: (value: string | number | boolean) => void;
+}) {
+  const hint = definition.description ? (
+    <small className="field-hint">{definition.description}</small>
+  ) : null;
+
+  if (definition.type === 'boolean') {
+    return (
+      <div className="extensions-settings-row">
+        <label className="settings-check">
+          <input
+            type="checkbox"
+            checked={Boolean(value)}
+            onChange={(event) => onChange(event.target.checked)}
+          />
+          {definition.title}
+        </label>
+        {hint}
+      </div>
+    );
+  }
+
+  if (definition.type === 'string') {
+    return (
+      <label className="field">
+        <span>{definition.title}</span>
+        <input
+          value={String(value)}
+          maxLength={definition.maxLength}
+          spellCheck={false}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        {hint}
+      </label>
+    );
+  }
+
+  return (
+    <PluginNumberField
+      title={definition.title}
+      value={Number(value)}
+      integer={definition.type === 'integer'}
+      min={definition.minimum}
+      max={definition.maximum}
+      hint={hint}
+      onChange={onChange}
+    />
+  );
+}
+
+/**
+ * A declared numeric setting. The box keeps its own text so the user can clear
+ * it and retype freely: a finite number inside the declared range reaches the
+ * plugin on every valid keystroke, and blur or Enter commits a clamped value.
+ */
+function PluginNumberField({
+  title,
+  value,
+  integer,
+  min,
+  max,
+  hint,
+  onChange,
+}: {
+  title: string;
+  value: number;
+  integer: boolean;
+  min?: number | undefined;
+  max?: number | undefined;
+  hint: ReactNode;
+  onChange: (value: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+
+  // A saved value, or one reloaded from the plugin, is the new baseline.
+  useEffect(() => {
+    setText(String(value));
+  }, [value]);
+
+  const inRange = (parsed: number): boolean =>
+    (min === undefined || parsed >= min) && (max === undefined || parsed <= max);
+
+  const commit = (): void => {
+    const parsed = Number(text);
+    if (!Number.isFinite(parsed)) {
+      setText(String(value));
+      return;
+    }
+    let clamped = parsed;
+    if (min !== undefined) clamped = Math.max(min, clamped);
+    if (max !== undefined) clamped = Math.min(max, clamped);
+    if (integer) clamped = Math.round(clamped);
+    onChange(clamped);
+    setText(String(clamped));
+  };
+
+  return (
+    <label className="field">
+      <span>{title}</span>
+      <input
+        type="number"
+        value={text}
+        min={min}
+        max={max}
+        step={integer ? 1 : 'any'}
+        onChange={(event) => {
+          // The box keeps what was typed, including an empty one, so digits can
+          // be deleted; only a finite in-range number is passed on.
+          const next = event.target.value;
+          setText(next);
+          if (next.trim() === '') return;
+          const parsed = Number(next);
+          if (!Number.isFinite(parsed) || !inRange(parsed)) return;
+          onChange(parsed);
+        }}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') commit();
+        }}
+      />
+      {hint}
+    </label>
   );
 }
 

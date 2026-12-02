@@ -6,6 +6,7 @@ import type {
   ExtensionRecord,
   HarnessProfile,
   NestClient,
+  PluginSlotSnapshot,
   Project,
   ResolvedExtensionTheme,
   Session,
@@ -69,6 +70,14 @@ export function applyAppearance(
 /** Level of a non-blocking message shown in the toast corner. */
 export type NoticeLevel = 'info' | 'warn' | 'error';
 
+/** The empty plugin slots: shown until the host answers, and after a failure. */
+export const EMPTY_PLUGIN_SNAPSHOT: PluginSlotSnapshot = {
+  safeMode: false,
+  panels: [],
+  statusBarItems: [],
+  commands: [],
+};
+
 /** Shows a non-blocking message; the shell owns the toast corner. */
 export type Notify = (level: NoticeLevel, message: string) => void;
 
@@ -105,6 +114,10 @@ export interface AppBootstrap {
   /** Themes contributed by the enabled, working extensions. */
   activeExtensionThemes: ResolvedExtensionTheme[];
   refreshExtensions: () => Promise<void>;
+  /** Panels, status bar items and commands the plugin host currently offers. */
+  pluginSnapshot: PluginSlotSnapshot;
+  setPluginSnapshot: Dispatch<SetStateAction<PluginSlotSnapshot>>;
+  refreshPlugins: () => Promise<void>;
   selectedTaskId: string | null;
   setSelectedTaskId: Dispatch<SetStateAction<string | null>>;
   loading: boolean;
@@ -135,6 +148,7 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
   const [harnesses, setHarnesses] = useState<HarnessProfile[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [extensions, setExtensions] = useState<ExtensionRecord[]>([]);
+  const [pluginSnapshot, setPluginSnapshot] = useState<PluginSlotSnapshot>(EMPTY_PLUGIN_SNAPSHOT);
   const activeExtensionThemes = useMemo(
     () => collectActiveExtensionThemes(extensions),
     [extensions],
@@ -172,14 +186,18 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
     setLoading(true);
     setLoadError(null);
     try {
-      const [nextInfo, nextHarnesses, nextSettings, nextExtensions] = await Promise.all([
-        client.invoke('app.info', {}),
-        client.invoke('harness.list', { includeDisabled: true }),
-        client.invoke('settings.get', {}),
-        // Older preloads and the browser mock may not answer: no extension is
-        // not an error, the built-in themes keep working.
-        client.invoke('extensions.list', {}).catch(() => [] as ExtensionRecord[]),
-      ]);
+      const [nextInfo, nextHarnesses, nextSettings, nextExtensions, nextPlugins] =
+        await Promise.all([
+          client.invoke('app.info', {}),
+          client.invoke('harness.list', { includeDisabled: true }),
+          client.invoke('settings.get', {}),
+          // Older preloads and the browser mock may not answer: no extension is
+          // not an error, the built-in themes keep working.
+          client.invoke('extensions.list', {}).catch(() => [] as ExtensionRecord[]),
+          // The plugin host may be absent (Safe Mode, an older preload): no
+          // plugin UI is not an error either.
+          client.invoke('plugins.snapshot', {}).catch(() => EMPTY_PLUGIN_SNAPSHOT),
+        ]);
       const baseline = snapshotBaseline(sessionStateRef.current);
       const [nextProjects, nextTasks, nextSessions] = await Promise.all([
         client.invoke('projects.list', {}),
@@ -190,6 +208,7 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
       setHarnesses(nextHarnesses);
       setSettings(nextSettings);
       setExtensions(nextExtensions);
+      setPluginSnapshot(nextPlugins);
       applyAppearance(nextSettings, collectActiveExtensionThemes(nextExtensions));
       setProjects(nextProjects);
       setTasks(nextTasks);
@@ -224,6 +243,14 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
   const refreshExtensions = useCallback(async () => {
     try {
       setExtensions(await client.invoke('extensions.list', {}));
+    } catch (error) {
+      notify('error', errorMessage(error));
+    }
+  }, [client, notify]);
+
+  const refreshPlugins = useCallback(async () => {
+    try {
+      setPluginSnapshot(await client.invoke('plugins.snapshot', {}));
     } catch (error) {
       notify('error', errorMessage(error));
     }
@@ -272,6 +299,9 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
     extensions,
     activeExtensionThemes,
     refreshExtensions,
+    pluginSnapshot,
+    setPluginSnapshot,
+    refreshPlugins,
     selectedTaskId,
     setSelectedTaskId,
     loading,

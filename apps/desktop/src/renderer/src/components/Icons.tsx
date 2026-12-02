@@ -1,4 +1,4 @@
-import type { HarnessId } from '@nest/shared';
+import type { HarnessId, PluginPanelIcon } from '@nest/shared';
 import { fileIconKind } from '../fileIcon';
 
 type IconProps = { size?: number; className?: string };
@@ -361,4 +361,43 @@ export function GearIcon({ size = 14 }: IconProps) {
       <path d="M8 2.2v1.4M8 12.4v1.4M2.2 8h1.4M12.4 8h1.4M3.9 3.9l1 1M11.1 11.1l1 1M12.1 3.9l-1 1M4.9 11.1l-1 1" />
     </svg>
   );
+}
+
+/**
+ * The icons a plugin panel may ask for. They come from the plugin contract, so
+ * a panel cannot name an icon the host does not ship.
+ */
+export function PluginIcon({ name, size = 12 }: { name: PluginPanelIcon; size?: number }) {
+  switch (name) {
+    case 'bar-chart-3':
+      return (
+        <svg {...svgProps(size)}>
+          <path d="M2.5 13.5V6M6.3 13.5V2.5M10.1 13.5V8.5M13.5 13.5V4.5" />
+        </svg>
+      );
+    case 'gauge':
+      return (
+        <svg {...svgProps(size)}>
+          <path d="M2.5 11.5a5.5 5.5 0 0 1 11 0" />
+          <path d="m8 11.5 3-3.5" />
+        </svg>
+      );
+    case 'terminal':
+      return <TerminalIcon size={size} />;
+    case 'sparkles':
+      return (
+        <svg {...svgProps(size)}>
+          <path d="M6 2.5 7.2 6 10.5 7.2 7.2 8.4 6 12 4.8 8.4 1.5 7.2 4.8 6z" />
+          <path d="M11.5 9.5 12.2 11.3 14 12l-1.8.7-.7 1.8-.7-1.8L9 12l1.8-.7z" />
+        </svg>
+      );
+    case 'info':
+    default:
+      return (
+        <svg {...svgProps(size)}>
+          <circle cx="8" cy="8" r="5.8" />
+          <path d="M8 7.2v4M8 4.9v.2" />
+        </svg>
+      );
+  }
 }
