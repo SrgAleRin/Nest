@@ -254,4 +254,34 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    id: 16,
+    name: 'plugin_state',
+    sql: `
+      -- Hash of the capability set the user approved. A sandbox plugin whose
+      -- manifest declares a different set starts disabled until the user
+      -- approves the new permissions, so an update cannot widen access silently.
+      ALTER TABLE extensions
+        ADD COLUMN approved_capabilities_hash TEXT;
+
+      -- Per-plugin key/value storage. Values are JSON text; the service enforces
+      -- the size limits. Rows go away with their extension.
+      CREATE TABLE plugin_storage (
+        extension_id TEXT NOT NULL REFERENCES extensions(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (extension_id, key)
+      );
+
+      -- Per-plugin settings, validated against the manifest's own schema.
+      CREATE TABLE plugin_settings (
+        extension_id TEXT NOT NULL REFERENCES extensions(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (extension_id, key)
+      );
+    `,
+  },
 ];

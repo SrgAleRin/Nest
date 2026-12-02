@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   existsSync,
@@ -11,12 +12,15 @@ import {
 import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import {
   EXTENSION_MANIFEST_FILENAME,
+  EXTENSION_MAX_MAIN_BYTES,
   EXTENSION_MAX_MANIFEST_BYTES,
   EXTENSION_MAX_PACKAGE_BYTES,
+  EXTENSION_MAX_SANDBOX_PACKAGE_BYTES,
   EXTENSION_MAX_THEME_BYTES,
   ExtensionIdSchema,
   ExtensionManifestSchema,
   ThemeFileSchema,
+  canonicalCapabilitiesJson,
   newId,
   nowIso,
   satisfiesNestVersion,
@@ -25,21 +29,28 @@ import {
   type ExtensionRecord,
   type ExtensionThemeContribution,
   type NestEvent,
+  type PluginCapability,
   type ResolvedExtensionTheme,
+  type SandboxExtensionManifest,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
 import { PATH_OUTSIDE_WORKSPACE, isInside, isSafeRelativePath } from '../paths.js';
 
 /**
- * Data-only extension packages.
+ * Extension packages.
  *
- * A package is a folder holding `nest-plugin.json` and the theme files it
- * declares. Nothing in a package is executed, so installing one is a file copy
- * plus a row in SQLite. Copies are staged and swapped in with `rename` so a
- * failed install never leaves half a package behind, and every path coming out
- * of a manifest is checked segment by segment: a symlink or a Windows junction
- * inside a package would otherwise let a theme read anything on disk.
+ * A package is a folder holding `nest-plugin.json` plus what the manifest
+ * declares: theme files for a `data` extension, and for a `sandbox` extension
+ * also the `main` bundle its plugin process runs. A `data` package executes
+ * nothing, so installing one is a file copy plus a row in SQLite. A `sandbox`
+ * package is code, so its capability set is hashed and the plugin stays off
+ * until the user approves exactly that set.
+ *
+ * Copies are staged and swapped in with `rename` so a failed install never
+ * leaves half a package behind, and every path coming out of a manifest is
+ * checked segment by segment: a symlink or a Windows junction inside a package
+ * would otherwise let a manifest read anything on disk.
  */
 
 const PACKAGES_DIR = 'packages';
@@ -64,14 +75,27 @@ interface ExtensionRow {
   source_path: string | null;
   installed_at: string;
   updated_at: string;
+  /** Hash of the capability set the user approved; NULL until they do. */
+  approved_capabilities_hash: string | null;
 }
 
 /** One validated package: manifest, resolved themes and the files to copy. */
-interface ValidatedPackage {
+export interface ValidatedPackage {
   manifest: ExtensionManifest;
   themes: ResolvedExtensionTheme[];
   /** Normalized relative path -> bytes, manifest included, deduplicated. */
   files: Map<string, Buffer>;
+}
+
+/**
+ * Consent fingerprint of a capability set.
+ *
+ * The canonical form sorts capabilities and hosts, so a reordered manifest is
+ * the same permission set and keeps its consent, while any added host or
+ * capability changes the hash and asks the user again.
+ */
+export function capabilitiesHash(capabilities: readonly PluginCapability[]): string {
+  return createHash('sha256').update(canonicalCapabilitiesJson(capabilities)).digest('hex');
 }
 
 export class ExtensionService {
@@ -79,6 +103,8 @@ export class ExtensionService {
   private readonly extensionsRoot: string;
   private readonly currentVersion: string;
   private readonly emitEvent: (event: NestEvent) => void;
+  /** Last runtime failure per plugin id; memory only, a restart clears it. */
+  private readonly runtimeErrors = new Map<string, string>();
 
   constructor(options: ExtensionServiceOptions) {
     this.db = options.db;
@@ -149,6 +175,7 @@ export class ExtensionService {
     const targetDir = path.join(this.packagesRoot, manifest.id);
     const existingRow = this.row(manifest.id);
     const replacedVersion = existsSync(targetDir) ? this.installedVersion(manifest.id) : null;
+    const consent = this.consentForInstall(manifest, existingRow);
 
     let backupDir: string | null = null;
     if (existsSync(targetDir)) {
@@ -169,21 +196,28 @@ export class ExtensionService {
     const now = nowIso();
     this.db
       .prepare(
-        `INSERT INTO extensions (id, enabled, source_path, installed_at, updated_at)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO extensions
+           (id, enabled, source_path, installed_at, updated_at, approved_capabilities_hash)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            enabled = excluded.enabled,
            source_path = excluded.source_path,
            installed_at = excluded.installed_at,
-           updated_at = excluded.updated_at`,
+           updated_at = excluded.updated_at,
+           approved_capabilities_hash = excluded.approved_capabilities_hash`,
       )
       .run(
         manifest.id,
-        existingRow ? existingRow.enabled : 1,
+        consent.enabled,
         source,
         existingRow?.installed_at ?? now,
         now,
+        consent.approvedCapabilitiesHash,
       );
+
+    // A fresh package has not run yet, so an error from the previous version
+    // says nothing about it.
+    this.runtimeErrors.delete(manifest.id);
 
     if (backupDir) await rm(backupDir, { recursive: true, force: true }).catch(() => {});
 
@@ -191,12 +225,53 @@ export class ExtensionService {
     return { extension: this.record(manifest.id), replacedVersion };
   }
 
-  /** Flips the stored switch; the package files stay where they are. */
+  /**
+   * What the install stores for `enabled` and the approved hash.
+   *
+   * A data extension keeps its switch. A sandbox plugin keeps both only while
+   * the capability set is unchanged: a first install, or an update that adds a
+   * permission or a host, lands disabled and awaits consent.
+   */
+  private consentForInstall(
+    manifest: ExtensionManifest,
+    existingRow: ExtensionRow | undefined,
+  ): { enabled: number; approvedCapabilitiesHash: string | null } {
+    if (manifest.execution !== 'sandbox') {
+      return { enabled: existingRow ? existingRow.enabled : 1, approvedCapabilitiesHash: null };
+    }
+
+    const hash = capabilitiesHash(manifest.capabilities);
+    if (existingRow?.approved_capabilities_hash === hash) {
+      return { enabled: existingRow.enabled, approvedCapabilitiesHash: hash };
+    }
+    return { enabled: 0, approvedCapabilitiesHash: null };
+  }
+
+  /**
+   * Flips the stored switch; the package files stay where they are.
+   *
+   * Enabling a sandbox plugin whose current permissions were never approved is
+   * refused: the user has to grant consent explicitly, not through a toggle.
+   */
   setEnabled(id: string, enabled: boolean): ExtensionRecord {
     this.assertId(id);
     const existingRow = this.row(id);
     if (!existingRow && !this.packageExists(id)) {
       throw new NestError('extension_not_found', `Extension ${id} is not installed`);
+    }
+
+    if (enabled) {
+      const current = this.record(id);
+      if (
+        current.execution === 'sandbox' &&
+        !current.consentGranted &&
+        current.status !== 'error' &&
+        current.status !== 'incompatible'
+      ) {
+        throw new NestError('consent_required', 'Plugin permissions must be approved before enabling');
+      }
+    } else {
+      this.runtimeErrors.delete(id);
     }
 
     const now = nowIso();
@@ -212,6 +287,96 @@ export class ExtensionService {
     return this.record(id);
   }
 
+  /**
+   * Records that the user approved this plugin's current capability set.
+   *
+   * The package is validated again first: consent must describe what is on
+   * disk now, not what was installed earlier. A data extension has nothing to
+   * approve and is returned unchanged.
+   */
+  grantConsent(id: string): ExtensionRecord {
+    this.assertId(id);
+    if (!this.packageExists(id)) {
+      throw new NestError('extension_not_found', `Extension ${id} is not installed`);
+    }
+
+    const current = this.record(id);
+    if (current.status === 'incompatible') {
+      throw new NestError(
+        'incompatible_engine',
+        current.error ?? `Extension ${id} requires another Nest version`,
+      );
+    }
+    if (current.status === 'error') {
+      throw new NestError('invalid_extension', current.error ?? `Extension ${id} is not valid`);
+    }
+    if (current.execution !== 'sandbox') return current;
+
+    const existingRow = this.row(id);
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO extensions
+           (id, enabled, source_path, installed_at, updated_at, approved_capabilities_hash)
+         VALUES (?, 1, NULL, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           enabled = 1,
+           approved_capabilities_hash = excluded.approved_capabilities_hash,
+           updated_at = excluded.updated_at`,
+      )
+      .run(id, existingRow?.installed_at ?? now, now, capabilitiesHash(current.capabilities));
+
+    this.runtimeErrors.delete(id);
+    this.emitEvent({ type: 'extensions:changed' });
+    return this.record(id);
+  }
+
+  /** Last runtime failure of a plugin, or null once it starts cleanly again. */
+  setRuntimeError(id: string, error: string | null): void {
+    this.assertId(id);
+    if (error === null) this.runtimeErrors.delete(id);
+    else this.runtimeErrors.set(id, error);
+    this.emitEvent({ type: 'extensions:changed' });
+  }
+
+  /**
+   * The bundle a sandboxed plugin may run, or a refusal.
+   *
+   * Only an active plugin with granted consent gets code, and the file is
+   * re-checked at read time so a bundle replaced after the install is caught.
+   */
+  readSandboxMain(id: string): { manifest: SandboxExtensionManifest; code: string } {
+    const record = this.record(id);
+    if (record.execution !== 'sandbox') {
+      throw new NestError('invalid_extension', `Extension ${id} is not a sandbox plugin`);
+    }
+    if (!record.consentGranted) {
+      throw new NestError(
+        'consent_required',
+        'Plugin permissions must be approved before enabling',
+      );
+    }
+    if (record.status !== 'active') {
+      throw new NestError(
+        'extension_not_active',
+        `Extension ${id} is not active (${record.status})`,
+      );
+    }
+
+    const dir = path.join(this.packagesRoot, id);
+    const { manifest } = readManifestSync(dir);
+    if (manifest.execution !== 'sandbox') {
+      throw new NestError('invalid_extension', `Extension ${id} is not a sandbox plugin`);
+    }
+
+    const mainPath = assertNoSymlinkSegmentsSync(dir, manifest.main);
+    const info = lstatSync(mainPath);
+    assertMainFile(info.isFile(), info.size, manifest.main);
+    const bytes = readFileSync(mainPath);
+    assertUtf8(bytes, manifest.main);
+    return { manifest, code: bytes.toString('utf8') };
+  }
+
   /** Deletes the row first: a leftover folder is reported, not half-deleted. */
   async remove(id: string): Promise<void> {
     this.assertId(id);
@@ -219,8 +384,10 @@ export class ExtensionService {
       throw new NestError('extension_not_found', `Extension ${id} is not installed`);
     }
 
+    // plugin_storage and plugin_settings go with the row through ON DELETE CASCADE.
     this.db.prepare('DELETE FROM extensions WHERE id = ?').run(id);
     await rm(path.join(this.packagesRoot, id), { recursive: true, force: true });
+    this.runtimeErrors.delete(id);
     this.emitEvent({ type: 'extensions:changed' });
   }
 
@@ -334,25 +501,65 @@ export class ExtensionService {
       publisher: manifest.publisher ?? null,
       license: manifest.license ?? null,
       engineRange: manifest.engines.nest,
+      execution: manifest.execution,
+    };
+
+    // Contributions and consent describe a sandbox plugin; a data package has
+    // none of them and nothing to approve.
+    const consentGranted =
+      manifest.execution === 'sandbox'
+        ? row?.approved_capabilities_hash === capabilitiesHash(manifest.capabilities)
+        : true;
+    const contributes = manifest.execution === 'sandbox' ? manifest.contributes : null;
+    const plugin = {
+      pluginApi: manifest.execution === 'sandbox' ? manifest.pluginApi : null,
+      capabilities: manifest.execution === 'sandbox' ? manifest.capabilities : [],
+      consentGranted,
+      panels: contributes?.panels ?? [],
+      commands: contributes?.commands ?? [],
+      statusBarItems: contributes?.statusBarItems ?? [],
+      settingsSchema: contributes?.settings ?? [],
+      runtimeError: this.runtimeErrors.get(id) ?? null,
     };
 
     if (!satisfiesNestVersion(manifest.engines.nest, this.currentVersion)) {
       return {
         ...base,
         ...metadata,
+        ...plugin,
         status: 'incompatible',
         error: `Requires Nest ${manifest.engines.nest} (current ${this.currentVersion})`,
       };
     }
+
     let themes: ResolvedExtensionTheme[];
     try {
       themes = readThemesSync(dir, manifest);
+      assertUniqueContributions(manifest);
+      if (manifest.execution === 'sandbox') assertSandboxMainSync(dir, manifest);
     } catch (error) {
-      return { ...base, ...metadata, status: 'error', error: errorMessage(error) };
+      return { ...base, ...metadata, ...plugin, status: 'error', error: errorMessage(error) };
     }
 
-    if (!base.enabled) return { ...base, ...metadata, status: 'disabled', error: null };
-    return { ...base, ...metadata, status: 'active', error: null, themes };
+    // Consent comes first: a plugin the user never approved is not "disabled",
+    // it is waiting, and its themes stay out of the palette either way.
+    if (!consentGranted) {
+      return {
+        ...base,
+        ...metadata,
+        ...plugin,
+        status: 'awaiting_consent',
+        error: null,
+        themes: [],
+      };
+    }
+    if (!base.enabled) {
+      return { ...base, ...metadata, ...plugin, status: 'disabled', error: null, themes: [] };
+    }
+    if (plugin.runtimeError) {
+      return { ...base, ...metadata, ...plugin, status: 'faulted', error: null, themes };
+    }
+    return { ...base, ...metadata, ...plugin, status: 'active', error: null, themes };
   }
 }
 
@@ -507,6 +714,8 @@ function assertManifestFile(isFile: boolean, size: number): void {
 interface ThemesRead {
   themes: ResolvedExtensionTheme[];
   files: Map<string, Buffer>;
+  /** Bytes counted so far: the manifest plus every distinct theme file. */
+  totalBytes: number;
 }
 
 /**
@@ -518,6 +727,7 @@ async function readThemes(
   manifest: ExtensionManifest,
   manifestBytes: Buffer,
   manifestSize: number,
+  maxBytes: number,
 ): Promise<ThemesRead> {
   const files = new Map<string, Buffer>([[EXTENSION_MANIFEST_FILENAME, manifestBytes]]);
   let totalBytes = manifestSize;
@@ -535,19 +745,14 @@ async function readThemes(
     const normalized = contribution.path.replace(/\\/g, '/');
     if (!files.has(normalized)) {
       totalBytes += themeInfo.size;
-      if (totalBytes > EXTENSION_MAX_PACKAGE_BYTES) {
-        throw new NestError(
-          'extension_too_large',
-          `Extension ${manifest.id} is larger than ${EXTENSION_MAX_PACKAGE_BYTES} bytes`,
-        );
-      }
+      assertPackageSize(manifest.id, totalBytes, maxBytes);
       files.set(normalized, themeBytes);
     }
 
     themes.push(resolveTheme(manifest.id, contribution, themeBytes));
   }
 
-  return { themes, files };
+  return { themes, files, totalBytes };
 }
 
 /** Sync twin of `readThemes`, used by `list()`. */
@@ -608,8 +813,142 @@ export async function validatePackageDirectory(
     );
   }
 
-  const { themes, files } = await readThemes(sourceDir, manifest, read.bytes, read.size);
+  assertUniqueContributions(manifest);
+
+  const maxBytes = packageSizeLimit(manifest);
+  const { themes, files, totalBytes } = await readThemes(
+    sourceDir,
+    manifest,
+    read.bytes,
+    read.size,
+    maxBytes,
+  );
+
+  if (manifest.execution === 'sandbox') {
+    const main = await readMain(sourceDir, manifest);
+    if (!files.has(main.path)) {
+      assertPackageSize(manifest.id, totalBytes + main.size, maxBytes);
+      files.set(main.path, main.bytes);
+    }
+  }
+
   return { manifest, themes, files };
+}
+
+/** A `data` package is themes only; code bundles get the larger allowance. */
+function packageSizeLimit(manifest: ExtensionManifest): number {
+  return manifest.execution === 'sandbox'
+    ? EXTENSION_MAX_SANDBOX_PACKAGE_BYTES
+    : EXTENSION_MAX_PACKAGE_BYTES;
+}
+
+function assertPackageSize(extensionId: string, totalBytes: number, maxBytes: number): void {
+  if (totalBytes > maxBytes) {
+    throw new NestError(
+      'extension_too_large',
+      `Extension ${extensionId} is larger than ${maxBytes} bytes`,
+    );
+  }
+}
+
+interface MainRead {
+  /** Normalized relative path, so the copy step never sees a backslash. */
+  path: string;
+  bytes: Buffer;
+  size: number;
+}
+
+/** Reads the sandbox entry point: a plain file, size-capped and UTF-8 text. */
+async function readMain(
+  sourceDir: string,
+  manifest: SandboxExtensionManifest,
+): Promise<MainRead> {
+  const mainPath = await assertNoSymlinkSegments(sourceDir, manifest.main);
+  const info = await lstat(mainPath);
+  assertMainFile(info.isFile(), info.size, manifest.main);
+
+  const bytes = await readFile(mainPath);
+  assertUtf8(bytes, manifest.main);
+  return { path: manifest.main.replace(/\\/g, '/'), bytes, size: info.size };
+}
+
+/** Sync twin of `readMain`, used by `list()` and `readSandboxMain`. */
+function assertSandboxMainSync(sourceDir: string, manifest: SandboxExtensionManifest): void {
+  const mainPath = assertNoSymlinkSegmentsSync(sourceDir, manifest.main);
+  const info = lstatSync(mainPath);
+  assertMainFile(info.isFile(), info.size, manifest.main);
+  assertUtf8(readFileSync(mainPath), manifest.main);
+}
+
+function assertMainFile(isFile: boolean, size: number, mainPath: string): void {
+  if (!isFile) {
+    throw new NestError('invalid_extension', `main ${mainPath} is not a file`);
+  }
+  if (size > EXTENSION_MAX_MAIN_BYTES) {
+    throw new NestError(
+      'extension_too_large',
+      `main ${mainPath} is larger than ${EXTENSION_MAX_MAIN_BYTES} bytes`,
+    );
+  }
+}
+
+/** A bundle is source text: a stray byte would make the sandbox load junk. */
+function assertUtf8(bytes: Buffer, mainPath: string): void {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new NestError('invalid_extension', `main ${mainPath} is not valid UTF-8`);
+  }
+}
+
+/**
+ * Ids a sandbox contributes must be unique, and a status bar item may only
+ * point at a command the same manifest declares.
+ */
+function assertUniqueContributions(manifest: ExtensionManifest): void {
+  if (manifest.execution !== 'sandbox') return;
+  const { contributes } = manifest;
+
+  assertUniqueIds(
+    manifest.id,
+    'panel',
+    (contributes.panels ?? []).map((panel) => panel.id),
+  );
+  const commandIds = (contributes.commands ?? []).map((command) => command.id);
+  assertUniqueIds(manifest.id, 'command', commandIds);
+  assertUniqueIds(
+    manifest.id,
+    'status bar item',
+    (contributes.statusBarItems ?? []).map((item) => item.id),
+  );
+  assertUniqueIds(
+    manifest.id,
+    'setting',
+    (contributes.settings ?? []).map((setting) => setting.key),
+  );
+
+  const known = new Set(commandIds);
+  for (const item of contributes.statusBarItems ?? []) {
+    if (item.command !== undefined && !known.has(item.command)) {
+      throw new NestError(
+        'invalid_manifest',
+        `Extension ${manifest.id} status bar item ${item.id} calls unknown command ${item.command}`,
+      );
+    }
+  }
+}
+
+function assertUniqueIds(extensionId: string, kind: string, ids: readonly string[]): void {
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (seen.has(id)) {
+      throw new NestError(
+        'invalid_manifest',
+        `Extension ${extensionId} declares ${kind} ${id} twice`,
+      );
+    }
+    seen.add(id);
+  }
 }
 
 function parseManifest(bytes: Buffer): ExtensionManifest {

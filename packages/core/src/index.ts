@@ -8,6 +8,7 @@ import { CommentsService } from './services/comments.js';
 import { ExtensionService } from './services/extensions.js';
 import { FilesService } from './services/files.js';
 import { GitService } from './services/git.js';
+import { PluginStoreService } from './services/pluginStore.js';
 import { ProjectService } from './services/projects.js';
 import { SessionService, type SessionServiceOptions } from './services/sessions.js';
 import { SettingsService } from './services/settings.js';
@@ -37,6 +38,7 @@ export interface Core {
   comments: CommentsService;
   settings: SettingsService;
   extensions: ExtensionService;
+  pluginStore: PluginStoreService;
   harnesses: HarnessRegistry;
   close(): void;
 }
@@ -79,6 +81,7 @@ export function createCore(options: CoreOptions): Core {
     currentVersion: options.appVersion ?? '0.6.0',
     onEvent: emit,
   });
+  const pluginStore = new PluginStoreService(db);
 
   tasks.onBeforeRemove((task) =>
     sessions.stopTasksAndWait([task.id], { subject: 'task' }),
@@ -105,6 +108,7 @@ export function createCore(options: CoreOptions): Core {
     comments,
     settings,
     extensions,
+    pluginStore,
     harnesses,
     close: () => {
       sessions.shutdownAll();
@@ -118,6 +122,8 @@ export type { Db } from './db/database.js';
 export { migrate, openDatabase } from './db/database.js';
 export { migrations } from './db/migrations.js';
 export { DEFAULT_SETTINGS, SettingsService, resolveWorktreesRoot } from './services/settings.js';
-export { ExtensionService } from './services/extensions.js';
+export { ExtensionService, capabilitiesHash, validatePackageDirectory } from './services/extensions.js';
+export type { ExtensionServiceOptions, ValidatedPackage } from './services/extensions.js';
+export { PluginStoreService } from './services/pluginStore.js';
 export { parseUnifiedDiff, buildUntrackedDiff } from './git/diff.js';
 export { gitDir } from './git/exec.js';
