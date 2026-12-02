@@ -1312,6 +1312,24 @@ code,
   color: var(--text);
 }
 
+/*
+ * Plugin panels add a fourth tab and more. Built-in labels keep their full
+ * text and the strip scrolls sideways instead of squeezing every tab into an
+ * ellipsis; without a plugin tab the three-tab layout is untouched.
+ */
+.right-tabs:has(.right-tab-plugin) {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.right-tabs:has(.right-tab-plugin)::-webkit-scrollbar {
+  display: none;
+}
+
+.right-tabs:has(.right-tab-plugin) .right-tab {
+  flex: 0 0 auto;
+}
+
 .right-collapse {
   flex: 0 0 auto;
   margin: 6px 4px;
