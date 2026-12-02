@@ -264,6 +264,66 @@ describe('settings service', () => {
     expect(() => settings.update({ disabledHarnesses: ['nope' as 'claude'] })).toThrow();
     db.close();
   });
+
+  it('stores the UI theme id and drops it again when cleared', () => {
+    const { db, settings } = openSettings('ui-theme-id.db');
+    expect(settings.get()).not.toHaveProperty('uiThemeId');
+
+    expect(settings.update({ uiThemeId: '  demo/midnight  ' }).uiThemeId).toBe('demo/midnight');
+    expect(settings.get().uiThemeId).toBe('demo/midnight');
+    // An unrelated patch keeps it.
+    expect(settings.update({ customCommand: 'agent' }).uiThemeId).toBe('demo/midnight');
+
+    // Clearing removes the key instead of storing null or an empty string.
+    const cleared = settings.update({ uiThemeId: null });
+    expect(cleared).not.toHaveProperty('uiThemeId');
+    expect(settings.get()).not.toHaveProperty('uiThemeId');
+    db.close();
+  });
+
+  it('stores the terminal theme id and the link switch', () => {
+    const { db, settings } = openSettings('terminal-theme.db');
+    const defaults = DEFAULT_SETTINGS.terminal;
+    expect(settings.get().terminal).not.toHaveProperty('themeId');
+    expect(settings.get().terminal).not.toHaveProperty('linkToUiTheme');
+
+    const updated = settings.update({
+      terminal: { ...defaults, themeId: '  demo/midnight  ', linkToUiTheme: true },
+    });
+    expect(updated.terminal).toMatchObject({ themeId: 'demo/midnight', linkToUiTheme: true });
+    expect(settings.get().terminal).toMatchObject({
+      themeId: 'demo/midnight',
+      linkToUiTheme: true,
+    });
+
+    // Clearing both returns the terminal object to its default shape.
+    const cleared = settings.update({ terminal: { ...defaults, themeId: null } });
+    expect(cleared.terminal).not.toHaveProperty('themeId');
+    expect(cleared.terminal).not.toHaveProperty('linkToUiTheme');
+    expect(settings.get().terminal).toEqual(DEFAULT_SETTINGS.terminal);
+    db.close();
+  });
+
+  it('drops unusable theme ids from a legacy row instead of the whole row', () => {
+    const { db, settings } = openSettings('legacy-theme-id.db');
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(
+      'app',
+      JSON.stringify({
+        disabledHarnesses: ['fake'],
+        customCommand: 'agent',
+        uiThemeId: 42,
+        terminal: { ...DEFAULT_SETTINGS.terminal, themeId: '   ', linkToUiTheme: 'yes' },
+      }),
+    );
+
+    const loaded = settings.get();
+    expect(loaded.customCommand).toBe('agent');
+    expect(loaded.disabledHarnesses).toEqual(['fake']);
+    expect(loaded).not.toHaveProperty('uiThemeId');
+    expect(loaded.terminal).not.toHaveProperty('themeId');
+    expect(loaded.terminal).not.toHaveProperty('linkToUiTheme');
+    db.close();
+  });
 });
 
 describe('terminal font family normalization', () => {

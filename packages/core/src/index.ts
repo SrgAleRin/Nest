@@ -1,9 +1,11 @@
 import { mkdirSync } from 'node:fs';
+import path from 'node:path';
 import type { NestEvent } from '@nest/shared';
 import { migrate, openDatabase, type Db } from './db/database.js';
 import { HarnessDiscovery } from './harness/discovery.js';
 import { HarnessRegistry } from './harness/registry.js';
 import { CommentsService } from './services/comments.js';
+import { ExtensionService } from './services/extensions.js';
 import { FilesService } from './services/files.js';
 import { GitService } from './services/git.js';
 import { ProjectService } from './services/projects.js';
@@ -15,6 +17,10 @@ export interface CoreOptions {
   dbPath: string;
   worktreesRoot: string;
   fakeHarnessScript: string;
+  /** Folder holding installed extension packages; defaults next to the database. */
+  extensionsRoot?: string;
+  /** Version an extension's `engines.nest` range is checked against. */
+  appVersion?: string;
   customCommand?: string;
   /** Test seams: PTY factory and crash-snapshot tuning. */
   sessions?: SessionServiceOptions;
@@ -30,6 +36,7 @@ export interface Core {
   sessions: SessionService;
   comments: CommentsService;
   settings: SettingsService;
+  extensions: ExtensionService;
   harnesses: HarnessRegistry;
   close(): void;
 }
@@ -66,6 +73,12 @@ export function createCore(options: CoreOptions): Core {
   sessions.recoverStale();
   sessions.resumePending();
   const comments = new CommentsService(db, tasks, sessions, git);
+  const extensions = new ExtensionService({
+    db,
+    extensionsRoot: options.extensionsRoot ?? path.join(path.dirname(options.dbPath), 'extensions'),
+    currentVersion: options.appVersion ?? '0.6.0',
+    onEvent: emit,
+  });
 
   tasks.onBeforeRemove((task) =>
     sessions.stopTasksAndWait([task.id], { subject: 'task' }),
@@ -91,6 +104,7 @@ export function createCore(options: CoreOptions): Core {
     sessions,
     comments,
     settings,
+    extensions,
     harnesses,
     close: () => {
       sessions.shutdownAll();
@@ -104,5 +118,6 @@ export type { Db } from './db/database.js';
 export { migrate, openDatabase } from './db/database.js';
 export { migrations } from './db/migrations.js';
 export { DEFAULT_SETTINGS, SettingsService, resolveWorktreesRoot } from './services/settings.js';
+export { ExtensionService } from './services/extensions.js';
 export { parseUnifiedDiff, buildUntrackedDiff } from './git/diff.js';
 export { gitDir } from './git/exec.js';
