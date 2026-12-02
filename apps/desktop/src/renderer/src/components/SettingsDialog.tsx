@@ -307,13 +307,21 @@ export function SettingsDialog({
     enabled: boolean,
   ): Promise<void> => {
     setError(null);
+    // The checkbox is controlled, so it must show the new state before the
+    // round trip: the click has to change `checked` synchronously, and the
+    // toggle should not feel laggy while the main process writes the row.
+    setExtensionList((prev) =>
+      prev.map((item) => (item.id === extension.id ? { ...item, enabled } : item)),
+    );
+    // A theme from a package that is no longer active must not stay selected.
+    if (!enabled) clearExtensionSelection(extension.id);
     try {
       await client.invoke('extensions.setEnabled', { id: extension.id, enabled });
-      // A theme from a package that is no longer active must not stay selected.
-      if (!enabled) clearExtensionSelection(extension.id);
       await refreshExtensions();
     } catch (toggleError) {
+      // The write failed: reload the stored rows so the box snaps back.
       setError(errorMessage(toggleError));
+      await refreshExtensions();
     }
   };
 
