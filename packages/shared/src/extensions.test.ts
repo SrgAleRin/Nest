@@ -61,12 +61,19 @@ describe('extension manifest', () => {
     ).toBe(false);
   });
 
-  it('rejects code execution and unknown manifest versions', () => {
+  it('rejects unknown executions and manifest versions', () => {
     expect(ExtensionManifestSchema.safeParse({ ...validManifest, execution: 'node' }).success).toBe(
       false,
     );
+    // A sandbox manifest needs the plugin fields; `data` stays themes-only.
+    expect(
+      ExtensionManifestSchema.safeParse({ ...validManifest, execution: 'sandbox' }).success,
+    ).toBe(false);
     expect(
       ExtensionManifestSchema.safeParse({ ...validManifest, manifestVersion: 2 }).success,
+    ).toBe(true);
+    expect(
+      ExtensionManifestSchema.safeParse({ ...validManifest, manifestVersion: 3 }).success,
     ).toBe(false);
   });
 

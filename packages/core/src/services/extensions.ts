@@ -295,6 +295,14 @@ export class ExtensionService {
       installedAt: row?.installed_at ?? now,
       updatedAt: row?.updated_at ?? now,
       themes: [],
+      pluginApi: null,
+      capabilities: [],
+      consentGranted: true,
+      panels: [],
+      commands: [],
+      statusBarItems: [],
+      settingsSchema: [],
+      runtimeError: null,
     };
 
     const dir = path.join(this.packagesRoot, id);

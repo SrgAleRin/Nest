@@ -1,9 +1,19 @@
 import { z } from 'zod';
+import {
+  KebabIdSchema,
+  PluginCapabilitySchema,
+  PluginCommandContributionSchema,
+  PluginPanelContributionSchema,
+  PluginSettingDefinitionSchema,
+  PluginStatusBarContributionSchema,
+} from './plugins.js';
 
 /**
- * Data-only extensions: a folder with `nest-plugin.json` plus theme JSON files.
- * Nothing here executes code, so the renderer can safely read a manifest and
- * only ever receives validated colour values.
+ * Extensions: a folder with `nest-plugin.json` plus theme JSON files.
+ *
+ * A `data` extension contributes only validated colour values. A `sandbox`
+ * extension adds a `main` bundle that runs in its own process and contributes
+ * declarative panels, commands and settings through the plugin contracts.
  */
 
 /** Manifest file name inside an extension folder. */
@@ -20,9 +30,9 @@ export const EXTENSION_MAX_THEMES = 50;
 /**
  * Extension and theme ids: lowercase alphanumerics and hyphens, 1..64 chars,
  * no leading or trailing hyphen. Slashes and dots are rejected so an id can
- * never be read as a path.
+ * never be read as a path. The shape is shared with plugin ids.
  */
-export const ExtensionIdSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/);
+export const ExtensionIdSchema = KebabIdSchema;
 export type ExtensionId = z.infer<typeof ExtensionIdSchema>;
 
 export const SemverSchema = z
@@ -193,21 +203,58 @@ export const ExtensionThemeContributionSchema = z.strictObject({
 });
 export type ExtensionThemeContribution = z.infer<typeof ExtensionThemeContributionSchema>;
 
-export const ExtensionManifestSchema = z.strictObject({
-  manifestVersion: z.literal(1),
+const ManifestIdentityShape = {
+  manifestVersion: z.union([z.literal(1), z.literal(2)]),
   id: ExtensionIdSchema,
   name: z.string().trim().min(1).max(120),
   version: SemverSchema,
   description: z.string().trim().max(500).optional(),
   publisher: z.string().trim().min(1).max(100).optional(),
   license: z.string().trim().max(100).optional(),
-  /** Only data extensions exist today; code execution is never allowed. */
-  execution: z.literal('data'),
-  engines: z.strictObject({ nest: z.string().trim().min(1).max(64) }),
-  contributes: z.strictObject({
-    themes: z.array(ExtensionThemeContributionSchema).max(EXTENSION_MAX_THEMES).optional(),
-  }),
+};
+
+const ManifestEnginesSchema = z.strictObject({ nest: z.string().trim().min(1).max(64) });
+
+const DataContributesSchema = z.strictObject({
+  themes: z.array(ExtensionThemeContributionSchema).max(EXTENSION_MAX_THEMES).optional(),
 });
+
+const SandboxContributesSchema = z.strictObject({
+  themes: z.array(ExtensionThemeContributionSchema).max(EXTENSION_MAX_THEMES).optional(),
+  commands: z.array(PluginCommandContributionSchema).max(50).optional(),
+  panels: z.array(PluginPanelContributionSchema).max(10).optional(),
+  statusBarItems: z.array(PluginStatusBarContributionSchema).max(10).optional(),
+  settings: z.array(PluginSettingDefinitionSchema).max(40).optional(),
+});
+
+/** Themes only: nothing in this manifest can execute code. */
+export const DataExtensionManifestSchema = z.strictObject({
+  ...ManifestIdentityShape,
+  execution: z.literal('data'),
+  engines: ManifestEnginesSchema,
+  contributes: DataContributesSchema,
+});
+export type DataExtensionManifest = z.infer<typeof DataExtensionManifestSchema>;
+
+/**
+ * A code plugin: `main` is the sandbox entry point and `capabilities` is the
+ * whole permission surface. Anything it contributes is declarative.
+ */
+export const SandboxExtensionManifestSchema = z.strictObject({
+  ...ManifestIdentityShape,
+  execution: z.literal('sandbox'),
+  pluginApi: z.literal(1),
+  main: z.string().trim().min(1).max(260),
+  capabilities: z.array(PluginCapabilitySchema).max(32),
+  engines: ManifestEnginesSchema,
+  contributes: SandboxContributesSchema,
+});
+export type SandboxExtensionManifest = z.infer<typeof SandboxExtensionManifestSchema>;
+
+export const ExtensionManifestSchema = z.discriminatedUnion('execution', [
+  DataExtensionManifestSchema,
+  SandboxExtensionManifestSchema,
+]);
 export type ExtensionManifest = z.infer<typeof ExtensionManifestSchema>;
 
 /** A theme after its file was read and merged with its contribution metadata. */
@@ -222,7 +269,14 @@ export const ResolvedExtensionThemeSchema = z.object({
 });
 export type ResolvedExtensionTheme = z.infer<typeof ResolvedExtensionThemeSchema>;
 
-export const ExtensionStatusSchema = z.enum(['active', 'disabled', 'incompatible', 'error']);
+export const ExtensionStatusSchema = z.enum([
+  'active',
+  'disabled',
+  'incompatible',
+  'error',
+  'awaiting_consent',
+  'faulted',
+]);
 export type ExtensionStatus = z.infer<typeof ExtensionStatusSchema>;
 
 export const ExtensionRecordSchema = z.object({
@@ -232,7 +286,7 @@ export const ExtensionRecordSchema = z.object({
   description: z.string().nullable(),
   publisher: z.string().nullable(),
   license: z.string().nullable(),
-  execution: z.literal('data'),
+  execution: z.enum(['data', 'sandbox']),
   engineRange: z.string(),
   enabled: z.boolean(),
   status: ExtensionStatusSchema,
@@ -241,6 +295,17 @@ export const ExtensionRecordSchema = z.object({
   installedAt: z.string(),
   updatedAt: z.string(),
   themes: z.array(ResolvedExtensionThemeSchema),
+  /** Plugin API version the manifest asked for; null for data extensions. */
+  pluginApi: z.number().int().nullable().default(null),
+  capabilities: z.array(PluginCapabilitySchema).default([]),
+  /** False until the user approved the current capability set. */
+  consentGranted: z.boolean().default(true),
+  panels: z.array(PluginPanelContributionSchema).default([]),
+  commands: z.array(PluginCommandContributionSchema).default([]),
+  statusBarItems: z.array(PluginStatusBarContributionSchema).default([]),
+  settingsSchema: z.array(PluginSettingDefinitionSchema).default([]),
+  /** Last runtime failure reported by the sandbox, cleared on a clean start. */
+  runtimeError: z.string().nullable().default(null),
 });
 export type ExtensionRecord = z.infer<typeof ExtensionRecordSchema>;
 

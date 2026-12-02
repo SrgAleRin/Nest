@@ -34,6 +34,14 @@ function extension(overrides: Partial<ExtensionRecord> = {}): ExtensionRecord {
     installedAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
     themes: [],
+    pluginApi: null,
+    capabilities: [],
+    consentGranted: true,
+    panels: [],
+    commands: [],
+    statusBarItems: [],
+    settingsSchema: [],
+    runtimeError: null,
     ...overrides,
   };
 }
