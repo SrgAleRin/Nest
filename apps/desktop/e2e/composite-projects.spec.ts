@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
@@ -157,9 +157,21 @@ async function createWorktreeTask(page: Page, projectLabel: string, title: strin
   });
 }
 
+/**
+ * A scratch directory whose path is already canonical.
+ *
+ * Discovery stores the real path of a repository, and a CI runner hands out an
+ * 8.3 short name (`C:\Users\RUNNER~1\...`) for its temp directory. Resolving the
+ * name here keeps every path this spec builds comparable with what the app
+ * writes, instead of comparing a short name with a long one.
+ */
+function scratchDirectory(prefix: string): string {
+  return realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
 test('imports a composite folder, nests repositories, labels workspaces and survives a restart', async () => {
   test.setTimeout(420_000);
-  const root = mkdtempSync(path.join(os.tmpdir(), 'nest-composite-'));
+  const root = scratchDirectory('nest-composite-');
   const suite = path.join(root, 'Suite');
   const platform = seedRepo(suite, ['platform']);
   const api = seedRepo(suite, ['platform', 'plugins', 'api']);
@@ -408,7 +420,7 @@ test('imports a composite folder, nests repositories, labels workspaces and surv
 
 test('removes a folder grouping without touching projects, tasks or disk', async () => {
   test.setTimeout(300_000);
-  const root = mkdtempSync(path.join(os.tmpdir(), 'nest-composite-remove-'));
+  const root = scratchDirectory('nest-composite-remove-');
   const suite = path.join(root, 'Suite');
   const alpha = seedRepo(suite, ['alpha']);
 
