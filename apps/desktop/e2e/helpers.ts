@@ -89,7 +89,9 @@ export async function pinWideWindow(app: ElectronApplication): Promise<void> {
   await page.waitForSelector('.app', { timeout: 60_000 });
   const resize = (): Promise<void> =>
     app.evaluate(({ BrowserWindow }, size) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      // Plugin sandboxes are hidden windows of the same process; only the window
+      // that shows the app is the one that has to be wide.
+      const window = BrowserWindow.getAllWindows().find((candidate) => candidate.isVisible());
       if (window) window.setSize(size.width, size.height);
     }, WIDE_WINDOW);
   await resize();
