@@ -1,0 +1,59 @@
+{
+  "manifestVersion": 2,
+  "id": "hello-panel",
+  "name": "Hello Panel",
+  "version": "0.1.0",
+  "description": "The smallest useful sandboxed plugin: a counter panel, a status bar item and two commands.",
+  "execution": "sandbox",
+  "pluginApi": 1,
+  "main": "main.js",
+  "engines": {
+    "nest": ">=0.6.0"
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "hello",
+        "title": "Hello",
+        "icon": "sparkles"
+      }
+    ],
+    "commands": [
+      {
+        "id": "hello.increment",
+        "title": "Hello Panel: Increment counter"
+      },
+      {
+        "id": "hello.reset",
+        "title": "Hello Panel: Reset counter"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "hello.counter",
+        "text": "Hello: 0",
+        "tooltip": "Click to increment Hello Panel counter",
+        "command": "hello.increment",
+        "tone": "accent"
+      }
+    ],
+    "settings": [
+      {
+        "key": "greeting",
+        "type": "string",
+        "title": "Greeting",
+        "description": "Greeting shown in the Hello Panel",
+        "default": "Hello from Nest sandbox",
+        "maxLength": 120
+      }
+    ]
+  }
+}

@@ -1,0 +1,106 @@
+{
+  "manifestVersion": 2,
+  "id": "model-prices",
+  "name": "Model Prices",
+  "version": "0.1.0",
+  "description": "Compares 1M input/output token prices across KodikRouter, Tokenator and TeamoRouter.",
+  "execution": "sandbox",
+  "pluginApi": 1,
+  "main": "main.js",
+  "engines": {
+    "nest": ">=0.6.0"
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "net:https",
+      "hosts": ["api.kodikrouter.ru", "tokenator.cloud", "teamorouter.com", "www.cbr-xml-daily.ru"]
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "prices",
+        "title": "Model Prices",
+        "icon": "bar-chart-3"
+      }
+    ],
+    "commands": [
+      {
+        "id": "model-prices.refresh",
+        "title": "Model Prices: Refresh prices now"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "model-prices.status",
+        "text": "Prices",
+        "tooltip": "Click to refresh model prices",
+        "command": "model-prices.refresh",
+        "tone": "neutral"
+      }
+    ],
+    "settings": [
+      {
+        "key": "refreshHours",
+        "type": "integer",
+        "title": "Refresh interval (hours)",
+        "description": "How long the last report is served before the gateways are asked again.",
+        "default": 24,
+        "minimum": 1,
+        "maximum": 720
+      },
+      {
+        "key": "usdRub",
+        "type": "string",
+        "title": "Custom USD/RUB rate",
+        "description": "Leave empty to use the daily rate of the Central Bank of Russia.",
+        "default": "",
+        "maxLength": 20
+      },
+      {
+        "key": "kodikMarkupPercent",
+        "type": "integer",
+        "title": "Kodik markup (%)",
+        "description": "KodikRouter charges the provider price plus this gateway markup over the USD/RUB rate.",
+        "default": 10,
+        "minimum": 0,
+        "maximum": 200
+      },
+      {
+        "key": "teamorouterMarkupPercent",
+        "type": "integer",
+        "title": "TeamoRouter markup (%)",
+        "description": "TeamoRouter publishes dollar prices; a top-up spread can be added here. 0 uses the Central Bank rate.",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 200
+      },
+      {
+        "key": "tokenatorPackageMln",
+        "type": "integer",
+        "title": "Tokenator package (M tokens)",
+        "description": "Which universal token package the price of 1M tokens is computed from.",
+        "default": 100,
+        "minimum": 1,
+        "maximum": 5000
+      },
+      {
+        "key": "tokenatorRubPerMln",
+        "type": "string",
+        "title": "Tokenator override (RUB / 1M)",
+        "description": "A fixed price of 1M universal tokens instead of the package calculation.",
+        "default": "",
+        "maxLength": 20
+      }
+    ]
+  }
+}

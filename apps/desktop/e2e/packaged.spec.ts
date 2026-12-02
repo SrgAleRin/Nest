@@ -2,9 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import { pinWideWindow, startHarness } from './helpers';
+import { writeEscapeProbe } from './pluginFixtures';
 
 /**
  * Smoke test for the packaged application (pnpm dist output). It proves that
@@ -19,6 +20,8 @@ const unpackedExe = path.join(appDir, 'release', 'win-unpacked', 'Nest.exe');
 const packagedExe = process.env.NEST_E2E_EXE ?? unpackedExe;
 const resourcesDir = path.join(path.dirname(packagedExe), 'resources');
 const fakeHarnessResource = path.join(resourcesDir, 'fake-harness.mjs');
+/** The pilot plugins, shipped in the repository rather than in the bundle. */
+const examplesDir = path.resolve(__dirname, '..', '..', '..', 'examples', 'plugins');
 
 let tempRoot = '';
 let repoPath = '';
@@ -116,4 +119,101 @@ test('the packaged app starts, runs a PTY and keeps its database', async () => {
 
   await app.close();
   app = null;
+});
+
+/**
+ * The sandbox boundary in the packaged build.
+ *
+ * The plugin host is a separate process the installer has to ship, and the
+ * escape probe proves the boundary is the same outside the dev tree: no
+ * `require`, no `process`, no bridge on `window` and no network of its own.
+ * The Hello Panel pilot proves the whole path works there too — install, consent,
+ * a declarative panel, a command and a stored counter.
+ */
+test('the packaged app runs sandboxed plugins behind the same boundary', async () => {
+  test.skip(!existsSync(packagedExe), 'release/win-unpacked is missing: run pnpm dist first');
+
+  const root = path.join(tempRoot, 'plugins');
+  const escapeProbeDir = writeEscapeProbe(path.join(root, 'escape-probe'));
+  const helloPanelDir = path.join(examplesDir, 'hello-panel');
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  const packaged = await electron.launch({
+    executablePath: packagedExe,
+    env: {
+      ...env,
+      NEST_USER_DATA: path.join(root, 'user-data'),
+      NEST_DB_PATH: path.join(root, 'nest.db'),
+      NEST_WORKTREES_ROOT: path.join(root, 'worktrees'),
+      NEST_FAKE_SESSION_DIR: path.join(root, 'fake-sessions'),
+      NEST_DISABLE_SINGLE_INSTANCE: '1',
+      NEST_DISABLE_TRAY: '1',
+      NEST_DISABLE_NOTIFICATIONS: '1',
+      NEST_DISABLE_UPDATES: '1',
+    },
+  });
+  app = packaged;
+
+  const openSettings = async (page: Page): Promise<void> => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(page.locator('.settings-modal')).toBeVisible();
+  };
+
+  /** Installs a folder; the native picker is answered by the main process. */
+  const install = async (page: Page, folder: string, name: string): Promise<Locator> => {
+    await packaged.evaluate(({ dialog }, dir) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
+    }, folder);
+    await openSettings(page);
+    await page.getByRole('button', { name: 'Install from folder…' }).click();
+    const row = page.locator('.extensions-item').filter({ hasText: name });
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await row.getByRole('button', { name: 'Approve & Enable' }).click();
+    await expect(row.locator('.extensions-badge')).toHaveText('active', { timeout: 60_000 });
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.settings-modal')).toHaveCount(0);
+    return row;
+  };
+
+  try {
+    await pinWideWindow(packaged);
+    const page = await packaged.firstWindow();
+
+    // The pilot: a declarative panel, a status bar item and a stored counter.
+    await install(page, helloPanelDir, 'Hello Panel');
+    const helloTab = page.locator('#right-tab-plugin-hello-panel-hello');
+    await expect(helloTab).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('.status-plugin-item').filter({ hasText: 'Hello: 0' })).toHaveCount(
+      1,
+    );
+    await helloTab.click();
+    const panel = page.locator('.right-body .plugin-panel');
+    await expect(panel).toBeVisible();
+    await panel.getByRole('button', { name: 'Increment', exact: true }).click();
+    await expect(
+      panel
+        .locator('.plugin-indicator')
+        .filter({ hasText: 'Clicks' })
+        .locator('.plugin-indicator-value'),
+    ).toHaveText('1');
+    await expect(page.locator('.status-plugin-item').filter({ hasText: 'Hello: 1' })).toHaveCount(
+      1,
+    );
+
+    // The boundary: the same answers the dev build gives.
+    await install(page, escapeProbeDir, 'Escape Probe');
+    const probeTab = page.locator('#right-tab-plugin-escape-probe-probe');
+    await expect(probeTab).toBeVisible({ timeout: 60_000 });
+    await probeTab.click();
+    const probe = page.locator('.right-body .plugin-panel');
+    await expect(probe).toContainText('require: undefined', { timeout: 60_000 });
+    await expect(probe).toContainText('process: undefined');
+    await expect(probe).toContainText(/window\.nest: (absent|undefined)/);
+    await expect(probe).toContainText(/direct fetch: (blocked|absent)/);
+    await expect(probe).toContainText(/httpsRequest evil\.example\.com: rejected/);
+  } finally {
+    await packaged.close().catch(() => {});
+    app = null;
+  }
 });
