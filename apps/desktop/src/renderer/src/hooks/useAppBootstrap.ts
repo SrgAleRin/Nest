@@ -3,14 +3,17 @@ import type { Dispatch, RefObject, SetStateAction } from 'react';
 import type {
   AppInfo,
   AppSettings,
+  ExtensionRecord,
   HarnessProfile,
   NestClient,
+  PluginSlotSnapshot,
   Project,
+  ResolvedExtensionTheme,
   Session,
   Task,
   UpdateStatus,
 } from '@nest/shared';
-import { DEFAULT_UI_ACCENT } from '@nest/shared';
+import { computeAppearanceStylePlan } from '@nest/shared';
 import {
   applySnapshot,
   emptySessions,
@@ -20,34 +23,60 @@ import {
 } from '../state/sessions';
 import { errorMessage } from '../utils';
 
-/** The four settings that repaint the window chrome. */
-export type Appearance = Pick<AppSettings, 'uiTheme' | 'uiDensity' | 'uiFontFamily' | 'uiAccent'>;
+/** The settings that repaint the window chrome. */
+export type Appearance = Pick<
+  AppSettings,
+  'uiTheme' | 'uiThemeId' | 'uiDensity' | 'uiFontFamily' | 'uiAccent'
+>;
+
+/**
+ * The themes an installed extension contributes, flattened out of the rows.
+ * A disabled or broken extension contributes nothing, so its themes disappear
+ * from the pickers and the window falls back to the base scheme.
+ */
+export function collectActiveExtensionThemes(
+  extensions: readonly ExtensionRecord[],
+): ResolvedExtensionTheme[] {
+  return extensions
+    .filter((extension) => extension.enabled && extension.status === 'active')
+    .flatMap((extension) => extension.themes.map((theme) => ({ ...theme })));
+}
 
 /**
  * Writes an appearance onto <html>. `main/index.ts` injects the same rules
  * before the first paint, so a restored window never flashes the wrong theme;
- * `SettingsDialog` mirrors them for its live preview.
+ * `App.tsx` and `SettingsDialog` both call this so the live preview and the
+ * saved window cannot drift apart.
+ *
+ * The plan comes from `@nest/shared`: base scheme first, then the selected
+ * theme's tokens, then an explicit accent, and every token the theme does not
+ * define is removed so a previous theme cannot leak through.
  */
-export function applyAppearance(appearance: Appearance): void {
+export function applyAppearance(
+  appearance: Appearance,
+  activeThemes: readonly ResolvedExtensionTheme[] = [],
+): void {
+  const plan = computeAppearanceStylePlan(appearance, activeThemes);
   const root = document.documentElement;
-  root.dataset.theme = appearance.uiTheme;
-  root.style.setProperty('--density', String(appearance.uiDensity));
-  if (appearance.uiFontFamily.trim()) {
-    root.style.setProperty('--sans', appearance.uiFontFamily);
-  } else {
-    root.style.removeProperty('--sans');
+  root.dataset.theme = plan.dataTheme;
+  for (const [property, value] of Object.entries(plan.setProperties)) {
+    root.style.setProperty(property, value);
   }
-  // The light theme ships a darker accent than the dark default, so an untouched
-  // blue keeps the theme's own --blue; a chosen swatch always wins.
-  if (appearance.uiTheme === 'light' && appearance.uiAccent === DEFAULT_UI_ACCENT) {
-    root.style.removeProperty('--blue');
-  } else {
-    root.style.setProperty('--blue', appearance.uiAccent);
+  for (const property of plan.removeProperties) {
+    root.style.removeProperty(property);
   }
 }
 
 /** Level of a non-blocking message shown in the toast corner. */
 export type NoticeLevel = 'info' | 'warn' | 'error';
+
+/** The empty plugin slots: shown until the host answers, and after a failure. */
+export const EMPTY_PLUGIN_SNAPSHOT: PluginSlotSnapshot = {
+  safeMode: false,
+  panels: [],
+  statusBarItems: [],
+  commands: [],
+};
 
 /** Shows a non-blocking message; the shell owns the toast corner. */
 export type Notify = (level: NoticeLevel, message: string) => void;
@@ -80,6 +109,15 @@ export interface AppBootstrap {
   harnesses: HarnessProfile[];
   settings: AppSettings | null;
   setSettings: Dispatch<SetStateAction<AppSettings | null>>;
+  /** Installed data packages, as the Extensions section lists them. */
+  extensions: ExtensionRecord[];
+  /** Themes contributed by the enabled, working extensions. */
+  activeExtensionThemes: ResolvedExtensionTheme[];
+  refreshExtensions: () => Promise<void>;
+  /** Panels, status bar items and commands the plugin host currently offers. */
+  pluginSnapshot: PluginSlotSnapshot;
+  setPluginSnapshot: Dispatch<SetStateAction<PluginSlotSnapshot>>;
+  refreshPlugins: () => Promise<void>;
   selectedTaskId: string | null;
   setSelectedTaskId: Dispatch<SetStateAction<string | null>>;
   loading: boolean;
@@ -109,6 +147,12 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
   const sessions = useMemo(() => listSessions(sessionState), [sessionState]);
   const [harnesses, setHarnesses] = useState<HarnessProfile[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [extensions, setExtensions] = useState<ExtensionRecord[]>([]);
+  const [pluginSnapshot, setPluginSnapshot] = useState<PluginSlotSnapshot>(EMPTY_PLUGIN_SNAPSHOT);
+  const activeExtensionThemes = useMemo(
+    () => collectActiveExtensionThemes(extensions),
+    [extensions],
+  );
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -142,11 +186,18 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
     setLoading(true);
     setLoadError(null);
     try {
-      const [nextInfo, nextHarnesses, nextSettings] = await Promise.all([
-        client.invoke('app.info', {}),
-        client.invoke('harness.list', { includeDisabled: true }),
-        client.invoke('settings.get', {}),
-      ]);
+      const [nextInfo, nextHarnesses, nextSettings, nextExtensions, nextPlugins] =
+        await Promise.all([
+          client.invoke('app.info', {}),
+          client.invoke('harness.list', { includeDisabled: true }),
+          client.invoke('settings.get', {}),
+          // Older preloads and the browser mock may not answer: no extension is
+          // not an error, the built-in themes keep working.
+          client.invoke('extensions.list', {}).catch(() => [] as ExtensionRecord[]),
+          // The plugin host may be absent (Safe Mode, an older preload): no
+          // plugin UI is not an error either.
+          client.invoke('plugins.snapshot', {}).catch(() => EMPTY_PLUGIN_SNAPSHOT),
+        ]);
       const baseline = snapshotBaseline(sessionStateRef.current);
       const [nextProjects, nextTasks, nextSessions] = await Promise.all([
         client.invoke('projects.list', {}),
@@ -156,7 +207,9 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
       setInfo(nextInfo);
       setHarnesses(nextHarnesses);
       setSettings(nextSettings);
-      applyAppearance(nextSettings);
+      setExtensions(nextExtensions);
+      setPluginSnapshot(nextPlugins);
+      applyAppearance(nextSettings, collectActiveExtensionThemes(nextExtensions));
       setProjects(nextProjects);
       setTasks(nextTasks);
       setSessionState((prev) => applySnapshot(prev, nextSessions, baseline));
@@ -186,6 +239,30 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
       notify('error', errorMessage(error));
     }
   }, [client, notify]);
+
+  const refreshExtensions = useCallback(async () => {
+    try {
+      setExtensions(await client.invoke('extensions.list', {}));
+    } catch (error) {
+      notify('error', errorMessage(error));
+    }
+  }, [client, notify]);
+
+  const refreshPlugins = useCallback(async () => {
+    try {
+      setPluginSnapshot(await client.invoke('plugins.snapshot', {}));
+    } catch (error) {
+      notify('error', errorMessage(error));
+    }
+  }, [client, notify]);
+
+  // A theme can arrive or go away while the window is open: installing,
+  // disabling or removing an extension repaints with the same plan the first
+  // load used, so a removed theme falls straight back to the base scheme.
+  useEffect(() => {
+    if (!settings) return;
+    applyAppearance(settings, activeExtensionThemes);
+  }, [settings, activeExtensionThemes]);
 
   // Full harness list drives resume support, while disabled profiles stay out
   // of the start pickers. Both come from the same cached registry.
@@ -219,6 +296,12 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
     harnesses,
     settings,
     setSettings,
+    extensions,
+    activeExtensionThemes,
+    refreshExtensions,
+    pluginSnapshot,
+    setPluginSnapshot,
+    refreshPlugins,
     selectedTaskId,
     setSelectedTaskId,
     loading,

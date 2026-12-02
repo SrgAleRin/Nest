@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { NestClient } from '@nest/shared';
-import { DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
+import type { NestClient, PluginCommandArgs } from '@nest/shared';
+import { DEFAULT_TERMINAL_PREFERENCES, resolveTerminalPalette } from '@nest/shared';
 import { Badge, IconButton } from '@nest/ui';
 import { BootSkeleton, FatalScreen } from './components/Boot';
 import { CenterPane } from './components/CenterPane';
@@ -9,7 +9,7 @@ import type { GraphActions } from './components/GitGraphPanel';
 import { GearIcon } from './components/Icons';
 import { NewTaskDialog } from './components/NewTaskDialog';
 import { LEFT_PANEL_RAIL_WIDTH, useLeftPanelLayout } from './leftPanelLayout';
-import { RightPanel, type RightTab } from './components/RightPanel';
+import { RightPanel, pluginTabOf, type RightTab } from './components/RightPanel';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar } from './components/Sidebar';
 import { DeleteTaskDialog } from './components/sidebar/DeleteTaskDialog';
@@ -108,6 +108,12 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     sessions,
     settings,
     setSettings,
+    extensions,
+    activeExtensionThemes,
+    refreshExtensions,
+    pluginSnapshot,
+    setPluginSnapshot,
+    refreshPlugins,
     selectedTaskId,
     setSelectedTaskId,
     loading,
@@ -121,6 +127,20 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     refreshAll,
     refreshHarnesses,
   } = useAppBootstrap(client, notify);
+
+  // The xterm palette follows the terminal settings and, when linked, the
+  // chrome theme. One answer for every terminal, computed from the same
+  // resolver the settings preview uses.
+  const resolvedTerminalTheme = useMemo(
+    () =>
+      resolveTerminalPalette(
+        settings?.terminal ?? DEFAULT_TERMINAL_PREFERENCES,
+        settings?.uiTheme ?? 'dark',
+        settings?.uiThemeId,
+        activeExtensionThemes,
+      ),
+    [settings, activeExtensionThemes],
+  );
 
   // Which surface of the center workbench each task shows. The terminals are
   // never part of it: they stay mounted under every surface.
@@ -257,6 +277,29 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   }, [gitStore, selectedTaskId]);
 
   /**
+   * Runs a command a plugin contributed. The renderer never sends code: only
+   * the extension id and the command id the host already knows.
+   */
+  const runPluginCommand = useCallback(
+    async (extensionId: string, command: string, args?: PluginCommandArgs) => {
+      try {
+        await client.invoke('plugins.runCommand', { extensionId, command, args });
+      } catch (error) {
+        notify('error', errorMessage(error));
+      }
+    },
+    [client, notify],
+  );
+
+  // A plugin that is disabled or removed takes its tab with it: the column
+  // falls back to Source Control instead of keeping a tab nothing draws.
+  useEffect(() => {
+    if (!rightTab.startsWith('plugin:')) return;
+    if (pluginSnapshot.panels.some((panel) => pluginTabOf(panel) === rightTab)) return;
+    setRightTab('source-control');
+  }, [pluginSnapshot.panels, rightTab]);
+
+  /**
    * Opens a center tool. A wide column keeps its width and its tab; in a narrow
    * window the right panel is a drawer over the center, so it closes and the
    * tool is visible at once.
@@ -383,6 +426,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     openWholeDiff,
     openGraph,
     inspectBranch,
+    pluginCommands: pluginSnapshot.commands,
+    onRunPluginCommand: (extensionId, command) => void runPluginCommand(extensionId, command),
   });
 
   useEffect(() => {
@@ -462,6 +507,18 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         case 'updates:status':
           setUpdateStatus(event.status);
           return;
+        case 'extensions:changed':
+          // Installing, toggling or removing a package changes the themes the
+          // Appearance and Terminal pickers may offer, and the slots the plugin
+          // host contributes.
+          void refreshExtensions();
+          void refreshPlugins();
+          return;
+        case 'plugins:updated':
+          // The plugin host re-sends its whole slot state: panels, status bar
+          // items and commands always come from one consistent snapshot.
+          setPluginSnapshot(event.snapshot);
+          return;
         default:
           return;
       }
@@ -471,9 +528,12 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     client,
     gitStore,
     notify,
+    refreshExtensions,
+    refreshPlugins,
     sessionStatusRef,
     setActivateSessionId,
     setOperations,
+    setPluginSnapshot,
     setProjects,
     setSessionState,
     setTasks,
@@ -730,6 +790,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           harnesses={visibleHarnesses}
           allHarnessesDisabled={allHarnessesDisabled}
           terminal={settings?.terminal ?? DEFAULT_TERMINAL_PREFERENCES}
+          terminalTheme={resolvedTerminalTheme}
           busy={busy}
           newSessionDefault={settings?.newSessionDefault ?? 'ask'}
           resumableHarnesses={resumableHarnesses}
@@ -789,6 +850,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onOpenGraph={openGraph}
           onOpenCompareDiff={openCompareDiff}
           onOpenFile={openFilePreview}
+          pluginPanels={pluginSnapshot.panels}
+          onRunPluginCommand={runPluginCommand}
         />
       </main>
 
@@ -805,6 +868,40 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           <span className="status-key">sessions</span>
           {selectedSessions.length}
         </span>
+        {pluginSnapshot.statusBarItems.map((item) => {
+          const dot = (
+            <span
+              className={`status-plugin-dot tone-${item.tone ?? 'neutral'}`}
+              aria-hidden="true"
+            />
+          );
+          // An item with a command is a button; one without is plain text.
+          if (!item.command) {
+            return (
+              <span
+                key={item.fullId}
+                className="status-plugin-item"
+                title={item.tooltip ?? item.text}
+              >
+                {dot}
+                {item.text}
+              </span>
+            );
+          }
+          const command = item.command;
+          return (
+            <button
+              key={item.fullId}
+              type="button"
+              className="status-plugin-item"
+              title={item.tooltip ?? item.text}
+              onClick={() => void runPluginCommand(item.extensionId, command)}
+            >
+              {dot}
+              {item.text}
+            </button>
+          );
+        })}
         <span className="status-spacer" />
         {updateStatus?.state === 'downloaded' ? (
           <span className="status-item">
@@ -858,13 +955,17 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       {settingsOpen ? (
         <SettingsDialog
           client={client}
+          extensions={extensions}
+          activeExtensionThemes={activeExtensionThemes}
+          safeMode={pluginSnapshot.safeMode}
           onClose={() => setSettingsOpen(false)}
           onSaved={(nextSettings) => {
             setSettings(nextSettings);
-            applyAppearance(nextSettings);
+            applyAppearance(nextSettings, activeExtensionThemes);
             setSettingsOpen(false);
             notify('info', 'Settings saved');
             void refreshHarnesses();
+            void refreshExtensions();
           }}
         />
       ) : null}

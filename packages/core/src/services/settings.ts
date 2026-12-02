@@ -107,6 +107,9 @@ function upgradeLegacyRow(parsed: unknown): unknown {
   if (typeof density === 'number' && Number.isFinite(density)) {
     row.uiDensity = clampDensity(density);
   }
+  // A theme id written by a hand-edited row may be anything; a broken id only
+  // loses the theme, it must not throw away every other setting.
+  if ('uiThemeId' in row && !isUsableThemeId(row.uiThemeId)) delete row.uiThemeId;
   return row;
 }
 
@@ -125,11 +128,21 @@ function upgradeLegacyTerminal(parsed: unknown): unknown {
   if (typeof next.fontFamily === 'string' && next.fontFamily.trim() === '') {
     next.fontFamily = DEFAULT_TERMINAL_PREFERENCES.fontFamily;
   }
+  if ('themeId' in next && !isUsableThemeId(next.themeId)) delete next.themeId;
+  if ('linkToUiTheme' in next && typeof next.linkToUiTheme !== 'boolean') {
+    delete next.linkToUiTheme;
+  }
 
   return { ...row, terminal: next };
 }
 
 function normalize(settings: AppSettings): AppSettings {
+  // Optional theme fields are omitted rather than set to null so a cleared
+  // value disappears from the stored row and from every equality check.
+  const uiThemeId = normalizeThemeId(settings.uiThemeId);
+  const terminalThemeId = normalizeThemeId(settings.terminal.themeId);
+  const { themeId: _themeId, linkToUiTheme: _linkToUiTheme, ...terminal } = settings.terminal;
+
   return {
     customCommand: settings.customCommand.trim(),
     disabledHarnesses: [...new Set(settings.disabledHarnesses)],
@@ -140,9 +153,11 @@ function normalize(settings: AppSettings): AppSettings {
     ),
     shellCommand: settings.shellCommand.trim(),
     terminal: {
-      ...settings.terminal,
-      fontFamily: normalizeTerminalFontFamily(settings.terminal.fontFamily),
-      lineHeight: Math.min(2, Math.max(1, settings.terminal.lineHeight)),
+      ...terminal,
+      fontFamily: normalizeTerminalFontFamily(terminal.fontFamily),
+      lineHeight: Math.min(2, Math.max(1, terminal.lineHeight)),
+      ...(terminalThemeId ? { themeId: terminalThemeId } : {}),
+      ...(settings.terminal.linkToUiTheme === true ? { linkToUiTheme: true } : {}),
     },
     worktreeRoot: settings.worktreeRoot.trim(),
     copyEnvFiles: settings.copyEnvFiles,
@@ -151,9 +166,22 @@ function normalize(settings: AppSettings): AppSettings {
     newSessionDefault: settings.newSessionDefault,
     uiDensity: clampDensity(settings.uiDensity),
     uiTheme: settings.uiTheme,
+    ...(uiThemeId ? { uiThemeId } : {}),
     uiFontFamily: settings.uiFontFamily.trim(),
     uiAccent: settings.uiAccent.toLowerCase(),
   };
+}
+
+/** Trimmed theme id, or null when there is nothing usable to store. */
+function normalizeThemeId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** A legacy row keeps a theme id only when it is a non-empty string. */
+function isUsableThemeId(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== '';
 }
 
 /** Keeps the scale inside what the slider and the CSS both expect. */

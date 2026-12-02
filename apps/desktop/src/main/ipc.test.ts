@@ -1,13 +1,21 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppInfo } from '@nest/shared';
+import type {
+  AppInfo,
+  ExtensionInstallResult,
+  ExtensionRecord,
+  PluginSettingValues,
+  PluginSlotSnapshot,
+} from '@nest/shared';
 import type { Core } from '@nest/core';
+import type { PluginRuntimeManager } from './pluginHost';
 import type { UpdateService } from './updates';
 
 const state = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   appUrl: null as unknown as URL,
+  showOpenDialog: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -17,7 +25,7 @@ vi.mock('electron', () => ({
     },
   },
   clipboard: { readText: async () => '', writeText: async () => undefined },
-  dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+  dialog: { showOpenDialog: (...args: unknown[]) => state.showOpenDialog(...args) },
   shell: { openExternal: async () => undefined, openPath: async () => '' },
   BrowserWindow: class {},
 }));
@@ -63,6 +71,99 @@ type Handler = (
   error?: { code: string; message: string };
 }>;
 
+/** The extension service the router talks to; every method is observed. */
+const extensions = {
+  list: vi.fn(),
+  install: vi.fn(),
+  setEnabled: vi.fn(),
+  remove: vi.fn(),
+  grantConsent: vi.fn(),
+};
+
+/** Per-plugin storage and settings, owned by the core. */
+const pluginStore = {
+  getSettings: vi.fn(),
+  updateSettings: vi.fn(),
+};
+
+/** The sandbox runtime; the router only forwards to it. */
+const plugins = {
+  sync: vi.fn(),
+  snapshot: vi.fn(),
+  runCommand: vi.fn(),
+  notifySettingsChanged: vi.fn(),
+};
+
+const emptySnapshot: PluginSlotSnapshot = {
+  safeMode: true,
+  panels: [],
+  statusBarItems: [],
+  commands: [],
+};
+
+const demoExtension: ExtensionRecord = {
+  id: 'demo-sunset',
+  name: 'Demo Sunset',
+  version: '1.0.0',
+  description: null,
+  publisher: null,
+  license: null,
+  execution: 'data',
+  engineRange: '*',
+  enabled: true,
+  status: 'active',
+  error: null,
+  sourcePath: null,
+  installedAt: '2025-01-01T00:00:00.000Z',
+  updatedAt: '2025-01-01T00:00:00.000Z',
+  themes: [
+    {
+      id: 'sunset',
+      fullId: 'demo-sunset/sunset',
+      title: 'Sunset',
+      base: 'dark',
+      tokens: { '--bg': '#1c1218', '--text': '#fceef5' },
+      terminal: { background: '#1c1218', foreground: '#fceef5' },
+    },
+  ],
+  pluginApi: null,
+  capabilities: [],
+  consentGranted: true,
+  panels: [],
+  commands: [],
+  statusBarItems: [],
+  settingsSchema: [],
+  runtimeError: null,
+};
+
+const demoPlugin: ExtensionRecord = {
+  id: 'acme-stats',
+  name: 'Acme Stats',
+  version: '1.2.0',
+  description: null,
+  publisher: null,
+  license: null,
+  execution: 'sandbox',
+  engineRange: '*',
+  enabled: true,
+  status: 'active',
+  error: null,
+  sourcePath: null,
+  installedAt: '2025-01-01T00:00:00.000Z',
+  updatedAt: '2025-01-01T00:00:00.000Z',
+  themes: [],
+  pluginApi: 1,
+  capabilities: [{ kind: 'storage:own' }, { kind: 'settings:own' }],
+  consentGranted: true,
+  panels: [{ id: 'overview', title: 'Overview', icon: 'gauge' }],
+  commands: [{ id: 'refresh', title: 'Refresh' }],
+  statusBarItems: [{ id: 'status', text: 'Idle' }],
+  settingsSchema: [
+    { key: 'endpoint', type: 'string', title: 'Endpoint', default: 'https://example.com' },
+  ],
+  runtimeError: null,
+};
+
 function router(): Handler {
   const handler = state.handlers.get('nest:rpc');
   if (!handler) throw new Error('nest:rpc was not registered');
@@ -72,12 +173,27 @@ function router(): Handler {
 beforeEach(() => {
   state.appUrl = appUrl;
   state.handlers.clear();
+  state.showOpenDialog.mockReset();
+  state.showOpenDialog.mockResolvedValue({ canceled: true, filePaths: [] });
+  extensions.list.mockReset();
+  extensions.list.mockReturnValue([]);
+  extensions.install.mockReset();
+  extensions.setEnabled.mockReset();
+  extensions.remove.mockReset();
+  extensions.grantConsent.mockReset();
+  pluginStore.getSettings.mockReset();
+  pluginStore.updateSettings.mockReset();
+  plugins.sync.mockReset();
+  plugins.snapshot.mockReset();
+  plugins.runCommand.mockReset();
+  plugins.notifySettingsChanged.mockReset();
   window = { webContents, isDestroyed: () => false };
   registerIpc({
-    core: {} as Core,
+    core: { extensions, pluginStore } as unknown as Core,
     info: () => info,
     updates: {} as UpdateService,
     getWindow: () => window as never,
+    plugins: plugins as unknown as PluginRuntimeManager,
   });
 });
 
@@ -173,5 +289,224 @@ describe('nest:rpc link policy', () => {
       ok: false,
       error: { code: 'method_not_found' },
     });
+  });
+});
+
+describe('nest:rpc extensions', () => {
+  it('lists the installed extensions', async () => {
+    extensions.list.mockReturnValue([demoExtension]);
+    await expect(router()(event(windowFrame), 'extensions.list', {})).resolves.toEqual({
+      ok: true,
+      data: [demoExtension],
+    });
+    expect(extensions.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('installs nothing when the folder picker is dismissed', async () => {
+    await expect(router()(event(windowFrame), 'extensions.install', {})).resolves.toEqual({
+      ok: true,
+      data: null,
+    });
+    expect(extensions.install).not.toHaveBeenCalled();
+  });
+
+  it('installs the folder the user picked', async () => {
+    const installResult: ExtensionInstallResult = {
+      extension: demoExtension,
+      replacedVersion: null,
+    };
+    state.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ['/tmp/demo-sunset'] });
+    extensions.install.mockResolvedValue(installResult);
+
+    await expect(router()(event(windowFrame), 'extensions.install', {})).resolves.toEqual({
+      ok: true,
+      data: installResult,
+    });
+    expect(extensions.install).toHaveBeenCalledWith('/tmp/demo-sunset');
+  });
+
+  it('rejects an id that could be read as a path before reaching the service', async () => {
+    await expect(
+      router()(event(windowFrame), 'extensions.setEnabled', { id: '../bad', enabled: true }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    expect(extensions.setEnabled).not.toHaveBeenCalled();
+  });
+
+  it('forwards an enable or disable call', async () => {
+    const disabled: ExtensionRecord = { ...demoExtension, enabled: false };
+    extensions.setEnabled.mockReturnValue(disabled);
+
+    await expect(
+      router()(event(windowFrame), 'extensions.setEnabled', { id: 'demo-sunset', enabled: false }),
+    ).resolves.toEqual({ ok: true, data: disabled });
+    expect(extensions.setEnabled).toHaveBeenCalledWith('demo-sunset', false);
+  });
+
+  it('forwards a removal', async () => {
+    extensions.remove.mockResolvedValue(undefined);
+
+    await expect(
+      router()(event(windowFrame), 'extensions.remove', { id: 'demo-sunset' }),
+    ).resolves.toEqual({ ok: true, data: undefined });
+    expect(extensions.remove).toHaveBeenCalledWith('demo-sunset');
+  });
+});
+
+describe('nest:rpc plugin runtime', () => {
+  it('grants consent and resynchronizes the runtime', async () => {
+    const approved: ExtensionRecord = { ...demoPlugin, updatedAt: '2025-02-01T00:00:00.000Z' };
+    extensions.grantConsent.mockReturnValue(approved);
+
+    await expect(
+      router()(event(windowFrame), 'extensions.grantConsent', { id: 'acme-stats' }),
+    ).resolves.toEqual({ ok: true, data: approved });
+    expect(extensions.grantConsent).toHaveBeenCalledWith('acme-stats');
+    expect(plugins.sync).toHaveBeenCalledTimes(1);
+  });
+
+  it('resynchronizes after enabling, removing and installing', async () => {
+    extensions.setEnabled.mockReturnValue(demoPlugin);
+    extensions.remove.mockResolvedValue(undefined);
+    extensions.install.mockResolvedValue({ extension: demoPlugin, replacedVersion: null });
+    state.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ['/tmp/acme-stats'] });
+
+    await router()(event(windowFrame), 'extensions.setEnabled', {
+      id: 'acme-stats',
+      enabled: true,
+    });
+    await router()(event(windowFrame), 'extensions.remove', { id: 'acme-stats' });
+    await router()(event(windowFrame), 'extensions.install', {});
+
+    expect(plugins.sync).toHaveBeenCalledTimes(3);
+  });
+
+  it('reads plugin settings from the store', async () => {
+    const values: PluginSettingValues = { endpoint: 'https://api.example.com' };
+    extensions.list.mockReturnValue([demoPlugin]);
+    pluginStore.getSettings.mockReturnValue(values);
+
+    await expect(
+      router()(event(windowFrame), 'extensions.getPluginSettings', { id: 'acme-stats' }),
+    ).resolves.toEqual({ ok: true, data: values });
+    expect(pluginStore.getSettings).toHaveBeenCalledWith('acme-stats', demoPlugin.settingsSchema);
+  });
+
+  it('refuses settings for a data extension', async () => {
+    extensions.list.mockReturnValue([demoExtension]);
+
+    await expect(
+      router()(event(windowFrame), 'extensions.getPluginSettings', { id: 'demo-sunset' }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_extension' } });
+    expect(pluginStore.getSettings).not.toHaveBeenCalled();
+  });
+
+  it('refuses settings for an extension that is not installed', async () => {
+    extensions.list.mockReturnValue([]);
+
+    await expect(
+      router()(event(windowFrame), 'extensions.getPluginSettings', { id: 'acme-stats' }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'extension_not_found' } });
+  });
+
+  it('saves plugin settings and pushes them to the running plugin', async () => {
+    const saved: PluginSettingValues = { endpoint: 'https://other.example.com' };
+    extensions.list.mockReturnValue([demoPlugin]);
+    pluginStore.updateSettings.mockReturnValue(saved);
+
+    await expect(
+      router()(event(windowFrame), 'extensions.updatePluginSettings', {
+        id: 'acme-stats',
+        values: saved,
+      }),
+    ).resolves.toEqual({ ok: true, data: saved });
+    expect(pluginStore.updateSettings).toHaveBeenCalledWith(
+      'acme-stats',
+      demoPlugin.settingsSchema,
+      saved,
+    );
+    expect(plugins.notifySettingsChanged).toHaveBeenCalledWith('acme-stats', saved);
+  });
+
+  it('returns the runtime snapshot', async () => {
+    const snapshot: PluginSlotSnapshot = {
+      safeMode: false,
+      panels: [
+        {
+          extensionId: 'acme-stats',
+          panelId: 'overview',
+          fullId: 'acme-stats/overview',
+          title: 'Overview',
+          nodes: [{ type: 'divider' }],
+        },
+      ],
+      statusBarItems: [],
+      commands: [],
+    };
+    plugins.snapshot.mockReturnValue(snapshot);
+
+    await expect(router()(event(windowFrame), 'plugins.snapshot', {})).resolves.toEqual({
+      ok: true,
+      data: snapshot,
+    });
+  });
+
+  it('runs a plugin command', async () => {
+    plugins.runCommand.mockResolvedValue(undefined);
+
+    await expect(
+      router()(event(windowFrame), 'plugins.runCommand', {
+        extensionId: 'acme-stats',
+        command: 'refresh',
+        args: { scope: 'all' },
+      }),
+    ).resolves.toEqual({ ok: true, data: undefined });
+    expect(plugins.runCommand).toHaveBeenCalledWith('acme-stats', 'refresh', { scope: 'all' });
+  });
+
+  it('rejects a command id that could be read as a path', async () => {
+    await expect(
+      router()(event(windowFrame), 'plugins.runCommand', {
+        extensionId: 'acme-stats',
+        command: '../refresh',
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    expect(plugins.runCommand).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid extension id before reaching the runtime', async () => {
+    await expect(
+      router()(event(windowFrame), 'plugins.runCommand', {
+        extensionId: '../acme',
+        command: 'refresh',
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    expect(plugins.runCommand).not.toHaveBeenCalled();
+  });
+});
+
+describe('nest:rpc without a plugin runtime', () => {
+  beforeEach(() => {
+    registerIpc({
+      core: { extensions, pluginStore } as unknown as Core,
+      info: () => info,
+      updates: {} as UpdateService,
+      getWindow: () => window as never,
+    });
+  });
+
+  it('reports safe mode and no slots', async () => {
+    await expect(router()(event(windowFrame), 'plugins.snapshot', {})).resolves.toEqual({
+      ok: true,
+      data: emptySnapshot,
+    });
+  });
+
+  it('refuses to run a command', async () => {
+    await expect(
+      router()(event(windowFrame), 'plugins.runCommand', {
+        extensionId: 'acme-stats',
+        command: 'refresh',
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'plugin_unsupported' } });
   });
 });

@@ -3,15 +3,15 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
-import type { ITheme } from '@xterm/xterm';
 import {
+  BUILTIN_TERMINAL_THEMES,
   TerminalReplay,
   type HarnessProfile,
   type NestClient,
   type Session,
   type Task,
   type TerminalPreferences,
-  type TerminalTheme,
+  type ThemeTerminalPalette,
 } from '@nest/shared';
 import { Button, EmptyState } from '@nest/ui';
 import { HarnessIcon, TerminalIcon } from './Icons';
@@ -27,57 +27,6 @@ const SEARCH_DECORATIONS = {
   activeMatchBorder: '#e7ecf6',
   activeMatchColorOverviewRuler: '#e0af68',
 } as const;
-
-export const TERMINAL_THEMES: Record<TerminalTheme, ITheme> = {
-  nest: {
-    background: '#080a0e',
-    foreground: '#e7ecf6',
-    cursor: '#7aa2f7',
-    selectionBackground: 'rgba(122, 162, 247, 0.25)',
-    black: '#1b2230',
-    red: '#f7768e',
-    green: '#9ece6a',
-    yellow: '#e0af68',
-    blue: '#7aa2f7',
-    magenta: '#bb9af7',
-    cyan: '#7dcfff',
-    white: '#c3cbd9',
-    brightBlack: '#5d6676',
-    brightWhite: '#e7ecf6',
-  },
-  solarized: {
-    background: '#002b36',
-    foreground: '#93a1a1',
-    cursor: '#b58900',
-    selectionBackground: 'rgba(147, 161, 161, 0.25)',
-    black: '#073642',
-    red: '#dc322f',
-    green: '#859900',
-    yellow: '#b58900',
-    blue: '#268bd2',
-    magenta: '#d33682',
-    cyan: '#2aa198',
-    white: '#eee8d5',
-    brightBlack: '#586e75',
-    brightWhite: '#fdf6e3',
-  },
-  paper: {
-    background: '#fbfbfa',
-    foreground: '#24292f',
-    cursor: '#0969da',
-    selectionBackground: 'rgba(9, 105, 218, 0.2)',
-    black: '#24292f',
-    red: '#cf222e',
-    green: '#116329',
-    yellow: '#9a6700',
-    blue: '#0969da',
-    magenta: '#8250df',
-    cyan: '#1b7c83',
-    white: '#6e7781',
-    brightBlack: '#57606a',
-    brightWhite: '#24292f',
-  },
-};
 
 /**
  * Mounted xterm instances. A PTY keeps running regardless; evicted terminals
@@ -97,6 +46,12 @@ interface TerminalPaneProps {
   allHarnessesDisabled: boolean;
   /** Fonts, cursor and colours for the xterm instances. */
   terminal: TerminalPreferences;
+  /**
+   * The palette those settings resolve to: a built-in one, or a catalog or
+   * extension theme. Falls back to `terminal.theme` when the shell has not
+   * resolved one yet.
+   */
+  terminalTheme?: ThemeTerminalPalette;
   busy: boolean;
   /**
    * The terminal surface is on screen. The layer itself is never unmounted: it
@@ -120,6 +75,7 @@ export function TerminalPane(props: TerminalPaneProps) {
   const { task, sessions, selectedSessionId, visible } = props;
   const activeSession = sessions.find((session) => session.id === selectedSessionId) ?? null;
   const [mounted, setMounted] = useState<string[]>([]);
+  const terminalTheme = props.terminalTheme ?? BUILTIN_TERMINAL_THEMES[props.terminal.theme];
 
   useEffect(() => {
     if (!selectedSessionId) return;
@@ -178,6 +134,7 @@ export function TerminalPane(props: TerminalPaneProps) {
           client={props.client}
           session={session}
           terminal={props.terminal}
+          terminalTheme={terminalTheme}
           active={session.id === activeSession?.id}
           visible={visible}
           canResume={props.resumableHarnesses.has(session.harnessId)}
@@ -261,6 +218,7 @@ function TerminalView({
   client,
   session,
   terminal,
+  terminalTheme,
   active,
   visible,
   canResume,
@@ -272,6 +230,8 @@ function TerminalView({
   client: NestClient;
   session: Session;
   terminal: TerminalPreferences;
+  /** The resolved xterm palette; changing it repaints without a remount. */
+  terminalTheme: ThemeTerminalPalette;
   /** The selected session of the task. */
   active: boolean;
   /** The terminal surface is the one on screen; a hidden layer never fits. */
@@ -311,25 +271,39 @@ function TerminalView({
   terminalRef.current = terminal;
   const appliedTerminalRef = useRef<TerminalPreferences | null>(null);
 
+  /**
+   * The palette the live `Terminal` carries. It is tracked apart from the
+   * preferences because a theme can change on its own — a terminal linked to
+   * the app theme, or an extension theme enabled elsewhere — and that must
+   * repaint the existing xterm instead of remounting it and losing the PTY.
+   */
+  const themeRef = useRef(terminalTheme);
+  themeRef.current = terminalTheme;
+  const appliedThemeRef = useRef<ThemeTerminalPalette | null>(null);
+
   /** A hidden layer has no box, so it must not be measured or painted. */
   const hostMeasurable = (): boolean => {
     const host = hostRef.current;
     return Boolean(host && host.clientWidth > 0 && host.clientHeight > 0);
   };
 
-  const applyTerminalOptions = useCallback((term: Terminal, prefs: TerminalPreferences): void => {
-    term.options.fontFamily = prefs.fontFamily;
-    term.options.fontSize = prefs.fontSize;
-    // xterm throws on lineHeight < 1 and would abort the assignments below.
-    term.options.lineHeight = Math.max(1, prefs.lineHeight);
-    term.options.scrollback = prefs.scrollback;
-    term.options.cursorStyle = prefs.cursorStyle;
-    term.options.cursorBlink = prefs.cursorBlink;
-    term.options.theme = TERMINAL_THEMES[prefs.theme];
-    appliedTerminalRef.current = prefs;
-    applyFitRef.current();
-    term.refresh(0, Math.max(0, term.rows - 1));
-  }, []);
+  const applyTerminalOptions = useCallback(
+    (term: Terminal, prefs: TerminalPreferences, theme: ThemeTerminalPalette): void => {
+      term.options.fontFamily = prefs.fontFamily;
+      term.options.fontSize = prefs.fontSize;
+      // xterm throws on lineHeight < 1 and would abort the assignments below.
+      term.options.lineHeight = Math.max(1, prefs.lineHeight);
+      term.options.scrollback = prefs.scrollback;
+      term.options.cursorStyle = prefs.cursorStyle;
+      term.options.cursorBlink = prefs.cursorBlink;
+      term.options.theme = theme;
+      appliedTerminalRef.current = prefs;
+      appliedThemeRef.current = theme;
+      applyFitRef.current();
+      term.refresh(0, Math.max(0, term.rows - 1));
+    },
+    [],
+  );
 
   /**
    * A local font can finish loading after xterm measured its fallback glyphs,
@@ -400,8 +374,9 @@ function TerminalView({
     if (!host) return;
 
     // Mount-time snapshot: the effects below compare against it to know which
-    // preferences the live Terminal already carries.
+    // preferences and palette the live Terminal already carries.
     const initialPrefs = terminalRef.current;
+    const initialTheme = themeRef.current;
 
     const term = new Terminal({
       cursorBlink: initialPrefs.cursorBlink,
@@ -418,7 +393,7 @@ function TerminalView({
       // still exposes behind allowProposedApi. xterm is pinned, so the surface
       // cannot drift between releases.
       allowProposedApi: true,
-      theme: TERMINAL_THEMES[initialPrefs.theme],
+      theme: initialTheme,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -426,6 +401,7 @@ function TerminalView({
     termRef.current = term;
     fitRef.current = fit;
     appliedTerminalRef.current = initialPrefs;
+    appliedThemeRef.current = initialTheme;
 
     const search = new SearchAddon();
     term.loadAddon(search);
@@ -617,6 +593,7 @@ function TerminalView({
       searchRef.current = null;
       applyFitRef.current = () => {};
       appliedTerminalRef.current = null;
+      appliedThemeRef.current = null;
       lastSizeRef.current = null;
     };
   }, [client, session.id]);
@@ -630,8 +607,13 @@ function TerminalView({
     const term = termRef.current;
     term?.focus();
     const pending = terminalRef.current;
-    if (term && appliedTerminalRef.current !== pending && hostMeasurable()) {
-      applyTerminalOptions(term, pending);
+    const pendingTheme = themeRef.current;
+    if (
+      term &&
+      (appliedTerminalRef.current !== pending || appliedThemeRef.current !== pendingTheme) &&
+      hostMeasurable()
+    ) {
+      applyTerminalOptions(term, pending, pendingTheme);
     }
     applyFitRef.current();
   }, [active, visible, applyTerminalOptions]);
@@ -639,14 +621,17 @@ function TerminalView({
   // Settings save updates an already-open terminal without remounting it. This
   // only runs while the host is on screen: assigning font options to a hidden
   // terminal makes xterm cache zero-width glyphs. Pending values wait for the
-  // reactivation effect above.
+  // reactivation effect above. A palette change is handled here too, so an
+  // enabled or removed extension theme repaints the live terminal in place.
   useEffect(() => {
     const term = termRef.current;
     if (!term || !active || !visible) return;
-    if (appliedTerminalRef.current === terminal) return;
+    if (appliedTerminalRef.current === terminal && appliedThemeRef.current === terminalTheme) {
+      return;
+    }
     if (!hostMeasurable()) return;
-    applyTerminalOptions(term, terminal);
-  }, [terminal, active, visible, applyTerminalOptions]);
+    applyTerminalOptions(term, terminal, terminalTheme);
+  }, [terminal, terminalTheme, active, visible, applyTerminalOptions]);
 
   // Re-measure once the font stack has loaded: a freshly installed family is
   // used a tick after xterm first measured its fallback glyphs.
@@ -674,7 +659,7 @@ function TerminalView({
       className={`terminal-view ${active ? 'active' : ''}`}
       // The host is inset, so the padding around it must follow the terminal
       // palette instead of the app background.
-      style={{ backgroundColor: TERMINAL_THEMES[terminal.theme].background }}
+      style={{ backgroundColor: terminalTheme.background }}
     >
       {findOpen ? (
         <div className="terminal-find">

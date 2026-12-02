@@ -1,5 +1,12 @@
 import { useEffect } from 'react';
-import type { HarnessProfile, NestClient, Session, Task, TerminalPreferences } from '@nest/shared';
+import type {
+  HarnessProfile,
+  NestClient,
+  Session,
+  Task,
+  TerminalPreferences,
+  ThemeTerminalPalette,
+} from '@nest/shared';
 import { DiffPanel } from './DiffPanel';
 import { FilePreviewPanel } from './FilePreviewPanel';
 import { GitGraphPanel, type GraphActions } from './GitGraphPanel';
@@ -27,6 +34,11 @@ export interface CenterPaneProps {
   harnesses: HarnessProfile[];
   allHarnessesDisabled: boolean;
   terminal: TerminalPreferences;
+  /**
+   * The xterm palette the settings resolve to, which may come from a catalog or
+   * extension theme rather than the built-in `terminal.theme`.
+   */
+  terminalTheme?: ThemeTerminalPalette;
   busy: boolean;
   newSessionDefault: string;
   resumableHarnesses: ReadonlySet<string>;
@@ -126,6 +138,7 @@ export function CenterPane(props: CenterPaneProps) {
             harnesses={props.harnesses}
             allHarnessesDisabled={props.allHarnessesDisabled}
             terminal={props.terminal}
+            terminalTheme={props.terminalTheme}
             busy={props.busy}
             visible={surface === 'terminal'}
             onStart={props.onStart}

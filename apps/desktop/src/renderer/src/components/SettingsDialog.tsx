@@ -1,16 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  BUILTIN_CATALOG_THEMES,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   DEFAULT_UPDATE_FEED_URL,
+  listAvailableThemeOptions,
   normalizeTerminalFontFamily,
+  resolveTerminalPalette,
   UI_ACCENT_PRESETS,
   type AppInfo,
   type AppSettings,
+  type ExtensionRecord,
   type HarnessId,
   type HarnessProfile,
   type NestClient,
   type NewSessionDefault,
+  type PluginCapability,
+  type PluginSettingDefinition,
+  type PluginSettingValues,
+  type ResolvedExtensionTheme,
   type TerminalPreferences,
   type UiTheme,
   type UpdateStatus,
@@ -19,17 +27,24 @@ import { Button } from '@nest/ui';
 import { FontField } from './FontField';
 import { CloseIcon } from './Icons';
 import { SettingsListSkeleton } from './PanelSkeletons';
-import { TERMINAL_THEMES } from './TerminalPane';
+import {
+  applyAppearance,
+  collectActiveExtensionThemes,
+  type Appearance,
+} from '../hooks/useAppBootstrap';
 import { errorMessage } from '../utils';
 
 interface SettingsDialogProps {
   client: NestClient;
   onClose: () => void;
   onSaved: (settings: AppSettings) => void;
+  /** Extension rows the shell already loaded; the dialog refreshes them anyway. */
+  extensions?: ExtensionRecord[];
+  /** Themes the shell resolved, used until the dialog's own list arrives. */
+  activeExtensionThemes?: ResolvedExtensionTheme[];
+  /** True after a plugin fault: sandbox plugins stay paused until a restart. */
+  safeMode?: boolean;
 }
-
-/** The four settings that repaint the window chrome. */
-type Appearance = Pick<AppSettings, 'uiTheme' | 'uiDensity' | 'uiFontFamily' | 'uiAccent'>;
 
 const UI_THEMES: ReadonlyArray<{ value: UiTheme; label: string }> = [
   { value: 'dark', label: 'Dark' },
@@ -37,30 +52,44 @@ const UI_THEMES: ReadonlyArray<{ value: UiTheme; label: string }> = [
   { value: 'light', label: 'Light' },
 ];
 
-/**
- * Writes an appearance onto <html>. Mirrors `applyAppearance` in `App.tsx`; the
- * dialog previews with it, and the same rules keep the boot injection in
- * `main/index.ts` in step.
- */
-function applyAppearance(appearance: Appearance): void {
-  const root = document.documentElement;
-  root.dataset.theme = appearance.uiTheme;
-  root.style.setProperty('--density', String(appearance.uiDensity));
-  if (appearance.uiFontFamily.trim()) {
-    root.style.setProperty('--sans', appearance.uiFontFamily);
-  } else {
-    root.style.removeProperty('--sans');
-  }
-  // The light theme ships a darker accent than the dark default, so an untouched
-  // blue keeps the theme's own --blue; a chosen swatch always wins.
-  if (appearance.uiTheme === 'light' && appearance.uiAccent === DEFAULT_UI_ACCENT) {
-    root.style.removeProperty('--blue');
-  } else {
-    root.style.setProperty('--blue', appearance.uiAccent);
-  }
+function themeLabel(theme: UiTheme): string {
+  return UI_THEMES.find((option) => option.value === theme)?.label ?? theme;
 }
 
-export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps) {
+/** Whether a theme id belongs to the given extension package. */
+function belongsTo(id: string | null | undefined, extensionId: string): boolean {
+  return Boolean(id && id.startsWith(`${extensionId}/`));
+}
+
+const CAPABILITY_LABELS: Record<Exclude<PluginCapability['kind'], 'net:https'>, string> = {
+  'storage:own': 'own storage',
+  'settings:own': 'own settings',
+  'notifications:show': 'notifications',
+};
+
+/**
+ * The permissions a sandbox plugin asked for, in the words the consent box
+ * uses. The list comes from the manifest, so the user approves exactly what the
+ * plugin may do and nothing else.
+ */
+export function describeCapabilities(capabilities: readonly PluginCapability[]): string {
+  if (capabilities.length === 0) return 'Permissions: none';
+  const parts = capabilities.map((capability) =>
+    capability.kind === 'net:https'
+      ? `HTTPS: ${capability.hosts.join(', ')}`
+      : CAPABILITY_LABELS[capability.kind],
+  );
+  return `Permissions: ${parts.join(', ')}`;
+}
+
+export function SettingsDialog({
+  client,
+  onClose,
+  onSaved,
+  extensions: initialExtensions,
+  activeExtensionThemes: bootstrapThemes,
+  safeMode = false,
+}: SettingsDialogProps) {
   const [profiles, setProfiles] = useState<HarnessProfile[] | null>(null);
   const [disabled, setDisabled] = useState<Set<string>>(new Set());
   const [customCommand, setCustomCommand] = useState('');
@@ -76,9 +105,18 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [newSessionDefault, setNewSessionDefault] = useState<NewSessionDefault>('ask');
   const [uiTheme, setUiTheme] = useState<UiTheme>('dark');
+  const [uiThemeId, setUiThemeId] = useState<string | null>(null);
   const [uiDensity, setUiDensity] = useState(1);
   const [uiFontFamily, setUiFontFamily] = useState('');
   const [uiAccent, setUiAccent] = useState(DEFAULT_UI_ACCENT);
+  const [extensionList, setExtensionList] = useState<ExtensionRecord[]>(initialExtensions ?? []);
+  const [extensionsLoaded, setExtensionsLoaded] = useState(false);
+  const [installBusy, setInstallBusy] = useState(false);
+  const [installStatus, setInstallStatus] = useState<string | null>(null);
+  /** The extension whose consent request is in flight, if any. */
+  const [consentBusyId, setConsentBusyId] = useState<string | null>(null);
+  /** The extension whose plugin settings form is open, if any. */
+  const [pluginSettingsId, setPluginSettingsId] = useState<string | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,19 +126,60 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
   /** True once the preview may touch the document, and false again on save. */
   const previewRef = useRef(false);
 
+  // The themes the pickers may offer: built-in catalog first, then whatever the
+  // active extensions contribute. Until the dialog's own list arrives, the
+  // shell's answer stands in, so the preview cannot flash the base scheme.
+  const dialogThemes = useMemo(() => collectActiveExtensionThemes(extensionList), [extensionList]);
+  const activeThemes = extensionsLoaded ? dialogThemes : (bootstrapThemes ?? dialogThemes);
+  const activeThemesRef = useRef<readonly ResolvedExtensionTheme[]>(activeThemes);
+  activeThemesRef.current = activeThemes;
+
+  const themeOptions = useMemo(() => listAvailableThemeOptions(extensionList), [extensionList]);
+  const previewTerminalTheme = useMemo(
+    () => resolveTerminalPalette(terminal, uiTheme, uiThemeId, activeThemes),
+    [terminal, uiTheme, uiThemeId, activeThemes],
+  );
+  /** Catalog and extension themes that carry a terminal palette of their own. */
+  const terminalThemeChoices = useMemo(
+    () => [
+      ...BUILTIN_CATALOG_THEMES.map((theme) => ({ id: theme.id, title: theme.title })),
+      ...activeThemes
+        .filter((theme) => theme.terminal)
+        .map((theme) => ({ id: theme.fullId, title: theme.title })),
+    ],
+    [activeThemes],
+  );
+  const terminalThemeValue = terminal.themeId
+    ? `id:${terminal.themeId}`
+    : `builtin:${terminal.theme}`;
+
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
       // Closing without saving drops the live preview, including Escape.
-      if (savedAppearanceRef.current) applyAppearance(savedAppearanceRef.current);
+      if (savedAppearanceRef.current) {
+        applyAppearance(savedAppearanceRef.current, activeThemesRef.current);
+      }
     };
   }, []);
+
+  const refreshExtensions = useCallback(async (): Promise<void> => {
+    try {
+      const list = await client.invoke('extensions.list', {});
+      if (!aliveRef.current) return;
+      setExtensionList(list);
+      setExtensionsLoaded(true);
+    } catch {
+      // An older preload does not know the method; the list stays as it is.
+      if (aliveRef.current) setExtensionsLoaded(true);
+    }
+  }, [client]);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [settings, list, status, appInfo] = await Promise.all([
+      const [settings, list, status, appInfo, installed] = await Promise.all([
         client.invoke('settings.get', {}),
         client.invoke('harness.list', { includeDisabled: true }),
         // Updates are optional: an older preload or a failed call must not
@@ -108,6 +187,8 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
         client.invoke('updates.status', {}).catch(() => null),
         // The resolved default root is what an empty field means.
         client.invoke('app.info', {}).catch(() => null),
+        // Extensions are optional too: no package is not an error.
+        client.invoke('extensions.list', {}).catch(() => [] as ExtensionRecord[]),
       ]);
       if (!aliveRef.current) return;
       // The custom profile is configured through the text field below, not
@@ -124,11 +205,15 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
       setUpdatesEnabled(settings.updatesEnabled);
       setNewSessionDefault(settings.newSessionDefault);
       setUiTheme(settings.uiTheme);
+      setUiThemeId(settings.uiThemeId ?? null);
       setUiDensity(settings.uiDensity);
       setUiFontFamily(settings.uiFontFamily);
       setUiAccent(settings.uiAccent);
+      setExtensionList(installed);
+      setExtensionsLoaded(true);
       savedAppearanceRef.current = {
         uiTheme: settings.uiTheme,
+        uiThemeId: settings.uiThemeId ?? null,
         uiDensity: settings.uiDensity,
         uiFontFamily: settings.uiFontFamily,
         uiAccent: settings.uiAccent,
@@ -149,14 +234,16 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
   // user judges the density, theme and accent on the layout they will keep.
   useEffect(() => {
     if (!previewRef.current) return;
-    applyAppearance({ uiTheme, uiDensity, uiFontFamily, uiAccent });
-  }, [uiTheme, uiDensity, uiFontFamily, uiAccent]);
+    applyAppearance({ uiTheme, uiThemeId, uiDensity, uiFontFamily, uiAccent }, activeThemes);
+  }, [uiTheme, uiThemeId, uiDensity, uiFontFamily, uiAccent, activeThemes]);
 
   useEffect(() => {
     return client.on((event) => {
       if (event.type === 'updates:status') setUpdateStatus(event.status);
+      // A package installed or removed elsewhere changes what the pickers offer.
+      if (event.type === 'extensions:changed') void refreshExtensions();
     });
-  }, [client]);
+  }, [client, refreshExtensions]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -184,6 +271,122 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
     value: TerminalPreferences[K],
   ): void => {
     setTerminal((prev) => ({ ...prev, [key]: value }));
+  };
+
+  /** Base schemes clear the theme id; a pack sets the id and its base scheme. */
+  const selectBaseTheme = (theme: UiTheme): void => {
+    setUiTheme(theme);
+    setUiThemeId(null);
+  };
+
+  const selectThemePack = (id: string): void => {
+    if (!id) {
+      setUiThemeId(null);
+      return;
+    }
+    const option = themeOptions.find((candidate) => candidate.id === id);
+    if (!option) return;
+    setUiThemeId(option.id);
+    setUiTheme(option.base);
+  };
+
+  /** `builtin:*` picks a Nest palette, `id:*` a catalog or extension theme. */
+  const selectTerminalTheme = (value: string): void => {
+    if (value.startsWith('builtin:')) {
+      const theme = value.slice('builtin:'.length) as TerminalPreferences['theme'];
+      setTerminal((prev) => ({ ...prev, theme, themeId: null }));
+      return;
+    }
+    if (value.startsWith('id:')) {
+      const themeId = value.slice('id:'.length);
+      setTerminal((prev) => ({ ...prev, themeId }));
+    }
+  };
+
+  /** Drops a selection that belonged to a package that is now gone or disabled. */
+  const clearExtensionSelection = useCallback((extensionId: string): void => {
+    setUiThemeId((current) => (belongsTo(current, extensionId) ? null : current));
+    setTerminal((prev) =>
+      belongsTo(prev.themeId, extensionId) ? { ...prev, themeId: null } : prev,
+    );
+  }, []);
+
+  const installExtension = async (): Promise<void> => {
+    setInstallBusy(true);
+    setError(null);
+    setInstallStatus(null);
+    try {
+      const result = await client.invoke('extensions.install', {});
+      // Null means the folder picker was dismissed, or a browser tab has no
+      // picker at all: nothing was installed and nothing went wrong.
+      if (!result) return;
+      await refreshExtensions();
+      setInstallStatus(
+        result.replacedVersion
+          ? `Updated ${result.extension.name} to v${result.extension.version}`
+          : `Installed ${result.extension.name} v${result.extension.version}`,
+      );
+    } catch (installError) {
+      setError(errorMessage(installError));
+    } finally {
+      if (aliveRef.current) setInstallBusy(false);
+    }
+  };
+
+  const setExtensionEnabled = async (
+    extension: ExtensionRecord,
+    enabled: boolean,
+  ): Promise<void> => {
+    setError(null);
+    // The checkbox is controlled, so it must show the new state before the
+    // round trip: the click has to change `checked` synchronously, and the
+    // toggle should not feel laggy while the main process writes the row.
+    setExtensionList((prev) =>
+      prev.map((item) => (item.id === extension.id ? { ...item, enabled } : item)),
+    );
+    // A theme from a package that is no longer active must not stay selected.
+    if (!enabled) clearExtensionSelection(extension.id);
+    try {
+      await client.invoke('extensions.setEnabled', { id: extension.id, enabled });
+      await refreshExtensions();
+    } catch (toggleError) {
+      // The write failed: reload the stored rows so the box snaps back.
+      setError(errorMessage(toggleError));
+      await refreshExtensions();
+    }
+  };
+
+  const removeExtension = async (extension: ExtensionRecord): Promise<void> => {
+    setError(null);
+    try {
+      await client.invoke('extensions.remove', { id: extension.id });
+      clearExtensionSelection(extension.id);
+      await refreshExtensions();
+      setInstallStatus(`Removed ${extension.name}`);
+    } catch (removeError) {
+      setError(errorMessage(removeError));
+    }
+  };
+
+  /**
+   * Approving the declared permissions is what lets a sandbox plugin run: the
+   * host keeps it paused until the user agrees to the manifest's capability set.
+   */
+  const grantConsent = async (extension: ExtensionRecord): Promise<void> => {
+    setError(null);
+    setConsentBusyId(extension.id);
+    try {
+      const approved = await client.invoke('extensions.grantConsent', { id: extension.id });
+      if (aliveRef.current) {
+        setExtensionList((prev) => prev.map((item) => (item.id === approved.id ? approved : item)));
+      }
+      await refreshExtensions();
+      if (aliveRef.current) setInstallStatus(`Approved ${approved.name}`);
+    } catch (consentError) {
+      setError(errorMessage(consentError));
+    } finally {
+      if (aliveRef.current) setConsentBusyId(null);
+    }
   };
 
   const save = async (): Promise<void> => {
@@ -218,6 +421,7 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
         newSessionDefault,
         uiDensity,
         uiTheme,
+        uiThemeId: uiThemeId ?? null,
         uiFontFamily: uiFontFamily.trim(),
         uiAccent,
       });
@@ -270,9 +474,9 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
           <div>
             <h2>Settings</h2>
             <p>
-              UI and terminal appearance, workspace paths, harness launch arguments and updates.
-              Disabling a profile only hides it from the start pickers — sessions that already
-              exist keep resuming.
+              UI and terminal appearance, extensions, workspace paths, harness launch arguments and
+              updates. Disabling a profile only hides it from the start pickers — sessions that
+              already exist keep resuming.
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close settings">
@@ -308,9 +512,11 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
                     <button
                       key={option.value}
                       type="button"
-                      className={`theme-seg${uiTheme === option.value ? ' active' : ''}`}
-                      aria-pressed={uiTheme === option.value}
-                      onClick={() => setUiTheme(option.value)}
+                      className={`theme-seg${
+                        uiTheme === option.value && !uiThemeId ? ' active' : ''
+                      }`}
+                      aria-pressed={uiTheme === option.value && !uiThemeId}
+                      onClick={() => selectBaseTheme(option.value)}
                     >
                       {option.label}
                     </button>
@@ -320,6 +526,28 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
                   Paints the whole window. The terminal keeps its own colours, set below.
                 </small>
               </div>
+
+              <label className="field">
+                <span>Theme pack</span>
+                <select
+                  className="settings-select"
+                  aria-label="Theme pack"
+                  value={uiThemeId ?? ''}
+                  onChange={(event) => selectThemePack(event.target.value)}
+                >
+                  <option value="">Base scheme ({themeLabel(uiTheme)})</option>
+                  {themeOptions.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.title}
+                      {option.source === 'extension' ? ' (extension)' : ''}
+                    </option>
+                  ))}
+                </select>
+                <small className="field-hint">
+                  Layers a catalog or installed theme over the base scheme. Disabling or removing
+                  the extension that ships it falls back to the scheme.
+                </small>
+              </label>
 
               <div className="field">
                 <span>UI density</span>
@@ -353,22 +581,33 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
 
               <div className="field">
                 <span>Accent colour</span>
-                <div className="accent-swatches" role="group" aria-label="Accent colour">
-                  {UI_ACCENT_PRESETS.map((preset) => {
-                    const active = uiAccent.toLowerCase() === preset.value;
-                    return (
-                      <button
-                        key={preset.value}
-                        type="button"
-                        className={`accent-swatch${active ? ' active' : ''}`}
-                        style={{ background: preset.value }}
-                        aria-pressed={active}
-                        aria-label={`${preset.label} accent`}
-                        title={preset.label}
-                        onClick={() => setUiAccent(preset.value)}
-                      />
-                    );
-                  })}
+                <div className="accent-row">
+                  <div className="accent-swatches" role="group" aria-label="Accent colour">
+                    {UI_ACCENT_PRESETS.map((preset) => {
+                      const active = uiAccent.toLowerCase() === preset.value;
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          className={`accent-swatch${active ? ' active' : ''}`}
+                          style={{ background: preset.value }}
+                          aria-pressed={active}
+                          aria-label={`${preset.label} accent`}
+                          title={preset.label}
+                          onClick={() => setUiAccent(preset.value)}
+                        />
+                      );
+                    })}
+                  </div>
+                  {uiAccent.toLowerCase() !== DEFAULT_UI_ACCENT.toLowerCase() ? (
+                    <button
+                      type="button"
+                      className="link-btn accent-reset"
+                      onClick={() => setUiAccent(DEFAULT_UI_ACCENT)}
+                    >
+                      Use theme accent
+                    </button>
+                  ) : null}
                 </div>
                 <small className="field-hint">
                   Used by selections, focus rings and the selected row marker.
@@ -415,14 +654,20 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
                   <span>Colours</span>
                   <select
                     className="settings-select"
-                    value={terminal.theme}
-                    onChange={(event) =>
-                      setTerminalValue('theme', event.target.value as TerminalPreferences['theme'])
-                    }
+                    value={terminalThemeValue}
+                    disabled={Boolean(terminal.linkToUiTheme)}
+                    onChange={(event) => selectTerminalTheme(event.target.value)}
                   >
-                    <option value="nest">Nest dark</option>
-                    <option value="solarized">Solarized dark</option>
-                    <option value="paper">Paper light</option>
+                    <option value="builtin:nest">Nest dark</option>
+                    <option value="builtin:solarized">Solarized dark</option>
+                    <option value="builtin:paper">Paper light</option>
+                    <optgroup label="Themes">
+                      {terminalThemeChoices.map((choice) => (
+                        <option key={choice.id} value={`id:${choice.id}`}>
+                          {choice.title}
+                        </option>
+                      ))}
+                    </optgroup>
                   </select>
                 </label>
                 <label className="field">
@@ -447,8 +692,8 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
                   <div
                     className="terminal-preview"
                     style={{
-                      background: TERMINAL_THEMES[terminal.theme].background,
-                      color: TERMINAL_THEMES[terminal.theme].foreground,
+                      background: previewTerminalTheme.background,
+                      color: previewTerminalTheme.foreground,
                       fontFamily: normalizeTerminalFontFamily(terminal.fontFamily),
                     }}
                     aria-hidden="true"
@@ -456,11 +701,21 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
                     <span className="terminal-preview-text">$ nest</span>
                     <span
                       className="terminal-preview-cursor"
-                      style={{ background: TERMINAL_THEMES[terminal.theme].cursor }}
+                      style={{ background: previewTerminalTheme.cursor }}
                     />
                   </div>
                 </div>
               </div>
+              <label className="settings-check">
+                <input
+                  type="checkbox"
+                  checked={Boolean(terminal.linkToUiTheme)}
+                  onChange={(event) =>
+                    setTerminalValue('linkToUiTheme', event.target.checked ? true : undefined)
+                  }
+                />
+                Match app theme colours
+              </label>
               <label className="settings-check">
                 <input
                   type="checkbox"
@@ -485,6 +740,145 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
                   belong in the Terminal row below.
                 </small>
               </label>
+            </div>
+
+            <div className="settings-section">
+              <div className="extensions-head">
+                <span className="section-label">Extensions</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={installBusy || busy}
+                  onClick={() => void installExtension()}
+                >
+                  {installBusy ? 'Installing…' : 'Install from folder…'}
+                </Button>
+              </div>
+              <small className="field-hint">
+                Install theme packs and sandboxed plugins from a local folder. A theme pack only
+                sets colour values; a plugin runs in its own sandbox process and only draws the
+                declarative panels it contributes, never markup of its own.
+              </small>
+              {safeMode ? (
+                <p className="extensions-safe-mode" role="status">
+                  Plugins are paused (Safe Mode). Only data themes are active.
+                </p>
+              ) : null}
+              {installStatus ? <p className="extensions-status">{installStatus}</p> : null}
+              {extensionList.length === 0 ? (
+                <p className="extensions-empty">
+                  No extensions installed. The built-in themes are always available in Appearance.
+                </p>
+              ) : (
+                <div className="settings-list extensions-list">
+                  {extensionList.map((extension) => (
+                    <div className="extensions-item" key={extension.id}>
+                      <div className="extensions-item-head">
+                        <span className="extensions-item-title">
+                          {extension.name}
+                          <code>v{extension.version}</code>
+                        </span>
+                        <span className={`extensions-badge status-${extension.status}`}>
+                          {extension.status}
+                        </span>
+                      </div>
+                      <div className="extensions-item-meta">
+                        <code>{extension.id}</code>
+                        {extension.publisher ? <span>{extension.publisher}</span> : null}
+                      </div>
+                      {extension.description ? (
+                        <p className="extensions-item-desc">{extension.description}</p>
+                      ) : null}
+                      {extension.themes.length > 0 ? (
+                        <p className="extensions-item-themes">
+                          Themes: {extension.themes.map((theme) => theme.title).join(', ')}
+                        </p>
+                      ) : null}
+                      {extension.execution === 'sandbox' ? (
+                        <>
+                          <div className="extensions-item-meta">
+                            <span className="extensions-tag">
+                              Sandbox API v{extension.pluginApi ?? 1}
+                            </span>
+                            <span className="extensions-capabilities">
+                              {describeCapabilities(extension.capabilities)}
+                            </span>
+                          </div>
+                          {extension.status === 'awaiting_consent' ? (
+                            <div className="extensions-consent-box">
+                              <p>
+                                This plugin stays paused until you approve the permissions above.
+                              </p>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="primary"
+                                disabled={busy || consentBusyId === extension.id}
+                                onClick={() => void grantConsent(extension)}
+                              >
+                                {consentBusyId === extension.id ? 'Approving…' : 'Approve & Enable'}
+                              </Button>
+                            </div>
+                          ) : null}
+                          {extension.runtimeError ? (
+                            <p className="extensions-item-error">{extension.runtimeError}</p>
+                          ) : null}
+                          {extension.settingsSchema.length > 0 && extension.consentGranted ? (
+                            <div className="extensions-settings-block">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() =>
+                                  setPluginSettingsId((current) =>
+                                    current === extension.id ? null : extension.id,
+                                  )
+                                }
+                              >
+                                {pluginSettingsId === extension.id
+                                  ? 'Hide plugin settings'
+                                  : 'Plugin settings'}
+                              </Button>
+                              {pluginSettingsId === extension.id ? (
+                                <PluginSettingsForm
+                                  client={client}
+                                  extension={extension}
+                                  onError={setError}
+                                />
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </>
+                      ) : null}
+                      {extension.error ? (
+                        <p className="extensions-item-error">{extension.error}</p>
+                      ) : null}
+                      <div className="extensions-item-actions">
+                        <label className="settings-check">
+                          <input
+                            type="checkbox"
+                            checked={extension.enabled}
+                            disabled={busy || !extension.consentGranted}
+                            onChange={(event) =>
+                              void setExtensionEnabled(extension, event.target.checked)
+                            }
+                          />
+                          Enabled
+                        </label>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => void removeExtension(extension)}
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="settings-section">
@@ -715,6 +1109,236 @@ export function SettingsDialog({ client, onClose, onSaved }: SettingsDialogProps
         </footer>
       </div>
     </div>
+  );
+}
+
+/**
+ * The typed form of one plugin's settings. The host draws the inputs, so a
+ * plugin declares keys, types and defaults but never renders a field itself.
+ */
+function PluginSettingsForm({
+  client,
+  extension,
+  onError,
+}: {
+  client: NestClient;
+  extension: ExtensionRecord;
+  onError: (message: string) => void;
+}) {
+  const [values, setValues] = useState<PluginSettingValues | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void client
+      .invoke('extensions.getPluginSettings', { id: extension.id })
+      .then((loaded) => {
+        if (cancelled) return;
+        // Declared defaults fill the keys the plugin has not written yet.
+        const next: PluginSettingValues = {};
+        for (const definition of extension.settingsSchema) {
+          next[definition.key] = definition.default;
+        }
+        setValues({ ...next, ...loaded });
+      })
+      .catch((loadError: unknown) => {
+        if (!cancelled) onError(errorMessage(loadError));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, extension.id, extension.settingsSchema, onError]);
+
+  const setValue = (key: string, value: string | number | boolean): void => {
+    setValues((prev) => (prev ? { ...prev, [key]: value } : prev));
+  };
+
+  const save = async (): Promise<void> => {
+    if (!values) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const saved = await client.invoke('extensions.updatePluginSettings', {
+        id: extension.id,
+        values,
+      });
+      if (!aliveRef.current) return;
+      setValues(saved);
+      setStatus('Plugin settings saved');
+    } catch (saveError) {
+      if (aliveRef.current) onError(errorMessage(saveError));
+    } finally {
+      if (aliveRef.current) setBusy(false);
+    }
+  };
+
+  if (!values) return <p className="extensions-settings-loading">Loading plugin settings…</p>;
+
+  return (
+    <div className="extensions-settings">
+      {extension.settingsSchema.map((definition) => (
+        <PluginSettingField
+          key={definition.key}
+          definition={definition}
+          value={values[definition.key] ?? definition.default}
+          onChange={(value) => setValue(definition.key, value)}
+        />
+      ))}
+      <div className="extensions-settings-actions">
+        <Button
+          type="button"
+          size="sm"
+          variant="primary"
+          disabled={busy}
+          onClick={() => void save()}
+        >
+          {busy ? 'Saving…' : 'Save plugin settings'}
+        </Button>
+        {status ? <span className="extensions-settings-status">{status}</span> : null}
+      </div>
+    </div>
+  );
+}
+
+/** One declared setting, drawn as the input its type asks for. */
+function PluginSettingField({
+  definition,
+  value,
+  onChange,
+}: {
+  definition: PluginSettingDefinition;
+  value: string | number | boolean;
+  onChange: (value: string | number | boolean) => void;
+}) {
+  const hint = definition.description ? (
+    <small className="field-hint">{definition.description}</small>
+  ) : null;
+
+  if (definition.type === 'boolean') {
+    return (
+      <div className="extensions-settings-row">
+        <label className="settings-check">
+          <input
+            type="checkbox"
+            checked={Boolean(value)}
+            onChange={(event) => onChange(event.target.checked)}
+          />
+          {definition.title}
+        </label>
+        {hint}
+      </div>
+    );
+  }
+
+  if (definition.type === 'string') {
+    return (
+      <label className="field">
+        <span>{definition.title}</span>
+        <input
+          value={String(value)}
+          maxLength={definition.maxLength}
+          spellCheck={false}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        {hint}
+      </label>
+    );
+  }
+
+  return (
+    <PluginNumberField
+      title={definition.title}
+      value={Number(value)}
+      integer={definition.type === 'integer'}
+      min={definition.minimum}
+      max={definition.maximum}
+      hint={hint}
+      onChange={onChange}
+    />
+  );
+}
+
+/**
+ * A declared numeric setting. The box keeps its own text so the user can clear
+ * it and retype freely: a finite number inside the declared range reaches the
+ * plugin on every valid keystroke, and blur or Enter commits a clamped value.
+ */
+function PluginNumberField({
+  title,
+  value,
+  integer,
+  min,
+  max,
+  hint,
+  onChange,
+}: {
+  title: string;
+  value: number;
+  integer: boolean;
+  min?: number | undefined;
+  max?: number | undefined;
+  hint: ReactNode;
+  onChange: (value: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+
+  // A saved value, or one reloaded from the plugin, is the new baseline.
+  useEffect(() => {
+    setText(String(value));
+  }, [value]);
+
+  const inRange = (parsed: number): boolean =>
+    (min === undefined || parsed >= min) && (max === undefined || parsed <= max);
+
+  const commit = (): void => {
+    const parsed = Number(text);
+    if (!Number.isFinite(parsed)) {
+      setText(String(value));
+      return;
+    }
+    let clamped = parsed;
+    if (min !== undefined) clamped = Math.max(min, clamped);
+    if (max !== undefined) clamped = Math.min(max, clamped);
+    if (integer) clamped = Math.round(clamped);
+    onChange(clamped);
+    setText(String(clamped));
+  };
+
+  return (
+    <label className="field">
+      <span>{title}</span>
+      <input
+        type="number"
+        value={text}
+        min={min}
+        max={max}
+        step={integer ? 1 : 'any'}
+        onChange={(event) => {
+          // The box keeps what was typed, including an empty one, so digits can
+          // be deleted; only a finite in-range number is passed on.
+          const next = event.target.value;
+          setText(next);
+          if (next.trim() === '') return;
+          const parsed = Number(next);
+          if (!Number.isFinite(parsed) || !inRange(parsed)) return;
+          onChange(parsed);
+        }}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') commit();
+        }}
+      />
+      {hint}
+    </label>
   );
 }
 
