@@ -92,6 +92,23 @@ export function registerIpc(context: IpcContext): void {
 
     'projects.reorder': ({ projectIds }) => core.projects.reorder(projectIds),
 
+    'projects.discover': ({ path }) => core.projects.discover(path),
+
+    // Every repository is registered by the service before the watchers are
+    // reconciled once for the whole batch: a five-repository import must not
+    // trigger five rescans.
+    'projects.import': async ({ rootPath, paths, saveRoot }) => {
+      const result = await core.projects.import({ rootPath, paths, saveRoot });
+      if (result.added.length > 0) tasksChanged();
+      return result;
+    },
+
+    'projects.listRoots': () => core.projects.listRoots(),
+
+    'projects.removeRoot': ({ rootId }) => {
+      core.projects.removeRoot(rootId);
+    },
+
     'tasks.list': ({ projectId, includeArchived }) =>
       core.tasks.list(projectId, { includeArchived }),
 

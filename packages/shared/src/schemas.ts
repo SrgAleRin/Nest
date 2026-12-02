@@ -62,6 +62,104 @@ export const TaskSchema = z.object({
 });
 export type Task = z.infer<typeof TaskSchema>;
 
+/**
+ * A composite root: a folder whose subdirectories were registered as separate
+ * projects. Only the folder itself is stored; membership is derived from the
+ * normalized paths of the registered projects, so the table never drifts.
+ */
+export const ProjectRootSchema = z.object({
+  id: z.string().min(1),
+  path: z.string().min(1),
+  createdAt: z.string().min(1),
+});
+export type ProjectRoot = z.infer<typeof ProjectRootSchema>;
+
+export const DiscoveryWarningCodeSchema = z.enum([
+  'unreadable_directory',
+  'symlink_skipped',
+  'bare_repository',
+  'linked_worktree',
+  'empty_repository',
+  'scan_truncated',
+]);
+export type DiscoveryWarningCode = z.infer<typeof DiscoveryWarningCodeSchema>;
+
+export const DiscoveryWarningSchema = z.object({
+  path: z.string().min(1),
+  code: DiscoveryWarningCodeSchema,
+  message: z.string().min(1),
+});
+export type DiscoveryWarning = z.infer<typeof DiscoveryWarningSchema>;
+
+/** One repository found below a selected folder, before anything is registered. */
+export const ProjectDiscoveryCandidateSchema = z.object({
+  path: z.string().min(1),
+  relativePath: z.string().min(1),
+  name: z.string().min(1),
+  alreadyAdded: z.boolean(),
+  existingProjectId: z.string().min(1).nullable(),
+  eligible: z.boolean(),
+  reason: z
+    .enum(['empty_repository', 'linked_worktree', 'bare_repository', 'not_a_repository'])
+    .nullable(),
+  isSubmodule: z.boolean(),
+});
+export type ProjectDiscoveryCandidate = z.infer<typeof ProjectDiscoveryCandidateSchema>;
+
+export const ProjectDiscoveryResultSchema = z.object({
+  rootPath: z.string().min(1),
+  rootName: z.string().min(1),
+  rootAlreadySaved: z.boolean(),
+  candidates: z.array(ProjectDiscoveryCandidateSchema),
+  enclosingRepoPath: z.string().min(1).nullable(),
+  enclosingProjectId: z.string().min(1).nullable(),
+  warnings: z.array(DiscoveryWarningSchema),
+  truncated: z.boolean(),
+  complete: z.boolean(),
+});
+export type ProjectDiscoveryResult = z.infer<typeof ProjectDiscoveryResultSchema>;
+
+export const ProjectImportSkipReasonSchema = z.enum([
+  'outside_root',
+  'not_a_directory',
+  'not_a_repository',
+  'linked_worktree',
+  'bare_repository',
+  'empty_repository',
+  'duplicate_path',
+  'insert_failed',
+]);
+export type ProjectImportSkipReason = z.infer<typeof ProjectImportSkipReasonSchema>;
+
+export const ProjectImportAddedEntrySchema = z.object({
+  path: z.string().min(1),
+  relativePath: z.string().min(1),
+  project: ProjectSchema,
+  checkout: TaskSchema,
+});
+
+export const ProjectImportExistingEntrySchema = z.object({
+  path: z.string().min(1),
+  relativePath: z.string().min(1),
+  project: ProjectSchema,
+  checkout: TaskSchema.nullable(),
+});
+
+export const ProjectImportSkippedEntrySchema = z.object({
+  path: z.string().min(1),
+  relativePath: z.string().min(1),
+  reason: ProjectImportSkipReasonSchema,
+  message: z.string().min(1),
+});
+
+export const ProjectImportResultSchema = z.object({
+  root: ProjectRootSchema.nullable(),
+  added: z.array(ProjectImportAddedEntrySchema),
+  existing: z.array(ProjectImportExistingEntrySchema),
+  skipped: z.array(ProjectImportSkippedEntrySchema),
+});
+export type ProjectImportResult = z.infer<typeof ProjectImportResultSchema>;
+
 export const HarnessIdSchema = z.enum([
   'claude',
   'codex',

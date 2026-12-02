@@ -5,6 +5,9 @@ import {
   AppSettingsPatchSchema,
   AppSettingsSchema,
   HarnessProfileSchema,
+  ProjectDiscoveryResultSchema,
+  ProjectImportResultSchema,
+  ProjectRootSchema,
   ProjectSchema,
   ReviewCommentSchema,
   HarnessConversationSchema,
@@ -104,6 +107,29 @@ export const rpcMethods = {
   },
   'projects.reorder': {
     params: z.object({ projectIds: z.array(id) }),
+    result: z.void(),
+  },
+
+  // Discovery previews the repositories below a folder the user picked. Nothing
+  // is registered until `projects.import` revalidates every confirmed path.
+  'projects.discover': {
+    params: z.object({ path: z.string().min(1) }),
+    result: ProjectDiscoveryResultSchema,
+  },
+  'projects.import': {
+    params: z.object({
+      rootPath: z.string().min(1),
+      paths: z.array(z.string().min(1)),
+      saveRoot: z.boolean().optional(),
+    }),
+    result: ProjectImportResultSchema,
+  },
+  'projects.listRoots': {
+    params: empty,
+    result: z.array(ProjectRootSchema),
+  },
+  'projects.removeRoot': {
+    params: z.object({ rootId: id }),
     result: z.void(),
   },
 

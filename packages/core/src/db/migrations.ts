@@ -284,4 +284,19 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    id: 17,
+    name: 'project_roots',
+    sql: `
+      -- A composite root is a folder the user picked once and whose
+      -- subdirectories were registered as separate projects. Only the folder is
+      -- stored: membership is derived from the projects' own paths, so removing
+      -- the row never touches a project, a task or a file on disk.
+      CREATE TABLE project_roots (
+        id TEXT PRIMARY KEY,
+        path TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
+      );
+    `,
+  },
 ];

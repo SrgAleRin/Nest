@@ -7,6 +7,11 @@ import type {
   ExtensionRecord,
   PluginSettingValues,
   PluginSlotSnapshot,
+  Project,
+  ProjectDiscoveryResult,
+  ProjectImportResult,
+  ProjectRoot,
+  Task,
 } from '@nest/shared';
 import type { Core } from '@nest/core';
 import type { PluginRuntimeManager } from './pluginHost';
@@ -85,6 +90,17 @@ const pluginStore = {
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
 };
+
+/** Project registration; the router only forwards to it. */
+const projects = {
+  discover: vi.fn(),
+  import: vi.fn(),
+  listRoots: vi.fn(),
+  removeRoot: vi.fn(),
+};
+
+/** Watcher reconciliation the router asks for after a mutation. */
+const tasksChanged = vi.fn();
 
 /** The sandbox runtime; the router only forwards to it. */
 const plugins = {
@@ -183,16 +199,22 @@ beforeEach(() => {
   extensions.grantConsent.mockReset();
   pluginStore.getSettings.mockReset();
   pluginStore.updateSettings.mockReset();
+  projects.discover.mockReset();
+  projects.import.mockReset();
+  projects.listRoots.mockReset();
+  projects.removeRoot.mockReset();
+  tasksChanged.mockReset();
   plugins.sync.mockReset();
   plugins.snapshot.mockReset();
   plugins.runCommand.mockReset();
   plugins.notifySettingsChanged.mockReset();
   window = { webContents, isDestroyed: () => false };
   registerIpc({
-    core: { extensions, pluginStore } as unknown as Core,
+    core: { extensions, pluginStore, projects } as unknown as Core,
     info: () => info,
     updates: {} as UpdateService,
     getWindow: () => window as never,
+    onTasksChanged: tasksChanged,
     plugins: plugins as unknown as PluginRuntimeManager,
   });
 });
@@ -508,5 +530,196 @@ describe('nest:rpc without a plugin runtime', () => {
         command: 'refresh',
       }),
     ).resolves.toMatchObject({ ok: false, error: { code: 'plugin_unsupported' } });
+  });
+});
+
+const demoProject: Project = {
+  id: 'project-alpha',
+  name: 'alpha',
+  path: '/repos/alpha',
+  setupScript: null,
+  defaultBaseRef: 'main',
+  sortOrder: 0,
+  hidden: false,
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+
+const demoCheckout: Task = {
+  id: 'task-alpha',
+  projectId: demoProject.id,
+  kind: 'checkout',
+  slug: '@main',
+  title: 'main checkout',
+  branch: 'main',
+  baseRef: null,
+  workspacePath: demoProject.path,
+  status: 'active',
+  setupError: null,
+  workflowStatus: 'in_progress',
+  pinned: false,
+  sortOrder: 0,
+  notes: null,
+  archivedAt: null,
+  unread: false,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const demoRoot: ProjectRoot = {
+  id: 'root-repos',
+  path: '/repos',
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+
+const discoveryResult: ProjectDiscoveryResult = {
+  rootPath: '/repos',
+  rootName: 'repos',
+  rootAlreadySaved: false,
+  candidates: [
+    {
+      path: '/repos/alpha',
+      relativePath: 'alpha',
+      name: 'alpha',
+      alreadyAdded: false,
+      existingProjectId: null,
+      eligible: true,
+      reason: null,
+      isSubmodule: false,
+    },
+    {
+      path: '/repos/beta',
+      relativePath: 'beta',
+      name: 'beta',
+      alreadyAdded: false,
+      existingProjectId: null,
+      eligible: false,
+      reason: 'empty_repository',
+      isSubmodule: false,
+    },
+  ],
+  enclosingRepoPath: null,
+  enclosingProjectId: null,
+  warnings: [{ path: '/repos/beta', code: 'empty_repository', message: 'no commits yet' }],
+  truncated: false,
+  complete: true,
+};
+
+function addedEntry(project: Project, checkout: Task, relativePath: string) {
+  return { path: project.path, relativePath, project, checkout };
+}
+
+describe('nest:rpc composite projects', () => {
+  it('previews the repositories below a folder', async () => {
+    projects.discover.mockResolvedValue(discoveryResult);
+
+    await expect(
+      router()(event(windowFrame), 'projects.discover', { path: '/repos' }),
+    ).resolves.toEqual({ ok: true, data: discoveryResult });
+    expect(projects.discover).toHaveBeenCalledWith('/repos');
+  });
+
+  it('imports many repositories and reconciles the watchers once', async () => {
+    const betaProject: Project = { ...demoProject, id: 'project-beta', path: '/repos/beta' };
+    const betaCheckout: Task = {
+      ...demoCheckout,
+      id: 'task-beta',
+      projectId: betaProject.id,
+      workspacePath: betaProject.path,
+    };
+    const result: ProjectImportResult = {
+      root: demoRoot,
+      added: [
+        addedEntry(demoProject, demoCheckout, 'alpha'),
+        addedEntry(betaProject, betaCheckout, 'beta'),
+      ],
+      existing: [],
+      skipped: [],
+    };
+    projects.import.mockResolvedValue(result);
+
+    await expect(
+      router()(event(windowFrame), 'projects.import', {
+        rootPath: '/repos',
+        paths: ['/repos/alpha', '/repos/beta'],
+      }),
+    ).resolves.toEqual({ ok: true, data: result });
+
+    expect(projects.import).toHaveBeenCalledTimes(1);
+    expect(projects.import).toHaveBeenCalledWith({
+      rootPath: '/repos',
+      paths: ['/repos/alpha', '/repos/beta'],
+      saveRoot: undefined,
+    });
+    expect(tasksChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the watchers alone when nothing was added', async () => {
+    const result: ProjectImportResult = {
+      root: demoRoot,
+      added: [],
+      existing: [
+        {
+          path: demoProject.path,
+          relativePath: 'alpha',
+          project: demoProject,
+          checkout: demoCheckout,
+        },
+      ],
+      skipped: [],
+    };
+    projects.import.mockResolvedValue(result);
+
+    await expect(
+      router()(event(windowFrame), 'projects.import', {
+        rootPath: '/repos',
+        paths: ['/repos/alpha'],
+      }),
+    ).resolves.toEqual({ ok: true, data: result });
+    expect(tasksChanged).not.toHaveBeenCalled();
+  });
+
+  it('forwards the saveRoot flag', async () => {
+    const result: ProjectImportResult = { root: null, added: [], existing: [], skipped: [] };
+    projects.import.mockResolvedValue(result);
+
+    await router()(event(windowFrame), 'projects.import', {
+      rootPath: '/repos',
+      paths: [],
+      saveRoot: false,
+    });
+
+    expect(projects.import).toHaveBeenCalledWith({
+      rootPath: '/repos',
+      paths: [],
+      saveRoot: false,
+    });
+    expect(tasksChanged).not.toHaveBeenCalled();
+  });
+
+  it('lists and removes composite roots', async () => {
+    projects.listRoots.mockReturnValue([demoRoot]);
+    projects.removeRoot.mockReturnValue(undefined);
+
+    await expect(router()(event(windowFrame), 'projects.listRoots', {})).resolves.toEqual({
+      ok: true,
+      data: [demoRoot],
+    });
+    await expect(
+      router()(event(windowFrame), 'projects.removeRoot', { rootId: demoRoot.id }),
+    ).resolves.toEqual({ ok: true, data: undefined });
+    expect(projects.removeRoot).toHaveBeenCalledWith(demoRoot.id);
+    expect(tasksChanged).not.toHaveBeenCalled();
+  });
+
+  it('rejects a discovery or an import without a path', async () => {
+    await expect(router()(event(windowFrame), 'projects.discover', {})).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid_params' },
+    });
+    await expect(
+      router()(event(windowFrame), 'projects.import', { paths: [] }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    expect(projects.discover).not.toHaveBeenCalled();
+    expect(projects.import).not.toHaveBeenCalled();
   });
 });

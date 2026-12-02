@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { stat } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import {
   MAIN_CHECKOUT_SLUG,
   MAIN_CHECKOUT_TITLE,
@@ -7,13 +7,29 @@ import {
   nowIso,
   type NestEvent,
   type Project,
+  type ProjectDiscoveryResult,
+  type ProjectImportResult,
+  type ProjectRoot,
   type Task,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
 import { resolveDefaultBase } from '../git/base.js';
+import {
+  canonicalizeExistingDirectory,
+  discoverProjects,
+  inspectGitDirectory,
+  type InspectedGitDirectory,
+} from '../git/discover-projects.js';
 import { git } from '../git/exec.js';
-import { toProject, toTask, type ProjectRow, type TaskRow } from './rows.js';
+import {
+  toProject,
+  toProjectRoot,
+  toTask,
+  type ProjectRootRow,
+  type ProjectRow,
+  type TaskRow,
+} from './rows.js';
 import { normalizeSetupScript } from './setup.js';
 
 export class ProjectService {
@@ -48,9 +64,43 @@ export class ProjectService {
 
   findByPath(projectPath: string): Project | null {
     const rows = this.db.prepare('SELECT * FROM projects').all() as unknown as ProjectRow[];
-    const normalized = normalizePath(projectPath);
-    const row = rows.find((candidate) => normalizePath(candidate.path) === normalized);
+    const wanted = pathKeys(projectPath);
+    const row = rows.find((candidate) =>
+      pathKeys(candidate.path).some((key) => wanted.includes(key)),
+    );
     return row ? toProject(row) : null;
+  }
+
+  /** Composite roots in the order they were confirmed. */
+  listRoots(): ProjectRoot[] {
+    const rows = this.db
+      .prepare('SELECT * FROM project_roots ORDER BY created_at ASC, id ASC')
+      .all() as unknown as ProjectRootRow[];
+    return rows.map(toProjectRoot);
+  }
+
+  findRootByPath(rootPath: string): ProjectRoot | null {
+    const rows = this.db
+      .prepare('SELECT * FROM project_roots')
+      .all() as unknown as ProjectRootRow[];
+    const wanted = pathKeys(rootPath);
+    const row = rows.find((candidate) =>
+      pathKeys(candidate.path).some((key) => wanted.includes(key)),
+    );
+    return row ? toProjectRoot(row) : null;
+  }
+
+  /**
+   * Drops only the composite root row. Projects, tasks and the folders on disk
+   * are untouched: a root is a shortcut the user can forget, not an owner.
+   */
+  removeRoot(rootId: string): void {
+    const row = this.db.prepare('SELECT * FROM project_roots WHERE id = ?').get(rootId) as
+      ProjectRootRow | undefined;
+    if (!row) {
+      throw new NestError('project_root_not_found', `Project root ${rootId} was not found`);
+    }
+    this.db.prepare('DELETE FROM project_roots WHERE id = ?').run(rootId);
   }
 
   checkout(projectId: string): Task | null {
@@ -61,16 +111,12 @@ export class ProjectService {
   }
 
   async add(inputPath: string): Promise<{ project: Project; checkout: Task }> {
-    const resolved = path.resolve(inputPath);
-    const info = await stat(resolved).catch(() => null);
-    if (!info?.isDirectory()) {
-      throw new NestError('not_a_directory', `${resolved} is not a directory`);
-    }
+    // Discovery classifies the folder with Git itself: a subfolder of a main
+    // checkout resolves to that checkout, while linked worktrees and bare
+    // repositories are refused because neither can own a checkout task.
+    const inspected = await inspectGitDirectory(inputPath);
+    const projectPath = mainCheckoutPath(inspected, inputPath);
 
-    const root = (await git(resolved, ['rev-parse', '--show-toplevel'])).stdout.trim();
-    if (!root) throw new NestError('not_a_repository', `${resolved} is not a git repository`);
-
-    const projectPath = path.resolve(root);
     if (this.findByPath(projectPath)) {
       throw new NestError('project_exists', `${projectPath} is already added to Nest`);
     }
@@ -83,6 +129,257 @@ export class ProjectService {
       );
     }
 
+    return this.insertProject(projectPath);
+  }
+
+  /**
+   * Preview of the repositories below a folder. Nothing is written here: the
+   * result is enriched with what the database already knows, so the user sees
+   * which candidates are new, already registered, or unusable.
+   */
+  async discover(inputPath: string): Promise<ProjectDiscoveryResult> {
+    const discovery = await discoverProjects(inputPath);
+    return {
+      rootPath: discovery.rootPath,
+      rootName: path.basename(discovery.rootPath) || discovery.rootPath,
+      rootAlreadySaved: this.findRootByPath(discovery.rootPath) !== null,
+      candidates: discovery.candidates.map((candidate) => {
+        const existing = this.findByPath(candidate.path);
+        return {
+          path: candidate.path,
+          relativePath: candidate.relativePath,
+          name: candidate.name,
+          alreadyAdded: existing !== null,
+          existingProjectId: existing?.id ?? null,
+          eligible: !candidate.unborn,
+          reason: candidate.unborn ? ('empty_repository' as const) : null,
+          isSubmodule: candidate.isSubmodule,
+        };
+      }),
+      enclosingRepoPath: discovery.enclosingRepoPath,
+      enclosingProjectId: discovery.enclosingRepoPath
+        ? (this.findByPath(discovery.enclosingRepoPath)?.id ?? null)
+        : null,
+      warnings: discovery.warnings,
+      truncated: discovery.truncated,
+      complete: discovery.complete,
+    };
+  }
+
+  /**
+   * Registers the confirmed candidates of a composite root.
+   *
+   * Every path is revalidated here rather than trusted from the preview: the disk
+   * may have changed between the two calls. Each repository is registered in its
+   * own transaction, so one bad candidate never rolls back its siblings, and an
+   * already registered project is reported as `existing` without touching its
+   * rows or its sidebar order.
+   */
+  async import(input: {
+    rootPath: string;
+    paths: string[];
+    saveRoot?: boolean;
+  }): Promise<ProjectImportResult> {
+    const canonicalRoot = await canonicalizeExistingDirectory(input.rootPath);
+    // The root is stored even when every candidate already exists: confirming a
+    // composite root is a durable decision of its own.
+    const root = (input.saveRoot ?? true) ? this.saveRoot(canonicalRoot) : null;
+
+    const added: ProjectImportResult['added'] = [];
+    const existing: ProjectImportResult['existing'] = [];
+    const skipped: ProjectImportResult['skipped'] = [];
+    const seen = new Set<string>();
+
+    for (const requested of input.paths) {
+      const resolved = path.resolve(canonicalRoot, requested);
+      const outsideRelative = path.relative(canonicalRoot, resolved).split(path.sep).join('/');
+      const relative = relativeInside(canonicalRoot, resolved);
+      if (relative === null) {
+        skipped.push({
+          path: resolved,
+          relativePath: outsideRelative || requested,
+          reason: 'outside_root',
+          message: `${resolved} is not inside ${canonicalRoot}`,
+        });
+        continue;
+      }
+
+      let candidateDir: string;
+      try {
+        candidateDir = await canonicalizeExistingDirectory(resolved);
+      } catch {
+        skipped.push({
+          path: resolved,
+          relativePath: relative,
+          reason: 'not_a_directory',
+          message: `${resolved} is not a directory`,
+        });
+        continue;
+      }
+
+      // Resolving aliases can land outside the root (a linked child, a junction),
+      // so containment is checked again on the canonical path.
+      const canonicalRelative = relativeInside(canonicalRoot, candidateDir);
+      if (canonicalRelative === null) {
+        skipped.push({
+          path: candidateDir,
+          relativePath: outsideRelative || requested,
+          reason: 'outside_root',
+          message: `${candidateDir} is not inside ${canonicalRoot}`,
+        });
+        continue;
+      }
+
+      const key = pathKey(candidateDir);
+      if (seen.has(key)) {
+        skipped.push({
+          path: candidateDir,
+          relativePath: canonicalRelative,
+          reason: 'duplicate_path',
+          message: `${candidateDir} was already confirmed in this import`,
+        });
+        continue;
+      }
+      seen.add(key);
+
+      let inspected: InspectedGitDirectory;
+      try {
+        inspected = await inspectGitDirectory(candidateDir);
+      } catch (error) {
+        skipped.push({
+          path: candidateDir,
+          relativePath: canonicalRelative,
+          reason: 'not_a_directory',
+          message: errorMessage(error),
+        });
+        continue;
+      }
+
+      if (inspected.kind === 'linked_worktree') {
+        skipped.push({
+          path: candidateDir,
+          relativePath: canonicalRelative,
+          reason: 'linked_worktree',
+          message: 'Linked git worktrees cannot be added as separate projects',
+        });
+        continue;
+      }
+      if (inspected.kind === 'nested_inside_repo') {
+        const linked = inspected.isLinkedWorktree;
+        skipped.push({
+          path: candidateDir,
+          relativePath: canonicalRelative,
+          reason: linked ? 'linked_worktree' : 'not_a_repository',
+          message: linked
+            ? 'Linked git worktrees cannot be added as separate projects'
+            : `${candidateDir} is not the root of a git repository`,
+        });
+        continue;
+      }
+      if (inspected.kind === 'bare') {
+        skipped.push({
+          path: candidateDir,
+          relativePath: canonicalRelative,
+          reason: 'bare_repository',
+          message: 'Bare git repositories cannot be added as projects',
+        });
+        continue;
+      }
+      if (inspected.kind === 'not_a_repository') {
+        skipped.push({
+          path: candidateDir,
+          relativePath: canonicalRelative,
+          reason: 'not_a_repository',
+          message: `${candidateDir} is not a git repository`,
+        });
+        continue;
+      }
+      if (inspected.unborn) {
+        skipped.push({
+          path: candidateDir,
+          relativePath: canonicalRelative,
+          reason: 'empty_repository',
+          message:
+            'Repository has no commits yet. Create an initial commit before adding it to Nest.',
+        });
+        continue;
+      }
+      const projectPath = inspected.topLevel;
+
+      const registered = this.findByPath(projectPath);
+      if (registered) {
+        existing.push({
+          path: projectPath,
+          relativePath: canonicalRelative,
+          project: registered,
+          checkout: this.checkout(registered.id),
+        });
+        continue;
+      }
+
+      try {
+        const created = await this.insertProject(projectPath);
+        added.push({
+          path: projectPath,
+          relativePath: canonicalRelative,
+          project: created.project,
+          checkout: created.checkout,
+        });
+      } catch (error) {
+        // A parallel import may have registered the same repository first; the
+        // UNIQUE path constraint decides, and the loser reports it as existing.
+        const raced = isUniqueViolation(error) ? this.findByPath(projectPath) : null;
+        if (raced) {
+          existing.push({
+            path: raced.path,
+            relativePath: canonicalRelative,
+            project: raced,
+            checkout: this.checkout(raced.id),
+          });
+          continue;
+        }
+        skipped.push({
+          path: projectPath,
+          relativePath: canonicalRelative,
+          reason: 'insert_failed',
+          message: errorMessage(error),
+        });
+      }
+    }
+
+    return { root, added, existing, skipped };
+  }
+
+  /** Stores a composite root, reusing the row a previous import created. */
+  private saveRoot(canonicalRoot: string): ProjectRoot {
+    const existing = this.findRootByPath(canonicalRoot);
+    if (existing) return existing;
+
+    const id = newId();
+    try {
+      this.db
+        .prepare('INSERT INTO project_roots (id, path, created_at) VALUES (?, ?, ?)')
+        .run(id, canonicalRoot, nowIso());
+    } catch (error) {
+      const raced = this.findRootByPath(canonicalRoot);
+      if (raced) return raced;
+      throw error;
+    }
+
+    const row = this.db.prepare('SELECT * FROM project_roots WHERE id = ?').get(id) as
+      ProjectRootRow | undefined;
+    if (!row) {
+      throw new NestError('project_root_not_found', `Project root ${id} was not found`);
+    }
+    return toProjectRoot(row);
+  }
+
+  /**
+   * Registers one main checkout and its checkout task in a single transaction.
+   * The transaction is synchronous on purpose: no other import can interleave
+   * between BEGIN and COMMIT, so a failed candidate leaves nothing behind.
+   */
+  private async insertProject(projectPath: string): Promise<{ project: Project; checkout: Task }> {
     const branch = (await git(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
     // The base is resolved once, here, and stored: a checkout of another branch
     // later must not silently move where new tasks branch from.
@@ -116,7 +413,11 @@ export class ProjectService {
         );
       this.db.exec('COMMIT');
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // A failed BEGIN leaves nothing to roll back; keep the original error.
+      }
       throw error;
     }
 
@@ -226,4 +527,75 @@ function normalizeBaseRef(value: string | null): string | null {
 export function normalizePath(value: string): string {
   const resolved = path.resolve(value);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * The main checkout `add` may register, or a refusal. A subfolder of a main
+ * checkout resolves to that checkout, exactly as before; a linked worktree and a
+ * bare repository are refused because neither can own a checkout task.
+ */
+function mainCheckoutPath(inspected: InspectedGitDirectory, inputPath: string): string {
+  switch (inspected.kind) {
+    case 'main':
+      return inspected.topLevel;
+    case 'nested_inside_repo':
+      if (inspected.isLinkedWorktree) throw linkedWorktreeError();
+      return inspected.topLevel;
+    case 'linked_worktree':
+      throw linkedWorktreeError();
+    case 'bare':
+      throw new NestError('bare_repository', 'Bare git repositories cannot be added as projects');
+    case 'not_a_repository':
+      throw new NestError('not_a_repository', `${path.resolve(inputPath)} is not a git repository`);
+  }
+}
+
+function linkedWorktreeError(): NestError {
+  return new NestError(
+    'linked_worktree',
+    'Linked git worktrees cannot be added as separate projects',
+  );
+}
+
+/**
+ * Spellings of one location. Aliases (junctions, symlinks, short 8.3 names) and
+ * Windows casing resolve to the same key, while a path that no longer exists
+ * keeps its resolved spelling so lookups never throw.
+ */
+function pathKeys(value: string): string[] {
+  const keys = [normalizePath(value)];
+  try {
+    keys.push(normalizePath(realpathSync.native(path.resolve(value))));
+  } catch {
+    // Missing path: the resolved spelling is the only key there is.
+  }
+  return keys;
+}
+
+/** One comparable key for a path that exists; used to spot duplicates in a batch. */
+function pathKey(value: string): string {
+  return pathKeys(value)[1] ?? pathKeys(value)[0] ?? normalizePath(value);
+}
+
+/**
+ * `target` below `root` in URL style (`sub/repo`), `'.'` for the root itself, or
+ * null when it is not inside. Compares whole segments, never a string prefix.
+ */
+function relativeInside(root: string, target: string): string | null {
+  const relative = path.relative(path.resolve(root), path.resolve(target));
+  if (relative === '') return '.';
+  if (path.isAbsolute(relative)) return null;
+  if (relative === '..' || relative.startsWith(`..${path.sep}`)) return null;
+  return relative.split(path.sep).join('/');
+}
+
+/** The path constraint is the arbiter when two imports race for one repository. */
+function isUniqueViolation(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /unique constraint failed/i.test(message);
+}
+
+function errorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message || 'Registration failed';
 }

@@ -4,6 +4,7 @@ import type {
   DiffMode,
   HarnessId,
   Project,
+  ProjectRoot,
   ResumeMode,
   ReviewComment,
   Session,
@@ -81,6 +82,21 @@ export interface CommentRow {
   anchor_staged: number;
   created_at: string;
   updated_at: string;
+}
+
+/** A composite root: the folder whose subdirectories became projects. */
+export interface ProjectRootRow {
+  id: string;
+  path: string;
+  created_at: string;
+}
+
+export function toProjectRoot(row: ProjectRootRow): ProjectRoot {
+  return {
+    id: row.id,
+    path: row.path,
+    createdAt: row.created_at,
+  };
 }
 
 export function toProject(row: ProjectRow): Project {
