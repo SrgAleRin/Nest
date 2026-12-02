@@ -241,4 +241,17 @@ export const migrations: Migration[] = [
       CREATE INDEX sessions_task_status ON sessions (task_id, status);
     `,
   },
+  {
+    id: 15,
+    name: 'extensions',
+    sql: `
+      CREATE TABLE extensions (
+        id TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        source_path TEXT,
+        installed_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
 ];
