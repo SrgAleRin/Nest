@@ -416,6 +416,9 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       onSelectCommit: (hash) => {
         if (selectedTaskId) centerTabs.openGraph(selectedTaskId, { commitHash: hash });
       },
+      onSelection: (selection) => {
+        if (selectedTaskId) centerTabs.setCommitSelection(selectedTaskId, selection);
+      },
       onOpenCommitDiff: (hash, path = null, oldPath = null, commitHashes) => {
         if (!selectedTaskId) return;
         centerTabs.openHistoryDiff(

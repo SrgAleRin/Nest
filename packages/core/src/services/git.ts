@@ -40,7 +40,7 @@ import { buildUntrackedDiff, parseUnifiedDiff } from '../git/diff.js';
 import { parseNumstat, sumNumstat, type NumstatSides } from '../git/numstat.js';
 import { assertRef } from '../git/refs.js';
 import { parseStatus } from '../git/status.js';
-import { readConflict, saveConflict, stageConflict } from '../git/conflicts.js';
+import { readConflict, saveConflict, stageConflict, detectOperation } from '../git/conflicts.js';
 import type { TaskService } from './tasks.js';
 
 const BINARY_CHECK_BYTES = 8000;
@@ -780,6 +780,77 @@ export class GitService {
   }
 
   /**
+   * Detached checkout of one commit. HEAD stops pointing at a branch and the
+   * working tree becomes that commit's files, so the tree must be clean and no
+   * merge, rebase, cherry-pick or revert may be halfway through. `expectedHead`
+   * is the commit the caller saw as HEAD: if HEAD moved since, nothing happens.
+   */
+  async checkoutCommit(
+    taskId: string,
+    hash: string,
+    options: { expectedHead?: string } = {},
+  ): Promise<GitStatus> {
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    const commit = assertRef(hash, 'commit');
+
+    return this.mutations.run(cwd, async () => {
+      await assertRevision(cwd, commit, 'commit');
+      if (options.expectedHead !== undefined) {
+        const head = await resolveHead(cwd);
+        if (head !== options.expectedHead) {
+          throw new NestError(
+            'stale_head',
+            'HEAD moved since the history was read; refresh and pick the commit again',
+          );
+        }
+      }
+      await assertSwitchReady(cwd);
+      await git(cwd, ['switch', '--detach', commit]);
+      this.emit({ type: 'git:changed', taskId });
+      return this.readAndSync(task);
+    });
+  }
+
+  /**
+   * Creates a branch at one commit. Creating the ref only writes to `.git`, so
+   * a dirty working tree is fine; switching to it is a checkout of a new
+   * branch, so it asks for the same clean state `checkoutCommit` does.
+   */
+  async createBranch(
+    taskId: string,
+    name: string,
+    from: string,
+    options: { checkout?: boolean } = {},
+  ): Promise<GitBranches> {
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    const branch = assertRef(name, 'branch');
+    const start = assertRef(from, 'start point');
+
+    return this.mutations.run(cwd, async () => {
+      await git(cwd, ['check-ref-format', '--branch', branch]).catch((error) => {
+        if (error instanceof NestError) {
+          throw new NestError('invalid_ref', `Invalid branch name: ${branch}`, error.details);
+        }
+        throw error;
+      });
+      if (await revisionExists(cwd, `refs/heads/${branch}`)) {
+        throw new NestError('branch_exists', `Branch ${branch} already exists`);
+      }
+      await assertRevision(cwd, start, 'start point');
+      if (options.checkout === true) {
+        await assertSwitchReady(cwd);
+        await git(cwd, ['switch', '-c', branch, start]);
+      } else {
+        await git(cwd, ['branch', branch, start]);
+      }
+      this.emit({ type: 'git:changed', taskId });
+      return this.branches(taskId);
+    });
+  }
+
+  /**
    * Throws away pending changes for the given paths. The paths must currently be
    * reported as changed, so a stale click cannot wipe an unrelated file.
    *
@@ -964,6 +1035,34 @@ function combineOutput(result: { stdout: string; stderr: string }): string {
 
 async function revisionExists(cwd: string, revision: string): Promise<boolean> {
   return Boolean(await gitOrNull(cwd, ['rev-parse', '--verify', '-q', revision]));
+}
+
+/** The commit HEAD resolves to, or null in an unborn repository. */
+async function resolveHead(cwd: string): Promise<string | null> {
+  const raw = await gitOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']);
+  const hash = raw?.trim() ?? '';
+  return hash === '' ? null : hash;
+}
+
+/**
+ * A checkout that moves HEAD over a revision rewrites the working tree, so it
+ * refuses a tree with pending changes and an operation that is halfway done.
+ */
+async function assertSwitchReady(cwd: string): Promise<void> {
+  const operation = await detectOperation(cwd);
+  if (operation.operation !== 'other') {
+    throw new NestError(
+      'operation_in_progress',
+      `A ${operation.operation} is in progress; finish or abort it before switching`,
+    );
+  }
+  const status = await readStatus(cwd);
+  if (status.files.length > 0) {
+    throw new NestError(
+      'dirty_worktree',
+      'The working tree has uncommitted changes; commit or discard them before switching',
+    );
+  }
 }
 
 async function hasHead(cwd: string): Promise<boolean> {

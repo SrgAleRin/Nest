@@ -85,6 +85,7 @@ function render(center: CenterPaneProps['center'], currentTask: Task | null = nu
       onScope: () => undefined,
       onOpenRef: () => undefined,
       onSelectCommit: () => undefined,
+      onSelection: () => undefined,
       onOpenCommitDiff: () => undefined,
       onCompareWithHead: () => undefined,
       onBrowseFiles: () => undefined,

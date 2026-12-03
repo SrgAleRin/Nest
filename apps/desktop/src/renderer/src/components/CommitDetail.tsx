@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { CommitFileSummary, DiffFile, DiffHunk, GitCommit, NestClient } from '@nest/shared';
 import { FileTree } from './FileTree';
 import { TreeFileIcon } from './Icons';
@@ -24,13 +25,13 @@ interface CommitDetailProps {
   backLabel?: string;
   /** Opens the commit's tree read-only, without a checkout. */
   onBrowseFiles?: (ref: string) => void;
-  /**
-   * Inspector mode: the commit is listed without patches and a file row opens
-   * its patch in the center's `Diff` tab.
-   */
+  /** Inspector mode: the commit is listed without patches and a file row opens
+   * its patch in the center's `Diff` tab. */
   onOpenFile?: (file: CommitDetailFile) => void;
   /** Inspector mode: opens every changed file in the center's `Diff` tab. */
   onOpenCommitDiff?: () => void;
+  /** The `…` menu of the graph inspector, drawn next to the hash. */
+  actionsMenu?: ReactNode;
   onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
 
@@ -42,6 +43,7 @@ export function CommitDetailView({
   onBrowseFiles,
   onOpenFile,
   onOpenCommitDiff,
+  actionsMenu,
   onNotify,
 }: CommitDetailProps) {
   const { commit, files } = detail;
@@ -91,6 +93,7 @@ export function CommitDetailView({
         >
           {shortHash(commit.hash, 10)}
         </button>
+        {actionsMenu ? <div className="commit-detail-menu">{actionsMenu}</div> : null}
       </div>
 
       <h3 className="commit-detail-subject">{commit.subject || '(no message)'}</h3>

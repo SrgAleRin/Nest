@@ -27,12 +27,19 @@ export interface GraphTaskMemory {
    */
   pages: Readonly<Record<string, GraphPageCache>>;
   scroll: GraphScrollAnchor | null;
+  /**
+   * Branch the workspace was on before a detached checkout, so the graph can
+   * offer `Return to <branch>` while HEAD points at a bare commit. `null` when
+   * the workspace was never detached through the graph.
+   */
+  detachedFrom: string | null;
 }
 
 export const EMPTY_GRAPH_MEMORY: GraphTaskMemory = {
   search: '',
   pages: {},
   scroll: null,
+  detachedFrom: null,
 };
 
 /** Identifies one list: the same query reads the same page. */
@@ -92,7 +99,12 @@ export function createGraphMemoryStore(): GraphMemoryStore {
 }
 
 function sameMemory(left: GraphTaskMemory, right: GraphTaskMemory): boolean {
-  return left.search === right.search && left.pages === right.pages && left.scroll === right.scroll;
+  return (
+    left.search === right.search &&
+    left.pages === right.pages &&
+    left.scroll === right.scroll &&
+    left.detachedFrom === right.detachedFrom
+  );
 }
 
 /** The one graph memory the panel reads and writes. */

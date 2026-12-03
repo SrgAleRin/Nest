@@ -1584,6 +1584,13 @@ function HistoryDiffPanel({
 
   const selectedFile = path === null ? null : (files?.find((file) => file.path === path) ?? null);
   const subject = commit?.subject ?? '';
+  // The graph may hand over the whole selection, so `Previous commit` and
+  // `Next commit` step through the commits the user picked without going back.
+  const navigation = historyTarget.commitHashes ?? [];
+  const position = navigation.indexOf(hash);
+  const previousHash = position > 0 ? navigation[position - 1] : undefined;
+  const nextHash =
+    position >= 0 && position < navigation.length - 1 ? navigation[position + 1] : undefined;
   const fileOptions: ReadonlyArray<{ path: string; oldPath: string | null }> =
     allFiles.length > 0 ? allFiles : (files ?? []);
 
@@ -1595,6 +1602,46 @@ function HistoryDiffPanel({
           {files !== null ? ` · ${files.length} file${files.length === 1 ? '' : 's'}` : ''}
         </span>
         <div className="diff-head-actions">
+          {navigation.length > 1 && onOpenTarget ? (
+            <div className="diff-history-nav" data-testid="history-diff-nav">
+              <button
+                type="button"
+                className="mini-btn"
+                data-testid="history-diff-prev"
+                disabled={previousHash === undefined}
+                title="Open the previous selected commit"
+                onClick={() =>
+                  previousHash === undefined
+                    ? undefined
+                    : onOpenTarget({
+                        ...historyTarget,
+                        hash: previousHash,
+                        path: null,
+                        oldPath: null,
+                      })
+                }
+              >
+                Previous commit
+              </button>
+              <span className="diff-history-position" data-testid="history-diff-position">
+                {position >= 0 ? position + 1 : '–'} / {navigation.length}
+              </span>
+              <button
+                type="button"
+                className="mini-btn"
+                data-testid="history-diff-next"
+                disabled={nextHash === undefined}
+                title="Open the next selected commit"
+                onClick={() =>
+                  nextHash === undefined
+                    ? undefined
+                    : onOpenTarget({ ...historyTarget, hash: nextHash, path: null, oldPath: null })
+                }
+              >
+                Next commit
+              </button>
+            </div>
+          ) : null}
           {returnToGraph && onBackToGraph ? (
             <button
               type="button"

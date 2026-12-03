@@ -1627,8 +1627,62 @@ export function createMockClient(): NestClient {
         }
         status.branch = branch;
         branches.current = branch;
+        branches.detached = false;
         for (const item of branches.local) item.current = item.name === branch;
         return status;
+      }
+      case 'git.checkoutCommit': {
+        const hash = String(params.hash);
+        if (!commits.some((commit) => commit.hash === hash)) {
+          throw new Error(`Unknown commit: ${hash}`);
+        }
+        const currentTip = branches.local.find((branch) => branch.current)?.tip ?? null;
+        if (params.expectedHead !== undefined && params.expectedHead !== currentTip) {
+          throw new Error('HEAD moved since the history was read');
+        }
+        if (status.files.length > 0) {
+          throw new Error('The working tree has uncommitted changes');
+        }
+        status.branch = 'HEAD';
+        branches.current = null;
+        branches.detached = true;
+        for (const item of branches.local) item.current = false;
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return status;
+      }
+      case 'git.createBranch': {
+        const name = String(params.name);
+        const from = String(params.from);
+        const start = commits.find((commit) => commit.hash === from);
+        if (!start) throw new Error(`Unknown start point: ${from}`);
+        if (branches.local.some((branch) => branch.name === name)) {
+          throw new Error(`Branch ${name} already exists`);
+        }
+        const checkout = params.checkout === true;
+        if (checkout && status.files.length > 0) {
+          throw new Error('The working tree has uncommitted changes');
+        }
+        branches.local.push({
+          name,
+          remote: false,
+          current: checkout,
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+          gone: false,
+          tip: start.hash,
+          subject: start.subject,
+          committedAt: start.committedAt,
+          worktreePath: null,
+        });
+        if (checkout) {
+          status.branch = name;
+          branches.current = name;
+          branches.detached = false;
+          for (const item of branches.local) item.current = item.name === name;
+        }
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return branches;
       }
       case 'git.discard': {
         const paths = new Set((params.paths as string[] | undefined) ?? []);

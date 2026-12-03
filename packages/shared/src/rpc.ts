@@ -319,6 +319,29 @@ export const rpcMethods = {
     }),
     result: GitStatusSchema,
   },
+  'git.checkoutCommit': {
+    params: z.object({
+      taskId: id,
+      hash: z.string().min(1).max(250),
+      /**
+       * Commit HEAD resolved to when the tree was read; a checkout is refused
+       * if HEAD moved meanwhile, so a stale row cannot detach a newer checkout.
+       */
+      expectedHead: z.string().min(1).max(250).optional(),
+    }),
+    result: GitStatusSchema,
+  },
+  'git.createBranch': {
+    params: z.object({
+      taskId: id,
+      name: z.string().min(1).max(250),
+      /** Commit the new branch starts from. */
+      from: z.string().min(1).max(250),
+      /** Switch to the new branch; without it the working tree is untouched. */
+      checkout: z.boolean().optional(),
+    }),
+    result: GitBranchesSchema,
+  },
   'git.discard': {
     params: z.object({
       taskId: id,

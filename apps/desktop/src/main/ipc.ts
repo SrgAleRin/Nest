@@ -201,6 +201,12 @@ export function registerIpc(context: IpcContext): void {
     'git.checkout': async ({ taskId, branch, create, from }) =>
       core.git.checkout(taskId, branch, { create, from }),
 
+    'git.checkoutCommit': async ({ taskId, hash, expectedHead }) =>
+      core.git.checkoutCommit(taskId, hash, { expectedHead }),
+
+    'git.createBranch': async ({ taskId, name, from, checkout }) =>
+      core.git.createBranch(taskId, name, from, { checkout }),
+
     'git.discard': async ({ taskId, paths, side }) => core.git.discard(taskId, paths, side),
 
     'git.conflict.read': ({ taskId, path }) => core.git.readConflict(taskId, path),

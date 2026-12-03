@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { KeyboardEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type {
   GitBranch,
@@ -12,7 +13,25 @@ import type {
 import { EmptyState, ErrorState } from '@nest/ui';
 import { BranchIcon, GlobeIcon, RefreshIcon, TagIcon } from './Icons';
 import { CommitDetailView } from './CommitDetail';
+import { ConfirmAction } from './ConfirmAction';
 import { buildGitGraph, type GraphEdge, type GraphNode } from '../gitGraph';
+import {
+  graphActions,
+  selectedCommits,
+  type GraphActionDescriptor,
+  type GraphActionId,
+} from '../gitGraphActions';
+import {
+  clearSelection,
+  clickSelection,
+  contextMenuSelection,
+  moveSelection,
+  pruneSelection,
+  selectedInGraphOrder,
+  toggleAtSelection,
+  type ClickModifiers,
+  type GraphSelection,
+} from '../gitGraphSelection';
 import {
   captureGraphScroll,
   resolveGraphScroll,
@@ -21,7 +40,8 @@ import {
 } from '../gitGraphScroll';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import { graphMemory, graphMemoryKey } from '../state/graphMemory';
-import type { GraphScope, TaskCenterState } from '../state/centerTabs';
+import { graphSelectionOf, type GraphScope, type TaskCenterState } from '../state/centerTabs';
+import type { ConfirmRequest } from '../confirm';
 import { absoluteTime, errorMessage, relativeTime, shortHash } from '../utils';
 
 /** A page of commits; the graph pages through history with `skip`/`limit`. */
@@ -146,6 +166,11 @@ export interface GraphActions {
   /** A ref chosen in the picker or through a badge: the branch inspector. */
   onOpenRef: (ref: string) => void;
   onSelectCommit: (hash: string | null) => void;
+  /**
+   * The graph selection changed: a click, a range, the keyboard or a prune.
+   * The workbench owns it, so it survives the panel unmounting.
+   */
+  onSelection: (selection: GraphSelection) => void;
   /** Opens one file, or the whole commit, in the center's read-only diff tab. */
   onOpenCommitDiff: (
     hash: string,
@@ -195,6 +220,10 @@ export function GitGraphPanel({
 
   const memory = useSyncExternalStore(graphMemory.subscribe, () => graphMemory.getMemory(taskId));
   const search = memory.search;
+  /** The workspace status decides which checkout actions are safe to offer. */
+  const status = snapshot?.status.data ?? null;
+  /** The multi-selection lives in the workbench, one value per task. */
+  const selection = graphSelectionOf(center);
 
   const [page, setPage] = useState<GraphLogPage | null>(null);
   const [loading, setLoading] = useState(false);
@@ -203,6 +232,13 @@ export function GitGraphPanel({
   const [refQuery, setRefQuery] = useState('');
   const [detail, setDetail] = useState<GitCommitSummary | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  /** Where a row was right-clicked: the menu is drawn at that point. */
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  /** The `…` menu of the inspector, anchored to its button. */
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [checkout, setCheckout] = useState<{ request: ConfirmRequest; hash: string } | null>(null);
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [branchForm, setBranchForm] = useState<BranchFormState | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
   /** Only the newest log answer may be applied; scope and search race. */
@@ -221,9 +257,12 @@ export function GitGraphPanel({
 
   const updateSearch = useCallback(
     (value: string) => {
-      if (taskId) graphMemory.updateMemory(taskId, { search: value });
+      if (!taskId) return;
+      graphMemory.updateMemory(taskId, { search: value });
+      // Another filter is another list, so no row the user selected survives it.
+      actions.onSelection(clearSelection());
     },
-    [taskId],
+    [actions, taskId],
   );
 
   // Branches feed the picker, the head marker and the inspector; a failure here
@@ -360,9 +399,11 @@ export function GitGraphPanel({
 
   // The selected commit is part of the workbench state, so its detail loads on
   // demand and a task switch drops it instead of showing another repository's.
-  const selectedHash = center.selectedCommitHash;
+  // A multi-selection has no single commit to inspect: the summary replaces it.
+  const selectedHash = selection.activeHash;
+  const singleSelected = selection.selectedHashes.length === 1;
   useEffect(() => {
-    if (!taskId || selectedHash === null) {
+    if (!taskId || selectedHash === null || !singleSelected) {
       setDetail(null);
       return;
     }
@@ -384,7 +425,7 @@ export function GitGraphPanel({
     return () => {
       cancelled = true;
     };
-  }, [client, onNotify, selectedHash, taskId]);
+  }, [client, onNotify, selectedHash, singleSelected, taskId]);
 
   useEffect(() => {
     if (pickerNonce === 0) return;
@@ -404,6 +445,30 @@ export function GitGraphPanel({
       }),
     [headHash, page],
   );
+
+  /** The loaded graph in order: ranges, keyboard moves and pruning all use it. */
+  const visibleHashes = useMemo(() => (page?.commits ?? []).map((commit) => commit.hash), [page]);
+
+  // A reload can drop commits (a filter narrowed, history moved). A hash that
+  // is no longer on screen leaves the selection, so no action runs on it; an
+  // appended page only adds rows, so the same call keeps everything.
+  useEffect(() => {
+    if (taskId === null || page === null) return;
+    const pruned = pruneSelection(selection, visibleHashes);
+    if (pruned !== selection) actions.onSelection(pruned);
+  }, [actions, page, selection, taskId, visibleHashes]);
+
+  const descriptors = useMemo(
+    () => graphActions({ selection, commits: page?.commits ?? [], status }),
+    [page, selection, status],
+  );
+
+  /** The branch to offer in `Return to <branch>`, when it still exists. */
+  const returnBranch = useMemo(() => {
+    const remembered = memory.detachedFrom;
+    if (remembered === null || branches === null) return null;
+    return branches.local.some((branch) => branch.name === remembered) ? remembered : null;
+  }, [branches, memory.detachedFrom]);
 
   const laneCount = useMemo(
     () =>
@@ -459,6 +524,167 @@ export function GitGraphPanel({
       onNotify('error', errorMessage(checkoutError));
     }
   }
+
+  /** A click on a row: plain replaces, `Ctrl`/`Cmd` toggles, `Shift` extends. */
+  function selectRow(hash: string, modifiers: ClickModifiers = {}): void {
+    actions.onSelection(clickSelection(selection, hash, modifiers, visibleHashes));
+    // The list owns the keyboard, so a click on a row moves the focus there and
+    // Arrow/Space/Escape keep working without another click.
+    scrollRef.current?.focus();
+  }
+
+  /** The right click keeps a selection the row is part of and replaces another. */
+  function openContextMenu(hash: string, position: { x: number; y: number }): void {
+    const next = contextMenuSelection(selection, hash);
+    if (next !== selection) actions.onSelection(next);
+    setActionsOpen(false);
+    setContextMenu(position);
+  }
+
+  /** Arrow keys move, `Shift` extends, `Space` toggles and `Escape` clears. */
+  function onListKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    if (event.key === 'Escape') {
+      if (selection.selectedHashes.length === 0 && selection.activeHash === null) return;
+      // The graph tab stays open: Escape only drops the selection here.
+      event.preventDefault();
+      event.stopPropagation();
+      setContextMenu(null);
+      setActionsOpen(false);
+      actions.onSelection(clearSelection());
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      actions.onSelection(
+        moveSelection(selection, visibleHashes, event.key === 'ArrowDown' ? 1 : -1, {
+          extend: event.shiftKey,
+        }),
+      );
+      return;
+    }
+    if (event.key === ' ' || event.key === 'Spacebar') {
+      const target = selection.activeHash;
+      if (target === null) return;
+      event.preventDefault();
+      actions.onSelection(toggleAtSelection(selection, target, visibleHashes));
+    }
+  }
+
+  function runAction(id: GraphActionId): void {
+    setContextMenu(null);
+    setActionsOpen(false);
+    const hash = selection.activeHash;
+    if (hash === null) return;
+    if (id === 'open-commit-diff') {
+      // The whole selection travels with the patch, so `Previous commit` and
+      // `Next commit` step through exactly what the graph had selected.
+      actions.onOpenCommitDiff(hash, null, null, selectedInGraphOrder(selection, visibleHashes));
+      return;
+    }
+    if (id === 'checkout-commit') {
+      const commit = page?.commits.find((candidate) => candidate.hash === hash);
+      setCheckout({
+        hash,
+        request: {
+          title: `Checkout commit ${shortHash(hash, 10)}?`,
+          body: [
+            commit?.subject ?? '(no message)',
+            'HEAD will point at this commit instead of a branch, so the workspace enters detached HEAD.',
+            'The current branch keeps its commits; switch back to it to continue its work.',
+          ],
+          acceptLabel: 'Checkout commit',
+          destructive: false,
+        },
+      });
+      return;
+    }
+    if (id === 'create-branch') {
+      setBranchForm({ from: hash, name: '', checkout: false, busy: false, error: null });
+    }
+  }
+
+  async function confirmCheckout(): Promise<void> {
+    if (!taskId || checkout === null) return;
+    setCheckoutBusy(true);
+    try {
+      // The commit HEAD pointed at when the tree was read; a checkout refuses a
+      // stale one, so a refresh that moved HEAD cannot be detached by mistake.
+      await client.invoke('git.checkoutCommit', {
+        taskId,
+        hash: checkout.hash,
+        ...(headHash !== null ? { expectedHead: headHash } : {}),
+      });
+      if (currentBranch !== null) {
+        graphMemory.updateMemory(taskId, { detachedFrom: currentBranch });
+      }
+      onNotify('info', `Checked out ${shortHash(checkout.hash, 10)} (detached HEAD)`);
+      onGitChanged();
+      setCheckout(null);
+      await refresh();
+    } catch (checkoutError) {
+      onNotify('error', errorMessage(checkoutError));
+      setCheckout(null);
+      await refresh();
+    } finally {
+      setCheckoutBusy(false);
+    }
+  }
+
+  async function submitBranch(): Promise<void> {
+    if (!taskId || branchForm === null) return;
+    const name = branchForm.name.trim();
+    if (name === '') return;
+    setBranchForm({ ...branchForm, busy: true, error: null });
+    try {
+      await client.invoke('git.createBranch', {
+        taskId,
+        name,
+        from: branchForm.from,
+        checkout: branchForm.checkout,
+      });
+      if (branchForm.checkout) graphMemory.updateMemory(taskId, { detachedFrom: null });
+      onNotify(
+        'info',
+        branchForm.checkout ? `Created and switched to ${name}` : `Created branch ${name}`,
+      );
+      onGitChanged();
+      setBranchForm(null);
+      await refresh();
+    } catch (branchError) {
+      setBranchForm((current) =>
+        current === null ? current : { ...current, busy: false, error: errorMessage(branchError) },
+      );
+    }
+  }
+
+  /** `Return to <branch>` of the detached banner. */
+  async function returnToBranch(branch: string): Promise<void> {
+    if (!taskId) return;
+    try {
+      await store.checkout(taskId, { branch });
+      graphMemory.updateMemory(taskId, { detachedFrom: null });
+      onNotify('info', `Switched to ${branch}`);
+      onGitChanged();
+      await refresh();
+    } catch (checkoutError) {
+      onNotify('error', errorMessage(checkoutError));
+    }
+  }
+
+  // A click anywhere else closes the row menu; a click inside it is a run.
+  useEffect(() => {
+    if (contextMenu === null) return;
+    const close = (): void => setContextMenu(null);
+    window.addEventListener('mousedown', close);
+    return () => window.removeEventListener('mousedown', close);
+  }, [contextMenu]);
+
+  useEffect(() => {
+    if (!actionsOpen) return;
+    const close = (): void => setActionsOpen(false);
+    window.addEventListener('mousedown', close);
+    return () => window.removeEventListener('mousedown', close);
+  }, [actionsOpen]);
 
   const totalSize = virtualizer.getTotalSize();
   const virtualItems = virtualizer.getVirtualItems();
@@ -587,6 +813,69 @@ export function GitGraphPanel({
         />
       </div>
 
+      {selection.selectedHashes.length > 0 || branches?.detached ? (
+        <div
+          className="graph-toolbar graph-toolbar-selection"
+          data-testid="graph-selection-toolbar"
+        >
+          {selection.selectedHashes.length > 0 ? (
+            <>
+              <span className="graph-selected-count" data-testid="graph-selected-count">
+                {selection.selectedHashes.length} selected
+              </span>
+              <button
+                type="button"
+                className="mini-btn"
+                data-testid="graph-clear-selection"
+                title="Drop the selection without closing the graph"
+                onClick={() => actions.onSelection(clearSelection())}
+              >
+                Clear selection
+              </button>
+              <div className="graph-actions-wrap">
+                <button
+                  type="button"
+                  className="icon-btn graph-actions-btn"
+                  data-testid="graph-actions-menu-toolbar"
+                  aria-label="Commit actions"
+                  aria-haspopup="menu"
+                  aria-expanded={actionsOpen}
+                  title="Every action the selected commits allow"
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={() => setActionsOpen((open) => !open)}
+                >
+                  …
+                </button>
+                {actionsOpen ? (
+                  <div
+                    className="graph-actions-pop"
+                    onMouseDown={(event) => event.stopPropagation()}
+                  >
+                    <GraphActionList actions={descriptors} onRun={runAction} />
+                  </div>
+                ) : null}
+              </div>
+            </>
+          ) : null}
+          {branches?.detached ? (
+            <span className="graph-detached" data-testid="graph-detached-badge">
+              Detached HEAD
+              {returnBranch !== null ? (
+                <button
+                  type="button"
+                  className="mini-btn"
+                  data-testid="graph-return-branch"
+                  title={`Switch back to ${returnBranch}`}
+                  onClick={() => void returnToBranch(returnBranch)}
+                >
+                  Return to {returnBranch}
+                </button>
+              ) : null}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
       {inspected !== null ? (
         <BranchInspector
           inspectedName={inspected}
@@ -607,7 +896,11 @@ export function GitGraphPanel({
         <div className="graph-note">Branches could not be read: {branchesError}</div>
       ) : null}
 
-      <div className={`graph-body ${detail || detailLoading ? 'graph-body-split' : ''}`}>
+      <div
+        className={`graph-body ${
+          detail || detailLoading || selection.selectedHashes.length > 1 ? 'graph-body-split' : ''
+        }`}
+      >
         <div className="graph-list">
           {error !== null && page === null ? (
             <ErrorState title="History unavailable" onRetry={() => void loadPage(true)}>
@@ -621,7 +914,17 @@ export function GitGraphPanel({
             </div>
           ) : null}
 
-          <div className="graph-scroll" ref={scrollRef} onScroll={captureScroll}>
+          <div
+            className="graph-scroll"
+            ref={scrollRef}
+            onScroll={captureScroll}
+            tabIndex={0}
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label="Commits"
+            data-testid="graph-list"
+            onKeyDown={onListKeyDown}
+          >
             <div className="graph-rows" style={{ height: totalSize }}>
               {virtualItems.map((item) => {
                 const node = nodes[item.index];
@@ -639,8 +942,10 @@ export function GitGraphPanel({
                       node={node}
                       commit={commit}
                       width={lanesWidth}
-                      selected={selectedHash === node.hash}
-                      onSelect={() => actions.onSelectCommit(node.hash)}
+                      selected={selection.selectedHashes.includes(node.hash)}
+                      active={selection.activeHash === node.hash}
+                      onSelect={(modifiers) => selectRow(node.hash, modifiers)}
+                      onContextMenu={(position) => openContextMenu(node.hash, position)}
                       onOpenRef={(ref) => actions.onOpenRef(ref)}
                     />
                   </div>
@@ -662,7 +967,17 @@ export function GitGraphPanel({
           ) : null}
         </div>
 
-        {detail || detailLoading ? (
+        {selection.selectedHashes.length > 1 ? (
+          <div className="graph-detail" data-testid="graph-selection-summary">
+            <SelectionSummary
+              commits={selectedCommits(selection, page?.commits ?? [])}
+              actions={descriptors}
+              actionsOpen={actionsOpen}
+              onToggleActions={() => setActionsOpen((open) => !open)}
+              onRun={runAction}
+            />
+          </div>
+        ) : detail || detailLoading ? (
           <div className="graph-detail" data-testid="graph-commit-detail">
             {detail ? (
               <CommitDetailView
@@ -676,7 +991,7 @@ export function GitGraphPanel({
                     detail.commit.hash,
                     file.path,
                     file.oldPath ?? null,
-                    commitsRef.current.map((commit) => commit.hash),
+                    selectedInGraphOrder(selection, visibleHashes),
                   )
                 }
                 onOpenCommitDiff={() =>
@@ -684,8 +999,33 @@ export function GitGraphPanel({
                     detail.commit.hash,
                     null,
                     null,
-                    commitsRef.current.map((commit) => commit.hash),
+                    selectedInGraphOrder(selection, visibleHashes),
                   )
+                }
+                actionsMenu={
+                  <div className="graph-actions-wrap">
+                    <button
+                      type="button"
+                      className="icon-btn graph-actions-btn"
+                      data-testid="graph-actions-menu"
+                      aria-label="Commit actions"
+                      aria-haspopup="menu"
+                      aria-expanded={actionsOpen}
+                      title="Every action this commit allows"
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onClick={() => setActionsOpen((open) => !open)}
+                    >
+                      …
+                    </button>
+                    {actionsOpen ? (
+                      <div
+                        className="graph-actions-pop"
+                        onMouseDown={(event) => event.stopPropagation()}
+                      >
+                        <GraphActionList actions={descriptors} onRun={runAction} />
+                      </div>
+                    ) : null}
+                  </div>
                 }
                 onNotify={onNotify}
               />
@@ -695,6 +1035,244 @@ export function GitGraphPanel({
           </div>
         ) : null}
       </div>
+
+      {contextMenu !== null ? (
+        <>
+          <div className="graph-menu-backdrop" onMouseDown={() => setContextMenu(null)} />
+          <div
+            className="graph-menu"
+            data-testid="graph-context-menu"
+            role="menu"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <GraphActionList actions={descriptors} onRun={runAction} />
+          </div>
+        </>
+      ) : null}
+
+      {checkout !== null ? (
+        <ConfirmAction
+          request={checkout.request}
+          busy={checkoutBusy}
+          onAccept={() => void confirmCheckout()}
+          onCancel={() => setCheckout(null)}
+        />
+      ) : null}
+
+      {branchForm !== null ? (
+        <BranchFormDialog
+          form={branchForm}
+          subject={page?.commits.find((commit) => commit.hash === branchForm.from)?.subject ?? null}
+          onChange={(patch) =>
+            setBranchForm((current) => (current === null ? current : { ...current, ...patch }))
+          }
+          onCancel={() => setBranchForm(null)}
+          onSubmit={() => void submitBranch()}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** One row of the shared action menu: rows, the context menu and the `…` menu. */
+export function GraphActionList({
+  actions,
+  onRun,
+}: {
+  actions: readonly GraphActionDescriptor[];
+  onRun: (id: GraphActionId) => void;
+}) {
+  return (
+    <div className="graph-action-list">
+      {actions.map((action) => (
+        <button
+          key={action.id}
+          type="button"
+          role="menuitem"
+          className="graph-action-item"
+          data-testid={`graph-action-${action.id}`}
+          disabled={!action.enabled}
+          title={action.disabledReason ?? action.hint}
+          onClick={() => onRun(action.id)}
+        >
+          <span className="graph-action-label">{action.label}</span>
+          <span className="graph-action-hint">{action.disabledReason ?? action.hint}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The inspector of a multi-selection: how many rows are selected, which ones in
+ * graph order, and the actions the selection allows. A single commit keeps its
+ * file list instead; the count is what tells the two apart.
+ */
+export function SelectionSummary({
+  commits,
+  actions,
+  actionsOpen,
+  onToggleActions,
+  onRun,
+}: {
+  commits: readonly GitCommit[];
+  actions: readonly GraphActionDescriptor[];
+  actionsOpen: boolean;
+  onToggleActions: () => void;
+  onRun: (id: GraphActionId) => void;
+}) {
+  return (
+    <div className="panel-scroll graph-selection-summary">
+      <div className="graph-selection-head">
+        <span className="graph-selection-count">{commits.length} commits selected</span>
+        <div className="graph-actions-wrap">
+          <button
+            type="button"
+            className="icon-btn graph-actions-btn"
+            data-testid="graph-actions-menu"
+            aria-label="Commit actions"
+            aria-haspopup="menu"
+            aria-expanded={actionsOpen}
+            title="Every action the selection allows"
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={onToggleActions}
+          >
+            …
+          </button>
+          {actionsOpen ? (
+            <div className="graph-actions-pop" onMouseDown={(event) => event.stopPropagation()}>
+              <GraphActionList actions={actions} onRun={onRun} />
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <div className="graph-selection-actions">
+        {actions.map((action) => (
+          <button
+            key={action.id}
+            type="button"
+            className="mini-btn"
+            data-testid={`graph-selection-${action.id}`}
+            disabled={!action.enabled}
+            title={action.disabledReason ?? action.hint}
+            onClick={() => onRun(action.id)}
+          >
+            {action.label}
+          </button>
+        ))}
+      </div>
+      <ul className="graph-selection-list">
+        {commits.map((commit) => (
+          <li key={commit.hash} className="graph-selection-row" data-testid="graph-selection-row">
+            <code className="graph-selection-hash">{shortHash(commit.hash, 10)}</code>
+            <span className="graph-selection-subject" title={commit.subject}>
+              {commit.subject || '(no message)'}
+            </span>
+            <span className="graph-selection-meta">{commit.authorName}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The draft of the `Create branch` dialog. */
+export interface BranchFormState {
+  /** Commit the branch starts from; never empty. */
+  from: string;
+  name: string;
+  /** `Switch to new branch`; unchecked by default, so creating is safe. */
+  checkout: boolean;
+  busy: boolean;
+  error: string | null;
+}
+
+/**
+ * `Create branch`: the name, the target commit and an opt-in switch. The
+ * checkbox starts unchecked, so the dialog never moves the working tree unless
+ * the user asked it to.
+ */
+export function BranchFormDialog({
+  form,
+  subject,
+  onChange,
+  onCancel,
+  onSubmit,
+}: {
+  form: BranchFormState;
+  subject: string | null;
+  onChange: (patch: Partial<BranchFormState>) => void;
+  onCancel: () => void;
+  onSubmit: () => void;
+}) {
+  const name = form.name.trim();
+  return (
+    <div
+      className="confirm-layer"
+      data-testid="create-branch-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onCancel();
+      }}
+    >
+      <form
+        className="confirm graph-branch-form"
+        data-testid="create-branch-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Create branch"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit();
+        }}
+      >
+        <h2 className="confirm-title">Create branch</h2>
+        <div className="confirm-body">
+          <div className="graph-branch-target">
+            <code>{shortHash(form.from, 10)}</code>
+            <span title={subject ?? undefined}>{subject ?? '(no message)'}</span>
+          </div>
+          <label className="graph-branch-field">
+            <span>Branch name</span>
+            <input
+              className="graph-branch-input"
+              data-testid="create-branch-name"
+              value={form.name}
+              autoFocus
+              spellCheck={false}
+              placeholder="feature/my-branch"
+              onChange={(event) => onChange({ name: event.target.value })}
+            />
+          </label>
+          <label className="graph-branch-check">
+            <input
+              type="checkbox"
+              data-testid="create-branch-checkout"
+              checked={form.checkout}
+              onChange={(event) => onChange({ checkout: event.target.checked })}
+            />
+            <span>Switch to new branch</span>
+          </label>
+          {form.error !== null ? (
+            <div className="graph-branch-error" role="alert">
+              {form.error}
+            </div>
+          ) : null}
+        </div>
+        <div className="confirm-actions">
+          <button type="button" className="mini-btn" onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="mini-btn primary"
+            data-testid="create-branch-submit"
+            disabled={form.busy || name === ''}
+          >
+            {form.busy ? 'Creating…' : 'Create branch'}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
@@ -872,30 +1450,45 @@ export function GraphRow({
   commit,
   width,
   selected,
+  active = false,
   onSelect,
+  onContextMenu,
   onOpenRef,
 }: {
   node: GraphNode;
   commit: GitCommit;
   width: number;
   selected: boolean;
-  onSelect: () => void;
+  /** The row the inspector and the keyboard act on. */
+  active?: boolean;
+  onSelect: (modifiers: ClickModifiers) => void;
+  /** The right click point; the caller draws the menu there. */
+  onContextMenu?: (position: { x: number; y: number }) => void;
   onOpenRef: (ref: string) => void;
 }) {
   return (
     <div
-      role="row"
-      tabIndex={0}
+      role="option"
+      tabIndex={-1}
       aria-selected={selected}
       data-hash={node.hash}
-      className={`graph-commit ${selected ? 'selected' : ''} ${node.onHeadPath ? 'on-head' : ''}`}
+      className={`graph-commit ${selected ? 'selected' : ''} ${active ? 'active' : ''} ${
+        node.onHeadPath ? 'on-head' : ''
+      }`}
       title={commit.subject}
-      onClick={onSelect}
+      onClick={(event) =>
+        onSelect({ toggle: event.ctrlKey || event.metaKey, range: event.shiftKey })
+      }
+      onContextMenu={(event) => {
+        if (!onContextMenu) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onContextMenu({ x: event.clientX, y: event.clientY });
+      }}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          onSelect();
-        }
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        onSelect({});
       }}
     >
       <GraphLanes node={node} width={width} />

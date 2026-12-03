@@ -9,6 +9,13 @@
  * subscribers.
  */
 
+import {
+  EMPTY_GRAPH_SELECTION,
+  sameSelection,
+  selectSingle,
+  type GraphSelection,
+} from '../gitGraphSelection';
+
 /** Surfaces the center can show. `terminal` is always available. */
 export type CenterSurface = 'terminal' | CenterTabId;
 
@@ -72,7 +79,12 @@ export interface TaskCenterState {
   graphScope: GraphScope;
   /** Branch or tag the graph is filtered by; set only with `graphScope === 'ref'`. */
   graphRef: string | null;
+  /** The graph row the inspector and the keyboard act on. */
   selectedCommitHash: string | null;
+  /** Every selected graph row, `selectedCommitHash` included. */
+  selectedCommitHashes: string[];
+  /** Row a Shift click extends from; survives range growth and paging. */
+  selectionAnchorHash: string | null;
   fileTarget: FilePreviewTarget | null;
   /** The path the `Resolve Conflict` tab edits; `null` closes that tab. */
   conflictTarget: ConflictTarget | null;
@@ -88,6 +100,8 @@ export const EMPTY_CENTER_STATE: TaskCenterState = {
   graphScope: 'all',
   graphRef: null,
   selectedCommitHash: null,
+  selectedCommitHashes: [],
+  selectionAnchorHash: null,
   fileTarget: null,
   conflictTarget: null,
 };
@@ -173,19 +187,54 @@ export function backToGraph(state: TaskCenterState): TaskCenterState {
  * one starts on `All branches`. The key decides, not its value: `commitHash:
  * null` is the `Back` control asking for an empty detail pane, while a focus
  * without the key has no opinion and keeps the selection.
+ *
+ * Another scope or ref is another list of rows, so the multi-selection cannot
+ * survive it: those rows are not on screen anymore and no action may run on a
+ * hash the user can no longer see.
  */
 export function openGraph(state: TaskCenterState, focus: GraphFocus = {}): TaskCenterState {
   const scope = resolvedScope(state, focus);
-  const next: TaskCenterState = {
+  const scopeChanged = scope.graphScope !== state.graphScope || scope.graphRef !== state.graphRef;
+  let next: TaskCenterState = {
     ...state,
     active: 'graph',
     graphOpen: true,
     graphScope: scope.graphScope,
     graphRef: scope.graphRef,
-    selectedCommitHash:
-      'commitHash' in focus ? (focus.commitHash ?? null) : state.selectedCommitHash,
   };
+  if (scopeChanged) next = withGraphSelection(next, EMPTY_GRAPH_SELECTION);
+  if ('commitHash' in focus) {
+    next = withGraphSelection(
+      next,
+      focus.commitHash
+        ? selectSingle(graphSelectionOf(next), focus.commitHash)
+        : EMPTY_GRAPH_SELECTION,
+    );
+  }
   return sameCenterState(state, next) ? state : next;
+}
+
+/** The graph selection of a center state, in the shape the pure helpers use. */
+export function graphSelectionOf(state: TaskCenterState): GraphSelection {
+  return {
+    activeHash: state.selectedCommitHash,
+    selectedHashes: state.selectedCommitHashes,
+    anchorHash: state.selectionAnchorHash,
+  };
+}
+
+/** Writes a graph selection back into the center state, without a needless copy. */
+export function withGraphSelection(
+  state: TaskCenterState,
+  selection: GraphSelection,
+): TaskCenterState {
+  if (sameSelection(graphSelectionOf(state), selection)) return state;
+  return {
+    ...state,
+    selectedCommitHash: selection.activeHash,
+    selectedCommitHashes: selection.selectedHashes,
+    selectionAnchorHash: selection.anchorHash,
+  };
 }
 
 /** Opens or replaces the task's file preview. */
@@ -257,6 +306,8 @@ export function closeCenterTab(state: TaskCenterState, tab: CenterTabId): TaskCe
     graphScope: 'all',
     graphRef: null,
     selectedCommitHash: null,
+    selectedCommitHashes: [],
+    selectionAnchorHash: null,
     diffReturnToGraph: false,
   };
 }
@@ -339,6 +390,7 @@ function sameCenterState(left: TaskCenterState, right: TaskCenterState): boolean
     left.graphScope === right.graphScope &&
     left.graphRef === right.graphRef &&
     left.selectedCommitHash === right.selectedCommitHash &&
+    sameSelection(graphSelectionOf(left), graphSelectionOf(right)) &&
     sameConflictTarget(left.conflictTarget, right.conflictTarget)
   );
 }
@@ -349,10 +401,20 @@ function sameHistoryTarget(
 ): boolean {
   if (left === right) return true;
   if (left === null || right === null) return false;
+  if (
+    left.hash !== right.hash ||
+    left.path !== right.path ||
+    (left.oldPath ?? null) !== (right.oldPath ?? null)
+  ) {
+    return false;
+  }
+  // The navigation list is part of the target: another selection around the
+  // same commit must not keep the pages of the previous one.
+  const leftHashes = left.commitHashes ?? [];
+  const rightHashes = right.commitHashes ?? [];
   return (
-    left.hash === right.hash &&
-    left.path === right.path &&
-    (left.oldPath ?? null) === (right.oldPath ?? null)
+    leftHashes.length === rightHashes.length &&
+    leftHashes.every((hash, index) => hash === rightHashes[index])
   );
 }
 
@@ -379,6 +441,10 @@ export interface CenterTabsStore {
   /** `Back to graph`: activates the graph tab when it is still open. */
   backToGraph(taskId: string): void;
   openGraph(taskId: string, focus?: GraphFocus): void;
+  /** Replaces the whole graph selection: click, range, keyboard and prune land here. */
+  setCommitSelection(taskId: string, selection: GraphSelection): void;
+  /** Drops the selection without closing the graph tab (`Escape`). */
+  clearCommitSelection(taskId: string): void;
   openFilePreview(taskId: string, target: FilePreviewTarget): void;
   /** Opens (or retargets) the `Resolve Conflict` tab of one unmerged path. */
   openConflict(taskId: string, path: string): void;
@@ -437,6 +503,12 @@ export function createCenterTabsStore(): CenterTabsStore {
     },
     openGraph(taskId, focus) {
       apply(taskId, (current) => openGraph(current, focus));
+    },
+    setCommitSelection(taskId, selection) {
+      apply(taskId, (current) => withGraphSelection(current, selection));
+    },
+    clearCommitSelection(taskId) {
+      apply(taskId, (current) => withGraphSelection(current, EMPTY_GRAPH_SELECTION));
     },
     openFilePreview(taskId, target) {
       apply(taskId, (current) => openFilePreview(current, target));
