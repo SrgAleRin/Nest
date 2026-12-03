@@ -1,33 +1,37 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { DiffFile, DiffHunk, GitCommitDetail, NestClient } from '@nest/shared';
+import type { ReactNode } from 'react';
+import type { CommitFileSummary, DiffFile, DiffHunk, GitCommit, NestClient } from '@nest/shared';
 import { FileTree } from './FileTree';
 import { TreeFileIcon } from './Icons';
-import { PanelMenu } from './PanelMenu';
 import { highlightHunk, tokenStyle, type HunkHighlight } from '../highlight';
-import {
-  askCommitContext,
-  askFileContext,
-  askHunkContext,
-  type AskAgentTarget,
-} from '../state/askAgent';
 import { absoluteTime, diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
 
 /** One commit with an aria-label and a copyable hash. */
 const MAX_PATCH_LINES = 2000;
 
+/** A summary row has no patch; the History view still passes full `DiffFile`s. */
+export type CommitDetailFile = CommitFileSummary | DiffFile;
+
+export interface CommitDetailData {
+  commit: GitCommit;
+  files: readonly CommitDetailFile[];
+}
+
 interface CommitDetailProps {
   client: NestClient;
-  detail: GitCommitDetail;
-  onBack: () => void;
+  detail: CommitDetailData;
+  onBack?: () => void;
   /** Label of the way back; the graph and the history view name their own. */
   backLabel?: string;
   /** Opens the commit's tree read-only, without a checkout. */
   onBrowseFiles?: (ref: string) => void;
-  /**
-   * Hands one commit, file or hunk of this historical diff to an agent session.
-   * Absent when the view is shown where no session can be reached.
-   */
-  onAskAgent?: (target: AskAgentTarget) => void;
+  /** Inspector mode: the commit is listed without patches and a file row opens
+   * its patch in the center's `Diff` tab. */
+  onOpenFile?: (file: CommitDetailFile) => void;
+  /** Inspector mode: opens every changed file in the center's `Diff` tab. */
+  onOpenCommitDiff?: () => void;
+  /** The `…` menu of the graph inspector, drawn next to the hash. */
+  actionsMenu?: ReactNode;
   onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
 
@@ -37,21 +41,21 @@ export function CommitDetailView({
   onBack,
   backLabel = 'History',
   onBrowseFiles,
-  onAskAgent,
+  onOpenFile,
+  onOpenCommitDiff,
+  actionsMenu,
   onNotify,
 }: CommitDetailProps) {
   const { commit, files } = detail;
-  // The file summary of the commit travels with every request, so the agent
-  // sees what else changed even when the user asks about a single file.
-  const commitContext = useMemo(() => askCommitContext(commit, files), [commit, files]);
+  const inspector = onOpenFile !== undefined;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
 
   const totals = useMemo(() => {
     let additions = 0;
     let deletions = 0;
     for (const file of files) {
-      additions += file.additions;
-      deletions += file.deletions;
+      additions += file.additions ?? 0;
+      deletions += file.deletions ?? 0;
     }
     return { additions, deletions };
   }, [files]);
@@ -77,9 +81,11 @@ export function CommitDetailView({
   return (
     <div className="panel-scroll commit-detail">
       <div className="commit-detail-head">
-        <button className="mini-btn" onClick={onBack}>
-          ← {backLabel}
-        </button>
+        {onBack ? (
+          <button className="mini-btn" onClick={onBack}>
+            ← {backLabel}
+          </button>
+        ) : null}
         <button
           className="commit-detail-hash"
           title={`Copy ${commit.hash}`}
@@ -87,21 +93,7 @@ export function CommitDetailView({
         >
           {shortHash(commit.hash, 10)}
         </button>
-        {onAskAgent ? (
-          <PanelMenu
-            label="Commit actions"
-            title="More actions for this commit"
-            className="commit-detail-menu"
-            items={[
-              {
-                id: 'ask-agent',
-                label: 'Ask Agent about this commit',
-                detail: 'Sends the commit ref and its file summary, not the patch',
-                onSelect: () => onAskAgent({ kind: 'commits', commits: [commitContext] }),
-              },
-            ]}
-          />
-        ) : null}
+        {actionsMenu ? <div className="commit-detail-menu">{actionsMenu}</div> : null}
       </div>
 
       <h3 className="commit-detail-subject">{commit.subject || '(no message)'}</h3>
@@ -113,17 +105,30 @@ export function CommitDetailView({
 
       {commit.body ? <pre className="commit-detail-body">{commit.body}</pre> : null}
 
-      {onBrowseFiles ? (
+      {onBrowseFiles || onOpenCommitDiff ? (
         <div className="commit-detail-actions">
-          <button
-            type="button"
-            className="mini-btn"
-            data-testid="commit-browse-files"
-            title={`Open the files of ${commit.hash} in the Files panel, read-only`}
-            onClick={() => onBrowseFiles(commit.hash)}
-          >
-            Browse files at this commit
-          </button>
+          {onOpenCommitDiff ? (
+            <button
+              type="button"
+              className="mini-btn"
+              data-testid="commit-open-diff"
+              title="Open every changed file of this commit in the read-only Diff tab"
+              onClick={onOpenCommitDiff}
+            >
+              Open commit diff
+            </button>
+          ) : null}
+          {onBrowseFiles ? (
+            <button
+              type="button"
+              className="mini-btn"
+              data-testid="commit-browse-files"
+              title={`Open the files of ${commit.hash} in the Files panel, read-only`}
+              onClick={() => onBrowseFiles(commit.hash)}
+            >
+              Browse files at this commit
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -146,29 +151,10 @@ export function CommitDetailView({
           <CommitFileRow
             file={file}
             depth={depth}
+            inspector={inspector}
             expanded={expanded.has(file.path)}
             onToggle={() => toggle(file.path)}
-            onAskAgent={
-              onAskAgent
-                ? () =>
-                    onAskAgent({
-                      kind: 'file',
-                      commit: commitContext,
-                      file: askFileContext(file),
-                    })
-                : undefined
-            }
-            onAskHunk={
-              onAskAgent
-                ? (hunk) =>
-                    onAskAgent({
-                      kind: 'hunk',
-                      commit: commitContext,
-                      file: askFileContext(file),
-                      hunk: askHunkContext(hunk),
-                    })
-                : undefined
-            }
+            onOpen={onOpenFile ? () => onOpenFile(file) : undefined}
           />
         )}
       />
@@ -179,60 +165,51 @@ export function CommitDetailView({
 function CommitFileRow({
   file,
   depth,
+  inspector,
   expanded,
   onToggle,
-  onAskAgent,
-  onAskHunk,
+  onOpen,
 }: {
-  file: DiffFile;
+  file: CommitDetailFile;
   depth: number;
+  inspector: boolean;
   expanded: boolean;
   onToggle: () => void;
-  /** Asks about the file of this commit; the patch itself is not sent. */
-  onAskAgent?: () => void;
-  onAskHunk?: (hunk: DiffHunk) => void;
+  onOpen?: (() => void) | undefined;
 }) {
   const name = file.path.split('/').pop() ?? file.path;
   return (
     <>
-      <div className="commit-file-row" title={file.path}>
-        <button
-          type="button"
-          className="git-file tree-row commit-file-toggle"
-          style={{ paddingLeft: 6 + depth * 11 }}
-          onClick={onToggle}
-          title={file.path}
-        >
-          <span className={`tree-caret ${expanded ? 'open' : ''}`}>▸</span>
-          <span className={`git-letter ${diffStatusTone(file.status)}`}>
-            {diffStatusLetter(file.status)}
-          </span>
-          <TreeFileIcon path={file.path} />
-          <span className="git-path">{name}</span>
-          {file.oldPath ? <span className="commit-old-path">← {file.oldPath}</span> : null}
-          <span className="git-stat">
-            <em>+{file.additions}</em> <del>-{file.deletions}</del>
-          </span>
-        </button>
-        {onAskAgent ? (
-          <button
-            type="button"
-            className="mini-btn commit-file-ask"
-            data-testid="commit-file-ask"
-            data-path={file.path}
-            title={`Ask an agent about ${file.path} in this commit: its ref and summary, not the patch`}
-            onClick={onAskAgent}
-          >
-            Ask Agent
-          </button>
-        ) : null}
-      </div>
-      {expanded ? <PatchView file={file} onAskHunk={onAskHunk} /> : null}
+      <button
+        type="button"
+        className="git-file tree-row"
+        style={{ paddingLeft: 6 + depth * 11 }}
+        data-testid="commit-file-row"
+        onClick={onOpen ?? onToggle}
+        title={onOpen ? `Open the patch of ${file.path} in the Diff tab` : file.path}
+      >
+        {inspector ? null : <span className={`tree-caret ${expanded ? 'open' : ''}`}>▸</span>}
+        <span className={`git-letter ${diffStatusTone(file.status)}`}>
+          {diffStatusLetter(file.status)}
+        </span>
+        <TreeFileIcon path={file.path} />
+        <span className="git-path">{name}</span>
+        {file.oldPath ? <span className="commit-old-path">← {file.oldPath}</span> : null}
+        <span className="git-stat">
+          <em>+{file.additions ?? 0}</em> <del>-{file.deletions ?? 0}</del>
+        </span>
+      </button>
+      {!inspector && expanded && hasPatch(file) ? <PatchView file={file} /> : null}
     </>
   );
 }
 
-function PatchView({ file, onAskHunk }: { file: DiffFile; onAskHunk?: (hunk: DiffHunk) => void }) {
+/** A summary row carries no hunks; only the History view passes patches. */
+function hasPatch(file: CommitDetailFile): file is DiffFile {
+  return 'hunks' in file;
+}
+
+function PatchView({ file }: { file: DiffFile }) {
   const lineCount = file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0);
   const truncated = lineCount > MAX_PATCH_LINES;
   const [highlights, setHighlights] = useState<Map<DiffHunk, HunkHighlight>>(new Map());
@@ -277,21 +254,7 @@ function PatchView({ file, onAskHunk }: { file: DiffFile; onAskHunk?: (hunk: Dif
         const tokens = highlights.get(hunk)?.lines ?? null;
         return (
           <div key={`${hunk.header}:${hunkIndex}`}>
-            <div className="diff-hunk-head">
-              <span className="diff-hunk-title">{hunk.header}</span>
-              {onAskHunk ? (
-                <button
-                  type="button"
-                  className="mini-btn diff-hunk-ask"
-                  data-testid="commit-hunk-ask"
-                  data-hunk={hunk.header}
-                  title="Ask an agent about this hunk: both line ranges and its patch"
-                  onClick={() => onAskHunk(hunk)}
-                >
-                  Ask Agent
-                </button>
-              ) : null}
-            </div>
+            <div className="diff-hunk-head">{hunk.header}</div>
             {lines.map((line, lineIndex) => {
               const highlighted = tokens?.[lineIndex] ?? null;
               return (

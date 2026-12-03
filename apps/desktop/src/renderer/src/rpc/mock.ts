@@ -527,9 +527,9 @@ export function createMockClient(): NestClient {
           "import express from 'express';",
           '',
           '<<<<<<< HEAD',
-          "const port = Number(process.env.PORT ?? 3000);",
+          'const port = Number(process.env.PORT ?? 3000);',
           '=======',
-          "const port = Number(process.env.PORT ?? 8080);",
+          'const port = Number(process.env.PORT ?? 8080);',
           '>>>>>>> origin/main',
           '',
           'export function createServer() {',
@@ -1567,6 +1567,34 @@ export function createMockClient(): NestClient {
         const commit = commits.find((candidate) => candidate.hash === hash) ?? commits[0]!;
         return { commit, files: diff.files };
       }
+      case 'git.commitSummary': {
+        const hash = String(params.hash);
+        const commit = commits.find((candidate) => candidate.hash === hash) ?? commits[0]!;
+        return {
+          commit,
+          files: diff.files.map((file) => ({
+            path: file.path,
+            oldPath: file.oldPath,
+            status: file.status,
+            additions: file.binary ? null : file.additions,
+            deletions: file.binary ? null : file.deletions,
+            binary: file.binary === true,
+            modeChanged: file.modeChanged === true,
+          })),
+        };
+      }
+      case 'git.commitDiff': {
+        const hash = String(params.hash);
+        const commit = commits.find((candidate) => candidate.hash === hash) ?? commits[0]!;
+        const path = params.path ? String(params.path) : null;
+        const oldPath = params.oldPath ? String(params.oldPath) : null;
+        const files = path
+          ? diff.files.filter(
+              (file) => file.path === path || (oldPath !== null && file.oldPath === oldPath),
+            )
+          : diff.files;
+        return { commit, files };
+      }
       case 'git.branches':
         return branches;
       case 'git.compare': {
@@ -1623,8 +1651,62 @@ export function createMockClient(): NestClient {
         }
         status.branch = branch;
         branches.current = branch;
+        branches.detached = false;
         for (const item of branches.local) item.current = item.name === branch;
         return status;
+      }
+      case 'git.checkoutCommit': {
+        const hash = String(params.hash);
+        if (!commits.some((commit) => commit.hash === hash)) {
+          throw new Error(`Unknown commit: ${hash}`);
+        }
+        const currentTip = branches.local.find((branch) => branch.current)?.tip ?? null;
+        if (params.expectedHead !== undefined && params.expectedHead !== currentTip) {
+          throw new Error('HEAD moved since the history was read');
+        }
+        if (status.files.length > 0) {
+          throw new Error('The working tree has uncommitted changes');
+        }
+        status.branch = 'HEAD';
+        branches.current = null;
+        branches.detached = true;
+        for (const item of branches.local) item.current = false;
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return status;
+      }
+      case 'git.createBranch': {
+        const name = String(params.name);
+        const from = String(params.from);
+        const start = commits.find((commit) => commit.hash === from);
+        if (!start) throw new Error(`Unknown start point: ${from}`);
+        if (branches.local.some((branch) => branch.name === name)) {
+          throw new Error(`Branch ${name} already exists`);
+        }
+        const checkout = params.checkout === true;
+        if (checkout && status.files.length > 0) {
+          throw new Error('The working tree has uncommitted changes');
+        }
+        branches.local.push({
+          name,
+          remote: false,
+          current: checkout,
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+          gone: false,
+          tip: start.hash,
+          subject: start.subject,
+          committedAt: start.committedAt,
+          worktreePath: null,
+        });
+        if (checkout) {
+          status.branch = name;
+          branches.current = name;
+          branches.detached = false;
+          for (const item of branches.local) item.current = item.name === name;
+        }
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return branches;
       }
       case 'git.discard': {
         const paths = new Set((params.paths as string[] | undefined) ?? []);
@@ -1758,7 +1840,10 @@ export function createMockClient(): NestClient {
           return refuse('session_belongs_to_another_task', 'The session belongs to another task.');
         }
         if (session.status !== 'running' && session.status !== 'idle') {
-          return refuse('session_not_running', 'The session is not running; resume it and try again.');
+          return refuse(
+            'session_not_running',
+            'The session is not running; resume it and try again.',
+          );
         }
         if (session.harnessId === 'shell') {
           return refuse('unsupported_harness', 'A plain shell cannot answer a proposal prompt.');

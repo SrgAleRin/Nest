@@ -9,6 +9,13 @@
  * subscribers.
  */
 
+import {
+  EMPTY_GRAPH_SELECTION,
+  sameSelection,
+  selectSingle,
+  type GraphSelection,
+} from '../gitGraphSelection';
+
 /** Surfaces the center can show. `terminal` is always available. */
 export type CenterSurface = 'terminal' | CenterTabId;
 
@@ -24,6 +31,21 @@ export interface CompareDiffTarget {
   head: string;
   /** One file, or `null` for every file between the two revisions. */
   path: string | null;
+}
+
+/**
+ * One commit's patch: the `Diff` tab in read-only history mode. `path` opens a
+ * single file of the commit, and `oldPath` keeps the rename detection of a
+ * single-file request intact.
+ */
+export interface HistoryDiffTarget {
+  hash: string;
+  /** One file of the commit, or `null` for every changed file. */
+  path: string | null;
+  /** Source path of a renamed file, passed to git together with `path`. */
+  oldPath?: string | null;
+  /** The commits the graph showed, so the diff can page through its files. */
+  commitHashes?: string[];
 }
 
 export interface FilePreviewTarget {
@@ -46,11 +68,23 @@ export interface TaskCenterState {
    * = a comparison of two revisions.
    */
   compareTarget: CompareDiffTarget | null;
+  /** `null` = the working or compare diff; a target = one commit's patch. */
+  historyTarget: HistoryDiffTarget | null;
+  /**
+   * The open diff was opened from the graph, so `Back to graph` and closing it
+   * return there instead of to the terminals.
+   */
+  diffReturnToGraph: boolean;
   graphOpen: boolean;
   graphScope: GraphScope;
   /** Branch or tag the graph is filtered by; set only with `graphScope === 'ref'`. */
   graphRef: string | null;
+  /** The graph row the inspector and the keyboard act on. */
   selectedCommitHash: string | null;
+  /** Every selected graph row, `selectedCommitHash` included. */
+  selectedCommitHashes: string[];
+  /** Row a Shift click extends from; survives range growth and paging. */
+  selectionAnchorHash: string | null;
   fileTarget: FilePreviewTarget | null;
   /** The path the `Resolve Conflict` tab edits; `null` closes that tab. */
   conflictTarget: ConflictTarget | null;
@@ -60,10 +94,14 @@ export const EMPTY_CENTER_STATE: TaskCenterState = {
   active: 'terminal',
   diffOpen: false,
   compareTarget: null,
+  historyTarget: null,
+  diffReturnToGraph: false,
   graphOpen: false,
   graphScope: 'all',
   graphRef: null,
   selectedCommitHash: null,
+  selectedCommitHashes: [],
+  selectionAnchorHash: null,
   fileTarget: null,
   conflictTarget: null,
 };
@@ -83,7 +121,14 @@ export interface GraphFocus {
 
 /** The working diff: the `Diff` tab shows the task's own changes. */
 export function openWorkingDiff(state: TaskCenterState): TaskCenterState {
-  const next: TaskCenterState = { ...state, active: 'diff', diffOpen: true, compareTarget: null };
+  const next: TaskCenterState = {
+    ...state,
+    active: 'diff',
+    diffOpen: true,
+    compareTarget: null,
+    historyTarget: null,
+    diffReturnToGraph: false,
+  };
   return sameCenterState(state, next) ? state : next;
 }
 
@@ -95,8 +140,45 @@ export function openCompareDiff(
   const compareTarget = sameCompareTarget(state.compareTarget, target)
     ? state.compareTarget
     : { ...target };
-  const next: TaskCenterState = { ...state, active: 'diff', diffOpen: true, compareTarget };
+  const next: TaskCenterState = {
+    ...state,
+    active: 'diff',
+    diffOpen: true,
+    compareTarget,
+    historyTarget: null,
+    diffReturnToGraph: false,
+  };
   return sameCenterState(state, next) ? state : next;
+}
+
+/**
+ * The historical diff: the `Diff` tab shows one commit's patch. Opening it
+ * from the graph records that origin, so `Back to graph` and closing the tab
+ * return there; opening it anywhere else keeps the current origin.
+ */
+export function openHistoryDiff(
+  state: TaskCenterState,
+  target: HistoryDiffTarget,
+  options: { fromGraph?: boolean } = {},
+): TaskCenterState {
+  const historyTarget = sameHistoryTarget(state.historyTarget, target)
+    ? state.historyTarget
+    : { ...target };
+  const next: TaskCenterState = {
+    ...state,
+    active: 'diff',
+    diffOpen: true,
+    compareTarget: null,
+    historyTarget,
+    diffReturnToGraph: options.fromGraph ?? state.diffReturnToGraph,
+  };
+  return sameCenterState(state, next) ? state : next;
+}
+
+/** `Back to graph`: the graph tab is still open, so it takes the center. */
+export function backToGraph(state: TaskCenterState): TaskCenterState {
+  if (!state.graphOpen || state.active === 'graph') return state;
+  return { ...state, active: 'graph' };
 }
 
 /**
@@ -105,19 +187,54 @@ export function openCompareDiff(
  * one starts on `All branches`. The key decides, not its value: `commitHash:
  * null` is the `Back` control asking for an empty detail pane, while a focus
  * without the key has no opinion and keeps the selection.
+ *
+ * Another scope or ref is another list of rows, so the multi-selection cannot
+ * survive it: those rows are not on screen anymore and no action may run on a
+ * hash the user can no longer see.
  */
 export function openGraph(state: TaskCenterState, focus: GraphFocus = {}): TaskCenterState {
   const scope = resolvedScope(state, focus);
-  const next: TaskCenterState = {
+  const scopeChanged = scope.graphScope !== state.graphScope || scope.graphRef !== state.graphRef;
+  let next: TaskCenterState = {
     ...state,
     active: 'graph',
     graphOpen: true,
     graphScope: scope.graphScope,
     graphRef: scope.graphRef,
-    selectedCommitHash:
-      'commitHash' in focus ? (focus.commitHash ?? null) : state.selectedCommitHash,
   };
+  if (scopeChanged) next = withGraphSelection(next, EMPTY_GRAPH_SELECTION);
+  if ('commitHash' in focus) {
+    next = withGraphSelection(
+      next,
+      focus.commitHash
+        ? selectSingle(graphSelectionOf(next), focus.commitHash)
+        : EMPTY_GRAPH_SELECTION,
+    );
+  }
   return sameCenterState(state, next) ? state : next;
+}
+
+/** The graph selection of a center state, in the shape the pure helpers use. */
+export function graphSelectionOf(state: TaskCenterState): GraphSelection {
+  return {
+    activeHash: state.selectedCommitHash,
+    selectedHashes: state.selectedCommitHashes,
+    anchorHash: state.selectionAnchorHash,
+  };
+}
+
+/** Writes a graph selection back into the center state, without a needless copy. */
+export function withGraphSelection(
+  state: TaskCenterState,
+  selection: GraphSelection,
+): TaskCenterState {
+  if (sameSelection(graphSelectionOf(state), selection)) return state;
+  return {
+    ...state,
+    selectedCommitHash: selection.activeHash,
+    selectedCommitHashes: selection.selectedHashes,
+    selectionAnchorHash: selection.anchorHash,
+  };
 }
 
 /** Opens or replaces the task's file preview. */
@@ -168,11 +285,17 @@ export function closeCenterTab(state: TaskCenterState, tab: CenterTabId): TaskCe
   }
   if (tab === 'diff') {
     if (!state.diffOpen) return state;
+    // A diff opened from the graph goes back there while the graph is open; a
+    // working or compare diff keeps the long-standing terminal fallback.
+    const returnToGraph =
+      state.historyTarget !== null && state.diffReturnToGraph && state.graphOpen;
     return {
       ...state,
-      active: state.active === 'diff' ? 'terminal' : state.active,
+      active: state.active === 'diff' ? (returnToGraph ? 'graph' : 'terminal') : state.active,
       diffOpen: false,
       compareTarget: null,
+      historyTarget: null,
+      diffReturnToGraph: false,
     };
   }
   if (!state.graphOpen) return state;
@@ -183,6 +306,9 @@ export function closeCenterTab(state: TaskCenterState, tab: CenterTabId): TaskCe
     graphScope: 'all',
     graphRef: null,
     selectedCommitHash: null,
+    selectedCommitHashes: [],
+    selectionAnchorHash: null,
+    diffReturnToGraph: false,
   };
 }
 
@@ -211,12 +337,14 @@ export function forgetTaskViews(
     git: { forgetTask(taskId: string): void };
     center: { forgetTaskCenter(taskId: string): void };
     files: { clear(taskId: string): void };
+    graph?: { forgetTask(taskId: string): void };
   },
   taskId: string,
 ): void {
   targets.git.forgetTask(taskId);
   targets.center.forgetTaskCenter(taskId);
   targets.files.clear(taskId);
+  targets.graph?.forgetTask(taskId);
 }
 
 /** Drops a task's center state; the next visit starts from the default. */
@@ -256,11 +384,37 @@ function sameCenterState(left: TaskCenterState, right: TaskCenterState): boolean
     left.active === right.active &&
     left.diffOpen === right.diffOpen &&
     sameCompareTarget(left.compareTarget, right.compareTarget) &&
+    sameHistoryTarget(left.historyTarget, right.historyTarget) &&
+    left.diffReturnToGraph === right.diffReturnToGraph &&
     left.graphOpen === right.graphOpen &&
     left.graphScope === right.graphScope &&
     left.graphRef === right.graphRef &&
     left.selectedCommitHash === right.selectedCommitHash &&
+    sameSelection(graphSelectionOf(left), graphSelectionOf(right)) &&
     sameConflictTarget(left.conflictTarget, right.conflictTarget)
+  );
+}
+
+function sameHistoryTarget(
+  left: HistoryDiffTarget | null,
+  right: HistoryDiffTarget | null,
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  if (
+    left.hash !== right.hash ||
+    left.path !== right.path ||
+    (left.oldPath ?? null) !== (right.oldPath ?? null)
+  ) {
+    return false;
+  }
+  // The navigation list is part of the target: another selection around the
+  // same commit must not keep the pages of the previous one.
+  const leftHashes = left.commitHashes ?? [];
+  const rightHashes = right.commitHashes ?? [];
+  return (
+    leftHashes.length === rightHashes.length &&
+    leftHashes.every((hash, index) => hash === rightHashes[index])
   );
 }
 
@@ -279,7 +433,18 @@ export interface CenterTabsStore {
   getTask(taskId: string | null): TaskCenterState;
   openWorkingDiff(taskId: string): void;
   openCompareDiff(taskId: string, target: CompareDiffTarget): void;
+  openHistoryDiff(
+    taskId: string,
+    target: HistoryDiffTarget,
+    options?: { fromGraph?: boolean },
+  ): void;
+  /** `Back to graph`: activates the graph tab when it is still open. */
+  backToGraph(taskId: string): void;
   openGraph(taskId: string, focus?: GraphFocus): void;
+  /** Replaces the whole graph selection: click, range, keyboard and prune land here. */
+  setCommitSelection(taskId: string, selection: GraphSelection): void;
+  /** Drops the selection without closing the graph tab (`Escape`). */
+  clearCommitSelection(taskId: string): void;
   openFilePreview(taskId: string, target: FilePreviewTarget): void;
   /** Opens (or retargets) the `Resolve Conflict` tab of one unmerged path. */
   openConflict(taskId: string, path: string): void;
@@ -330,8 +495,20 @@ export function createCenterTabsStore(): CenterTabsStore {
     openCompareDiff(taskId, target) {
       apply(taskId, (current) => openCompareDiff(current, target));
     },
+    openHistoryDiff(taskId, target, options) {
+      apply(taskId, (current) => openHistoryDiff(current, target, options));
+    },
+    backToGraph(taskId) {
+      apply(taskId, backToGraph);
+    },
     openGraph(taskId, focus) {
       apply(taskId, (current) => openGraph(current, focus));
+    },
+    setCommitSelection(taskId, selection) {
+      apply(taskId, (current) => withGraphSelection(current, selection));
+    },
+    clearCommitSelection(taskId) {
+      apply(taskId, (current) => withGraphSelection(current, EMPTY_GRAPH_SELECTION));
     },
     openFilePreview(taskId, target) {
       apply(taskId, (current) => openFilePreview(current, target));

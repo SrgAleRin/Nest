@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   EMPTY_CENTER_STATE,
   activateCenterSurface,
+  backToGraph,
   closeCenterTab,
   createCenterTabsStore,
   forgetTaskCenter,
@@ -9,6 +10,7 @@ import {
   openCompareDiff,
   openConflict,
   openGraph,
+  openHistoryDiff,
   openWorkingDiff,
   type CenterTabsStore,
 } from './centerTabs';
@@ -70,9 +72,14 @@ describe('center tabs', () => {
       const focused = openGraph(EMPTY_CENTER_STATE, { commitHash: 'abc123' });
       expect(focused.active).toBe('graph');
       expect(focused.selectedCommitHash).toBe('abc123');
-      // A later focus without a commit keeps the selection; only closing the
-      // tab drops it.
-      expect(openGraph(focused, { scope: 'head' }).selectedCommitHash).toBe('abc123');
+      // One commit is the whole selection, and it is the anchor too.
+      expect(focused.selectedCommitHashes).toEqual(['abc123']);
+      expect(focused.selectionAnchorHash).toBe('abc123');
+      // A later focus without a commit keeps the selection; another scope is
+      // another list of rows, so the selection cannot survive it.
+      expect(openGraph(focused, {}).selectedCommitHash).toBe('abc123');
+      expect(openGraph(focused, { scope: 'head' }).selectedCommitHashes).toEqual([]);
+      expect(openGraph(focused, { scope: 'head' }).selectionAnchorHash).toBeNull();
     });
 
     /**
@@ -92,11 +99,30 @@ describe('center tabs', () => {
       expect(focused.selectedCommitHash).toBe('abc123');
 
       expect(openGraph(focused, {}).selectedCommitHash).toBe('abc123');
-      expect(openGraph(focused, { ref: 'main' }).selectedCommitHash).toBe('abc123');
-      expect(openGraph(focused, { scope: 'branches' }).selectedCommitHash).toBe('abc123');
+      // A scope or ref change is another list of rows, so the multi-selection
+      // goes with it; no action may run on a hash that left the screen.
+      expect(openGraph(focused, { ref: 'main' }).selectedCommitHashes).toEqual([]);
+      expect(openGraph(focused, { scope: 'branches' }).selectedCommitHash).toBeNull();
 
       // Re-selecting after a clear works like the first selection.
       expect(openGraph(cleared, { commitHash: 'def456' }).selectedCommitHash).toBe('def456');
+    });
+
+    it('replaces the navigation list when the same commit opens with another selection', () => {
+      const graph = openGraph(EMPTY_CENTER_STATE, { commitHash: 'abc123' });
+      const first = openHistoryDiff(graph, {
+        hash: 'abc123',
+        path: null,
+        commitHashes: ['abc123', 'def456'],
+      });
+      const second = openHistoryDiff(first, {
+        hash: 'abc123',
+        path: null,
+        commitHashes: ['abc123', 'def456', 'fedcba'],
+      });
+
+      expect(first.historyTarget?.commitHashes).toEqual(['abc123', 'def456']);
+      expect(second.historyTarget?.commitHashes).toEqual(['abc123', 'def456', 'fedcba']);
     });
 
     it('falls back to the terminal when the active tab closes', () => {
@@ -139,6 +165,69 @@ describe('center tabs', () => {
       expect(closeCenterTab(EMPTY_CENTER_STATE, 'graph')).toBe(EMPTY_CENTER_STATE);
       expect(closeCenterTab(EMPTY_CENTER_STATE, 'diff')).toBe(EMPTY_CENTER_STATE);
       expect(closeCenterTab(EMPTY_CENTER_STATE, 'conflict')).toBe(EMPTY_CENTER_STATE);
+    });
+
+    it('opens a historical diff from the graph and returns to it', () => {
+      const graph = openGraph(EMPTY_CENTER_STATE, { commitHash: 'abc123' });
+      const history = openHistoryDiff(
+        graph,
+        { hash: 'abc123', path: 'src/app.ts', oldPath: null },
+        { fromGraph: true },
+      );
+
+      expect(history.active).toBe('diff');
+      expect(history.diffOpen).toBe(true);
+      // A historical diff is neither the working diff nor a compare diff.
+      expect(history.compareTarget).toBeNull();
+      expect(history.historyTarget).toEqual({ hash: 'abc123', path: 'src/app.ts', oldPath: null });
+      expect(history.diffReturnToGraph).toBe(true);
+      // The graph keeps its selection, so going back lands on the same commit.
+      expect(history.selectedCommitHash).toBe('abc123');
+
+      const back = backToGraph(history);
+      expect(back.active).toBe('graph');
+      expect(back.diffOpen).toBe(true);
+      expect(back.historyTarget).toEqual(history.historyTarget);
+
+      const closed = closeCenterTab(history, 'diff');
+      expect(closed.active).toBe('graph');
+      expect(closed.diffOpen).toBe(false);
+      expect(closed.historyTarget).toBeNull();
+      expect(closed.diffReturnToGraph).toBe(false);
+    });
+
+    it('closing a working diff still returns to the terminal', () => {
+      const graph = openGraph(EMPTY_CENTER_STATE, { ref: 'main' });
+      const working = openWorkingDiff(graph);
+      expect(working.historyTarget).toBeNull();
+      expect(working.diffReturnToGraph).toBe(false);
+
+      const closed = closeCenterTab(working, 'diff');
+      expect(closed.active).toBe('terminal');
+      expect(closed.graphOpen).toBe(true);
+    });
+
+    it('closing a historical diff falls back to the terminal without a graph', () => {
+      const history = openHistoryDiff(
+        EMPTY_CENTER_STATE,
+        { hash: 'abc123', path: null },
+        { fromGraph: true },
+      );
+      expect(backToGraph(history)).toBe(history);
+
+      const closed = closeCenterTab(history, 'diff');
+      expect(closed.active).toBe('terminal');
+      expect(closed.historyTarget).toBeNull();
+    });
+
+    it('a working diff drops a historical target it replaced', () => {
+      const graph = openGraph(EMPTY_CENTER_STATE, { commitHash: 'abc123' });
+      const history = openHistoryDiff(graph, { hash: 'abc123', path: null }, { fromGraph: true });
+      const working = openWorkingDiff(history);
+
+      expect(working.historyTarget).toBeNull();
+      expect(working.diffReturnToGraph).toBe(false);
+      expect(working.compareTarget).toBeNull();
     });
 
     it('opens the conflict editor on one path and retargets it', () => {
@@ -214,10 +303,14 @@ describe('center tabs', () => {
         active: 'graph',
         diffOpen: true,
         compareTarget: { base: 'main', head: 'nest/a', path: 'src/a.ts' },
+        historyTarget: null,
+        diffReturnToGraph: false,
         graphOpen: true,
         graphScope: 'branches',
         graphRef: null,
         selectedCommitHash: null,
+        selectedCommitHashes: [],
+        selectionAnchorHash: null,
         fileTarget: null,
         conflictTarget: null,
       });
@@ -268,6 +361,48 @@ describe('center tabs', () => {
       store.closeCenterTab('a', 'conflict');
       expect(store.getTask('a')).toMatchObject({ active: 'terminal', conflictTarget: null });
       expect(store.getTask('b')).toMatchObject({ conflictTarget: { path: 'src/b.ts' } });
+    });
+
+    it('keeps the graph selection of each task apart', () => {
+      const store = makeStore();
+      store.openGraph('a', { commitHash: 'a1' });
+      store.setCommitSelection('a', {
+        activeHash: 'a2',
+        selectedHashes: ['a1', 'a2'],
+        anchorHash: 'a1',
+      });
+
+      // Task B never sees what task A selected.
+      expect(store.getTask('b').selectedCommitHashes).toEqual([]);
+      expect(store.getTask('b').selectedCommitHash).toBeNull();
+      store.openGraph('b', { commitHash: 'b1' });
+      expect(store.getTask('b').selectedCommitHashes).toEqual(['b1']);
+
+      // Going back to A restores its own multi-selection.
+      expect(store.getTask('a')).toMatchObject({
+        selectedCommitHash: 'a2',
+        selectedCommitHashes: ['a1', 'a2'],
+        selectionAnchorHash: 'a1',
+      });
+    });
+
+    it('drops the selection with Escape and keeps the graph tab open', () => {
+      const store = makeStore();
+      store.openGraph('a', { commitHash: 'a1' });
+      store.setCommitSelection('a', {
+        activeHash: 'a2',
+        selectedHashes: ['a1', 'a2'],
+        anchorHash: 'a1',
+      });
+
+      store.clearCommitSelection('a');
+      expect(store.getTask('a')).toMatchObject({
+        active: 'graph',
+        graphOpen: true,
+        selectedCommitHash: null,
+        selectedCommitHashes: [],
+        selectionAnchorHash: null,
+      });
     });
 
     it('never creates a task entry for a no-op transition', () => {

@@ -1,0 +1,170 @@
+import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { Session } from '@nest/shared';
+import { AskAgentDialog, type AskAgentDialogProps } from './AskAgentDialog';
+import {
+  askAgentDelivered,
+  askAgentPrompt,
+  askAgentRefused,
+  openAskAgent,
+  type AskAgentState,
+  type AskAgentTarget,
+} from '../state/askAgent';
+
+/**
+ * The `Ask Agent` composer as markup: the toggle, the preview, the refusal that
+ * keeps the draft and the confirmation that offers `Open session`.
+ *
+ * The send rules live in `state/askAgent` and are checked there; this file only
+ * checks that the dialog draws the state it is handed.
+ */
+
+function session(patch: Partial<Session> & { id: string }): Session {
+  return {
+    taskId: 'task-a',
+    harnessId: 'claude',
+    title: patch.id,
+    status: 'running',
+    cwd: 'D:/nest/task-a',
+    exitCode: null,
+    harnessSessionId: null,
+    resumeMode: 'latest',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...patch,
+  };
+}
+
+const TARGET: AskAgentTarget = {
+  kind: 'commits',
+  commits: [
+    {
+      hash: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+      parentHash: '0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c',
+      subject: 'feat: add the retry loop',
+      files: [],
+    },
+  ],
+};
+
+function state(): AskAgentState {
+  return openAskAgent({
+    target: TARGET,
+    sessions: [session({ id: 'agent-1', title: 'the model' })],
+    taskId: 'task-a',
+    selectedSessionId: null,
+  });
+}
+
+function props(patch: Partial<AskAgentDialogProps> = {}): AskAgentDialogProps {
+  const current = patch.state ?? state();
+  return {
+    state: current,
+    sessions: [session({ id: 'agent-1', title: 'the model' })],
+    prompt: askAgentPrompt({
+      target: current.draft.target,
+      intent: current.draft.intent,
+      instruction: current.draft.instruction,
+    }),
+    startHarnessId: 'claude',
+    startHarnessLabel: '[CC]',
+    onSelectSession: () => undefined,
+    onIntent: () => undefined,
+    onInstruction: () => undefined,
+    onStartSession: () => undefined,
+    onSend: () => undefined,
+    onCopyPrompt: () => undefined,
+    onOpenSession: () => undefined,
+    onClose: () => undefined,
+    ...patch,
+  };
+}
+
+function render(patch: Partial<AskAgentDialogProps> = {}): string {
+  return renderToStaticMarkup(<AskAgentDialog {...props(patch)} />);
+}
+
+/** The whole tag of one element, so attributes can be checked in any order. */
+function tag(html: string, testId: string): string {
+  const index = html.indexOf(`data-testid="${testId}"`);
+  if (index === -1) return '';
+  const start = html.lastIndexOf('<', index);
+  const end = html.indexOf('>', index);
+  return html.slice(start, end + 1);
+}
+
+describe('ask agent dialog', () => {
+  it('is a dialog that names the selection and previews the exact prompt', () => {
+    const html = render();
+    expect(html).toContain('data-testid="ask-agent-dialog"');
+    expect(html).toContain('aria-modal="true"');
+    expect(html).toContain('Ask an agent about 1 commit');
+    expect(html).toContain('data-testid="ask-agent-session"');
+    expect(html).toContain('data-testid="ask-agent-instruction"');
+    expect(html).toContain('data-testid="ask-agent-preview"');
+    expect(html).toContain('data-testid="ask-agent-send-btn"');
+    expect(html).toContain('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678');
+    expect(html).toContain('>Send</button>');
+  });
+
+  it('offers both intents and marks the current one', () => {
+    const question = render();
+    expect(question).toContain('Ask question (no edits)');
+    expect(question).toContain('Assign task (edit working tree)');
+    expect(tag(question, 'ask-agent-intent-question')).toContain('aria-checked="true"');
+    expect(tag(question, 'ask-agent-intent-task')).toContain('aria-checked="false"');
+
+    const task = render({ state: { ...state(), draft: { ...state().draft, intent: 'task' } } });
+    expect(tag(task, 'ask-agent-intent-task')).toContain('aria-checked="true"');
+    expect(tag(task, 'ask-agent-intent-question')).toContain('aria-checked="false"');
+    // The wording of the intent reaches the preview.
+    expect(task).toContain('current working tree');
+    expect(question).toContain('Do NOT edit');
+  });
+
+  it('lists the eligible sessions and preselects the chosen one', () => {
+    const html = render();
+    expect(html).toContain('data-testid="ask-agent-session"');
+    expect(html).toContain('the model');
+    expect(html).toContain('<option value="agent-1" selected=""');
+  });
+
+  it('never sends without a session and offers to start one', () => {
+    const html = render({
+      sessions: [],
+      state: { ...state(), draft: { ...state().draft, sessionId: null } },
+    });
+    expect(html).toContain('data-testid="ask-agent-no-session"');
+    expect(html).toContain('data-testid="ask-agent-start-session"');
+    expect(tag(html, 'ask-agent-send-btn')).toContain('disabled');
+    // The prompt can still leave by hand.
+    expect(html).toContain('data-testid="ask-agent-copy-prompt"');
+  });
+
+  it('shows a refusal with the draft kept and both ways forward', () => {
+    const refused = askAgentRefused(
+      { ...state(), draft: { ...state().draft, instruction: 'why this loop?' } },
+      'That session is not running. Resume it, or pick another session.',
+    );
+    const html = render({ state: refused });
+    expect(html).toContain('data-testid="ask-agent-refusal"');
+    expect(html).toContain('not running');
+    expect(html).toContain('data-testid="ask-agent-copy"');
+    expect(html).toContain('data-testid="ask-agent-start-session"');
+    expect(html).toContain('why this loop?');
+    expect(tag(html, 'ask-agent-send-btn')).not.toContain('disabled');
+  });
+
+  it('confirms a delivery with Open session and blocks a second send', () => {
+    const delivered = askAgentDelivered(state(), {
+      sessionId: 'agent-1',
+      sessionTitle: 'the model',
+      prompt: 'the prompt',
+    });
+    const html = render({ state: delivered });
+    expect(html).toContain('data-testid="ask-agent-sent"');
+    expect(html).toContain('data-testid="ask-agent-open-session"');
+    expect(html).toContain('the model');
+    expect(tag(html, 'ask-agent-send-btn')).toContain('disabled');
+  });
+});

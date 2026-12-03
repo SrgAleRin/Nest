@@ -88,7 +88,7 @@ export function AskAgentDialog({
   const canSend = chosen !== null && !sending && delivery === null;
 
   return (
-    <div className="conflict-dialog-backdrop">
+    <div className="conflict-dialog-backdrop ask-agent-backdrop">
       <div
         className="conflict-dialog"
         data-testid="ask-agent-dialog"

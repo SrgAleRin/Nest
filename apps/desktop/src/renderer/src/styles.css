@@ -2787,6 +2787,43 @@ code,
   color: var(--dim);
 }
 
+/* Read-only patch of one commit, opened from the graph inspector. */
+.diff-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diff-history-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 10px 6px;
+}
+
+.diff-history-subject {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.diff-history-files {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 6px;
+}
+
+.diff-history-select {
+  flex: 0 1 320px;
+  min-width: 0;
+  max-width: 100%;
+}
+
 /* Side badge for the mixed `both` view: a file's stage state is never implied. */
 .diff-side {
   flex: 0 0 auto;
@@ -5331,6 +5368,11 @@ code,
   min-width: 0;
 }
 
+/* The composer is opened from a menu, so it sits above the graph's own popups. */
+.ask-agent-backdrop {
+  z-index: 45;
+}
+
 .ask-agent-intents,
 .ask-agent-empty-actions {
   display: flex;
@@ -5338,29 +5380,26 @@ code,
   gap: 6px;
 }
 
-/* The historical diff: a file row and a hunk head each carry their own action. */
-.commit-file-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+/*
+ * `Ask Agent` of the historical diff: one small button on a file header and on
+ * a hunk header. It is its own class rather than `mini-btn` because a read-only
+ * patch has no staging button at all, and that absence is what a reader checks.
+ */
+.diff-ask-btn {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-input);
+  color: var(--muted);
+  font: calc(10px * var(--density)) var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.commit-file-toggle {
-  flex: 1;
-  min-width: 0;
-}
-
-.commit-file-row:hover .commit-file-ask {
+.diff-ask-btn:hover {
   border-color: var(--border-strong);
   color: var(--text);
-}
-
-/* A row menu is fixed, so a scrolled virtual list cannot clip it away. */
-.graph-context-menu {
-  position: fixed;
-  right: auto;
-  bottom: auto;
-  z-index: 40;
 }
 
 /* ---------- Git graph ---------- */
@@ -5532,7 +5571,7 @@ code,
 }
 
 .graph-list {
-  flex: 1 1 55%;
+  flex: 1 1 70%;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -5673,6 +5712,257 @@ code,
   align-self: flex-start;
 }
 
+/* ---------- graph multi-selection ---------- */
+
+.graph-toolbar-selection {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.graph-selected-count {
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--blue) 45%, transparent);
+  border-radius: 999px;
+  color: var(--blue);
+  font-size: calc(10.5px * var(--density));
+}
+
+.graph-detached {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--yellow) 45%, transparent);
+  border-radius: 999px;
+  color: var(--yellow);
+  font-size: calc(10.5px * var(--density));
+}
+
+.graph-commit.active {
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+}
+
+.graph-actions-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.graph-actions-btn {
+  padding: 2px 7px;
+  font-size: calc(12px * var(--density));
+  line-height: 1;
+}
+
+.graph-actions-pop {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 40;
+  min-width: 260px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+}
+
+.graph-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.graph-action-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.graph-action-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.graph-action-item:disabled {
+  color: var(--dim);
+  cursor: not-allowed;
+}
+
+.graph-action-label {
+  font-size: calc(11.5px * var(--density));
+}
+
+.graph-action-hint {
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
+  line-height: 1.4;
+}
+
+.graph-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 39;
+}
+
+.graph-menu {
+  position: fixed;
+  z-index: 41;
+  min-width: 280px;
+  max-width: 360px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+}
+
+/* ---------- inspector of a multi-selection ---------- */
+
+.graph-selection-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+
+.graph-selection-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.graph-selection-count {
+  color: var(--text);
+  font: 600 calc(12px * var(--density)) var(--sans);
+}
+
+.graph-selection-head .graph-actions-wrap {
+  margin-left: auto;
+}
+
+.graph-selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.graph-selection-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.graph-selection-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: calc(11px * var(--density));
+}
+
+.graph-selection-hash {
+  flex: 0 0 auto;
+  color: var(--blue);
+  font: calc(10px * var(--density)) var(--mono);
+}
+
+.graph-selection-subject {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-selection-meta {
+  flex: 0 0 auto;
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
+}
+
+.commit-detail-menu {
+  margin-left: auto;
+}
+
+.diff-history-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diff-history-position {
+  color: var(--dim);
+  font: calc(10px * var(--density)) var(--mono);
+}
+
+/* ---------- create branch dialog ---------- */
+
+.graph-branch-form {
+  width: 400px;
+}
+
+.graph-branch-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.graph-branch-target code {
+  color: var(--blue);
+  font: calc(10px * var(--density)) var(--mono);
+}
+
+.graph-branch-target span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.graph-branch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.graph-branch-input {
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(11.5px * var(--density)) var(--mono);
+}
+
+.graph-branch-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+
+.graph-branch-error {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+
 /* ---------- branch inspector ---------- */
 
 .branch-inspector {
@@ -5744,7 +6034,7 @@ code,
 /* ---------- commit detail inside the graph ---------- */
 
 .graph-detail {
-  flex: 1 1 45%;
+  flex: 1 1 30%;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -5766,11 +6056,12 @@ code,
 
   .graph-body-split .graph-list {
     min-width: 0;
-    flex: 1 1 50%;
+    flex: 1 1 auto;
   }
 
   .graph-detail {
-    flex: 1 1 50%;
+    flex: 0 0 auto;
+    max-height: 45%;
     border-top: 1px solid var(--border);
     border-left: 0;
   }

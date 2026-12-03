@@ -162,9 +162,15 @@ test('reads the graph, a commit and another branch without leaving main', async 
   const detail = page.locator('[data-testid="graph-commit-detail"]');
   await expect(detail.locator('.commit-detail-subject')).toHaveText('feat: add app');
   await expect(detail.locator('.commit-detail .git-file')).toHaveCount(2);
+  // The inspector is compact: it lists files and never loads their patches.
+  await expect(detail.locator('.commit-patch')).toHaveCount(0);
   await detail.locator('.commit-detail .git-file', { hasText: 'app.ts' }).click();
-  await expect(detail.locator('.commit-patch')).toBeVisible();
-  await expect(detail.locator('.commit-patch')).toContainText('export const app = 1;');
+  const historyDiff = page.locator('[data-testid="history-diff-panel"]');
+  await expect(historyDiff).toBeVisible({ timeout: 20_000 });
+  await expect(historyDiff).toContainText('export const app = 1;');
+  await expect(page.locator('[data-testid="history-diff-back"]')).toBeVisible();
+  await page.locator('[data-testid="history-diff-back"]').click();
+  await expect(detail.locator('.commit-detail-subject')).toHaveText('feat: add app');
 
   // The ref picker narrows the graph to one branch: main's own commit and the
   // merge disappear, the feature tip stays.
@@ -216,15 +222,20 @@ test('reads the graph, a commit and another branch without leaving main', async 
   await expect(page.locator('.compare-commits')).toContainText('feature: follow-up');
   await expect(page.locator('.compare-panel .git-file')).toContainText('follow-up.ts');
 
-  // Known product defect, reported rather than hidden: `← Back to the graph`
-  // asks for `openGraph({ commitHash: null })`, and the reducer keeps the old
-  // selection on `null`, so the detail pane stays open and the only way out is
-  // closing the `Graph` tab. The assertion stays so the fix is noticed.
+  // `Back to the graph` clears the graph selection, so the detail pane goes and
+  // the list stays on the rows it already had. Narrowing the graph to `feature`
+  // above dropped the selection, so the feature commit is opened again first.
   await page.getByTestId('center-graph-tab').click();
+  await expect(detail).toHaveCount(0);
+  await page
+    .locator('.graph-commit', { hasText: 'feature: follow-up' })
+    .locator('.graph-subject')
+    .click();
+  await expect(detail.locator('.commit-detail-subject')).toHaveText('feature: follow-up');
   await detail.getByRole('button', { name: '← Back to the graph' }).click();
   await expect(
     detail,
-    'Back from a commit must close the detail; the reducer keeps selectedCommitHash',
+    'Back from a commit must clear the selection and close the detail',
   ).toHaveCount(0);
 
   // Truncated before closing so a failure leaves the worktree in place for

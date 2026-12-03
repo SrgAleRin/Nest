@@ -1,6 +1,5 @@
 import {
   sanitizeTerminalText,
-  type DiffFile,
   type DiffFileStatus,
   type DiffHunk,
   type GitCommit,
@@ -25,15 +24,26 @@ export type AskAgentIntent = 'question' | 'task';
 /** The three selections the graph, the historical file view and a hunk offer. */
 export type AskAgentKind = 'commits' | 'file' | 'hunk';
 
-/** One changed file of a commit, as a summary and never as a patch. */
+/**
+ * One changed file of a commit, as a summary and never as a patch.
+ *
+ * The counts are nullable because a binary file has none: the prompt says so
+ * instead of pretending the file changed by zero lines.
+ */
 export interface AskFileContext {
   path: string;
   /** Previous path of a rename, `null` for every other status. */
   oldPath: string | null;
   status: DiffFileStatus;
-  additions: number;
-  deletions: number;
+  additions: number | null;
+  deletions: number | null;
 }
+
+/** What the prompt needs of a file, from a `DiffFile` or a `CommitFileSummary`. */
+export type AskFileSummaryInput = Pick<
+  AskFileContext,
+  'path' | 'oldPath' | 'status' | 'additions' | 'deletions'
+>;
 
 /** One commit the prompt names by its Git object ref. */
 export interface AskCommitContext {
@@ -158,9 +168,7 @@ export function pickAskAgentSession(
 }
 
 /** A summary of one historical file, without its patch. */
-export function askFileContext(
-  file: Pick<DiffFile, 'path' | 'oldPath' | 'status' | 'additions' | 'deletions'>,
-): AskFileContext {
+export function askFileContext(file: AskFileSummaryInput): AskFileContext {
   return {
     path: file.path,
     oldPath: file.status === 'renamed' ? file.oldPath : null,
@@ -177,7 +185,7 @@ export function askFileContext(
  */
 export function askCommitContext(
   commit: Pick<GitCommit, 'hash' | 'parents' | 'subject'>,
-  files: readonly DiffFile[] = [],
+  files: readonly AskFileSummaryInput[] = [],
 ): AskCommitContext {
   return {
     hash: commit.hash,
@@ -234,9 +242,11 @@ export function askHunkContext(hunk: DiffHunk): AskHunkContext {
   return { ...askHunkRanges(hunk), header: hunk.header, patch: askHunkPatch(hunk) };
 }
 
-/** Which `+`/`-` counts the prompt prints for one file. */
+/** Which `+`/`-` counts the prompt prints for one file; `?` for binary files. */
 function fileStat(file: AskFileContext): string {
-  return `+${file.additions} -${file.deletions}`;
+  const additions = file.additions === null ? '?' : String(file.additions);
+  const deletions = file.deletions === null ? '?' : String(file.deletions);
+  return `+${additions} -${deletions}`;
 }
 
 /** `src/a.ts`, or `src/old.ts -> src/a.ts` when the commit renamed it. */
