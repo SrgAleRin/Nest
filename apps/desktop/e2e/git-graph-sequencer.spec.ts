@@ -200,9 +200,11 @@ test('cherry-picks a series in graph order and continues through a conflict', as
   await expect(page.locator('[data-testid="conflict-operation"]')).toHaveText('cherry-pick');
 
   // Resolve the only block by hand, save it and stage it: staging is the step
-  // that makes `Continue` possible.
+  // that makes `Continue` possible. The incoming side is what the series
+  // carries, so S2 keeps a change to commit; accepting `Current` would leave
+  // S2 empty and git would refuse to continue an empty cherry-pick.
   await page
-    .locator('[data-testid="conflict-block-0"] [data-testid="conflict-accept-current"]')
+    .locator('[data-testid="conflict-block-0"] [data-testid="conflict-accept-incoming"]')
     .click();
   await page.locator('[data-testid="conflict-save-btn"]').click();
   await expect(page.locator('[data-testid="conflict-dirty-badge"]')).toHaveCount(0, {
