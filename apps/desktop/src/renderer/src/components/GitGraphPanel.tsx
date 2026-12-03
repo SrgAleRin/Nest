@@ -959,7 +959,10 @@ export function GitGraphPanel({
                   <div
                     key={item.key}
                     data-index={item.index}
-                    ref={virtualizer.measureElement}
+                    // No `measureElement`: every row is exactly `ROW_HEIGHT`, so
+                    // the estimate is the truth. Measuring instead re-runs on
+                    // every mount and shifts `item.start`, which moves rows out
+                    // from under a click while the list is being scrolled.
                     className="graph-row"
                     style={{ transform: `translateY(${item.start}px)` }}
                   >

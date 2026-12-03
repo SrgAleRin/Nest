@@ -223,8 +223,15 @@ test('reads the graph, a commit and another branch without leaving main', async 
   await expect(page.locator('.compare-panel .git-file')).toContainText('follow-up.ts');
 
   // `Back to the graph` clears the graph selection, so the detail pane goes and
-  // the list stays on the rows it already had.
+  // the list stays on the rows it already had. Narrowing the graph to `feature`
+  // above dropped the selection, so the feature commit is opened again first.
   await page.getByTestId('center-graph-tab').click();
+  await expect(detail).toHaveCount(0);
+  await page
+    .locator('.graph-commit', { hasText: 'feature: follow-up' })
+    .locator('.graph-subject')
+    .click();
+  await expect(detail.locator('.commit-detail-subject')).toHaveText('feature: follow-up');
   await detail.getByRole('button', { name: '← Back to the graph' }).click();
   await expect(
     detail,
