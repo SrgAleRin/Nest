@@ -312,6 +312,22 @@ describe('conflict drafts', () => {
       expect(staged.readResult).toBeNull();
     });
 
+    it('stays resolved when a refresh no longer finds the path unmerged', () => {
+      const staged = stagedConflictDraft(
+        savedConflictDraft(
+          editedConflictDraft(loadedConflictDraft(read()), 'result\n'),
+          snapshot({ unmerged: false }),
+        ),
+      );
+      // The watcher reports the same path as staged a moment later. Asking Git
+      // gives no unmerged entries, which must not undo the resolved state.
+      const refreshed = refreshedConflictDraft(staged, unsupported('not_unmerged'));
+      expect(refreshed.staged).toBe(true);
+      expect(refreshed.dirty).toBe(false);
+      // A read of the same staged path changes nothing and does not re-render.
+      expect(refreshedConflictDraft(refreshed, unsupported('not_unmerged'))).toBe(refreshed);
+    });
+
     it('marks the draft externally changed when a save lost the race', () => {
       const edited = editedConflictDraft(loadedConflictDraft(read()), 'result\n');
       const marked = markedConflictDraft(edited);

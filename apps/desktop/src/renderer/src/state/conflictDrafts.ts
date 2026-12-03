@@ -174,6 +174,20 @@ export function failedConflictDraft(
 }
 
 /**
+ * A refresh that found the path staged: it left the index, which is exactly
+ * what `Mark Resolved` or a `git add` elsewhere produces. The editor keeps the
+ * resolved state instead of swapping it for "Git does not report this path as
+ * unmerged any more", which says the same thing and takes the notice away.
+ */
+function resolvedByRefresh(
+  entry: ConflictDraftEntry,
+  result: ConflictReadResult,
+): ConflictDraftEntry {
+  if (entry.staged && sameConflictRead(entry.readResult, result)) return entry;
+  return { ...loadedConflictDraft(result, entry.revision + 1), staged: true };
+}
+
+/**
  * Applies a read that nobody asked for (`refreshKey`, `git:changed`).
  *
  * A clean draft follows the file silently. A dirty one is never replaced: an
@@ -185,6 +199,11 @@ export function refreshedConflictDraft(
   result: ConflictReadResult,
 ): ConflictDraftEntry {
   if (!entry.dirty) {
+    // A tail to the watcher arrives after staging and reports the same path as
+    // no longer unmerged. That is the resolved state, not an unreadable one.
+    if (!result.supported && result.reason === 'not_unmerged') {
+      return resolvedByRefresh(entry, result);
+    }
     const next = loadedConflictDraft(result, entry.revision + 1);
     // A read that found what the editor already shows changes nothing, so a
     // refresh of an idle panel never re-renders it.
