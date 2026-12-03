@@ -182,6 +182,12 @@ test('reads a historical diff and keeps the graph state', async () => {
   // The loaded window survived the round trip: clearing the filter shows the
   // cached 300+ rows and still has nothing older to load.
   await search.fill('');
+  // The unfiltered page was cached, so clearing the filter restores it without
+  // another `git.log`: the panel is not loading and no older page is offered.
+  await expect(page.locator('[data-testid="graph-panel"]')).toHaveAttribute(
+    'data-loading',
+    'false',
+  );
   await expect(page.locator('.graph-commit').first()).toBeVisible({ timeout: 30_000 });
   await expect(older).toHaveCount(0);
   await expect(inspector.locator('.commit-detail-subject')).toHaveText('feat: rename and large');

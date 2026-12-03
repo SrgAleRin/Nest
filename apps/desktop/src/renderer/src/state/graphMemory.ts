@@ -20,13 +20,18 @@ export interface GraphPageCache {
 export interface GraphTaskMemory {
   /** Filter text of the commit search. */
   search: string;
-  page: GraphPageCache | null;
+  /**
+   * Loaded pages by cache key. One entry per query, so typing a filter and
+   * clearing it again restores the page that was already loaded instead of
+   * evicting it and fetching a fresh first page.
+   */
+  pages: Readonly<Record<string, GraphPageCache>>;
   scroll: GraphScrollAnchor | null;
 }
 
 export const EMPTY_GRAPH_MEMORY: GraphTaskMemory = {
   search: '',
-  page: null,
+  pages: {},
   scroll: null,
 };
 
@@ -39,6 +44,8 @@ export interface GraphMemoryStore {
   subscribe(listener: () => void): () => void;
   getMemory(taskId: string | null): GraphTaskMemory;
   updateMemory(taskId: string, patch: Partial<GraphTaskMemory>): void;
+  /** Stores one loaded page under its key without touching the other keys. */
+  cachePage(taskId: string, page: GraphPageCache): void;
   forgetTask(taskId: string): void;
 }
 
@@ -51,7 +58,7 @@ export function createGraphMemoryStore(): GraphMemoryStore {
     for (const listener of listeners) listener();
   }
 
-  return {
+  const store: GraphMemoryStore = {
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -68,6 +75,11 @@ export function createGraphMemoryStore(): GraphMemoryStore {
       state = { ...state, [taskId]: next };
       emit();
     },
+    cachePage(taskId, page) {
+      const current = state[taskId] ?? EMPTY_GRAPH_MEMORY;
+      if (current.pages[page.key] === page) return;
+      store.updateMemory(taskId, { pages: { ...current.pages, [page.key]: page } });
+    },
     forgetTask(taskId) {
       if (!(taskId in state)) return;
       const next: Record<string, GraphTaskMemory> = { ...state };
@@ -76,10 +88,11 @@ export function createGraphMemoryStore(): GraphMemoryStore {
       emit();
     },
   };
+  return store;
 }
 
 function sameMemory(left: GraphTaskMemory, right: GraphTaskMemory): boolean {
-  return left.search === right.search && left.page === right.page && left.scroll === right.scroll;
+  return left.search === right.search && left.pages === right.pages && left.scroll === right.scroll;
 }
 
 /** The one graph memory the panel reads and writes. */

@@ -238,13 +238,10 @@ export function GitGraphPanel({
       if (!taskId) return;
       const seq = (requestSeq.current += 1);
       const preserveWindow = reset && options.preserveWindow === true;
-      const cachedPage = graphMemory.getMemory(taskId).page;
-      const previous =
-        commitsRef.current.length > 0
-          ? commitsRef.current
-          : cachedPage !== null && cachedPage.key === cacheKey
-            ? cachedPage.commits
-            : [];
+      const cachedPage = graphMemory.getMemory(taskId).pages[cacheKey] ?? null;
+      // A reset reloads the window of that query: its own cached page wins over
+      // the list of another filter that happens to be on screen.
+      const previous = reset ? (cachedPage?.commits ?? commitsRef.current) : commitsRef.current;
       const limit = preserveWindow ? Math.max(GRAPH_PAGE_LIMIT, previous.length) : GRAPH_PAGE_LIMIT;
       const params = graphLogParams(
         center.graphScope,
@@ -267,13 +264,11 @@ export function GitGraphPanel({
         );
         commitsRef.current = merged.commits;
         setPage(merged);
-        graphMemory.updateMemory(taskId, {
-          page: {
-            key: cacheKey,
-            commits: merged.commits,
-            hasMore: merged.hasMore,
-            refreshKey,
-          },
+        graphMemory.cachePage(taskId, {
+          key: cacheKey,
+          commits: merged.commits,
+          hasMore: merged.hasMore,
+          refreshKey,
         });
         if (reset) {
           const resolved = resolveGraphScroll(
@@ -298,7 +293,7 @@ export function GitGraphPanel({
   // same window, so the loaded rows and the scroll anchor survive it.
   useEffect(() => {
     if (!taskId) return;
-    const cachedPage = graphMemory.getMemory(taskId).page;
+    const cachedPage = graphMemory.getMemory(taskId).pages[cacheKey] ?? null;
     const cached =
       cachedPage !== null && cachedPage.key === cacheKey && cachedPage.refreshKey === refreshKey
         ? cachedPage
@@ -477,7 +472,11 @@ export function GitGraphPanel({
   }
 
   return (
-    <div className="graph-panel">
+    <div
+      className="graph-panel"
+      data-testid="graph-panel"
+      data-loading={loading ? 'true' : 'false'}
+    >
       <div className="graph-toolbar">
         <div className="graph-scopes" role="tablist" aria-label="History range">
           {GRAPH_SCOPES.map((option) => (
