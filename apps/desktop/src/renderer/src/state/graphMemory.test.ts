@@ -77,4 +77,30 @@ describe('graph memory', () => {
     store.forgetTask('task-a');
     expect(store.getMemory('task-a')).toBe(EMPTY_GRAPH_MEMORY);
   });
+
+  it('remembers the scroll anchor without waking a subscriber', () => {
+    const store = createGraphMemoryStore();
+    let changes = 0;
+    store.subscribe(() => {
+      changes += 1;
+    });
+    const anchor = { hash: 'b', offset: 6 };
+
+    store.setScroll('task-a', anchor);
+    // The anchor is read when a page is restored, never drawn: a scroll must not
+    // re-render the graph, or the virtualized rows detach under the pointer.
+    expect(changes).toBe(0);
+    expect(store.getScroll('task-a')).toBe(anchor);
+    expect(store.getScroll('task-b')).toBeNull();
+
+    // It survives the next real change, which does notify.
+    store.updateMemory('task-a', { search: 'feat' });
+    expect(changes).toBe(1);
+    expect(store.getScroll('task-a')).toBe(anchor);
+
+    // Forgetting the task forgets its anchor too.
+    store.forgetTask('task-a');
+    expect(store.getScroll('task-a')).toBeNull();
+    expect(store.getScroll(null)).toBeNull();
+  });
 });

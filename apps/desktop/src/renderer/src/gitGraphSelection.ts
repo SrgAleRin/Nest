@@ -209,6 +209,18 @@ export function selectedInGraphOrder(
   return visible.filter((hash) => selected.has(hash));
 }
 
+/**
+ * The selected hashes oldest first, which is the order the historical diff
+ * pages through: `Previous commit` moves one commit back in history and `Next
+ * commit` moves forward, so the list is the graph order reversed.
+ */
+export function selectedForNavigation(
+  selection: GraphSelection,
+  visible: readonly string[],
+): string[] {
+  return selectedInGraphOrder(selection, visible).reverse();
+}
+
 export function sameSelection(left: GraphSelection, right: GraphSelection): boolean {
   if (left === right) return true;
   if (left.activeHash !== right.activeHash || left.anchorHash !== right.anchorHash) return false;

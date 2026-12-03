@@ -8,6 +8,7 @@ import {
   moveSelection,
   pruneSelection,
   selectSingle,
+  selectedForNavigation,
   selectedInGraphOrder,
   toggleAtSelection,
   type GraphSelection,
@@ -192,6 +193,12 @@ describe('graph selection', () => {
     const selection = select('c5', 'c9', 'c7');
     expect(selectedInGraphOrder(selection, HEAD_PAGE)).toEqual(['c9', 'c7', 'c5']);
     expect(selectedInGraphOrder(EMPTY_GRAPH_SELECTION, HEAD_PAGE)).toEqual([]);
+  });
+
+  it('pages through the selection oldest first', () => {
+    const selection = select('c5', 'c9', 'c7');
+    expect(selectedForNavigation(selection, HEAD_PAGE)).toEqual(['c5', 'c7', 'c9']);
+    expect(selectedForNavigation(EMPTY_GRAPH_SELECTION, HEAD_PAGE)).toEqual([]);
   });
 
   it('keeps the same object when nothing changed', () => {

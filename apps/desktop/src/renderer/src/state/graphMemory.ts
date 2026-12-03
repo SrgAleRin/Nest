@@ -17,6 +17,13 @@ export interface GraphPageCache {
   refreshKey: number;
 }
 
+/**
+ * What the panel renders and therefore what React subscribes to. The scroll
+ * anchor is deliberately absent: the panel writes it on every frame of a scroll
+ * and reads it only when it restores a page, so a scroll must not wake a
+ * subscriber — a render per frame detaches the virtualized rows under the
+ * pointer. It lives in the store's own map, reachable through `getScroll`.
+ */
 export interface GraphTaskMemory {
   /** Filter text of the commit search. */
   search: string;
@@ -26,7 +33,6 @@ export interface GraphTaskMemory {
    * evicting it and fetching a fresh first page.
    */
   pages: Readonly<Record<string, GraphPageCache>>;
-  scroll: GraphScrollAnchor | null;
   /**
    * Branch the workspace was on before a detached checkout, so the graph can
    * offer `Return to <branch>` while HEAD points at a bare commit. `null` when
@@ -38,7 +44,6 @@ export interface GraphTaskMemory {
 export const EMPTY_GRAPH_MEMORY: GraphTaskMemory = {
   search: '',
   pages: {},
-  scroll: null,
   detachedFrom: null,
 };
 
@@ -51,6 +56,10 @@ export interface GraphMemoryStore {
   subscribe(listener: () => void): () => void;
   getMemory(taskId: string | null): GraphTaskMemory;
   updateMemory(taskId: string, patch: Partial<GraphTaskMemory>): void;
+  /** The anchor a restored page starts at; `null` starts at the top. */
+  getScroll(taskId: string | null): GraphScrollAnchor | null;
+  /** Remembers the anchor silently: nothing renders it, so nothing re-renders. */
+  setScroll(taskId: string, scroll: GraphScrollAnchor | null): void;
   /** Stores one loaded page under its key without touching the other keys. */
   cachePage(taskId: string, page: GraphPageCache): void;
   forgetTask(taskId: string): void;
@@ -59,6 +68,8 @@ export interface GraphMemoryStore {
 /** Per-task graph memory, replaced on every change for `useSyncExternalStore`. */
 export function createGraphMemoryStore(): GraphMemoryStore {
   let state: Readonly<Record<string, GraphTaskMemory>> = {};
+  /** Scroll anchors live outside the snapshot every subscriber re-reads. */
+  const anchors = new Map<string, GraphScrollAnchor | null>();
   const listeners = new Set<() => void>();
 
   function emit(): void {
@@ -82,12 +93,20 @@ export function createGraphMemoryStore(): GraphMemoryStore {
       state = { ...state, [taskId]: next };
       emit();
     },
+    getScroll(taskId) {
+      return taskId === null ? null : (anchors.get(taskId) ?? null);
+    },
+    setScroll(taskId, scroll) {
+      // Deliberately no `emit()`: the anchor is not part of what React reads.
+      anchors.set(taskId, scroll);
+    },
     cachePage(taskId, page) {
       const current = state[taskId] ?? EMPTY_GRAPH_MEMORY;
       if (current.pages[page.key] === page) return;
       store.updateMemory(taskId, { pages: { ...current.pages, [page.key]: page } });
     },
     forgetTask(taskId) {
+      anchors.delete(taskId);
       if (!(taskId in state)) return;
       const next: Record<string, GraphTaskMemory> = { ...state };
       delete next[taskId];
@@ -102,7 +121,6 @@ function sameMemory(left: GraphTaskMemory, right: GraphTaskMemory): boolean {
   return (
     left.search === right.search &&
     left.pages === right.pages &&
-    left.scroll === right.scroll &&
     left.detachedFrom === right.detachedFrom
   );
 }

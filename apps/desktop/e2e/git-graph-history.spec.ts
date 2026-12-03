@@ -200,6 +200,9 @@ test('reads a historical diff and keeps the graph state', async () => {
     element.scrollTop = element.scrollHeight;
   });
   await expect(renameRow).toHaveCount(1, { timeout: 30_000 });
+  // The row has to be drawn and still before it can be clicked: scrolling a
+  // virtualized list mounts a batch of rows in the same frame.
+  await expect(renameRow).toBeVisible({ timeout: 30_000 });
   await renameRow.locator('.graph-subject').click();
   await expect(renameRow).toHaveClass(/selected/);
   await expect(inspector.locator('.commit-detail-subject')).toHaveText('feat: rename and large');

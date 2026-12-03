@@ -27,7 +27,7 @@ import {
   contextMenuSelection,
   moveSelection,
   pruneSelection,
-  selectedInGraphOrder,
+  selectedForNavigation,
   toggleAtSelection,
   type ClickModifiers,
   type GraphSelection,
@@ -355,8 +355,7 @@ export function GitGraphPanel({
       setLoading(false);
       setError(null);
       pendingScrollRef.current =
-        resolveGraphScroll(graphMemory.getMemory(taskId).scroll, cached.commits, cached.commits) ??
-        'top';
+        resolveGraphScroll(graphMemory.getScroll(taskId), cached.commits, cached.commits) ?? 'top';
       return;
     }
     const preserveWindow = cachedPage !== null && cachedPage.key === cacheKey;
@@ -405,7 +404,9 @@ export function GitGraphPanel({
       const anchor = captureGraphScroll(commits, index, top - index * ROW_HEIGHT);
       if (!anchor) return;
       scrollAnchorRef.current = anchor;
-      graphMemory.updateMemory(taskId, { scroll: anchor });
+      // Silent on purpose: the anchor is never drawn, and a render per scroll
+      // frame would detach the virtualized rows under the pointer.
+      graphMemory.setScroll(taskId, anchor);
     });
   }, [taskId]);
 
@@ -604,9 +605,12 @@ export function GitGraphPanel({
     const hash = selection.activeHash;
     if (hash === null) return;
     if (id === 'open-commit-diff') {
-      // The whole selection travels with the patch, so `Previous commit` and
-      // `Next commit` step through exactly what the graph had selected.
-      actions.onOpenCommitDiff(hash, null, null, selectedInGraphOrder(selection, visibleHashes));
+      // The whole selection travels with the patch, oldest first, so `Previous
+      // commit` and `Next commit` step through exactly what the graph selected.
+      // The patch opens on the active row, the one the user acted on last.
+      const hashes = selectedForNavigation(selection, visibleHashes);
+      const initialHash = hashes.includes(hash) ? hash : (hashes[0] ?? hash);
+      actions.onOpenCommitDiff(initialHash, null, null, hashes);
       return;
     }
     if (id === 'checkout-commit') {
@@ -1005,14 +1009,14 @@ export function GitGraphPanel({
                 client={client}
                 detail={detail}
                 backLabel="Back to the graph"
-                onBack={() => actions.onSelectCommit(null)}
+                onBack={() => actions.onSelection(clearSelection())}
                 onBrowseFiles={(ref) => actions.onBrowseFiles(ref)}
                 onOpenFile={(file) =>
                   actions.onOpenCommitDiff(
                     detail.commit.hash,
                     file.path,
                     file.oldPath ?? null,
-                    selectedInGraphOrder(selection, visibleHashes),
+                    selectedForNavigation(selection, visibleHashes),
                   )
                 }
                 onOpenCommitDiff={() =>
@@ -1020,7 +1024,7 @@ export function GitGraphPanel({
                     detail.commit.hash,
                     null,
                     null,
-                    selectedInGraphOrder(selection, visibleHashes),
+                    selectedForNavigation(selection, visibleHashes),
                   )
                 }
                 actionsMenu={
