@@ -28,8 +28,10 @@ import {
   type CompareDiffTarget,
   type FilePreviewTarget,
   type GraphFocus,
+  type HistoryDiffTarget,
 } from './state/centerTabs';
 import { filesViewActions } from './state/filesView';
+import { graphMemory } from './state/graphMemory';
 import { createGitSnapshotStore, type GitSnapshotStore } from './state/gitSnapshot';
 import { GitSnapshotProvider, useGitSnapshotFor } from './state/GitSnapshotProvider';
 import { applyOperationProgress, settleOperation } from './state/taskOperations';
@@ -355,6 +357,23 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     [centerTabs, selectedTaskId, showCenterTool],
   );
 
+  /** One commit's patch in the center, read-only; a file or the whole commit. */
+  const openHistoryDiff = useCallback(
+    (target: HistoryDiffTarget) => {
+      if (!selectedTaskId) return;
+      centerTabs.openHistoryDiff(selectedTaskId, target);
+      showCenterTool();
+    },
+    [centerTabs, selectedTaskId, showCenterTool],
+  );
+
+  /** `Back to graph`: the graph tab is still open, so it takes the center. */
+  const backToGraph = useCallback(() => {
+    if (!selectedTaskId) return;
+    centerTabs.backToGraph(selectedTaskId);
+    showCenterTool();
+  }, [centerTabs, selectedTaskId, showCenterTool]);
+
   const openFilePreview = useCallback(
     (target: FilePreviewTarget) => {
       if (!selectedTaskId) return;
@@ -397,6 +416,15 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       onSelectCommit: (hash) => {
         if (selectedTaskId) centerTabs.openGraph(selectedTaskId, { commitHash: hash });
       },
+      onOpenCommitDiff: (hash, path = null, oldPath = null, commitHashes) => {
+        if (!selectedTaskId) return;
+        centerTabs.openHistoryDiff(
+          selectedTaskId,
+          { hash, path, oldPath, commitHashes },
+          { fromGraph: true },
+        );
+        showCenterTool();
+      },
       onCompareWithHead: (ref) => openCompareDiff({ base: 'HEAD', head: ref, path: null }),
       onBrowseFiles: (ref) => {
         // The `Files` panel reads the revision from the shared store, so setting
@@ -409,7 +437,15 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         if (selectedTask) openNewTask(selectedTask.projectId, ref);
       },
     }),
-    [centerTabs, openCompareDiff, openNewTask, rightLayout, selectedTask, selectedTaskId],
+    [
+      centerTabs,
+      openCompareDiff,
+      openNewTask,
+      rightLayout,
+      selectedTask,
+      selectedTaskId,
+      showCenterTool,
+    ],
   );
 
   const paletteCommands = usePaletteCommands({
@@ -507,7 +543,10 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           if (event.state === 'aborted' && event.taskId) {
             const taskId = event.taskId;
             setTasks((prev) => prev.filter((task) => task.id !== taskId));
-            forgetTaskViews({ git: gitStore, center: centerTabs, files: filesViewActions }, taskId);
+            forgetTaskViews(
+              { git: gitStore, center: centerTabs, files: filesViewActions, graph: graphMemory },
+              taskId,
+            );
           }
           return;
         case 'git:changed':
@@ -842,6 +881,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
             if (!selectedTaskId) return;
             centerTabs.closeCenterTab(selectedTaskId, tab);
           }}
+          onBackToGraph={backToGraph}
+          onOpenHistoryDiff={openHistoryDiff}
           graph={graphActions}
         />
 

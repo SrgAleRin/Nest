@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   EMPTY_CENTER_STATE,
   activateCenterSurface,
+  backToGraph,
   closeCenterTab,
   createCenterTabsStore,
   forgetTaskCenter,
@@ -9,6 +10,7 @@ import {
   openCompareDiff,
   openConflict,
   openGraph,
+  openHistoryDiff,
   openWorkingDiff,
   type CenterTabsStore,
 } from './centerTabs';
@@ -141,6 +143,69 @@ describe('center tabs', () => {
       expect(closeCenterTab(EMPTY_CENTER_STATE, 'conflict')).toBe(EMPTY_CENTER_STATE);
     });
 
+    it('opens a historical diff from the graph and returns to it', () => {
+      const graph = openGraph(EMPTY_CENTER_STATE, { commitHash: 'abc123' });
+      const history = openHistoryDiff(
+        graph,
+        { hash: 'abc123', path: 'src/app.ts', oldPath: null },
+        { fromGraph: true },
+      );
+
+      expect(history.active).toBe('diff');
+      expect(history.diffOpen).toBe(true);
+      // A historical diff is neither the working diff nor a compare diff.
+      expect(history.compareTarget).toBeNull();
+      expect(history.historyTarget).toEqual({ hash: 'abc123', path: 'src/app.ts', oldPath: null });
+      expect(history.diffReturnToGraph).toBe(true);
+      // The graph keeps its selection, so going back lands on the same commit.
+      expect(history.selectedCommitHash).toBe('abc123');
+
+      const back = backToGraph(history);
+      expect(back.active).toBe('graph');
+      expect(back.diffOpen).toBe(true);
+      expect(back.historyTarget).toEqual(history.historyTarget);
+
+      const closed = closeCenterTab(history, 'diff');
+      expect(closed.active).toBe('graph');
+      expect(closed.diffOpen).toBe(false);
+      expect(closed.historyTarget).toBeNull();
+      expect(closed.diffReturnToGraph).toBe(false);
+    });
+
+    it('closing a working diff still returns to the terminal', () => {
+      const graph = openGraph(EMPTY_CENTER_STATE, { ref: 'main' });
+      const working = openWorkingDiff(graph);
+      expect(working.historyTarget).toBeNull();
+      expect(working.diffReturnToGraph).toBe(false);
+
+      const closed = closeCenterTab(working, 'diff');
+      expect(closed.active).toBe('terminal');
+      expect(closed.graphOpen).toBe(true);
+    });
+
+    it('closing a historical diff falls back to the terminal without a graph', () => {
+      const history = openHistoryDiff(
+        EMPTY_CENTER_STATE,
+        { hash: 'abc123', path: null },
+        { fromGraph: true },
+      );
+      expect(backToGraph(history)).toBe(history);
+
+      const closed = closeCenterTab(history, 'diff');
+      expect(closed.active).toBe('terminal');
+      expect(closed.historyTarget).toBeNull();
+    });
+
+    it('a working diff drops a historical target it replaced', () => {
+      const graph = openGraph(EMPTY_CENTER_STATE, { commitHash: 'abc123' });
+      const history = openHistoryDiff(graph, { hash: 'abc123', path: null }, { fromGraph: true });
+      const working = openWorkingDiff(history);
+
+      expect(working.historyTarget).toBeNull();
+      expect(working.diffReturnToGraph).toBe(false);
+      expect(working.compareTarget).toBeNull();
+    });
+
     it('opens the conflict editor on one path and retargets it', () => {
       const opened = openConflict(EMPTY_CENTER_STATE, 'src/a.ts');
       expect(opened.active).toBe('conflict');
@@ -214,6 +279,8 @@ describe('center tabs', () => {
         active: 'graph',
         diffOpen: true,
         compareTarget: { base: 'main', head: 'nest/a', path: 'src/a.ts' },
+        historyTarget: null,
+        diffReturnToGraph: false,
         graphOpen: true,
         graphScope: 'branches',
         graphRef: null,

@@ -12,6 +12,8 @@ import type {
   GitBranch,
   GitCommit,
   GitCommitDetail,
+  GitCommitDiff,
+  GitCommitSummary,
   GitCompare,
   GitCompareDiff,
   GitDiff,
@@ -33,6 +35,7 @@ import {
 } from '../git/branches.js';
 import { LOG_FORMAT, parseLog } from '../git/log.js';
 import { parseNameStatus, toCompareFiles } from '../git/compare.js';
+import { parseRawDiff, toCommitFiles } from '../git/commitFiles.js';
 import { buildUntrackedDiff, parseUnifiedDiff } from '../git/diff.js';
 import { parseNumstat, sumNumstat, type NumstatSides } from '../git/numstat.js';
 import { assertRef } from '../git/refs.js';
@@ -49,8 +52,12 @@ const LOG_TIMEOUT_MS = 20_000;
 const REMOTE_TIMEOUT_MS = 60_000;
 const PULL_TIMEOUT_MS = 120_000;
 const DEFAULT_LOG_LIMIT = 50;
-/** The graph asks for a full page of every branch, so the cap matches the RPC contract. */
-const MAX_LOG_LIMIT = 300;
+/**
+ * The graph asks for a full page of every branch, and a refresh reloads the
+ * whole window the reader already had (300 rows per page), so the cap is well
+ * above one page.
+ */
+const MAX_LOG_LIMIT = 5000;
 /** `search` is applied in code, so the walk is capped to keep one page cheap. */
 const SEARCH_SCAN_LIMIT = 2000;
 const MAX_COMPARE_COMMITS = 100;
@@ -58,6 +65,8 @@ const MAX_COMPARE_FILES = 2000;
 /** Reading untracked files costs IO; a huge untracked tree only needs a sample. */
 const MAX_UNTRACKED_FILES = 200;
 const DIFF_ARGS = ['--no-color', '-M', '--unified=3', '--src-prefix=a/', '--dst-prefix=b/'];
+/** The well-known empty tree: the baseline of a root commit's own changes. */
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 export interface DiffRequest {
   mode?: DiffMode;
@@ -80,6 +89,16 @@ export interface CompareDiffRequest {
   head?: string;
   /** Restrict the patch to one path of the comparison. */
   path?: string;
+}
+
+export interface CommitDiffRequest {
+  /** Restrict the patch to one path of the commit. */
+  path?: string;
+  /**
+   * Source path of a rename. Git only detects the rename of a single requested
+   * file when both paths are given after `--`.
+   */
+  oldPath?: string;
 }
 
 /** Which side of a change `discard` drops. */
@@ -475,41 +494,49 @@ export class GitService {
 
   /** Commit metadata plus its patch against the first parent. */
   async commitDetail(taskId: string, hash: string): Promise<GitCommitDetail> {
+    return this.commitDiff(taskId, hash);
+  }
+
+  /**
+   * Commit metadata plus a summary of its changed files. No patch text is read,
+   * so the graph inspector can list a huge commit cheaply; the patch of one
+   * file is loaded on demand with `commitDiff`.
+   */
+  async commitSummary(taskId: string, hash: string): Promise<GitCommitSummary> {
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
-    const ref = assertRef(hash, 'commit');
-    if (!(await hasHead(cwd)))
-      throw new NestError('commit_missing', `Commit ${hash} was not found`);
-    await assertRevision(cwd, ref, 'commit');
+    const commit = await readCommit(cwd, hash);
+    const [from, to] = commitDiffRange(commit);
+    const [raw, numstat] = await Promise.all([
+      git(cwd, ['diff', '--raw', '-z', '-M', from, to, '--'], { timeout: LOG_TIMEOUT_MS }),
+      git(cwd, ['diff', '--numstat', '-z', '-M', from, to, '--'], { timeout: LOG_TIMEOUT_MS }),
+    ]);
 
-    const metaRaw = await git(
+    return { commit, files: toCommitFiles(parseRawDiff(raw.stdout), parseNumstat(numstat.stdout)) };
+  }
+
+  /**
+   * Commit metadata plus its patch against the first parent. A merge is shown
+   * against its first parent, because that is what the branch actually
+   * changed; a root commit is shown against the empty tree.
+   */
+  async commitDiff(
+    taskId: string,
+    hash: string,
+    request: CommitDiffRequest = {},
+  ): Promise<GitCommitDiff> {
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    const commit = await readCommit(cwd, hash);
+    const paths = commitDiffPaths(request);
+    const [from, to] = commitDiffRange(commit);
+    const { stdout } = await git(
       cwd,
-      ['log', '-1', '--no-color', `--format=${LOG_FORMAT}`, ref, '--'],
+      ['diff', '--no-ext-diff', ...DIFF_ARGS, from, to, '--', ...paths],
       {
         timeout: LOG_TIMEOUT_MS,
       },
     );
-    const commit = parseLog(metaRaw.stdout)[0];
-    if (!commit) throw new NestError('commit_missing', `Commit ${hash} was not found`);
-
-    const diffArgs = [
-      '--no-color',
-      '--no-ext-diff',
-      '-M',
-      '--unified=3',
-      '--src-prefix=a/',
-      '--dst-prefix=b/',
-    ];
-    const parent = commit.parents[0];
-    // Root commits have no parent to diff against; merges are shown against
-    // their first parent, which is what the branch actually changed.
-    const { stdout } = parent
-      ? await git(cwd, ['diff', ...diffArgs, parent, commit.hash, '--'], {
-          timeout: LOG_TIMEOUT_MS,
-        })
-      : await git(cwd, ['show', ...diffArgs, '--format=', commit.hash, '--'], {
-          timeout: LOG_TIMEOUT_MS,
-        });
 
     return { commit, files: parseUnifiedDiff(stdout) };
   }
@@ -980,6 +1007,42 @@ async function unstageTargets(cwd: string, targets: string[]): Promise<void> {
     }
   }
   throw last ?? new NestError('git_failed', 'Unstaging failed');
+}
+
+/**
+ * The commit of a hash. A repository without any commit cannot name one, and a
+ * missing or ambiguous hash is reported before any diff command runs.
+ */
+async function readCommit(cwd: string, hash: string): Promise<GitCommit> {
+  const ref = assertRef(hash, 'commit');
+  if (!(await hasHead(cwd))) throw new NestError('commit_missing', `Commit ${hash} was not found`);
+  await assertRevision(cwd, ref, 'commit');
+
+  const metaRaw = await git(cwd, ['log', '-1', '--no-color', `--format=${LOG_FORMAT}`, ref, '--'], {
+    timeout: LOG_TIMEOUT_MS,
+  });
+  const commit = parseLog(metaRaw.stdout)[0];
+  if (!commit) throw new NestError('commit_missing', `Commit ${hash} was not found`);
+  return commit;
+}
+
+/**
+ * What a commit is compared with: its first parent, or the empty tree when it
+ * is a root commit and has none.
+ */
+function commitDiffRange(commit: GitCommit): [string, string] {
+  return [commit.parents[0] ?? EMPTY_TREE, commit.hash];
+}
+
+/** Validated paths of a single-file commit diff; both sides of a rename stay. */
+function commitDiffPaths(request: CommitDiffRequest): string[] {
+  const paths: string[] = [];
+  if (request.path) paths.push(assertRevisionPath(request.path));
+  if (request.oldPath) {
+    const oldPath = assertRevisionPath(request.oldPath);
+    if (!paths.includes(oldPath)) paths.push(oldPath);
+  }
+  return paths;
 }
 
 async function assertRevision(cwd: string, revision: string, label = 'ref'): Promise<void> {

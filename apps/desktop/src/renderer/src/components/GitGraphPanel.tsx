@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type {
   GitBranch,
   GitBranches,
   GitCommit,
-  GitCommitDetail,
+  GitCommitSummary,
   GitLog,
   NestClient,
   Task,
@@ -13,7 +13,14 @@ import { EmptyState, ErrorState } from '@nest/ui';
 import { BranchIcon, GlobeIcon, RefreshIcon, TagIcon } from './Icons';
 import { CommitDetailView } from './CommitDetail';
 import { buildGitGraph, type GraphEdge, type GraphNode } from '../gitGraph';
+import {
+  captureGraphScroll,
+  resolveGraphScroll,
+  type GraphScrollAnchor,
+  type ResolvedGraphScroll,
+} from '../gitGraphScroll';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
+import { graphMemory, graphMemoryKey } from '../state/graphMemory';
 import type { GraphScope, TaskCenterState } from '../state/centerTabs';
 import { absoluteTime, errorMessage, relativeTime, shortHash } from '../utils';
 
@@ -25,6 +32,9 @@ export interface GraphLogPage {
 
 /** The page size asked of `git.log`; the graph reads a wide window at once. */
 export const GRAPH_PAGE_LIMIT = 300;
+
+/** Where the next rendered page starts: an anchor or the top of the list. */
+type ResolvedScroll = ResolvedGraphScroll | 'top';
 
 /** Row height of the virtualized list; lanes are drawn for exactly this box. */
 const ROW_HEIGHT = 26;
@@ -136,6 +146,13 @@ export interface GraphActions {
   /** A ref chosen in the picker or through a badge: the branch inspector. */
   onOpenRef: (ref: string) => void;
   onSelectCommit: (hash: string | null) => void;
+  /** Opens one file, or the whole commit, in the center's read-only diff tab. */
+  onOpenCommitDiff: (
+    hash: string,
+    path?: string | null,
+    oldPath?: string | null,
+    commitHashes?: string[],
+  ) => void;
   onCompareWithHead: (ref: string) => void;
   onBrowseFiles: (ref: string) => void;
   onNewTaskFromRef: (ref: string) => void;
@@ -176,13 +193,15 @@ export function GitGraphPanel({
   const branches = snapshot?.branches.data ?? null;
   const branchesError = snapshot?.branches.error ?? null;
 
+  const memory = useSyncExternalStore(graphMemory.subscribe, () => graphMemory.getMemory(taskId));
+  const search = memory.search;
+
   const [page, setPage] = useState<GraphLogPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
-  const [search, setSearch] = useState('');
   const [refQuery, setRefQuery] = useState('');
-  const [detail, setDetail] = useState<GitCommitDetail | null>(null);
+  const [detail, setDetail] = useState<GitCommitSummary | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
@@ -190,6 +209,22 @@ export function GitGraphPanel({
   const requestSeq = useRef(0);
   /** What the list already holds: `Load older commits` pages from its length. */
   const commitsRef = useRef<GitCommit[]>([]);
+  /** The anchor the next rendered page restores; `top` starts at row zero. */
+  const pendingScrollRef = useRef<ResolvedScroll | null>(null);
+  const scrollAnchorRef = useRef<GraphScrollAnchor | null>(null);
+  const scrollFrameRef = useRef(0);
+
+  const cacheKey = useMemo(
+    () => graphMemoryKey(center.graphScope, center.graphRef, search),
+    [center.graphRef, center.graphScope, search],
+  );
+
+  const updateSearch = useCallback(
+    (value: string) => {
+      if (taskId) graphMemory.updateMemory(taskId, { search: value });
+    },
+    [taskId],
+  );
 
   // Branches feed the picker, the head marker and the inspector; a failure here
   // explains itself and never blanks the tree.
@@ -199,14 +234,24 @@ export function GitGraphPanel({
   }, [branches, branchesError, snapshot?.branches.loading, store, taskId]);
 
   const loadPage = useCallback(
-    async (reset: boolean) => {
+    async (reset: boolean, options: { preserveWindow?: boolean } = {}) => {
       if (!taskId) return;
       const seq = (requestSeq.current += 1);
+      const preserveWindow = reset && options.preserveWindow === true;
+      const cachedPage = graphMemory.getMemory(taskId).page;
+      const previous =
+        commitsRef.current.length > 0
+          ? commitsRef.current
+          : cachedPage !== null && cachedPage.key === cacheKey
+            ? cachedPage.commits
+            : [];
+      const limit = preserveWindow ? Math.max(GRAPH_PAGE_LIMIT, previous.length) : GRAPH_PAGE_LIMIT;
       const params = graphLogParams(
         center.graphScope,
         center.graphRef,
         search,
-        reset ? 0 : commitsRef.current.length,
+        reset ? 0 : previous.length,
+        limit,
       );
       setLoading(true);
       setError(null);
@@ -215,10 +260,29 @@ export function GitGraphPanel({
         if (seq !== requestSeq.current) return;
         // An append merges into what the list already holds; the ref is the
         // list itself, so paging never depends on the rendered page state.
-        const previous = reset ? null : { commits: commitsRef.current, hasMore: false };
-        const merged = mergeLogPage(previous, next, reset);
+        const merged = mergeLogPage(
+          reset ? null : { commits: previous, hasMore: false },
+          next,
+          reset,
+        );
         commitsRef.current = merged.commits;
         setPage(merged);
+        graphMemory.updateMemory(taskId, {
+          page: {
+            key: cacheKey,
+            commits: merged.commits,
+            hasMore: merged.hasMore,
+            refreshKey,
+          },
+        });
+        if (reset) {
+          const resolved = resolveGraphScroll(
+            preserveWindow ? scrollAnchorRef.current : null,
+            merged.commits,
+            previous,
+          );
+          pendingScrollRef.current = resolved ?? 'top';
+        }
       } catch (loadError) {
         if (seq !== requestSeq.current) return;
         setError(errorMessage(loadError));
@@ -226,15 +290,78 @@ export function GitGraphPanel({
         if (seq === requestSeq.current) setLoading(false);
       }
     },
-    [center.graphRef, center.graphScope, client, search, taskId],
+    [cacheKey, center.graphRef, center.graphScope, client, refreshKey, search, taskId],
   );
 
-  // A new scope, ref, search, task or local git operation starts a fresh page.
+  // A new scope, ref, search or task reads a page; a page already in memory is
+  // adopted instead of fetched again. A git mutation (`refreshKey`) reloads the
+  // same window, so the loaded rows and the scroll anchor survive it.
   useEffect(() => {
-    commitsRef.current = [];
-    setPage(null);
-    void loadPage(true);
-  }, [loadPage, refreshKey]);
+    if (!taskId) return;
+    const cachedPage = graphMemory.getMemory(taskId).page;
+    const cached =
+      cachedPage !== null && cachedPage.key === cacheKey && cachedPage.refreshKey === refreshKey
+        ? cachedPage
+        : null;
+    if (cached) {
+      commitsRef.current = cached.commits;
+      setPage({ commits: cached.commits, hasMore: cached.hasMore });
+      setLoading(false);
+      setError(null);
+      pendingScrollRef.current =
+        resolveGraphScroll(graphMemory.getMemory(taskId).scroll, cached.commits, cached.commits) ??
+        'top';
+      return;
+    }
+    const preserveWindow = cachedPage !== null && cachedPage.key === cacheKey;
+    if (!preserveWindow) {
+      commitsRef.current = [];
+      setPage(null);
+    }
+    void loadPage(true, { preserveWindow });
+  }, [cacheKey, loadPage, refreshKey, taskId]);
+
+  // The scroll anchor is applied once the new rows are in the DOM. Rows have a
+  // fixed height, so the offset is exact without waiting for measurement.
+  useEffect(() => {
+    if (!page) return;
+    const pending = pendingScrollRef.current;
+    if (pending === null) return;
+    pendingScrollRef.current = null;
+    const element = scrollRef.current;
+    if (!element) return;
+    const top = pending === 'top' ? 0 : pending.index * ROW_HEIGHT + pending.offset;
+    const frame = requestAnimationFrame(() => {
+      element.scrollTop = top;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [page]);
+
+  useEffect(
+    () => () => {
+      if (scrollFrameRef.current !== 0) cancelAnimationFrame(scrollFrameRef.current);
+    },
+    [],
+  );
+
+  const captureScroll = useCallback(() => {
+    if (!taskId || scrollFrameRef.current !== 0) return;
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = 0;
+      const element = scrollRef.current;
+      const commits = commitsRef.current;
+      if (!element || commits.length === 0) return;
+      const top = Math.max(
+        0,
+        Math.min(element.scrollTop, commits.length * ROW_HEIGHT - ROW_HEIGHT),
+      );
+      const index = Math.floor(top / ROW_HEIGHT);
+      const anchor = captureGraphScroll(commits, index, top - index * ROW_HEIGHT);
+      if (!anchor) return;
+      scrollAnchorRef.current = anchor;
+      graphMemory.updateMemory(taskId, { scroll: anchor });
+    });
+  }, [taskId]);
 
   // The selected commit is part of the workbench state, so its detail loads on
   // demand and a task switch drops it instead of showing another repository's.
@@ -247,7 +374,7 @@ export function GitGraphPanel({
     let cancelled = false;
     setDetailLoading(true);
     void client
-      .invoke('git.commitDetail', { taskId, hash: selectedHash })
+      .invoke('git.commitSummary', { taskId, hash: selectedHash })
       .then((next) => {
         if (!cancelled) setDetail(next);
       })
@@ -307,7 +434,7 @@ export function GitGraphPanel({
 
   async function refresh(): Promise<void> {
     if (!taskId) return;
-    await Promise.all([loadPage(true), store.requestBranches(taskId)]);
+    await Promise.all([loadPage(true, { preserveWindow: true }), store.requestBranches(taskId)]);
   }
 
   async function fetchRemotes(): Promise<void> {
@@ -451,11 +578,11 @@ export function GitGraphPanel({
           placeholder="Filter by message, author or hash"
           aria-label="Filter commits"
           spellCheck={false}
-          onChange={(event) => setSearch(event.target.value)}
+          onChange={(event) => updateSearch(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Escape' && search !== '') {
               event.preventDefault();
-              setSearch('');
+              updateSearch('');
             }
           }}
         />
@@ -495,7 +622,7 @@ export function GitGraphPanel({
             </div>
           ) : null}
 
-          <div className="graph-scroll" ref={scrollRef}>
+          <div className="graph-scroll" ref={scrollRef} onScroll={captureScroll}>
             <div className="graph-rows" style={{ height: totalSize }}>
               {virtualItems.map((item) => {
                 const node = nodes[item.index];
@@ -545,6 +672,22 @@ export function GitGraphPanel({
                 backLabel="Back to the graph"
                 onBack={() => actions.onSelectCommit(null)}
                 onBrowseFiles={(ref) => actions.onBrowseFiles(ref)}
+                onOpenFile={(file) =>
+                  actions.onOpenCommitDiff(
+                    detail.commit.hash,
+                    file.path,
+                    file.oldPath ?? null,
+                    commitsRef.current.map((commit) => commit.hash),
+                  )
+                }
+                onOpenCommitDiff={() =>
+                  actions.onOpenCommitDiff(
+                    detail.commit.hash,
+                    null,
+                    null,
+                    commitsRef.current.map((commit) => commit.hash),
+                  )
+                }
                 onNotify={onNotify}
               />
             ) : (

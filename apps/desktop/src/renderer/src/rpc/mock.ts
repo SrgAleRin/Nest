@@ -527,9 +527,9 @@ export function createMockClient(): NestClient {
           "import express from 'express';",
           '',
           '<<<<<<< HEAD',
-          "const port = Number(process.env.PORT ?? 3000);",
+          'const port = Number(process.env.PORT ?? 3000);',
           '=======',
-          "const port = Number(process.env.PORT ?? 8080);",
+          'const port = Number(process.env.PORT ?? 8080);',
           '>>>>>>> origin/main',
           '',
           'export function createServer() {',
@@ -1543,6 +1543,34 @@ export function createMockClient(): NestClient {
         const commit = commits.find((candidate) => candidate.hash === hash) ?? commits[0]!;
         return { commit, files: diff.files };
       }
+      case 'git.commitSummary': {
+        const hash = String(params.hash);
+        const commit = commits.find((candidate) => candidate.hash === hash) ?? commits[0]!;
+        return {
+          commit,
+          files: diff.files.map((file) => ({
+            path: file.path,
+            oldPath: file.oldPath,
+            status: file.status,
+            additions: file.binary ? null : file.additions,
+            deletions: file.binary ? null : file.deletions,
+            binary: file.binary === true,
+            modeChanged: file.modeChanged === true,
+          })),
+        };
+      }
+      case 'git.commitDiff': {
+        const hash = String(params.hash);
+        const commit = commits.find((candidate) => candidate.hash === hash) ?? commits[0]!;
+        const path = params.path ? String(params.path) : null;
+        const oldPath = params.oldPath ? String(params.oldPath) : null;
+        const files = path
+          ? diff.files.filter(
+              (file) => file.path === path || (oldPath !== null && file.oldPath === oldPath),
+            )
+          : diff.files;
+        return { commit, files };
+      }
       case 'git.branches':
         return branches;
       case 'git.compare': {
@@ -1734,7 +1762,10 @@ export function createMockClient(): NestClient {
           return refuse('session_belongs_to_another_task', 'The session belongs to another task.');
         }
         if (session.status !== 'running' && session.status !== 'idle') {
-          return refuse('session_not_running', 'The session is not running; resume it and try again.');
+          return refuse(
+            'session_not_running',
+            'The session is not running; resume it and try again.',
+          );
         }
         if (session.harnessId === 'shell') {
           return refuse('unsupported_harness', 'A plain shell cannot answer a proposal prompt.');

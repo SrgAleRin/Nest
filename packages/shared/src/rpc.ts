@@ -21,6 +21,8 @@ import {
   DiffModeSchema,
   GitBranchesSchema,
   GitCommitDetailSchema,
+  GitCommitDiffSchema,
+  GitCommitSummarySchema,
   GitCompareDiffSchema,
   GitCompareSchema,
   GitDiffSchema,
@@ -258,7 +260,7 @@ export const rpcMethods = {
       scope: z.enum(['head', 'branches', 'all']).optional(),
       /** Case-insensitive substring of the message, author or hash prefix. */
       search: z.string().min(1).max(200).optional(),
-      limit: z.number().int().min(1).max(300).optional(),
+      limit: z.number().int().min(1).max(5000).optional(),
       skip: z.number().int().min(0).max(100_000).optional(),
     }),
     result: GitLogSchema,
@@ -266,6 +268,24 @@ export const rpcMethods = {
   'git.commitDetail': {
     params: z.object({ taskId: id, hash: z.string().min(1).max(250) }),
     result: GitCommitDetailSchema,
+  },
+  'git.commitSummary': {
+    params: z.object({ taskId: id, hash: z.string().min(1).max(250) }),
+    result: GitCommitSummarySchema,
+  },
+  'git.commitDiff': {
+    params: z.object({
+      taskId: id,
+      hash: z.string().min(1).max(250),
+      /** Restrict the patch to one path of the commit. */
+      path: z.string().min(1).max(4096).optional(),
+      /**
+       * Source path of a renamed file. Passing both paths after `--` keeps the
+       * rename detection of `git diff -M` when only one file is requested.
+       */
+      oldPath: z.string().min(1).max(4096).optional(),
+    }),
+    result: GitCommitDiffSchema,
   },
   'git.branches': { params: z.object({ taskId: id }), result: GitBranchesSchema },
   'git.compare': {

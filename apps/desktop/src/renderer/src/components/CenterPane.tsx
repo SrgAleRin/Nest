@@ -17,7 +17,12 @@ import { TerminalPane } from './TerminalPane';
 import { CenterToolTabs, NewTabControl, SessionTabStrip } from './TerminalTabs';
 import { useGitTaskMemory } from '../state/GitSnapshotProvider';
 import { conflictDrafts } from '../state/conflictDrafts';
-import type { CenterSurface, CenterTabId, TaskCenterState } from '../state/centerTabs';
+import type {
+  CenterSurface,
+  CenterTabId,
+  HistoryDiffTarget,
+  TaskCenterState,
+} from '../state/centerTabs';
 import { basename } from '../utils';
 
 /**
@@ -66,6 +71,10 @@ export interface CenterPaneProps {
   onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
   onActivateSurface: (surface: CenterSurface) => void;
   onCloseTab: (tab: CenterTabId) => void;
+  /** `Back to graph` of a historical diff; the graph tab takes the center. */
+  onBackToGraph?: () => void;
+  /** File-to-file navigation inside a historical commit diff. */
+  onOpenHistoryDiff?: (target: HistoryDiffTarget) => void;
   /** Everything the graph may ask for: scope, ref, commit, compare, browse, task. */
   graph: GraphActions;
 }
@@ -205,6 +214,10 @@ export function CenterPane(props: CenterPaneProps) {
               onNotify={props.onNotify}
               target={memory.selection}
               compareTarget={center.compareTarget}
+              historyTarget={center.historyTarget}
+              returnToGraph={center.diffReturnToGraph}
+              onBackToGraph={props.onBackToGraph}
+              onOpenHistoryDiff={props.onOpenHistoryDiff}
             />
           </div>
         ) : null}

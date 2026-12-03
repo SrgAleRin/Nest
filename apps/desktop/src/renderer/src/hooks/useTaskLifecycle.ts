@@ -18,6 +18,7 @@ import { arePathsEqual } from '../sidebarPaths';
 import type { CenterTabsStore } from '../state/centerTabs';
 import { forgetTaskViews } from '../state/centerTabs';
 import { filesViewActions } from '../state/filesView';
+import { graphMemory } from '../state/graphMemory';
 import type { GitSnapshotStore } from '../state/gitSnapshot';
 import { rememberSession, type SessionTabs } from '../state/sessionTabs';
 import { upsertSession, type SessionsState } from '../state/sessions';
@@ -388,7 +389,10 @@ export function useTaskLifecycle({
       setProjects((prev) => prev.filter((candidate) => candidate.id !== project.id));
       // Every task of the project is gone, so its caches are dead weight.
       for (const task of removed) {
-        forgetTaskViews({ git: gitStore, center: centerTabs, files: filesViewActions }, task.id);
+        forgetTaskViews(
+          { git: gitStore, center: centerTabs, files: filesViewActions, graph: graphMemory },
+          task.id,
+        );
       }
       setRemoveProjectTarget(null);
       await refreshAll();
@@ -668,7 +672,10 @@ export function useTaskLifecycle({
         });
         setTasks((prev) => prev.filter((candidate) => candidate.id !== task.id));
         // The task's caches go with it: its git snapshot and its center state.
-        forgetTaskViews({ git: gitStore, center: centerTabs, files: filesViewActions }, task.id);
+        forgetTaskViews(
+          { git: gitStore, center: centerTabs, files: filesViewActions, graph: graphMemory },
+          task.id,
+        );
         setStartFailures((prev) => {
           if (!(task.id in prev)) return prev;
           const next = { ...prev };
@@ -843,7 +850,10 @@ export function useTaskLifecycle({
           });
           removed += 1;
           setTasks((prev) => prev.filter((candidate) => candidate.id !== task.id));
-          forgetTaskViews({ git: gitStore, center: centerTabs, files: filesViewActions }, task.id);
+          forgetTaskViews(
+            { git: gitStore, center: centerTabs, files: filesViewActions, graph: graphMemory },
+            task.id,
+          );
         } catch {
           skipped += 1;
         }

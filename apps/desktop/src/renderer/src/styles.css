@@ -2787,6 +2787,43 @@ code,
   color: var(--dim);
 }
 
+/* Read-only patch of one commit, opened from the graph inspector. */
+.diff-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diff-history-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 10px 6px;
+}
+
+.diff-history-subject {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.diff-history-files {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 6px;
+}
+
+.diff-history-select {
+  flex: 0 1 320px;
+  min-width: 0;
+  max-width: 100%;
+}
+
 /* Side badge for the mixed `both` view: a file's stage state is never implied. */
 .diff-side {
   flex: 0 0 auto;
@@ -5474,7 +5511,7 @@ code,
 }
 
 .graph-list {
-  flex: 1 1 55%;
+  flex: 1 1 70%;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -5686,7 +5723,7 @@ code,
 /* ---------- commit detail inside the graph ---------- */
 
 .graph-detail {
-  flex: 1 1 45%;
+  flex: 1 1 30%;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -5708,11 +5745,12 @@ code,
 
   .graph-body-split .graph-list {
     min-width: 0;
-    flex: 1 1 50%;
+    flex: 1 1 auto;
   }
 
   .graph-detail {
-    flex: 1 1 50%;
+    flex: 0 0 auto;
+    max-height: 45%;
     border-top: 1px solid var(--border);
     border-left: 0;
   }

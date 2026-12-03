@@ -3,12 +3,14 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { DEFAULT_DIFF_MODE } from '@nest/shared';
 import type {
   CommentSide,
+  CommitFileSummary,
   CommentView,
   DiffDescriptor,
   DiffFile,
   DiffHunk,
   DiffLine,
   DiffMode,
+  GitCommit,
   GitDiff,
   NestClient,
   ReviewComment,
@@ -21,7 +23,7 @@ import { DiffPanelSkeleton } from './PanelSkeletons';
 import { panelPhase } from '../panelState';
 import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import type { GitSelection, GitSide } from '../state/gitSnapshot';
-import type { CompareDiffTarget } from '../state/centerTabs';
+import type { CompareDiffTarget, HistoryDiffTarget } from '../state/centerTabs';
 import {
   diffSideCounts,
   initialMode,
@@ -52,7 +54,7 @@ import {
   sendFailureNotice,
   type OutsideSection,
 } from '../commentPlacement';
-import { diffStatusLetter, diffStatusTone, errorMessage } from '../utils';
+import { diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
 import { highlightHunk, tokenStyle, type HunkHighlight } from '../highlight';
 import '../diffTarget.css';
 
@@ -82,6 +84,16 @@ interface DiffPanelProps {
    * working tree the notes are anchored to.
    */
   compareTarget?: CompareDiffTarget | null;
+  /**
+   * One commit's patch instead of the task's own changes. Read-only, like the
+   * compare view; `path` opens a single file and `oldPath` keeps its rename.
+   */
+  historyTarget?: HistoryDiffTarget | null;
+  /** The history diff was opened from the graph: show `Back to graph`. */
+  returnToGraph?: boolean;
+  onBackToGraph?: () => void;
+  /** File-to-file navigation inside a historical commit diff. */
+  onOpenHistoryDiff?: (target: HistoryDiffTarget) => void;
 }
 
 interface ComposerState {
@@ -120,6 +132,20 @@ type DiffRow =
  * anchor, so it shares only the row model with the working diff.
  */
 export function DiffPanel(props: DiffPanelProps) {
+  if (props.historyTarget) {
+    return (
+      <HistoryDiffPanel
+        client={props.client}
+        task={props.task}
+        historyTarget={props.historyTarget}
+        refreshKey={props.refreshKey}
+        onNotify={props.onNotify}
+        returnToGraph={props.returnToGraph ?? false}
+        onBackToGraph={props.onBackToGraph}
+        onOpenTarget={props.onOpenHistoryDiff}
+      />
+    );
+  }
   if (props.compareTarget) {
     return (
       <CompareDiffPanel
@@ -967,6 +993,11 @@ function DiffFileHeader({
       >
         {file.path}
       </span>
+      {file.oldPath && file.oldPath !== file.path ? (
+        <span className="commit-old-path" title={file.oldPath}>
+          ← {file.oldPath}
+        </span>
+      ) : null}
       {badge ? <span className={`diff-side ${badge}`}>{badge}</span> : null}
       <span className="diff-stat">
         <em>+{file.additions}</em> <del>-{file.deletions}</del>
@@ -1411,6 +1442,269 @@ function estimateRowSize(row: DiffRow): number {
     default:
       return 24;
   }
+}
+
+/**
+ * One commit's patch, opened from the graph inspector. Read-only by
+ * construction: no mode switch, no staging and no review notes, because the
+ * working tree and the notes belong to the task's own changes. A single-file
+ * request carries `oldPath` so `git diff -M` still detects the rename.
+ */
+function HistoryDiffPanel({
+  client,
+  task,
+  historyTarget,
+  refreshKey,
+  onNotify,
+  returnToGraph,
+  onBackToGraph,
+  onOpenTarget,
+}: {
+  client: NestClient;
+  task: Task | null;
+  historyTarget: HistoryDiffTarget;
+  refreshKey: number;
+  onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
+  returnToGraph: boolean;
+  onBackToGraph?: (() => void) | undefined;
+  onOpenTarget?: ((target: HistoryDiffTarget) => void) | undefined;
+}) {
+  const { hash, path, oldPath = null } = historyTarget;
+  const taskId = task?.id ?? null;
+  const [commit, setCommit] = useState<GitCommit | null>(null);
+  const [files, setFiles] = useState<DiffFile[] | null>(null);
+  /** Every changed file of the commit, even while one file is requested. */
+  const [allFiles, setAllFiles] = useState<CommitFileSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [highlights, setHighlights] = useState<Map<DiffHunk, HunkHighlight>>(new Map());
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  /** Only the newest request may write state; the target can change mid-flight. */
+  const requestSeq = useRef(0);
+
+  const load = useCallback(async () => {
+    if (!taskId) return;
+    const seq = (requestSeq.current += 1);
+    setLoading(true);
+    setError(null);
+    try {
+      const [next, summary] = await Promise.all([
+        client.invoke('git.commitDiff', {
+          taskId,
+          hash,
+          ...(path !== null ? { path } : {}),
+          ...(path !== null && oldPath !== null ? { oldPath } : {}),
+        }),
+        client.invoke('git.commitSummary', { taskId, hash }),
+      ]);
+      if (seq !== requestSeq.current) return;
+      setCommit(next.commit);
+      setFiles(next.files);
+      setAllFiles(summary.files);
+    } catch (loadError) {
+      if (seq !== requestSeq.current) return;
+      const message = errorMessage(loadError);
+      setError(message);
+      onNotify('error', message);
+    } finally {
+      if (seq === requestSeq.current) setLoading(false);
+    }
+  }, [client, hash, oldPath, onNotify, path, taskId]);
+
+  useEffect(() => {
+    void load();
+  }, [load, refreshKey]);
+
+  const diff = useMemo<GitDiff | null>(
+    () =>
+      files === null
+        ? null
+        : {
+            descriptor: {
+              mode: 'base',
+              baseRef: hash,
+              workspaceIncludesIndex: false,
+              anchorSide: 'worktree',
+            },
+            files,
+          },
+    [files, hash],
+  );
+
+  useEffect(() => {
+    if (!diff) {
+      setHighlights(new Map());
+      return;
+    }
+    let cancelled = false;
+    const hunks: Array<{ file: DiffFile; hunk: DiffHunk }> = [];
+    let budget = MAX_HIGHLIGHT_TOTAL_LINES;
+    for (const file of diff.files) {
+      const lines = file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0);
+      if (lines === 0 || lines > MAX_HIGHLIGHT_FILE_LINES || lines > budget) continue;
+      budget -= lines;
+      for (const hunk of file.hunks) hunks.push({ file, hunk });
+    }
+    void Promise.all(
+      hunks.map(async ({ file, hunk }) => ({
+        hunk,
+        highlighted: await highlightHunk(hunk, file.path),
+      })),
+    ).then((finished) => {
+      if (cancelled) return;
+      const next = new Map<DiffHunk, HunkHighlight>();
+      for (const { hunk, highlighted } of finished) {
+        if (highlighted) next.set(hunk, highlighted);
+      }
+      setHighlights(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [diff]);
+
+  // The row model is the working diff's, minus everything that would attach
+  // something to a revision nobody checked out.
+  const rows = useMemo(() => buildRows(diff, [], null), [diff]);
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (index) => {
+      const row = rows[index];
+      return row ? estimateRowSize(row) : 0;
+    },
+    getItemKey: (index) => rows[index]?.key ?? index,
+    overscan: 10,
+  });
+  const virtualItems = virtualizer.getVirtualItems();
+
+  if (!task) {
+    return <EmptyState title="No workspace selected">Select a task to read a commit.</EmptyState>;
+  }
+
+  const selectedFile = path === null ? null : (files?.find((file) => file.path === path) ?? null);
+  const subject = commit?.subject ?? '';
+  const fileOptions: ReadonlyArray<{ path: string; oldPath: string | null }> =
+    allFiles.length > 0 ? allFiles : (files ?? []);
+
+  const banner = (
+    <>
+      <div className="diff-head">
+        <span className="section-label">
+          Commit {shortHash(hash, 10)}
+          {files !== null ? ` · ${files.length} file${files.length === 1 ? '' : 's'}` : ''}
+        </span>
+        <div className="diff-head-actions">
+          {returnToGraph && onBackToGraph ? (
+            <button
+              type="button"
+              className="mini-btn"
+              data-testid="history-diff-back"
+              onClick={onBackToGraph}
+            >
+              ← Back to graph
+            </button>
+          ) : null}
+          <button className="mini-btn" onClick={() => void load()} disabled={loading}>
+            {loading ? 'Loading…' : 'Refresh'}
+          </button>
+        </div>
+      </div>
+      <div className="diff-history-bar" data-testid="history-diff-banner">
+        <code className="diff-compare-ref">{shortHash(hash, 10)}</code>
+        <span className="diff-history-subject" title={subject}>
+          {subject || '(no message)'}
+        </span>
+        {path !== null ? (
+          <span className="diff-target-label" title={path}>
+            {path}
+          </span>
+        ) : null}
+      </div>
+      {fileOptions.length > 1 && onOpenTarget ? (
+        <div className="diff-history-files">
+          <select
+            className="diff-history-select"
+            data-testid="history-diff-file-select"
+            aria-label="Commit file"
+            value={path ?? ''}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === '') {
+                onOpenTarget({ ...historyTarget, path: null, oldPath: null });
+                return;
+              }
+              const file = fileOptions.find((candidate) => candidate.path === value);
+              if (!file) return;
+              onOpenTarget({
+                ...historyTarget,
+                path: file.path,
+                oldPath: file.oldPath ?? null,
+              });
+            }}
+          >
+            <option value="">All files ({fileOptions.length})</option>
+            {fileOptions.map((file) => (
+              <option key={file.path} value={file.path}>
+                {file.path}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+      <div className="diff-mode-hint muted">
+        Read-only patch of one commit. Staging, discarding and review notes apply to the working
+        diff only.
+      </div>
+    </>
+  );
+
+  if (error !== null && diff === null) {
+    return (
+      <div className="diff-panel">
+        {banner}
+        <ErrorState title="Commit patch unavailable" onRetry={() => void load()}>
+          {error}
+        </ErrorState>
+      </div>
+    );
+  }
+
+  if (diff === null) return <DiffPanelSkeleton />;
+
+  return (
+    <div className="diff-panel" data-testid="history-diff-panel">
+      {banner}
+      <div className="diff-body">
+        <div className="diff-scroll" ref={scrollRef}>
+          {diff.files.length === 0 ? (
+            <div className="panel-empty">
+              No file changes in this commit
+              {selectedFile ? ` for ${selectedFile.path}` : ''}.
+            </div>
+          ) : null}
+
+          <div className="diff-rows" style={{ height: virtualizer.getTotalSize() }}>
+            {virtualItems.map((item) => {
+              const row = rows[item.index];
+              if (!row) return null;
+              return (
+                <div
+                  key={item.key}
+                  data-index={item.index}
+                  ref={virtualizer.measureElement}
+                  className="diff-row"
+                  style={{ transform: `translateY(${item.start}px)` }}
+                >
+                  {renderCompareRow(row, highlights)}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /**
