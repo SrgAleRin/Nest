@@ -299,6 +299,11 @@ export function registerIpc(context: IpcContext): void {
 
     'sessions.scrollback': ({ sessionId }) => core.sessions.snapshot(sessionId),
 
+    // The Git Graph asks about history, never about the workspace: the prompt
+    // goes to one agent session's PTY and nothing on disk moves.
+    'sessions.askAgent': ({ taskId, sessionId, prompt }) =>
+      core.sessions.askAgent({ taskId, sessionId, prompt }),
+
     'harness.list': ({ includeDisabled }) =>
       core.harnesses.list({ includeDisabled: includeDisabled ?? false }),
 

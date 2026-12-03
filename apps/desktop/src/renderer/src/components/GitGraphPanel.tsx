@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type {
   GitBranch,
@@ -6,15 +6,32 @@ import type {
   GitCommit,
   GitCommitDetail,
   GitLog,
+  HarnessProfile,
   NestClient,
+  Session,
   Task,
 } from '@nest/shared';
 import { EmptyState, ErrorState } from '@nest/ui';
+import { AskAgentDialog } from './AskAgentDialog';
 import { BranchIcon, GlobeIcon, RefreshIcon, TagIcon } from './Icons';
 import { CommitDetailView } from './CommitDetail';
 import { buildGitGraph, type GraphEdge, type GraphNode } from '../gitGraph';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
-import type { GraphScope, TaskCenterState } from '../state/centerTabs';
+import {
+  askAgentDelivered,
+  askAgentDraftChanged,
+  askAgentFailureMessage,
+  askAgentPrompt,
+  askAgentRefused,
+  askAgentSessions,
+  askCommitContext,
+  openAskAgent,
+  type AskAgentState,
+  type AskAgentTarget,
+  type AskCommitContext,
+  type AskAgentIntent,
+} from '../state/askAgent';
+import type { CenterSurface, GraphScope, TaskCenterState } from '../state/centerTabs';
 import { absoluteTime, errorMessage, relativeTime, shortHash } from '../utils';
 
 /** A page of commits; the graph pages through history with `skip`/`limit`. */
@@ -149,6 +166,16 @@ export interface GitGraphPanelProps {
   center: TaskCenterState;
   /** A palette command asked for the ref picker; every bump focuses it. */
   pickerNonce: number;
+  /** Sessions of the task, for the `Ask Agent` hand-off from history. */
+  sessions: Session[];
+  selectedSessionId: string | null;
+  /** Profiles the dialog may start when the task has no agent session yet. */
+  harnesses: HarnessProfile[];
+  /** The configured default profile, as the settings store it. */
+  newSessionDefault: string;
+  onSelectSession: (sessionId: string) => void;
+  onStartSession: (harnessId: string) => void;
+  onActivateSurface: (surface: CenterSurface) => void;
   onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
   onGitChanged: () => void;
   actions: GraphActions;
@@ -166,6 +193,13 @@ export function GitGraphPanel({
   refreshKey,
   center,
   pickerNonce,
+  sessions,
+  selectedSessionId,
+  harnesses,
+  newSessionDefault,
+  onSelectSession,
+  onStartSession,
+  onActivateSurface,
   onNotify,
   onGitChanged,
   actions,
@@ -184,6 +218,13 @@ export function GitGraphPanel({
   const [refQuery, setRefQuery] = useState('');
   const [detail, setDetail] = useState<GitCommitDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  /** Commits ticked for `Ask Agent`; the detail pane still follows one of them. */
+  const [askSelection, setAskSelection] = useState<string[]>([]);
+  /** The open composer, or `null` while nothing is being asked. */
+  const [askState, setAskState] = useState<AskAgentState | null>(null);
+  /** The row context menu, anchored at the click. */
+  const [rowMenu, setRowMenu] = useState<{ x: number; y: number; hashes: string[] } | null>(null);
+  const rowMenuRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
   /** Only the newest log answer may be applied; scope and search race. */
@@ -268,6 +309,200 @@ export function GitGraphPanel({
     if (pickerNonce === 0) return;
     pickerInputRef.current?.focus();
   }, [pickerNonce]);
+
+  // --- Ask Agent ----------------------------------------------------------
+  const eligibleSessions = useMemo(
+    () => (taskId === null ? [] : askAgentSessions(sessions, taskId)),
+    [sessions, taskId],
+  );
+
+  /** The profile the "start a session" button launches; shell is never one. */
+  const startProfile = useMemo(() => {
+    const agents = harnesses.filter((harness) => harness.id !== 'shell');
+    const available = agents.filter((harness) => harness.available);
+    // The configured default while it names an available agent, else the first.
+    const preferred = available.find((harness) => harness.id === newSessionDefault);
+    return preferred ?? available[0] ?? agents[0] ?? null;
+  }, [harnesses, newSessionDefault]);
+
+  /** The selected commits as the prompt names them, with the summary we have. */
+  const commitContextsFor = useCallback(
+    (hashes: readonly string[]): AskCommitContext[] => {
+      const known = new Map((page?.commits ?? []).map((commit) => [commit.hash, commit]));
+      const contexts: AskCommitContext[] = [];
+      for (const hash of hashes) {
+        const commit = known.get(hash);
+        if (!commit) continue;
+        // The file summary comes from the detail pane when it is the same
+        // commit; a commit whose detail was never read still gets a prompt.
+        const files = detail !== null && detail.commit.hash === hash ? detail.files : [];
+        contexts.push(askCommitContext(commit, files));
+      }
+      return contexts;
+    },
+    [detail, page],
+  );
+
+  const openAskTarget = useCallback(
+    (target: AskAgentTarget): void => {
+      if (taskId === null) return;
+      setRowMenu(null);
+      setAskState(openAskAgent({ target, sessions, taskId, selectedSessionId }));
+    },
+    [selectedSessionId, sessions, taskId],
+  );
+
+  const openAskCommits = useCallback(
+    (hashes: readonly string[]): void => {
+      const commits = commitContextsFor(hashes);
+      if (commits.length === 0) return;
+      setAskSelection(commits.map((commit) => commit.hash));
+      openAskTarget({ kind: 'commits', commits });
+    },
+    [commitContextsFor, openAskTarget],
+  );
+
+  /** The exact text the dialog previews and `sessions.askAgent` receives. */
+  const askPrompt = useMemo(
+    () =>
+      askState === null
+        ? ''
+        : askAgentPrompt({
+            target: askState.draft.target,
+            intent: askState.draft.intent,
+            instruction: askState.draft.instruction,
+          }),
+    [askState],
+  );
+
+  // A session started from the dialog joins the draft without sending it: the
+  // prompt still leaves only when the user clicks Send.
+  useEffect(() => {
+    if (askState === null || askState.draft.sessionId !== null) return;
+    const first = eligibleSessions[0];
+    if (first === undefined) return;
+    setAskState((current) =>
+      current === null || current.draft.sessionId !== null
+        ? current
+        : askAgentDraftChanged(current, { sessionId: first.id }),
+    );
+  }, [askState, eligibleSessions]);
+
+  const sendAsk = useCallback((): void => {
+    if (askState === null || taskId === null) return;
+    // Re-checked here, not only when the dialog opened: sessions die and stop.
+    const target = eligibleSessions.find((session) => session.id === askState.draft.sessionId);
+    if (target === undefined) {
+      setAskState((current) =>
+        current === null ? current : askAgentRefused(current, askAgentFailureMessage('no_session')),
+      );
+      return;
+    }
+    setAskState((current) =>
+      current === null ? current : { ...current, sending: true, refusal: null },
+    );
+    void client
+      .invoke('sessions.askAgent', {
+        taskId,
+        sessionId: target.id,
+        prompt: askPrompt,
+      })
+      .then(() => {
+        setAskState((current) =>
+          current === null
+            ? current
+            : askAgentDelivered(current, {
+                sessionId: target.id,
+                sessionTitle: target.title,
+                prompt: askPrompt,
+              }),
+        );
+      })
+      .catch((error: unknown) => {
+        setAskState((current) =>
+          current === null ? current : askAgentRefused(current, errorMessage(error)),
+        );
+      });
+  }, [askPrompt, askState, client, eligibleSessions, taskId]);
+
+  const copyAskPrompt = useCallback((): void => {
+    void client.invoke('clipboard.write', { text: askPrompt }).catch(() => undefined);
+  }, [askPrompt, client]);
+
+  /** `Open session` leaves the graph exactly where it is and shows the tab. */
+  const openAskSession = useCallback((): void => {
+    if (askState?.delivery == null) return;
+    onSelectSession(askState.delivery.sessionId);
+    onActivateSurface('terminal');
+    setAskState(null);
+  }, [askState, onActivateSurface, onSelectSession]);
+
+  /**
+   * A row click selects it for the detail pane and for `Ask Agent`: Shift
+   * extends from the last clicked commit in the loaded page, Ctrl/Cmd toggles
+   * one commit, a plain click drops the rest.
+   */
+  const selectCommit = useCallback(
+    (hash: string, event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): void => {
+      setRowMenu(null);
+      const commits = page?.commits ?? [];
+      const anchor = askSelection[askSelection.length - 1];
+      if (event.shiftKey && anchor !== undefined) {
+        const from = commits.findIndex((commit) => commit.hash === anchor);
+        const to = commits.findIndex((commit) => commit.hash === hash);
+        if (from >= 0 && to >= 0) {
+          const [start, end] = from <= to ? [from, to] : [to, from];
+          setAskSelection(commits.slice(start, end + 1).map((commit) => commit.hash));
+          actions.onSelectCommit(hash);
+          return;
+        }
+      }
+      if (event.ctrlKey || event.metaKey) {
+        setAskSelection((previous) =>
+          previous.includes(hash)
+            ? previous.filter((candidate) => candidate !== hash)
+            : [...previous, hash],
+        );
+        actions.onSelectCommit(hash);
+        return;
+      }
+      setAskSelection([hash]);
+      actions.onSelectCommit(hash);
+    },
+    [actions, askSelection, page],
+  );
+
+  /** The row the menu was opened on joins the selection it will act on. */
+  const openRowMenu = useCallback(
+    (event: MouseEvent, hash: string): void => {
+      event.preventDefault();
+      const hashes = askSelection.includes(hash) ? askSelection : [hash];
+      setAskSelection(hashes);
+      setRowMenu({
+        x: Math.min(event.clientX, Math.max(8, window.innerWidth - 260)),
+        y: Math.min(event.clientY, Math.max(8, window.innerHeight - 120)),
+        hashes,
+      });
+    },
+    [askSelection],
+  );
+
+  // A menu closes on Escape and on a click anywhere but inside it.
+  useEffect(() => {
+    if (rowMenu === null) return;
+    const onPointerDown = (event: globalThis.MouseEvent): void => {
+      if (!rowMenuRef.current?.contains(event.target as Node)) setRowMenu(null);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setRowMenu(null);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [rowMenu]);
 
   const headHash = useMemo(
     () => branches?.local.find((branch) => branch.current)?.tip ?? null,
@@ -513,8 +748,9 @@ export function GitGraphPanel({
                       node={node}
                       commit={commit}
                       width={lanesWidth}
-                      selected={selectedHash === node.hash}
-                      onSelect={() => actions.onSelectCommit(node.hash)}
+                      selected={askSelection.includes(node.hash) || selectedHash === node.hash}
+                      onSelect={(event) => selectCommit(node.hash, event)}
+                      onContextMenu={(event) => openRowMenu(event, node.hash)}
                       onOpenRef={(ref) => actions.onOpenRef(ref)}
                     />
                   </div>
@@ -545,6 +781,7 @@ export function GitGraphPanel({
                 backLabel="Back to the graph"
                 onBack={() => actions.onSelectCommit(null)}
                 onBrowseFiles={(ref) => actions.onBrowseFiles(ref)}
+                onAskAgent={openAskTarget}
                 onNotify={onNotify}
               />
             ) : (
@@ -553,6 +790,65 @@ export function GitGraphPanel({
           </div>
         ) : null}
       </div>
+
+      {rowMenu !== null ? (
+        <div
+          className="panel-menu-popup graph-context-menu"
+          ref={rowMenuRef}
+          style={{ left: rowMenu.x, top: rowMenu.y }}
+          role="menu"
+          aria-label="Commit actions"
+          data-testid="graph-context-menu"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="panel-menu-item"
+            data-testid="graph-ask-agent"
+            title="Send the selected commits to an agent session; the patch is not included"
+            onClick={() => openAskCommits(rowMenu.hashes)}
+          >
+            <span className="panel-menu-check" aria-hidden="true" />
+            <span className="panel-menu-label">
+              Ask Agent about {rowMenu.hashes.length} commit
+              {rowMenu.hashes.length === 1 ? '' : 's'}
+              <em>Commit refs and file summaries, not patches</em>
+            </span>
+          </button>
+        </div>
+      ) : null}
+
+      {askState !== null ? (
+        <AskAgentDialog
+          state={askState}
+          sessions={eligibleSessions}
+          prompt={askPrompt}
+          startHarnessId={startProfile?.id ?? null}
+          startHarnessLabel={startProfile?.label ?? null}
+          onSelectSession={(sessionId) =>
+            setAskState((current) =>
+              current === null ? current : askAgentDraftChanged(current, { sessionId }),
+            )
+          }
+          onIntent={(intent: AskAgentIntent) =>
+            setAskState((current) =>
+              current === null ? current : askAgentDraftChanged(current, { intent }),
+            )
+          }
+          onInstruction={(instruction) =>
+            setAskState((current) =>
+              current === null ? current : askAgentDraftChanged(current, { instruction }),
+            )
+          }
+          onStartSession={() => {
+            if (startProfile !== null) onStartSession(startProfile.id);
+          }}
+          onSend={sendAsk}
+          onCopyPrompt={copyAskPrompt}
+          onOpenSession={openAskSession}
+          onClose={() => setAskState(null)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -731,13 +1027,16 @@ export function GraphRow({
   width,
   selected,
   onSelect,
+  onContextMenu,
   onOpenRef,
 }: {
   node: GraphNode;
   commit: GitCommit;
   width: number;
   selected: boolean;
-  onSelect: () => void;
+  /** Shift extends the selection, Ctrl/Cmd toggles one commit. */
+  onSelect: (event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => void;
+  onContextMenu?: (event: MouseEvent) => void;
   onOpenRef: (ref: string) => void;
 }) {
   return (
@@ -749,10 +1048,11 @@ export function GraphRow({
       className={`graph-commit ${selected ? 'selected' : ''} ${node.onHeadPath ? 'on-head' : ''}`}
       title={commit.subject}
       onClick={onSelect}
+      onContextMenu={onContextMenu}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
-          onSelect();
+          onSelect({ shiftKey: false, ctrlKey: false, metaKey: false });
         }
       }}
     >

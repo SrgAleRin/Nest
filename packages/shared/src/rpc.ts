@@ -489,6 +489,21 @@ export const rpcMethods = {
     result: z.object({ data: z.string(), position: z.number().int().min(0) }),
   },
 
+  /**
+   * Hands one composed prompt (a commit, a historical file or a hunk) to an
+   * agent session of the same task. It writes to the session PTY and to
+   * nothing else: no checkout, no index entry and no workspace file.
+   */
+  'sessions.askAgent': {
+    params: z.object({
+      taskId: id,
+      sessionId: id,
+      /** The exact text the dialog previewed; capped at the prompt budget. */
+      prompt: z.string().min(1).max(200_000),
+    }),
+    result: z.object({ delivered: z.literal(true) }),
+  },
+
   'harness.list': {
     params: z.object({ includeDisabled: z.boolean().optional() }),
     result: z.array(HarnessProfileSchema),

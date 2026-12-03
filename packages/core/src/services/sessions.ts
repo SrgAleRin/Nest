@@ -9,6 +9,7 @@ import {
   type ResumeMode,
   type Session,
   type SessionStatus,
+  sanitizeTerminalText,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
@@ -23,6 +24,13 @@ import { HarnessRegistry } from '../harness/registry.js';
 import { stopSessionsAndWait, type SessionStopper, type StopSessionsOptions } from './lifecycle.js';
 import { toSession, type SessionRow } from './rows.js';
 import type { TaskService } from './tasks.js';
+
+/** What `askAgent` needs: which session of which task, and the exact prompt. */
+export interface AskAgentInput {
+  taskId: string;
+  sessionId: string;
+  prompt: string;
+}
 
 const MAX_SCROLLBACK = 4 * 1024 * 1024;
 const MAX_PROCESS_OUTPUT = 64 * 1024;
@@ -623,6 +631,50 @@ export class SessionService {
     const mode = this.harnesses.inputMode(this.get(sessionId).harnessId);
     runtime.pty.write(buildPaste(text, mode));
     this.nudgeDiscovery(sessionId);
+  }
+
+  /**
+   * Hands one composed prompt from the Git Graph to an agent session of the
+   * same task.
+   *
+   * This is the only Git Graph path that writes anywhere, and it writes to a
+   * PTY only: no checkout, no index entry and no workspace file is touched, so
+   * asking about history can never move the user's working tree. A plain shell
+   * is refused because there is no agent there to read the prompt, and a
+   * stopped session is refused because it has no PTY left.
+   */
+  async askAgent(input: AskAgentInput): Promise<{ delivered: true }> {
+    const session = this.get(input.sessionId);
+    if (session.taskId !== input.taskId) {
+      throw new NestError(
+        'session_wrong_task',
+        `Session ${session.id} belongs to another task, so the prompt did not leave`,
+      );
+    }
+    if (
+      session.status !== 'starting' &&
+      session.status !== 'running' &&
+      session.status !== 'idle'
+    ) {
+      throw new NestError(
+        'session_not_alive',
+        `Session ${session.id} is ${session.status}, so there is no agent to ask`,
+      );
+    }
+    if (session.harnessId === 'shell') {
+      throw new NestError(
+        'session_is_shell',
+        'A plain shell cannot answer the prompt: pick an agent session',
+      );
+    }
+    // Control characters would let a prompt drive the terminal itself; the
+    // sanitizer keeps tabs and newlines and drops everything else.
+    const text = sanitizeTerminalText(input.prompt);
+    if (text.trim().length === 0) {
+      throw new NestError('empty_prompt', 'The prompt is empty after sanitizing');
+    }
+    this.writeText(session.id, text);
+    return { delivered: true };
   }
 
   resize(sessionId: string, cols: number, rows: number): void {

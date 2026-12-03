@@ -2872,6 +2872,9 @@ code,
 }
 
 .diff-hunk-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 3px 10px;
   border-top: 1px solid var(--border-soft);
   border-bottom: 1px solid var(--border-soft);
@@ -2879,6 +2882,14 @@ code,
   color: var(--purple);
   font: calc(10px * var(--density)) var(--mono);
   white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The header text keeps the room the hunk action needs. */
+.diff-hunk-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -5303,6 +5314,53 @@ code,
   min-width: 0;
   color: var(--dim);
   font-size: calc(10.5px * var(--density));
+}
+
+/* `Ask Agent` from history reuses the delegation box: no new dialog chrome,
+   only the intent toggle and the room the refusal needs for two actions. */
+.conflict-dialog .conflict-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.conflict-dialog .conflict-note > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.ask-agent-intents,
+.ask-agent-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* The historical diff: a file row and a hunk head each carry their own action. */
+.commit-file-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.commit-file-toggle {
+  flex: 1;
+  min-width: 0;
+}
+
+.commit-file-row:hover .commit-file-ask {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* A row menu is fixed, so a scrolled virtual list cannot clip it away. */
+.graph-context-menu {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  z-index: 40;
 }
 
 /* ---------- Git graph ---------- */
