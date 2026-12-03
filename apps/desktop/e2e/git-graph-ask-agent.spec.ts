@@ -88,7 +88,23 @@ function seedRepo(root: string): Omit<Fixture, 'root' | 'app' | 'page'> {
   return { repo, renameHash, parentHash, otherHash };
 }
 
-async function openGraphFixture(): Promise<Fixture> {
+/** A running agent session, so the dialog has somebody to ask. */
+async function startFakeAgent(page: Page): Promise<void> {
+  await startHarness(page, 'fake');
+  await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('FakeHarness', {
+    timeout: 30_000,
+  });
+}
+
+/**
+ * The app on one fixture with the checkout selected and the graph open.
+ *
+ * `agent: true` starts the fake harness first, while the terminal layer is
+ * still the active surface: xterm only paints `.xterm-rows` in a visible
+ * layer, so a session started after the graph opened would boot behind
+ * `is-hidden` and never print its banner.
+ */
+async function openGraphFixture(options: { agent?: boolean } = {}): Promise<Fixture> {
   const root = mkdtempSync(path.join(os.tmpdir(), 'nest-ask-agent-e2e-'));
   fixtures.push(root);
   const seeded = seedRepo(root);
@@ -100,6 +116,8 @@ async function openGraphFixture(): Promise<Fixture> {
     timeout: 30_000,
   });
   await page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]').click();
+
+  if (options.agent === true) await startFakeAgent(page);
 
   await page.locator('#right-tab-source-control').click();
   const panelMenu = await openPanelMenu(page);
@@ -134,14 +152,6 @@ test.afterAll(() => {
   }
 });
 
-/** A running agent session, so the dialog has somebody to ask. */
-async function startFakeAgent(page: Page): Promise<void> {
-  await startHarness(page, 'fake');
-  await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('FakeHarness', {
-    timeout: 30_000,
-  });
-}
-
 function commitRow(page: Page, hash: string): Locator {
   return page.locator(`.graph-commit[data-hash="${hash}"]`);
 }
@@ -171,10 +181,9 @@ async function expectGraphUnmoved(page: Page, hash: string, subject: string): Pr
 }
 
 test('asks about one commit from the inspector menu and opens the session afterwards', async () => {
-  const fixture = await openGraphFixture();
+  const fixture = await openGraphFixture({ agent: true });
   const { page, repo, renameHash, parentHash, otherHash } = fixture;
   try {
-    await startFakeAgent(page);
     await inspectCommit(page, renameHash, RENAME_SUBJECT);
 
     // The `…` menu of the inspector is the keyboard-reachable way in.
@@ -238,10 +247,9 @@ test('asks about one commit from the inspector menu and opens the session afterw
 });
 
 test('asks about several commits from the row context menu, in graph order', async () => {
-  const fixture = await openGraphFixture();
+  const fixture = await openGraphFixture({ agent: true });
   const { page, repo, renameHash, parentHash } = fixture;
   try {
-    await startFakeAgent(page);
     await inspectCommit(page, renameHash, RENAME_SUBJECT);
 
     // Ctrl-click adds the older commit, so the menu acts on two rows.
@@ -278,10 +286,9 @@ test('asks about several commits from the row context menu, in graph order', asy
 });
 
 test('asks about a historical file and about one hunk with a rename and deleted lines', async () => {
-  const fixture = await openGraphFixture();
+  const fixture = await openGraphFixture({ agent: true });
   const { page, repo, renameHash, parentHash } = fixture;
   try {
-    await startFakeAgent(page);
     await inspectCommit(page, renameHash, RENAME_SUBJECT);
 
     // `Open commit diff` shows the historical patch in the center.
