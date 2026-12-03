@@ -122,6 +122,15 @@ function row(page: Page, hash: string): Locator {
   return page.locator(`.graph-commit[data-hash="${hash}"]`);
 }
 
+/**
+ * The sequencer banner of `Source Control`. Both that panel and the graph draw
+ * one while an operation is open, so every banner assertion names its panel
+ * instead of matching two elements at once.
+ */
+function sequenceBanner(page: Page): Locator {
+  return page.getByTestId('source-control-panel').getByTestId('sequence-banner');
+}
+
 /** Selects a series the way a user does: the first row, then Ctrl for the rest. */
 async function selectSeries(page: Page, hashes: readonly string[]): Promise<void> {
   const [first, ...rest] = hashes;
@@ -169,7 +178,7 @@ test('cherry-picks a series in graph order and continues through a conflict', as
   await expect(confirm).toHaveCount(0, { timeout: 30_000 });
   await expect.poll(() => appliedSubjects(3).join(',')).toBe('P1,P2,P3');
   // A finished series leaves no banner behind.
-  await expect(page.locator('[data-testid="sequence-banner"]')).toHaveCount(0);
+  await expect(sequenceBanner(page)).toHaveCount(0);
 
   // A series whose middle commit edits app.txt stops after its first commit.
   await selectSeries(page, [s1Hash, s2Hash, s3Hash]);
@@ -177,7 +186,7 @@ test('cherry-picks a series in graph order and continues through a conflict', as
   await page.locator('[data-testid="confirm-accept"]').click();
   await expect(conflictConfirm).toHaveCount(0, { timeout: 30_000 });
 
-  const banner = page.locator('[data-testid="sequence-banner"]');
+  const banner = sequenceBanner(page);
   await expect(banner).toBeVisible({ timeout: 30_000 });
   await expect(banner).toHaveAttribute('data-operation', 'cherry-pick');
   await expect(banner).toContainText('one file still has conflicts');
@@ -204,7 +213,7 @@ test('cherry-picks a series in graph order and continues through a conflict', as
   expect(unmerged()).toBe('');
   await expect(banner).toContainText('every conflict is resolved and staged');
 
-  await page.locator('[data-testid="sequence-continue"]').click();
+  await banner.getByTestId('sequence-continue').click();
 
   await expect(banner).toHaveCount(0, { timeout: 30_000 });
   await expect.poll(() => appliedSubjects(3).join(',')).toBe('S1,S2,S3');
@@ -230,12 +239,12 @@ test('aborts a conflicted revert back to the commit it started from', async () =
   await page.locator('[data-testid="confirm-accept"]').click();
   await expect(confirm).toHaveCount(0, { timeout: 30_000 });
 
-  const banner = page.locator('[data-testid="sequence-banner"]');
+  const banner = sequenceBanner(page);
   await expect(banner).toBeVisible({ timeout: 30_000 });
   await expect(banner).toHaveAttribute('data-operation', 'revert');
   expect(unmerged()).toBe('app.txt');
 
-  await page.locator('[data-testid="sequence-abort"]').click();
+  await banner.getByTestId('sequence-abort').click();
 
   await expect(banner).toHaveCount(0, { timeout: 30_000 });
   await expect.poll(() => gitInRepo(['rev-parse', 'HEAD'])).toBe(before);
