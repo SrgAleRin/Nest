@@ -8526,3 +8526,42 @@ button.status-plugin-item:hover {
   color: var(--muted);
   font-size: calc(10.5px * var(--density));
 }
+
+/* ---------- sequencer banner ---------- */
+
+/*
+ * A merge, rebase, cherry-pick or revert git holds open: what it is, the files
+ * that still block `Continue`, and the two ways out. It sits above the change
+ * list and the graph, so neither panel can hide it.
+ */
+.sequence-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  flex: 0 0 auto;
+  margin: 0 8px 6px;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--yellow) 40%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--yellow) 8%, transparent);
+  font-size: calc(10.5px * var(--density));
+}
+
+.sequence-banner-text {
+  color: var(--yellow);
+  overflow-wrap: anywhere;
+}
+
+.sequence-banner-conflicts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  color: var(--dim);
+}
+
+.sequence-banner-conflict {
+  overflow-wrap: anywhere;
+  text-align: left;
+}

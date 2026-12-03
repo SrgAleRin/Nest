@@ -1,19 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import type { GitCommit, GitStatus } from '@nest/shared';
 import {
+  MERGE_COMMIT_REASON,
   MULTIPLE_BRANCH_REASON,
   MULTIPLE_CHECKOUT_REASON,
+  cherryPickOrder,
+  commitCountLabel,
   graphActions,
   operationInProgress,
+  revertOrder,
   runnableAction,
   selectedCommits,
 } from './gitGraphActions';
-import { EMPTY_GRAPH_SELECTION, selectSingle } from './gitGraphSelection';
+import { EMPTY_GRAPH_SELECTION, selectSingle, type GraphSelection } from './gitGraphSelection';
 
-function commit(hash: string, subject = `commit ${hash}`): GitCommit {
+function commit(hash: string, subject = `commit ${hash}`, parents: string[] = []): GitCommit {
   return {
     hash,
-    parents: [],
+    parents,
     authorName: 'Ada',
     authorEmail: 'ada@example.com',
     authoredAt: '2026-01-01T00:00:00Z',
@@ -25,6 +29,16 @@ function commit(hash: string, subject = `commit ${hash}`): GitCommit {
 }
 
 const COMMITS = [commit('c9'), commit('c8'), commit('c7')];
+
+/** One linear series in graph order, newest first, as `git log` returns it. */
+const CHAIN = [
+  commit('c3', 'third', ['c2']),
+  commit('c2', 'second', ['c1']),
+  commit('c1', 'first'),
+];
+
+/** A merge commit carries two parents, which a series cannot replay. */
+const MERGE = commit('m1', 'merge', ['c2', 'c1']);
 
 const CLEAN: GitStatus = {
   branch: 'main',
@@ -86,12 +100,14 @@ function byId(id: string) {
 }
 
 describe('graph action availability', () => {
-  it('offers all three actions for one commit on a clean tree', () => {
+  it('offers every action for one commit on a clean tree', () => {
     const list = actions();
     expect(list.map((action) => action.id)).toEqual([
       'open-commit-diff',
       'checkout-commit',
       'create-branch',
+      'cherry-pick',
+      'revert',
     ]);
     expect(list.every((action) => action.enabled)).toBe(true);
     expect(list.every((action) => action.disabledReason === null)).toBe(true);
@@ -174,5 +190,118 @@ describe('selected commits', () => {
   it('ignores a hash that is not in the loaded graph', () => {
     const selection = { activeHash: 'gone', selectedHashes: ['gone', 'c8'], anchorHash: 'gone' };
     expect(selectedCommits(selection, COMMITS).map((entry) => entry.hash)).toEqual(['c8']);
+  });
+});
+
+describe('series actions', () => {
+  function seriesActions(selection: GraphSelection, status: GitStatus | null, commits = CHAIN) {
+    return graphActions({ selection, commits, status });
+  }
+
+  function seriesAction(
+    selection: GraphSelection,
+    status: GitStatus | null,
+    id: 'cherry-pick' | 'revert',
+  ) {
+    return seriesActions(selection, status).find((action) => action.id === id);
+  }
+
+  const chainSelection = { activeHash: 'c3', selectedHashes: ['c3', 'c2', 'c1'], anchorHash: 'c1' };
+
+  it('offers both series for a clean tree and names the count', () => {
+    const list = seriesActions(chainSelection, CLEAN);
+    const pick = list.find((action) => action.id === 'cherry-pick');
+    const revert = list.find((action) => action.id === 'revert');
+
+    expect(pick?.enabled).toBe(true);
+    expect(pick?.disabledReason).toBeNull();
+    expect(pick?.hint).toContain('3 commits');
+    expect(revert?.enabled).toBe(true);
+    expect(revert?.hint).toContain('3 commits');
+  });
+
+  it('disables both without a selection', () => {
+    for (const id of ['cherry-pick', 'revert'] as const) {
+      const action = seriesAction(EMPTY_GRAPH_SELECTION, CLEAN, id);
+      expect(action?.enabled).toBe(false);
+      expect(action?.disabledReason).toBe('Select at least one commit to replay');
+    }
+  });
+
+  it('disables both on a dirty working tree', () => {
+    for (const id of ['cherry-pick', 'revert'] as const) {
+      const action = seriesAction(selectSingle(EMPTY_GRAPH_SELECTION, 'c9'), DIRTY, id);
+      expect(action?.enabled).toBe(false);
+      expect(action?.disabledReason).toContain('uncommitted changes');
+    }
+  });
+
+  it('disables both while another operation is in progress', () => {
+    for (const id of ['cherry-pick', 'revert'] as const) {
+      const action = seriesAction(selectSingle(EMPTY_GRAPH_SELECTION, 'c9'), CONFLICTED, id);
+      expect(action?.enabled).toBe(false);
+      expect(action?.disabledReason).toContain('in progress');
+    }
+  });
+
+  it('disables both for a merge commit with its own reason', () => {
+    for (const id of ['cherry-pick', 'revert'] as const) {
+      const action = graphActions({
+        selection: selectSingle(EMPTY_GRAPH_SELECTION, 'm1'),
+        commits: [MERGE],
+        status: CLEAN,
+      }).find((descriptor) => descriptor.id === id);
+      expect(action?.enabled).toBe(false);
+      expect(action?.disabledReason).toBe(MERGE_COMMIT_REASON);
+    }
+  });
+
+  it('names the operation the caller reports, not the conflict rows', () => {
+    const action = graphActions({
+      selection: selectSingle(EMPTY_GRAPH_SELECTION, 'c9'),
+      commits: COMMITS,
+      status: CLEAN,
+      operation: 'cherry-pick',
+    }).find((descriptor) => descriptor.id === 'revert');
+
+    expect(action?.enabled).toBe(false);
+    expect(action?.disabledReason).toBe('A cherry-pick is in progress; finish or abort it first');
+  });
+
+  it('labels one commit in the singular', () => {
+    expect(commitCountLabel(1)).toBe('1 commit');
+    expect(commitCountLabel(3)).toBe('3 commits');
+  });
+});
+
+describe('execution order', () => {
+  it('cherry-picks ancestors before descendants', () => {
+    expect(cherryPickOrder(CHAIN).map((entry) => entry.hash)).toEqual(['c1', 'c2', 'c3']);
+  });
+
+  it('reverts descendants before ancestors', () => {
+    expect(revertOrder(CHAIN).map((entry) => entry.hash)).toEqual(['c3', 'c2', 'c1']);
+  });
+
+  it('keeps the graph order, reversed, for commits that know no parent link', () => {
+    expect(cherryPickOrder(COMMITS).map((entry) => entry.hash)).toEqual(['c7', 'c8', 'c9']);
+    expect(revertOrder(COMMITS).map((entry) => entry.hash)).toEqual(['c9', 'c8', 'c7']);
+  });
+
+  it('repairs an order that contradicts the parent links', () => {
+    // A caller that hands the series over oldest first still gets a revert that
+    // undoes the child first.
+    expect(revertOrder([...CHAIN].reverse()).map((entry) => entry.hash)).toEqual([
+      'c3',
+      'c2',
+      'c1',
+    ]);
+    expect(cherryPickOrder(CHAIN).map((entry) => entry.hash)).toEqual(['c1', 'c2', 'c3']);
+  });
+
+  it('does not drop a commit whose link the page cannot resolve', () => {
+    const mixed = [commit('c3', 'third', ['c2']), commit('x1', 'unrelated')];
+    expect(cherryPickOrder(mixed)).toHaveLength(2);
+    expect(revertOrder(mixed).map((entry) => entry.hash)).toEqual(['c3', 'x1']);
   });
 });

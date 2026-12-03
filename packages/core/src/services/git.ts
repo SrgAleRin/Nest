@@ -19,7 +19,9 @@ import type {
   GitDiff,
   GitFile,
   GitLog,
+  GitOperationState,
   GitRemote,
+  GitSequenceResult,
   GitStatus,
   NestEvent,
   Task,
@@ -103,6 +105,17 @@ export interface CommitDiffRequest {
 
 /** Which side of a change `discard` drops. */
 export type DiscardSide = 'staged' | 'unstaged' | 'both';
+
+/** The state a cherry-pick or revert series is refused on. */
+export interface SequenceOptions {
+  /** Commit HEAD resolved to when the caller read the graph. */
+  expectedHead?: string;
+  /** Branch the series must run on; `null` means detached HEAD. */
+  expectedBranch?: string | null;
+}
+
+/** The two sequencer operations that replay or undo a series of commits. */
+export type SequenceKind = 'cherry-pick' | 'revert';
 
 /**
  * One promise chain per workspace: the mutating git commands of the same
@@ -851,6 +864,172 @@ export class GitService {
   }
 
   /**
+   * What the workspace is in the middle of, and what it left unmerged. A
+   * sequencer state lives in the git dir, so it survives a renderer reload and
+   * is read from git itself instead of being remembered by the UI.
+   */
+  async operationStatus(taskId: string): Promise<GitOperationState> {
+    const task = this.tasks.get(taskId);
+    return readOperationState(task.workspacePath);
+  }
+
+  /**
+   * Replays a series of commits on the current branch as one `git cherry-pick`
+   * sequence, oldest commit first. The order comes from the commit graph, not
+   * from the order of the clicks: a parent has to land before its child, or the
+   * child's patch applies to the wrong tree.
+   *
+   * A conflict in the middle of the series does not throw: git stops with the
+   * series still queued, and `operationContinue` or `operationAbort` ends it.
+   */
+  async cherryPick(
+    taskId: string,
+    hashes: string[],
+    options: SequenceOptions = {},
+  ): Promise<GitSequenceResult> {
+    return this.runSequence(taskId, hashes, options, 'cherry-pick');
+  }
+
+  /**
+   * Undoes a series of commits as one `git revert --no-edit` sequence, newest
+   * commit first: undoing a child before its parent keeps every patch valid.
+   * The pre-checks and the conflict handling match the cherry-pick.
+   */
+  async revert(
+    taskId: string,
+    hashes: string[],
+    options: SequenceOptions = {},
+  ): Promise<GitSequenceResult> {
+    return this.runSequence(taskId, hashes, options, 'revert');
+  }
+
+  /**
+   * Finishes whatever operation is in progress. The editor is pinned to `true`
+   * through a config override, so `--continue` never blocks on one, and an
+   * operation that hits the next conflict of the series stops again instead of
+   * throwing: that is a state the user resolves, not a failed call.
+   */
+  async operationContinue(taskId: string): Promise<GitSequenceResult> {
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    return this.mutations.run(cwd, async () => {
+      const state = await readOperationState(cwd);
+      if (state.operation === null) {
+        throw new NestError(
+          'no_operation',
+          'No merge, rebase, cherry-pick or revert is in progress',
+        );
+      }
+      if (state.conflicts.length > 0) {
+        throw new NestError(
+          'conflicts_remaining',
+          state.conflicts.length === 1
+            ? 'One file still has conflicts; resolve and stage it before continuing'
+            : `${state.conflicts.length} files still have conflicts; resolve and stage them before continuing`,
+        );
+      }
+
+      try {
+        await git(cwd, ['-c', 'core.editor=true', state.operation, '--continue']);
+      } catch (error) {
+        const next = await readOperationState(cwd);
+        if (next.operation !== null && next.conflicts.length > 0) {
+          this.emit({ type: 'git:changed', taskId });
+          return {
+            status: await this.readAndSync(task),
+            completed: false,
+            conflicted: true,
+            operation: next.operation,
+          };
+        }
+        throw error;
+      }
+
+      this.emit({ type: 'git:changed', taskId });
+      return {
+        status: await this.readAndSync(task),
+        completed: true,
+        conflicted: false,
+        operation: null,
+      };
+    });
+  }
+
+  /**
+   * Throws the in-progress operation away. Git restores the HEAD and the working
+   * tree of the moment the operation started, so an aborted series leaves no
+   * partially replayed commit behind.
+   */
+  async operationAbort(taskId: string): Promise<GitStatus> {
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    return this.mutations.run(cwd, async () => {
+      const state = await readOperationState(cwd);
+      if (state.operation === null) {
+        throw new NestError(
+          'no_operation',
+          'No merge, rebase, cherry-pick or revert is in progress',
+        );
+      }
+      await git(cwd, [state.operation, '--abort']);
+      this.emit({ type: 'git:changed', taskId });
+      return this.readAndSync(task);
+    });
+  }
+
+  /**
+   * One sequence, in one mutation slot: HEAD, the branch, the working tree and
+   * the operation state are checked and used without a click or a fetch slipping
+   * in between.
+   */
+  private async runSequence(
+    taskId: string,
+    hashes: string[],
+    options: SequenceOptions,
+    kind: SequenceKind,
+  ): Promise<GitSequenceResult> {
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    if (hashes.length === 0) {
+      throw new NestError('nothing_selected', 'Select at least one commit first');
+    }
+
+    return this.mutations.run(cwd, async () => {
+      await assertSequenceReady(cwd, options);
+      const series = await readSeries(cwd, hashes);
+      const order = await orderCommitSeries(cwd, series, kind);
+      const args =
+        kind === 'cherry-pick' ? ['cherry-pick', ...order] : ['revert', '--no-edit', ...order];
+
+      try {
+        await git(cwd, args);
+      } catch (error) {
+        // Git exits non-zero for a conflict and leaves the series queued. Any
+        // other failure (a missing object, a hook) is the caller's to see.
+        const state = await readOperationState(cwd);
+        if (state.operation === kind || state.conflicts.length > 0) {
+          this.emit({ type: 'git:changed', taskId });
+          return {
+            status: await this.readAndSync(task),
+            completed: false,
+            conflicted: true,
+            operation: kind,
+          };
+        }
+        throw error;
+      }
+
+      this.emit({ type: 'git:changed', taskId });
+      return {
+        status: await this.readAndSync(task),
+        completed: true,
+        conflicted: false,
+        operation: null,
+      };
+    });
+  }
+
+  /**
    * Throws away pending changes for the given paths. The paths must currently be
    * reported as changed, so a stale click cannot wipe an unrelated file.
    *
@@ -1148,6 +1327,99 @@ async function assertRevision(cwd: string, revision: string, label = 'ref'): Pro
   if (!(await revisionExists(cwd, revision))) {
     throw new NestError('ref_missing', `Unknown ${label}: ${revision}`);
   }
+}
+
+/** What is in progress, and the paths it left unmerged. */
+async function readOperationState(cwd: string): Promise<GitOperationState> {
+  const [info, status] = await Promise.all([detectOperation(cwd), readStatus(cwd)]);
+  return {
+    operation: info.operation === 'other' ? null : info.operation,
+    conflicts: status.files.filter((file) => file.conflict).map((file) => file.path),
+  };
+}
+
+/**
+ * The state a series needs before its first commit: the HEAD and the branch the
+ * caller saw, a clean working tree, and no merge, rebase, cherry-pick or revert
+ * halfway done. An operation of its own would be concatenated onto an unfinished
+ * series, and a dirty tree would mix unrelated edits into the replayed patches.
+ */
+async function assertSequenceReady(cwd: string, options: SequenceOptions): Promise<void> {
+  if (options.expectedHead !== undefined) {
+    const head = await resolveHead(cwd);
+    if (head !== options.expectedHead) {
+      throw new NestError(
+        'stale_head',
+        'HEAD moved since the history was read; refresh and pick the commits again',
+      );
+    }
+  }
+  if (options.expectedBranch !== undefined) {
+    const branch = await gitOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+    if (branch !== options.expectedBranch) {
+      throw new NestError(
+        'stale_head',
+        'The branch changed since the history was read; refresh and pick the commits again',
+      );
+    }
+  }
+  await assertSwitchReady(cwd);
+}
+
+/**
+ * The commits of a series, with merges refused: replaying one patch is not what
+ * a merge commit means, so v1 says so instead of guessing a parent.
+ */
+async function readSeries(cwd: string, hashes: readonly string[]): Promise<GitCommit[]> {
+  const commits: GitCommit[] = [];
+  const seen = new Set<string>();
+  for (const hash of hashes) {
+    const commit = await readCommit(cwd, hash);
+    if (seen.has(commit.hash)) continue;
+    if (commit.parents.length > 1) {
+      throw new NestError('merge_commit_unsupported', 'Merge commits are not supported in v1');
+    }
+    seen.add(commit.hash);
+    commits.push(commit);
+  }
+  return commits;
+}
+
+/**
+ * The series in the order git replays it, read from the real graph rather than
+ * from the order of the clicks. `git merge-base --independent` answers one whole
+ * layer at a time: the commits of a set that are not an ancestor of another one,
+ * which is the newest layer. Peeling every layer and reversing the list for a
+ * cherry-pick gives ancestors before descendants, while a revert keeps the
+ * layers as they come (descendants first).
+ *
+ * Inside a layer the caller's order is kept, so unrelated commits — and a
+ * series whose commits are not adjacent, where the graph links two of them only
+ * through commits nobody selected — stay in the deterministic order the caller
+ * showed and its reverse.
+ */
+async function orderCommitSeries(
+  cwd: string,
+  commits: readonly GitCommit[],
+  kind: SequenceKind,
+): Promise<string[]> {
+  let remaining = commits.map((commit) => commit.hash);
+  const layered: string[] = [];
+  while (remaining.length > 0) {
+    const { stdout } = await git(cwd, ['merge-base', '--independent', ...remaining]);
+    const layer = new Set(
+      stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean),
+    );
+    const peeled = remaining.filter((hash) => layer.has(hash));
+    // Defensive: a hash git does not hand back would otherwise loop forever.
+    if (peeled.length === 0) break;
+    layered.push(...peeled);
+    remaining = remaining.filter((hash) => !layer.has(hash));
+  }
+  return kind === 'cherry-pick' ? layered.reverse() : layered;
 }
 
 /** Which history `git log` walks: never `--all`, which also picks up `refs/stash`. */

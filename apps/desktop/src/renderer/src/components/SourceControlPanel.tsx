@@ -6,6 +6,7 @@ import { CommitBox } from './CommitBox';
 import { ConfirmAction } from './ConfirmAction';
 import { SourceControlHeader } from './SourceControlHeader';
 import { SourceControlSkeleton } from './PanelSkeletons';
+import { SequenceBanner, useSequenceOperation } from './SequenceBanner';
 import {
   canDiscardRow,
   discardConfirmation,
@@ -103,6 +104,7 @@ interface PanelNote {
 export function SourceControlPanel({
   client,
   task,
+  refreshKey,
   onChanged,
   onNotify,
   onOpenPatch,
@@ -137,6 +139,26 @@ export function SourceControlPanel({
   const branchesLoading = snapshot?.branches.loading ?? false;
   const branchesError = snapshot?.branches.error ?? null;
   const stale = snapshot?.stale ?? false;
+
+  /**
+   * A merge, rebase, cherry-pick or revert git is holding open. The banner is
+   * the only way to end it, and it reads its state from git rather than from
+   * the conflict rows, so a series that already staged every conflict still
+   * offers `Continue`.
+   */
+  const sequencer = useSequenceOperation({
+    client,
+    taskId,
+    refreshKey,
+    onChanged,
+    onNotify,
+    ...(onOpenConflict ? { onOpenConflict } : {}),
+    onRefresh: () => {
+      if (!taskId) return;
+      void store.requestStatus(taskId);
+      void store.requestBranches(taskId);
+    },
+  });
 
   // Branches are a separate slice: read them once, retry on demand, and never
   // let a failure here touch the status the list renders.
@@ -606,6 +628,17 @@ export function SourceControlPanel({
         onSwitchBranch={switchBranch}
         onCreateBranch={createBranch}
       />
+
+      {sequencer.operation !== null ? (
+        <SequenceBanner
+          operation={sequencer.operation}
+          conflicts={sequencer.conflicts}
+          busy={sequencer.busy}
+          onContinue={sequencer.continueSequence}
+          onAbort={sequencer.abortSequence}
+          {...(onOpenConflict ? { onOpenConflict } : {})}
+        />
+      ) : null}
 
       {snapshot?.status.error ? (
         <div className="source-control-note warn" role="status">

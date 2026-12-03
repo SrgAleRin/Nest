@@ -209,6 +209,18 @@ export function registerIpc(context: IpcContext): void {
 
     'git.discard': async ({ taskId, paths, side }) => core.git.discard(taskId, paths, side),
 
+    'git.operationStatus': async ({ taskId }) => core.git.operationStatus(taskId),
+
+    'git.cherryPick': async ({ taskId, hashes, expectedHead, expectedBranch }) =>
+      core.git.cherryPick(taskId, hashes, { expectedHead, expectedBranch }),
+
+    'git.revert': async ({ taskId, hashes, expectedHead, expectedBranch }) =>
+      core.git.revert(taskId, hashes, { expectedHead, expectedBranch }),
+
+    'git.operationContinue': async ({ taskId }) => core.git.operationContinue(taskId),
+
+    'git.operationAbort': async ({ taskId }) => core.git.operationAbort(taskId),
+
     'git.conflict.read': ({ taskId, path }) => core.git.readConflict(taskId, path),
 
     'git.conflict.save': ({ taskId, path, expectedSnapshot, content }) =>

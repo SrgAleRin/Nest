@@ -439,10 +439,12 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       onNewTaskFromRef: (ref) => {
         if (selectedTask) openNewTask(selectedTask.projectId, ref);
       },
+      onOpenConflict: openConflict,
     }),
     [
       centerTabs,
       openCompareDiff,
+      openConflict,
       openNewTask,
       rightLayout,
       selectedTask,

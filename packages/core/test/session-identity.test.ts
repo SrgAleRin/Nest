@@ -145,7 +145,14 @@ async function setup(mode: StubMode, spawnPty?: SpawnPty): Promise<Fixture> {
     } catch {
       // already closed
     }
-    rmSync(root, { recursive: true, force: true });
+    try {
+      // A stub process that is still exiting holds its working directory on
+      // Windows; the retry waits it out, and a tree that stays locked is left to
+      // the OS instead of failing a test whose assertions already ran.
+      rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    } catch {
+      // The temp tree is reclaimed by the OS.
+    }
   });
   return fixture;
 }

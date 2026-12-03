@@ -23,6 +23,7 @@ import type {
   GitBranches,
   GitCommit,
   GitDiff,
+  GitOperation,
   GitStatus,
   HarnessProfile,
   NestClient,
@@ -559,6 +560,10 @@ export function createMockClient(): NestClient {
     ],
     ['assets/logo.png', { text: null, hasBom: false, eol: 'lf' }],
   ]);
+
+  // The fixture opens mid-merge: the two unmerged paths above are the state a
+  // merge left behind, so the preview shows the sequencer banner as it is.
+  let operation: GitOperation | null = 'merge';
 
   /** Stable stand-in for the byte hash core hands to the renderer. */
   const mockHash = (value: string): string => {
@@ -1706,6 +1711,47 @@ export function createMockClient(): NestClient {
           }
           return [];
         });
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return status;
+      }
+      case 'git.operationStatus':
+        return {
+          operation,
+          conflicts: status.files.filter((file) => file.conflict).map((file) => file.path),
+        };
+      case 'git.cherryPick':
+      case 'git.revert': {
+        const tip = branches.local.find((branch) => branch.current)?.tip ?? null;
+        if (params.expectedHead !== undefined && params.expectedHead !== tip) {
+          throw new Error('HEAD moved since the history was read');
+        }
+        if (status.files.length > 0) {
+          throw new Error('The working tree has uncommitted changes');
+        }
+        const hashes = (params.hashes as string[] | undefined) ?? [];
+        if (hashes.some((hash) => !commits.some((commit) => commit.hash === hash))) {
+          throw new Error('The series names a commit this repository does not have');
+        }
+        // The preview has no commit graph to replay, so a series finishes at
+        // once; the conflict state the fixture opens with is where the banner
+        // and the conflict editor are demonstrated.
+        operation = null;
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return { status, completed: true, conflicted: false, operation: null };
+      }
+      case 'git.operationContinue': {
+        if (operation === null) throw new Error('No operation is in progress');
+        const conflicts = status.files.filter((file) => file.conflict);
+        if (conflicts.length > 0) {
+          throw new Error(`${conflicts.length} file(s) still have conflicts`);
+        }
+        operation = null;
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return { status, completed: true, conflicted: false, operation: null };
+      }
+      case 'git.operationAbort': {
+        if (operation === null) throw new Error('No operation is in progress');
+        operation = null;
         emit({ type: 'git:changed', taskId: String(params.taskId) });
         return status;
       }

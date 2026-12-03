@@ -27,6 +27,8 @@ import {
   GitCompareSchema,
   GitDiffSchema,
   GitLogSchema,
+  GitOperationStateSchema,
+  GitSequenceResultSchema,
   GitStatusSchema,
 } from './git.js';
 import { FileBlameRangeSchema, FileContentSchema, WorkspaceFilesSchema } from './files.js';
@@ -355,6 +357,50 @@ export const rpcMethods = {
     }),
     result: GitStatusSchema,
   },
+
+  'git.operationStatus': { params: z.object({ taskId: id }), result: GitOperationStateSchema },
+
+  /**
+   * One `git cherry-pick <hashes...>` sequence. A conflict in the middle is a
+   * state the user resolves, not a thrown error.
+   */
+  'git.cherryPick': {
+    params: z.object({
+      taskId: id,
+      /** Commits to replay, in graph order (newest first); core orders them. */
+      hashes: z.array(z.string().min(1).max(250)).min(1).max(64),
+      /**
+       * Commit HEAD resolved to when the graph was read; the series is refused
+       * if HEAD moved. Omitted only by a caller that cannot name HEAD, which is
+       * a graph opened in a detached HEAD: `expectedBranch` still pins the
+       * checkout to what the user saw.
+       */
+      expectedHead: z.string().min(1).max(250).optional(),
+      /** Branch the series must run on; `null` means detached HEAD. */
+      expectedBranch: z.string().min(1).max(250).nullable().optional(),
+    }),
+    result: GitSequenceResultSchema,
+  },
+
+  /** One `git revert --no-edit <hashes...>` sequence; same contract as the cherry-pick. */
+  'git.revert': {
+    params: z.object({
+      taskId: id,
+      hashes: z.array(z.string().min(1).max(250)).min(1).max(64),
+      expectedHead: z.string().min(1).max(250).optional(),
+      expectedBranch: z.string().min(1).max(250).nullable().optional(),
+    }),
+    result: GitSequenceResultSchema,
+  },
+
+  /** Finishes the merge, rebase, cherry-pick or revert that is in progress. */
+  'git.operationContinue': {
+    params: z.object({ taskId: id }),
+    result: GitSequenceResultSchema,
+  },
+
+  /** Throws the in-progress operation away and restores the pre-operation HEAD. */
+  'git.operationAbort': { params: z.object({ taskId: id }), result: GitStatusSchema },
 
   'git.conflict.read': {
     params: z.object({ taskId: id, path: z.string().min(1).max(4096) }),

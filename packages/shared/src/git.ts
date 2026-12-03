@@ -63,6 +63,40 @@ export const GitStatusSchema = z.object({
 });
 export type GitStatus = z.infer<typeof GitStatusSchema>;
 
+/**
+ * A sequencer operation a workspace can be in the middle of. Git stops the
+ * sequence and parks its state in the git dir until the user continues or
+ * aborts, so the working tree is not a normal checkout in the meantime.
+ */
+export const GitOperationSchema = z.enum(['merge', 'rebase', 'cherry-pick', 'revert', 'other']);
+export type GitOperation = z.infer<typeof GitOperationSchema>;
+
+/** What is in progress right now, and which paths it left unmerged. */
+export const GitOperationStateSchema = z.object({
+  /** `null` when the workspace is not in the middle of anything. */
+  operation: GitOperationSchema.nullable(),
+  /** Repository-relative paths whose index entries are still unmerged. */
+  conflicts: z.array(z.string()),
+});
+export type GitOperationState = z.infer<typeof GitOperationStateSchema>;
+
+/**
+ * The outcome of one `git cherry-pick` or `git revert` series. A conflict in
+ * the middle of a series is a state, not a failure: `operation` names what is
+ * still in progress, and `git.operationContinue` or `git.operationAbort` ends
+ * it.
+ */
+export const GitSequenceResultSchema = z.object({
+  status: GitStatusSchema,
+  /** The whole series was applied. */
+  completed: z.boolean(),
+  /** The series stopped on a conflict that is still unmerged. */
+  conflicted: z.boolean(),
+  /** The operation still in progress; `null` once the series finished. */
+  operation: z.string().nullable(),
+});
+export type GitSequenceResult = z.infer<typeof GitSequenceResultSchema>;
+
 export const DiffLineTypeSchema = z.enum(['add', 'del', 'context', 'meta']);
 export type DiffLineType = z.infer<typeof DiffLineTypeSchema>;
 

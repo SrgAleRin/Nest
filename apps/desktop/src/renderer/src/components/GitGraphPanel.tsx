@@ -14,9 +14,13 @@ import { EmptyState, ErrorState } from '@nest/ui';
 import { BranchIcon, GlobeIcon, RefreshIcon, TagIcon } from './Icons';
 import { CommitDetailView } from './CommitDetail';
 import { ConfirmAction } from './ConfirmAction';
+import { SequenceBanner, useSequenceOperation } from './SequenceBanner';
 import { buildGitGraph, type GraphEdge, type GraphNode } from '../gitGraph';
 import {
+  cherryPickOrder,
+  commitCountLabel,
   graphActions,
+  revertOrder,
   selectedCommits,
   type GraphActionDescriptor,
   type GraphActionId,
@@ -187,6 +191,12 @@ export interface GraphActions {
   onCompareWithHead: (ref: string) => void;
   onBrowseFiles: (ref: string) => void;
   onNewTaskFromRef: (ref: string) => void;
+  /**
+   * Opens one unmerged path in the conflict editor. Optional so the graph still
+   * works without the center: a series that stops on a conflict then only
+   * reports it, and the banner keeps the resolution one click away.
+   */
+  onOpenConflict?: (path: string) => void;
 }
 
 export interface GitGraphPanelProps {
@@ -251,6 +261,9 @@ export function GitGraphPanel({
   const [checkout, setCheckout] = useState<{ request: ConfirmRequest; hash: string } | null>(null);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [branchForm, setBranchForm] = useState<BranchFormState | null>(null);
+  /** The series waiting for its confirmation; `null` when no dialog is open. */
+  const [sequence, setSequence] = useState<SequenceState | null>(null);
+  const [sequenceBusy, setSequenceBusy] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
   /** Only the newest log answer may be applied; scope and search race. */
@@ -471,9 +484,26 @@ export function GitGraphPanel({
     if (pruned !== selection) actions.onSelection(pruned);
   }, [actions, page, selection, taskId, visibleHashes]);
 
+  /** The operation git holds open, and the two ways to end it. */
+  const sequencer = useSequenceOperation({
+    client,
+    taskId,
+    refreshKey,
+    onChanged: onGitChanged,
+    onNotify,
+    ...(actions.onOpenConflict ? { onOpenConflict: actions.onOpenConflict } : {}),
+    onRefresh: () => void refresh(),
+  });
+
   const descriptors = useMemo(
-    () => graphActions({ selection, commits: page?.commits ?? [], status }),
-    [page, selection, status],
+    () =>
+      graphActions({
+        selection,
+        commits: page?.commits ?? [],
+        status,
+        operation: sequencer.operation,
+      }),
+    [page, selection, sequencer.operation, status],
   );
 
   /** The branch to offer in `Return to <branch>`, when it still exists. */
@@ -632,6 +662,87 @@ export function GitGraphPanel({
     }
     if (id === 'create-branch') {
       setBranchForm({ from: hash, name: '', checkout: false, busy: false, error: null });
+      return;
+    }
+    if (id === 'cherry-pick' || id === 'revert') {
+      setSequence(sequenceRequest(id));
+    }
+  }
+
+  /**
+   * The confirmation a series asks for: the branch it lands on, every commit it
+   * touches, and the exact order git runs them in. The order is the one sent to
+   * git, so the dialog never promises a sequence the command does not run.
+   */
+  function sequenceRequest(kind: 'cherry-pick' | 'revert'): SequenceState {
+    const commits = selectedCommits(selection, page?.commits ?? []);
+    const order = kind === 'cherry-pick' ? cherryPickOrder(commits) : revertOrder(commits);
+    const target = currentBranch ?? 'detached HEAD';
+    return {
+      kind,
+      order,
+      request: {
+        title:
+          kind === 'cherry-pick'
+            ? `Cherry-pick ${commitCountLabel(order.length)} onto ${target}?`
+            : `Revert ${commitCountLabel(order.length)} on ${target}?`,
+        body: [
+          `Target: ${target}.`,
+          kind === 'cherry-pick'
+            ? 'Git replays these commits here, in this order (oldest first):'
+            : 'Git undoes these commits here, in this order (newest first):',
+          ...order.map(
+            (commit, index) =>
+              `${index + 1}. ${shortHash(commit.hash, 10)} ${commit.subject || '(no message)'}`,
+          ),
+        ],
+        acceptLabel: kind === 'cherry-pick' ? 'Cherry-pick' : 'Revert',
+        destructive: false,
+      },
+    };
+  }
+
+  async function confirmSequence(): Promise<void> {
+    if (!taskId || sequence === null) return;
+    const { kind, order } = sequence;
+    const hashes = order.map((commit) => commit.hash);
+    setSequenceBusy(true);
+    try {
+      // HEAD may have moved since the tree was read; the series refuses a stale
+      // one, and `expectedBranch` also catches a switch to a detached HEAD.
+      const anchored = {
+        ...(headHash !== null ? { expectedHead: headHash } : {}),
+        expectedBranch: currentBranch,
+      };
+      const result =
+        kind === 'cherry-pick'
+          ? await client.invoke('git.cherryPick', { taskId, hashes, ...anchored })
+          : await client.invoke('git.revert', { taskId, hashes, ...anchored });
+      setSequence(null);
+      // Success and a stopped series both moved HEAD: the status, the branches
+      // and the tree are read again before the next step.
+      onGitChanged();
+      if (result.conflicted) {
+        const first = result.status.files.find((file) => file.conflict) ?? null;
+        onNotify(
+          'warn',
+          `The ${kind} stopped on a conflict${first ? ` in ${first.path}` : ''}; resolve and stage it, then continue or abort`,
+        );
+        if (first !== null) actions.onOpenConflict?.(first.path);
+      } else {
+        onNotify(
+          'info',
+          `${kind === 'cherry-pick' ? 'Cherry-picked' : 'Reverted'} ${commitCountLabel(hashes.length)}`,
+        );
+        actions.onSelection(clearSelection());
+      }
+      await refresh();
+    } catch (sequenceError) {
+      onNotify('error', errorMessage(sequenceError));
+      setSequence(null);
+      await refresh();
+    } finally {
+      setSequenceBusy(false);
     }
   }
 
@@ -901,6 +1012,17 @@ export function GitGraphPanel({
         </div>
       ) : null}
 
+      {sequencer.operation !== null ? (
+        <SequenceBanner
+          operation={sequencer.operation}
+          conflicts={sequencer.conflicts}
+          busy={sequencer.busy}
+          onContinue={sequencer.continueSequence}
+          onAbort={sequencer.abortSequence}
+          {...(actions.onOpenConflict ? { onOpenConflict: actions.onOpenConflict } : {})}
+        />
+      ) : null}
+
       {inspected !== null ? (
         <BranchInspector
           inspectedName={inspected}
@@ -1088,6 +1210,15 @@ export function GitGraphPanel({
         />
       ) : null}
 
+      {sequence !== null ? (
+        <ConfirmAction
+          request={sequence.request}
+          busy={sequenceBusy}
+          onAccept={() => void confirmSequence()}
+          onCancel={() => setSequence(null)}
+        />
+      ) : null}
+
       {branchForm !== null ? (
         <BranchFormDialog
           form={branchForm}
@@ -1203,6 +1334,16 @@ export function SelectionSummary({
       </ul>
     </div>
   );
+}
+
+/**
+ * A cherry-pick or revert waiting for its confirmation. `order` is the exact
+ * sequence git will run, so the dialog and the command cannot disagree.
+ */
+export interface SequenceState {
+  kind: 'cherry-pick' | 'revert';
+  request: ConfirmRequest;
+  order: GitCommit[];
 }
 
 /** The draft of the `Create branch` dialog. */
