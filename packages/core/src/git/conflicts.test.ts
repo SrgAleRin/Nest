@@ -215,7 +215,13 @@ describe('detectOperation', () => {
     expect(result.snapshot.currentRoleLabel).toBe('Current (onto / upstream)');
     expect(result.snapshot.incomingRoleLabel).toBe('Incoming (rebased commit)');
     expect(result.blocks).toHaveLength(1);
-    git(repo, ['rebase', '--abort']);
+
+    // Git keeps `REBASE_HEAD` after a continued rebase; that leftover is not an
+    // operation, so the workspace is not reported as stuck in a rebase.
+    write(repo, 'f.txt', 'resolved\n');
+    git(repo, ['add', '-A']);
+    git(repo, ['-c', 'core.editor=true', 'rebase', '--continue']);
+    expect((await detectOperation(repo)).operation).toBe('other');
   });
 });
 

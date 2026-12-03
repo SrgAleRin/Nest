@@ -66,7 +66,6 @@ const OPERATION_MARKERS = [
   'CHERRY_PICK_HEAD',
   'REVERT_HEAD',
 ] as const;
-
 /** Stage numbers of an unmerged path: base, current and incoming. */
 const STAGE_BASE = 1;
 const STAGE_CURRENT = 2;
@@ -107,6 +106,10 @@ function roleLabels(operation: ConflictOperation): Omit<ConflictOperationInfo, '
  * linked worktree the state lives in `.git/worktrees/<name>`, and only git
  * knows that path. A rebase wins over a merge, because a rebase of a merge
  * commit has both `MERGE_HEAD` and its own state directory.
+ *
+ * `REBASE_HEAD` alone is not a rebase in progress: Git keeps it after a rebase
+ * that stopped on a conflict was continued, so only the state directory of a
+ * rebase that is really open counts.
  */
 export async function detectOperation(cwd: string): Promise<ConflictOperationInfo> {
   const raw = await gitOrNull(cwd, [
@@ -122,7 +125,7 @@ export async function detectOperation(cwd: string): Promise<ConflictOperationInf
   });
 
   const operation: ConflictOperation =
-    present.has('rebase-merge') || present.has('rebase-apply') || present.has('REBASE_HEAD')
+    present.has('rebase-merge') || present.has('rebase-apply')
       ? 'rebase'
       : present.has('CHERRY_PICK_HEAD')
         ? 'cherry-pick'
