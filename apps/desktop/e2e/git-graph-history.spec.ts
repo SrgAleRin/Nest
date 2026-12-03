@@ -190,6 +190,18 @@ test('reads a historical diff and keeps the graph state', async () => {
   );
   await expect(page.locator('.graph-commit').first()).toBeVisible({ timeout: 30_000 });
   await expect(older).toHaveCount(0);
+
+  // Another filter is another list, so clearing it dropped the selection and the
+  // inspector with it. The row is at the bottom of the loaded window, which the
+  // virtualized list only draws once it is scrolled there, so the commit is
+  // picked again for the rest of the spec.
+  await expect(inspector).toHaveCount(0);
+  await page.locator('.graph-scroll').evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(renameRow).toHaveCount(1, { timeout: 30_000 });
+  await renameRow.locator('.graph-subject').click();
+  await expect(renameRow).toHaveClass(/selected/);
   await expect(inspector.locator('.commit-detail-subject')).toHaveText('feat: rename and large');
 
   // Task A -> Task B -> Task A keeps the graph open with its selection. Task B

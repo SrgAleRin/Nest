@@ -56,6 +56,12 @@ export const GRAPH_PAGE_LIMIT = 300;
 /** Where the next rendered page starts: an anchor or the top of the list. */
 type ResolvedScroll = ResolvedGraphScroll | 'top';
 
+/**
+ * The entry point whose action menu is open. Each one keeps its own state, so
+ * clicking `…` in the toolbar never draws the inspector's menu as well.
+ */
+export type ActionMenuSource = 'toolbar' | 'summary' | 'context';
+
 /** Row height of the virtualized list; lanes are drawn for exactly this box. */
 const ROW_HEIGHT = 26;
 const LANE_WIDTH = 14;
@@ -234,8 +240,14 @@ export function GitGraphPanel({
   const [detailLoading, setDetailLoading] = useState(false);
   /** Where a row was right-clicked: the menu is drawn at that point. */
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
-  /** The `…` menu of the inspector, anchored to its button. */
-  const [actionsOpen, setActionsOpen] = useState(false);
+  /**
+   * Which action menu is open. The toolbar, the inspector and a row's context
+   * menu each open their own: one shared flag would draw several menus at once
+   * and put the same item on screen twice, which no click can then tell apart.
+   * `summary` is the inspector menu, the one-commit detail and the
+   * multi-selection summary being the two shapes that never render together.
+   */
+  const [menuSource, setMenuSource] = useState<ActionMenuSource | null>(null);
   const [checkout, setCheckout] = useState<{ request: ConfirmRequest; hash: string } | null>(null);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [branchForm, setBranchForm] = useState<BranchFormState | null>(null);
@@ -533,23 +545,40 @@ export function GitGraphPanel({
     scrollRef.current?.focus();
   }
 
+  /** Closes every action menu, wherever the click came from. */
+  const closeMenus = useCallback(() => {
+    setMenuSource(null);
+    setContextMenu(null);
+  }, []);
+
+  /** Opens one menu and closes the others; the same source toggles itself shut. */
+  const toggleMenu = useCallback((source: ActionMenuSource) => {
+    setMenuSource((current) => (current === source ? null : source));
+    setContextMenu(null);
+  }, []);
+
   /** The right click keeps a selection the row is part of and replaces another. */
   function openContextMenu(hash: string, position: { x: number; y: number }): void {
     const next = contextMenuSelection(selection, hash);
     if (next !== selection) actions.onSelection(next);
-    setActionsOpen(false);
+    setMenuSource('context');
     setContextMenu(position);
   }
 
   /** Arrow keys move, `Shift` extends, `Space` toggles and `Escape` clears. */
   function onListKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     if (event.key === 'Escape') {
+      // An open menu takes the first Escape; the selection is the next one.
+      if (menuSource !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenus();
+        return;
+      }
       if (selection.selectedHashes.length === 0 && selection.activeHash === null) return;
       // The graph tab stays open: Escape only drops the selection here.
       event.preventDefault();
       event.stopPropagation();
-      setContextMenu(null);
-      setActionsOpen(false);
       actions.onSelection(clearSelection());
       return;
     }
@@ -571,8 +600,7 @@ export function GitGraphPanel({
   }
 
   function runAction(id: GraphActionId): void {
-    setContextMenu(null);
-    setActionsOpen(false);
+    closeMenus();
     const hash = selection.activeHash;
     if (hash === null) return;
     if (id === 'open-commit-diff') {
@@ -671,20 +699,13 @@ export function GitGraphPanel({
     }
   }
 
-  // A click anywhere else closes the row menu; a click inside it is a run.
+  // A click anywhere else closes the open menu; a click inside it is a run.
   useEffect(() => {
-    if (contextMenu === null) return;
-    const close = (): void => setContextMenu(null);
+    if (menuSource === null) return;
+    const close = (): void => closeMenus();
     window.addEventListener('mousedown', close);
     return () => window.removeEventListener('mousedown', close);
-  }, [contextMenu]);
-
-  useEffect(() => {
-    if (!actionsOpen) return;
-    const close = (): void => setActionsOpen(false);
-    window.addEventListener('mousedown', close);
-    return () => window.removeEventListener('mousedown', close);
-  }, [actionsOpen]);
+  }, [closeMenus, menuSource]);
 
   const totalSize = virtualizer.getTotalSize();
   const virtualItems = virtualizer.getVirtualItems();
@@ -839,14 +860,14 @@ export function GitGraphPanel({
                   data-testid="graph-actions-menu-toolbar"
                   aria-label="Commit actions"
                   aria-haspopup="menu"
-                  aria-expanded={actionsOpen}
+                  aria-expanded={menuSource === 'toolbar'}
                   title="Every action the selected commits allow"
                   onMouseDown={(event) => event.stopPropagation()}
-                  onClick={() => setActionsOpen((open) => !open)}
+                  onClick={() => toggleMenu('toolbar')}
                 >
                   …
                 </button>
-                {actionsOpen ? (
+                {menuSource === 'toolbar' ? (
                   <div
                     className="graph-actions-pop"
                     onMouseDown={(event) => event.stopPropagation()}
@@ -972,8 +993,8 @@ export function GitGraphPanel({
             <SelectionSummary
               commits={selectedCommits(selection, page?.commits ?? [])}
               actions={descriptors}
-              actionsOpen={actionsOpen}
-              onToggleActions={() => setActionsOpen((open) => !open)}
+              actionsOpen={menuSource === 'summary'}
+              onToggleActions={() => toggleMenu('summary')}
               onRun={runAction}
             />
           </div>
@@ -1010,14 +1031,14 @@ export function GitGraphPanel({
                       data-testid="graph-actions-menu"
                       aria-label="Commit actions"
                       aria-haspopup="menu"
-                      aria-expanded={actionsOpen}
+                      aria-expanded={menuSource === 'summary'}
                       title="Every action this commit allows"
                       onMouseDown={(event) => event.stopPropagation()}
-                      onClick={() => setActionsOpen((open) => !open)}
+                      onClick={() => toggleMenu('summary')}
                     >
                       …
                     </button>
-                    {actionsOpen ? (
+                    {menuSource === 'summary' ? (
                       <div
                         className="graph-actions-pop"
                         onMouseDown={(event) => event.stopPropagation()}
@@ -1036,9 +1057,9 @@ export function GitGraphPanel({
         ) : null}
       </div>
 
-      {contextMenu !== null ? (
+      {menuSource === 'context' && contextMenu !== null ? (
         <>
-          <div className="graph-menu-backdrop" onMouseDown={() => setContextMenu(null)} />
+          <div className="graph-menu-backdrop" onMouseDown={closeMenus} />
           <div
             className="graph-menu"
             data-testid="graph-context-menu"
