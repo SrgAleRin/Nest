@@ -2909,6 +2909,9 @@ code,
 }
 
 .diff-hunk-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 3px 10px;
   border-top: 1px solid var(--border-soft);
   border-bottom: 1px solid var(--border-soft);
@@ -2916,6 +2919,14 @@ code,
   color: var(--purple);
   font: calc(10px * var(--density)) var(--mono);
   white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The header text keeps the room the hunk action needs. */
+.diff-hunk-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -5340,6 +5351,55 @@ code,
   min-width: 0;
   color: var(--dim);
   font-size: calc(10.5px * var(--density));
+}
+
+/* `Ask Agent` from history reuses the delegation box: no new dialog chrome,
+   only the intent toggle and the room the refusal needs for two actions. */
+.conflict-dialog .conflict-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.conflict-dialog .conflict-note > span {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The composer is opened from a menu, so it sits above the graph's own popups. */
+.ask-agent-backdrop {
+  z-index: 45;
+}
+
+.ask-agent-intents,
+.ask-agent-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/*
+ * `Ask Agent` of the historical diff: one small button on a file header and on
+ * a hunk header. It is its own class rather than `mini-btn` because a read-only
+ * patch has no staging button at all, and that absence is what a reader checks.
+ */
+.diff-ask-btn {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-input);
+  color: var(--muted);
+  font: calc(10px * var(--density)) var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.diff-ask-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 
 /* ---------- Git graph ---------- */

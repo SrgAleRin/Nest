@@ -7,14 +7,18 @@ import type {
   GitCommit,
   GitCommitSummary,
   GitLog,
+  HarnessProfile,
   NestClient,
+  Session,
   Task,
 } from '@nest/shared';
 import { EmptyState, ErrorState } from '@nest/ui';
+import { AskAgentDialog } from './AskAgentDialog';
 import { BranchIcon, GlobeIcon, RefreshIcon, TagIcon } from './Icons';
 import { CommitDetailView } from './CommitDetail';
 import { ConfirmAction } from './ConfirmAction';
 import { SequenceBanner, useSequenceOperation } from './SequenceBanner';
+import { useAskAgent } from './useAskAgent';
 import { buildGitGraph, type GraphEdge, type GraphNode } from '../gitGraph';
 import {
   cherryPickOrder,
@@ -44,7 +48,13 @@ import {
 } from '../gitGraphScroll';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import { graphMemory, graphMemoryKey } from '../state/graphMemory';
-import { graphSelectionOf, type GraphScope, type TaskCenterState } from '../state/centerTabs';
+import {
+  graphSelectionOf,
+  type CenterSurface,
+  type GraphScope,
+  type TaskCenterState,
+} from '../state/centerTabs';
+import { askCommitContext, type AskCommitContext } from '../state/askAgent';
 import type { ConfirmRequest } from '../confirm';
 import { absoluteTime, errorMessage, relativeTime, shortHash } from '../utils';
 
@@ -207,6 +217,16 @@ export interface GitGraphPanelProps {
   center: TaskCenterState;
   /** A palette command asked for the ref picker; every bump focuses it. */
   pickerNonce: number;
+  /** Sessions of the task, for the `Ask Agent` hand-off from history. */
+  sessions?: Session[];
+  selectedSessionId?: string | null;
+  /** Profiles the dialog may start when the task has no agent session yet. */
+  harnesses?: HarnessProfile[];
+  /** The configured default profile, as the settings store it. */
+  newSessionDefault?: string;
+  onSelectSession?: (sessionId: string) => void;
+  onStartSession?: (harnessId: string) => void;
+  onActivateSurface?: (surface: CenterSurface) => void;
   onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
   onGitChanged: () => void;
   actions: GraphActions;
@@ -224,6 +244,13 @@ export function GitGraphPanel({
   refreshKey,
   center,
   pickerNonce,
+  sessions = [],
+  selectedSessionId = null,
+  harnesses = [],
+  newSessionDefault = '',
+  onSelectSession = () => undefined,
+  onStartSession = () => undefined,
+  onActivateSurface = () => undefined,
   onNotify,
   onGitChanged,
   actions,
@@ -506,6 +533,18 @@ export function GitGraphPanel({
     [page, selection, sequencer.operation, status],
   );
 
+  const ask = useAskAgent({
+    client,
+    taskId,
+    sessions,
+    selectedSessionId,
+    harnesses,
+    newSessionDefault,
+    onSelectSession,
+    onStartSession,
+    onActivateSurface,
+  });
+
   /** The branch to offer in `Return to <branch>`, when it still exists. */
   const returnBranch = useMemo(() => {
     const remembered = memory.detachedFrom;
@@ -634,6 +673,21 @@ export function GitGraphPanel({
     closeMenus();
     const hash = selection.activeHash;
     if (hash === null) return;
+    if (id === 'ask-agent') {
+      // The selected commits in graph order, never one the user did not pick.
+      // Only the active commit has a loaded summary here; the rest are named by
+      // their ref and parent, which is what `Ask Agent` sends by default.
+      const commits = selectedCommits(selection, page?.commits ?? []);
+      const contexts: AskCommitContext[] = commits.map((commit) =>
+        askCommitContext(
+          commit,
+          detail !== null && detail.commit.hash === commit.hash ? detail.files : [],
+        ),
+      );
+      if (contexts.length === 0) return;
+      ask.open({ kind: 'commits', commits: contexts });
+      return;
+    }
     if (id === 'open-commit-diff') {
       // The whole selection travels with the patch, oldest first, so `Previous
       // commit` and `Next commit` step through exactly what the graph selected.
@@ -1200,6 +1254,8 @@ export function GitGraphPanel({
           </div>
         </>
       ) : null}
+
+      {ask.dialog !== null ? <AskAgentDialog {...ask.dialog} /> : null}
 
       {checkout !== null ? (
         <ConfirmAction

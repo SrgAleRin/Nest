@@ -104,6 +104,7 @@ describe('graph action availability', () => {
     const list = actions();
     expect(list.map((action) => action.id)).toEqual([
       'open-commit-diff',
+      'ask-agent',
       'checkout-commit',
       'create-branch',
       'cherry-pick',
@@ -111,6 +112,29 @@ describe('graph action availability', () => {
     ]);
     expect(list.every((action) => action.enabled)).toBe(true);
     expect(list.every((action) => action.disabledReason === null)).toBe(true);
+  });
+
+  it('offers Ask Agent for a multi-selection and names the count', () => {
+    const list = graphActions({
+      selection: { activeHash: 'c7', selectedHashes: ['c9', 'c8', 'c7'], anchorHash: 'c9' },
+      commits: COMMITS,
+      status: CLEAN,
+    });
+    const ask = list.find((action) => action.id === 'ask-agent');
+    expect(ask?.enabled).toBe(true);
+    expect(ask?.hint).toContain('3 selected commits');
+    // Asking writes to a session PTY only, so a dirty tree does not stop it.
+    expect(
+      actions(selectSingle(EMPTY_GRAPH_SELECTION, 'c9'), DIRTY).find(
+        (action) => action.id === 'ask-agent',
+      )?.enabled,
+    ).toBe(true);
+    expect(
+      actions(selectSingle(EMPTY_GRAPH_SELECTION, 'c9'), CONFLICTED).find(
+        (action) => action.id === 'ask-agent',
+      )?.enabled,
+    ).toBe(true);
+    expect(byId('ask-agent')?.hint).toContain('its ref and file summary');
   });
 
   it('offers the patch for a multi-selection and says why the rest is unavailable', () => {

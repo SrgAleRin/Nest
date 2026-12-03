@@ -12,6 +12,7 @@ import type {
   DiffMode,
   GitCommit,
   GitDiff,
+  HarnessProfile,
   NestClient,
   ReviewComment,
   Session,
@@ -55,6 +56,15 @@ import {
   type OutsideSection,
 } from '../commentPlacement';
 import { diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
+import {
+  askCommitContext,
+  askFileContext,
+  askHunkContext,
+  type AskCommitContext,
+} from '../state/askAgent';
+import { AskAgentDialog } from './AskAgentDialog';
+import { useAskAgent } from './useAskAgent';
+import type { CenterSurface } from '../state/centerTabs';
 import { highlightHunk, tokenStyle, type HunkHighlight } from '../highlight';
 import '../diffTarget.css';
 
@@ -94,6 +104,22 @@ interface DiffPanelProps {
   onBackToGraph?: () => void;
   /** File-to-file navigation inside a historical commit diff. */
   onOpenHistoryDiff?: (target: HistoryDiffTarget) => void;
+  /**
+   * The `Ask Agent` hand-off of a historical diff: a commit, one of its files or
+   * one of its hunks goes to an agent session of the same task. Optional, so a
+   * host that cannot reach a session simply never shows the action.
+   */
+  askAgent?: AskAgentHost | null;
+}
+
+/** What the historical diff needs to open and send an `Ask Agent` request. */
+export interface AskAgentHost {
+  harnesses: HarnessProfile[];
+  /** The configured default profile, as the settings store it. */
+  newSessionDefault: string;
+  onSelectSession: (sessionId: string) => void;
+  onStartSession: (harnessId: string) => void;
+  onActivateSurface: (surface: CenterSurface) => void;
 }
 
 interface ComposerState {
@@ -139,6 +165,9 @@ export function DiffPanel(props: DiffPanelProps) {
         task={props.task}
         historyTarget={props.historyTarget}
         refreshKey={props.refreshKey}
+        sessions={props.sessions}
+        selectedSessionId={props.selectedSessionId}
+        askAgent={props.askAgent ?? null}
         onNotify={props.onNotify}
         returnToGraph={props.returnToGraph ?? false}
         onBackToGraph={props.onBackToGraph}
@@ -651,7 +680,11 @@ function WorkingDiffPanel({
           </header>
         );
       case 'hunk':
-        return <div className="diff-hunk-head">{row.hunk.header}</div>;
+        return (
+          <div className="diff-hunk-head">
+            <span className="diff-hunk-title">{row.hunk.header}</span>
+          </div>
+        );
       case 'line': {
         const tokens = highlights.get(row.hunk)?.lines[row.lineIndex] ?? null;
         const selected =
@@ -971,12 +1004,15 @@ function DiffFileHeader({
   busy = false,
   sticky = false,
   onStage,
+  onAskAgent,
 }: {
   file: DiffFile;
   mode: DiffMode;
   busy?: boolean;
   sticky?: boolean;
   onStage?: (action: 'stage' | 'unstage') => void;
+  /** Read-only views hand the file to an agent session instead of staging it. */
+  onAskAgent?: (() => void) | undefined;
 }) {
   // `both` mixes sides, so the row says which one it is; in the single-side
   // modes the mode switch above already does.
@@ -1014,6 +1050,18 @@ function DiffFileHeader({
           onClick={() => onStage(action)}
         >
           {action === 'stage' ? 'Stage' : 'Unstage'}
+        </button>
+      ) : null}
+      {onAskAgent ? (
+        <button
+          type="button"
+          className="diff-ask-btn"
+          data-testid="history-file-ask"
+          data-path={file.path}
+          title={`Ask an agent about ${file.path} in this commit: its ref and summary, not the patch`}
+          onClick={onAskAgent}
+        >
+          Ask Agent
         </button>
       ) : null}
     </header>
@@ -1455,6 +1503,9 @@ function HistoryDiffPanel({
   task,
   historyTarget,
   refreshKey,
+  sessions,
+  selectedSessionId,
+  askAgent,
   onNotify,
   returnToGraph,
   onBackToGraph,
@@ -1464,6 +1515,9 @@ function HistoryDiffPanel({
   task: Task | null;
   historyTarget: HistoryDiffTarget;
   refreshKey: number;
+  sessions: Session[];
+  selectedSessionId: string | null;
+  askAgent: AskAgentHost | null;
   onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
   returnToGraph: boolean;
   onBackToGraph?: (() => void) | undefined;
@@ -1530,6 +1584,54 @@ function HistoryDiffPanel({
           },
     [files, hash],
   );
+
+  /**
+   * `Ask Agent` of the historical diff. The request only names a Git object
+   * ref and a summary, so nothing here reads a patch the panel did not already
+   * load, and a send never touches the working tree.
+   */
+  const ask = useAskAgent({
+    client,
+    taskId,
+    sessions,
+    selectedSessionId,
+    harnesses: askAgent?.harnesses ?? [],
+    newSessionDefault: askAgent?.newSessionDefault ?? '',
+    onSelectSession: askAgent?.onSelectSession ?? (() => undefined),
+    onStartSession: askAgent?.onStartSession ?? (() => undefined),
+    onActivateSurface: askAgent?.onActivateSurface ?? (() => undefined),
+  });
+
+  /** The commit as the prompt names it, with the summary of all its files. */
+  const commitContext = useMemo<AskCommitContext | null>(
+    () => (commit === null ? null : askCommitContext(commit, allFiles)),
+    [allFiles, commit],
+  );
+
+  /** The file each drawn hunk belongs to; a hunk row carries no file itself. */
+  const hunkFiles = useMemo(() => {
+    const map = new Map<DiffHunk, DiffFile>();
+    for (const file of diff?.files ?? []) {
+      for (const hunk of file.hunks) map.set(hunk, file);
+    }
+    return map;
+  }, [diff]);
+
+  const openAsk = ask.open;
+  const askTargets = useMemo(() => {
+    if (askAgent === null || commitContext === null) return null;
+    return {
+      onFile: (file: DiffFile) =>
+        openAsk({ kind: 'file', commit: commitContext, file: askFileContext(file) }),
+      onHunk: (file: DiffFile, hunk: DiffHunk) =>
+        openAsk({
+          kind: 'hunk',
+          commit: commitContext,
+          file: askFileContext(file),
+          hunk: askHunkContext(hunk),
+        }),
+    };
+  }, [askAgent, commitContext, openAsk]);
 
   useEffect(() => {
     if (!diff) {
@@ -1743,13 +1845,15 @@ function HistoryDiffPanel({
                   className="diff-row"
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
-                  {renderCompareRow(row, highlights)}
+                  {renderCompareRow(row, highlights, askTargets, hunkFiles)}
                 </div>
               );
             })}
           </div>
         </div>
       </div>
+
+      {ask.dialog !== null ? <AskAgentDialog {...ask.dialog} /> : null}
     </div>
   );
 }
@@ -1958,15 +2062,54 @@ function CompareDiffPanel({
   );
 }
 
-/** One row of the read-only comparison: no notes, no stage, no composer. */
-function renderCompareRow(row: DiffRow, highlights: Map<DiffHunk, HunkHighlight>) {
+/** Where the historical diff sends its `Ask Agent` requests. */
+interface HistoryAskTargets {
+  onFile: (file: DiffFile) => void;
+  onHunk: (file: DiffFile, hunk: DiffHunk) => void;
+}
+
+/**
+ * One row of the read-only comparison: no notes, no stage, no composer. The
+ * historical diff passes the `Ask Agent` targets, so its file headers and hunk
+ * headers carry the action; the compare view passes nothing.
+ */
+function renderCompareRow(
+  row: DiffRow,
+  highlights: Map<DiffHunk, HunkHighlight>,
+  ask?: HistoryAskTargets | null,
+  hunkFiles?: Map<DiffHunk, DiffFile>,
+) {
   switch (row.kind) {
     case 'file':
-      return <DiffFileHeader file={row.file} mode="base" />;
+      return (
+        <DiffFileHeader
+          file={row.file}
+          mode="base"
+          onAskAgent={ask ? () => ask.onFile(row.file) : undefined}
+        />
+      );
     case 'empty':
       return <div className="diff-empty">{emptyDiffLabel(row.file)}</div>;
-    case 'hunk':
-      return <div className="diff-hunk-head">{row.hunk.header}</div>;
+    case 'hunk': {
+      const file = hunkFiles?.get(row.hunk) ?? null;
+      return (
+        <div className="diff-hunk-head">
+          <span className="diff-hunk-title">{row.hunk.header}</span>
+          {ask && file ? (
+            <button
+              type="button"
+              className="diff-ask-btn"
+              data-testid="history-hunk-ask"
+              data-hunk={row.hunk.header}
+              title="Ask an agent about this hunk: both line ranges and its patch"
+              onClick={() => ask.onHunk(file, row.hunk)}
+            >
+              Ask Agent
+            </button>
+          ) : null}
+        </div>
+      );
+    }
     case 'line': {
       const tokens = highlights.get(row.hunk)?.lines[row.lineIndex] ?? null;
       return (

@@ -10,7 +10,12 @@ import { selectedInGraphOrder, selectionCount } from './gitGraphSelection';
  * and an unavailable one always carries the sentence that explains why.
  */
 export type GraphActionId =
-  'open-commit-diff' | 'checkout-commit' | 'create-branch' | 'cherry-pick' | 'revert';
+  | 'open-commit-diff'
+  | 'ask-agent'
+  | 'checkout-commit'
+  | 'create-branch'
+  | 'cherry-pick'
+  | 'revert';
 
 export interface GraphActionDescriptor {
   id: GraphActionId;
@@ -162,6 +167,10 @@ export function graphActions(context: GraphActionContext): GraphActionDescriptor
     sequenceReason = MERGE_COMMIT_REASON;
   }
 
+  // Asking an agent only writes to a session PTY, so it never depends on the
+  // working tree, on HEAD or on a merge in progress: one commit is enough.
+  const askReason = count === 0 ? 'Select at least one commit to ask about it' : null;
+
   return [
     {
       id: 'open-commit-diff',
@@ -173,6 +182,17 @@ export function graphActions(context: GraphActionContext): GraphActionDescriptor
           : `Open the read-only patch of ${count} selected commits`),
       enabled: openReason === null,
       disabledReason: openReason,
+    },
+    {
+      id: 'ask-agent',
+      label: 'Ask Agent',
+      hint:
+        askReason ??
+        (count === 1
+          ? 'Ask an agent about this commit: its ref and file summary, not the patch'
+          : `Ask an agent about the ${count} selected commits, in graph order`),
+      enabled: askReason === null,
+      disabledReason: askReason,
     },
     {
       id: 'checkout-commit',

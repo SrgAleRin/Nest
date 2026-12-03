@@ -218,6 +218,13 @@ export function CenterPane(props: CenterPaneProps) {
               returnToGraph={center.diffReturnToGraph}
               onBackToGraph={props.onBackToGraph}
               onOpenHistoryDiff={props.onOpenHistoryDiff}
+              askAgent={{
+                harnesses: props.harnesses,
+                newSessionDefault: props.newSessionDefault,
+                onSelectSession: props.onSelectSession,
+                onStartSession: props.onStart,
+                onActivateSurface: props.onActivateSurface,
+              }}
             />
           </div>
         ) : null}
@@ -243,6 +250,13 @@ export function CenterPane(props: CenterPaneProps) {
               refreshKey={props.refreshKey}
               center={center}
               pickerNonce={props.graphPickerNonce}
+              sessions={props.sessions}
+              selectedSessionId={props.selectedSessionId}
+              harnesses={props.harnesses}
+              newSessionDefault={props.newSessionDefault}
+              onSelectSession={props.onSelectSession}
+              onStartSession={props.onStart}
+              onActivateSurface={props.onActivateSurface}
               onNotify={props.onNotify}
               onGitChanged={props.onGitChanged}
               actions={props.graph}

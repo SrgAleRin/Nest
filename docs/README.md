@@ -31,6 +31,7 @@ they stay in the language they were written in.
 | [right-panel-review-plan.md](right-panel-review-plan.md) | the right panel review and the follow-up work plan |
 | [extensions-plan.md](extensions-plan.md) | proposed implementation of plugin packages, themes and the plugin API |
 | [merge-conflicts-plan.md](merge-conflicts-plan.md) | Source Control conflict resolution and agent delegation |
+| [git-graph-plan.md](git-graph-plan.md) | commit diffs, graph navigation, history actions and agent requests |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.

@@ -1426,6 +1426,30 @@ export function createMockClient(): NestClient {
       }
       case 'sessions.resize':
         return undefined;
+      case 'sessions.askAgent': {
+        // The Git Graph prompt only ever reaches a PTY; the mock shows it in
+        // the session tab exactly like a real write would.
+        const taskId = String(params.taskId);
+        const sessionId = String(params.sessionId);
+        const prompt = String(params.prompt ?? '');
+        const session = sessions.find((candidate) => candidate.id === sessionId);
+        if (session === undefined) throw new Error(`Session ${sessionId} was not found`);
+        if (session.taskId !== taskId) {
+          throw new Error('The session belongs to another task, so the prompt did not leave');
+        }
+        if (session.harnessId === 'shell') {
+          throw new Error('A plain shell cannot answer the prompt: pick an agent session');
+        }
+        if (
+          session.status !== 'starting' &&
+          session.status !== 'running' &&
+          session.status !== 'idle'
+        ) {
+          throw new Error(`The session is ${session.status}, so there is no agent to ask`);
+        }
+        emitData(sessionId, `${prompt}\r\n`);
+        return { delivered: true as const };
+      }
       case 'sessions.scrollback': {
         const sessionId = String(params.sessionId);
         const position = streamPositions.get(sessionId) ?? 0;
