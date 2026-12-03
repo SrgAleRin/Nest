@@ -2,10 +2,21 @@ import {
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   DEFAULT_UPDATE_FEED_URL,
+  formatConflictDelegationPrompt,
+  hasConflictMarkers,
+  parseConflictBlocks,
+  replaceConflictBlocks,
 } from '@nest/shared';
 import type {
   AppInfo,
   AppSettings,
+  ConflictBlock,
+  ConflictDelegateBlock,
+  ConflictDelegateFailureReason,
+  ConflictIndexEntry,
+  ConflictReadResult,
+  ConflictSnapshot,
+  ConflictSnapshotRef,
   DiffDescriptor,
   DiffMode,
   ExtensionRecord,
@@ -461,7 +472,133 @@ export function createMockClient(): NestClient {
         unstagedAdditions: 9,
         unstagedDeletions: 0,
       },
+      // Two unmerged paths, so the preview can open a real conflict editor and
+      // still show what a binary conflict looks like.
+      {
+        path: 'src/server.ts',
+        oldPath: null,
+        copied: false,
+        indexStatus: 'UU',
+        worktreeStatus: 'UU',
+        conflict: true,
+        staged: false,
+        unstaged: false,
+        untracked: false,
+        additions: 8,
+        deletions: 3,
+        stagedAdditions: null,
+        stagedDeletions: null,
+        unstagedAdditions: null,
+        unstagedDeletions: null,
+      },
+      {
+        path: 'assets/logo.png',
+        oldPath: null,
+        copied: false,
+        indexStatus: 'AA',
+        worktreeStatus: 'AA',
+        conflict: true,
+        staged: false,
+        unstaged: false,
+        untracked: false,
+        additions: null,
+        deletions: null,
+        stagedAdditions: null,
+        stagedDeletions: null,
+        unstagedAdditions: null,
+        unstagedDeletions: null,
+      },
     ],
+  };
+
+  interface MockConflictFile {
+    /** Working text, or null for a path the preview treats as binary. */
+    text: string | null;
+    hasBom: boolean;
+    eol: 'lf' | 'crlf';
+  }
+
+  // In-memory stand-in for the unmerged index entries and the working files.
+  const conflictFiles = new Map<string, MockConflictFile>([
+    [
+      'src/server.ts',
+      {
+        text: [
+          "import express from 'express';",
+          '',
+          '<<<<<<< HEAD',
+          "const port = Number(process.env.PORT ?? 3000);",
+          '=======',
+          "const port = Number(process.env.PORT ?? 8080);",
+          '>>>>>>> origin/main',
+          '',
+          'export function createServer() {',
+          '  const app = express();',
+          "  app.get('/health', (_request, response) => {",
+          '<<<<<<< HEAD',
+          "    response.json({ status: 'ok' });",
+          '||||||| merged common ancestors',
+          '    response.json({ ok: true });',
+          '=======',
+          "    response.json({ status: 'ok', version: 2 });",
+          '>>>>>>> origin/main',
+          '  });',
+          '  return app;',
+          '}',
+          '',
+          'export function start() {',
+          '  createServer().listen(port, () => {',
+          '    console.log(`listening on ${port}`);',
+          '  });',
+          '}',
+          '',
+        ].join('\n'),
+        hasBom: false,
+        eol: 'lf',
+      },
+    ],
+    ['assets/logo.png', { text: null, hasBom: false, eol: 'lf' }],
+  ]);
+
+  /** Stable stand-in for the byte hash core hands to the renderer. */
+  const mockHash = (value: string): string => {
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < value.length; index += 1) {
+      hash ^= value.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return `mock-${hash.toString(16).padStart(8, '0')}`;
+  };
+
+  const conflictSnapshot = (taskId: string, path: string): ConflictSnapshot => {
+    const file = conflictFiles.get(path);
+    const indexEntries: ConflictIndexEntry[] =
+      file === undefined
+        ? []
+        : ([1, 2, 3] as const).map((stage) => ({
+            stage,
+            mode: '100644',
+            oid: `${mockHash(path)}-stage-${stage}`,
+          }));
+    return {
+      taskId,
+      path,
+      exists: file !== undefined,
+      fileHash: file === undefined ? null : mockHash(file.text ?? 'binary'),
+      eol: file?.eol ?? 'lf',
+      hasBom: file?.hasBom ?? false,
+      indexEntries,
+      unmerged: indexEntries.length > 0,
+      operation: 'merge',
+      currentRoleLabel: 'HEAD (current branch)',
+      incomingRoleLabel: 'origin/main (incoming)',
+    };
+  };
+
+  const snapshotMoved = (expected: ConflictSnapshotRef | undefined, snapshot: ConflictSnapshot) => {
+    if (expected === undefined) return true;
+    if (expected.fileHash !== snapshot.fileHash) return true;
+    return JSON.stringify(expected.indexEntries) !== JSON.stringify(snapshot.indexEntries);
   };
 
   const diff: GitDiff = {
@@ -1489,6 +1626,150 @@ export function createMockClient(): NestClient {
         });
         emit({ type: 'git:changed', taskId: String(params.taskId) });
         return status;
+      }
+      case 'git.conflict.read': {
+        const taskId = String(params.taskId);
+        const path = String(params.path);
+        const snapshot = conflictSnapshot(taskId, path);
+        const file = conflictFiles.get(path);
+        const unsupported = (
+          reason: 'binary' | 'not_unmerged',
+          message: string,
+        ): ConflictReadResult => ({ supported: false, snapshot, reason, message });
+        if (file === undefined) {
+          return unsupported('not_unmerged', `${path} has no unmerged index entries.`);
+        }
+        if (file.text === null) {
+          return unsupported('binary', 'A binary file has no conflict markers to resolve.');
+        }
+
+        const text = file.text;
+        const blocks = parseConflictBlocks(text).blocks;
+        const markerLength = blocks.reduce((size, block) => Math.max(size, block.markerLength), 7);
+        // The mock has no index blobs, so a side is the file with every block
+        // folded to that side. Ambiguous blocks fold to null, like real core.
+        const fold = (pick: (block: ConflictBlock) => string): string | null => {
+          const folded = replaceConflictBlocks(
+            text,
+            blocks.map((block) => ({ blockId: block.id, replacement: pick(block) })),
+            markerLength,
+          );
+          return folded.ok ? folded.text : null;
+        };
+        return {
+          supported: true,
+          snapshot,
+          text,
+          blocks,
+          currentFileText: fold((block) => block.currentText),
+          incomingFileText: fold((block) => block.incomingText),
+          baseFileText: fold((block) => block.baseText ?? ''),
+          markerLength,
+        };
+      }
+      case 'git.conflict.save': {
+        const taskId = String(params.taskId);
+        const path = String(params.path);
+        const snapshot = conflictSnapshot(taskId, path);
+        const file = conflictFiles.get(path);
+        if (file === undefined) throw new Error(`${path} is not a conflict`);
+        if (file.text === null) throw new Error(`${path} is binary and cannot be saved here`);
+        if (snapshotMoved(params.expectedSnapshot as ConflictSnapshotRef | undefined, snapshot)) {
+          throw new Error('the conflict changed since it was read; read it again');
+        }
+        conflictFiles.set(path, { ...file, text: String(params.content ?? '') });
+        emit({ type: 'git:changed', taskId });
+        return { snapshot: conflictSnapshot(taskId, path) };
+      }
+      case 'git.conflict.stage': {
+        const taskId = String(params.taskId);
+        const path = String(params.path);
+        const snapshot = conflictSnapshot(taskId, path);
+        const file = conflictFiles.get(path);
+        if (file === undefined) throw new Error(`${path} is not a conflict`);
+        if (snapshotMoved(params.expectedSnapshot as ConflictSnapshotRef | undefined, snapshot)) {
+          throw new Error('the conflict changed since it was read; read it again');
+        }
+        // Staging checks the saved file, never the editor draft.
+        if (file.text !== null && hasConflictMarkers(file.text)) {
+          throw new Error('the saved file still has conflict markers');
+        }
+        conflictFiles.delete(path);
+        status.files = status.files.map((entry) =>
+          entry.path === path
+            ? {
+                ...entry,
+                indexStatus: 'M',
+                worktreeStatus: ' ',
+                conflict: false,
+                staged: true,
+                unstaged: false,
+                stagedAdditions: entry.additions,
+                stagedDeletions: entry.deletions,
+                unstagedAdditions: null,
+                unstagedDeletions: null,
+              }
+            : entry,
+        );
+        emit({ type: 'git:changed', taskId });
+        return status;
+      }
+      case 'git.conflict.delegate': {
+        const taskId = String(params.taskId);
+        const sessionId = String(params.sessionId);
+        const path = String(params.path);
+        const mode = params.mode === 'file' ? 'file' : 'blocks';
+        const requestId = String(params.requestId);
+        const refuse = (reason: ConflictDelegateFailureReason, text: string) => ({
+          sent: false,
+          reason,
+          text,
+        });
+
+        const session = sessions.find((candidate) => candidate.id === sessionId);
+        if (session === undefined) {
+          return refuse('no_active_session', `No session ${sessionId} is open.`);
+        }
+        if (session.taskId !== taskId) {
+          return refuse('session_belongs_to_another_task', 'The session belongs to another task.');
+        }
+        if (session.status !== 'running' && session.status !== 'idle') {
+          return refuse('session_not_running', 'The session is not running; resume it and try again.');
+        }
+        if (session.harnessId === 'shell') {
+          return refuse('unsupported_harness', 'A plain shell cannot answer a proposal prompt.');
+        }
+
+        const file = conflictFiles.get(path);
+        const fileText = file?.text ?? '';
+        const lines = fileText.split('\n');
+        const derived: ConflictDelegateBlock[] =
+          file === undefined
+            ? []
+            : parseConflictBlocks(fileText).blocks.map((block) => ({
+                blockId: block.id,
+                startLine: block.startLine,
+                endLine: block.endLine,
+                currentText: block.currentText,
+                incomingText: block.incomingText,
+                baseText: block.baseText,
+                contextBefore: lines
+                  .slice(Math.max(0, block.startLine - 4), block.startLine - 1)
+                  .join('\n'),
+                contextAfter: lines.slice(block.endLine, block.endLine + 3).join('\n'),
+              }));
+
+        const text = formatConflictDelegationPrompt({
+          requestId,
+          path,
+          mode,
+          instruction: params.instruction === undefined ? undefined : String(params.instruction),
+          blocks: (params.blocks as ConflictDelegateBlock[] | undefined) ?? derived,
+          fileText: params.fileText === undefined ? fileText : String(params.fileText),
+        });
+        // The mock terminal shows exactly what was handed to the session.
+        emitData(sessionId, `${text}\r\n`);
+        return { sent: true, text };
       }
       case 'files.list':
         // The preview has one tree, so a `ref` reads the same fixture files.

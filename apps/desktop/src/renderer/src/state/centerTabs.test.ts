@@ -7,6 +7,7 @@ import {
   forgetTaskCenter,
   forgetTaskViews,
   openCompareDiff,
+  openConflict,
   openGraph,
   openWorkingDiff,
   type CenterTabsStore,
@@ -137,6 +138,45 @@ describe('center tabs', () => {
     it('closing a tab that is not open changes nothing', () => {
       expect(closeCenterTab(EMPTY_CENTER_STATE, 'graph')).toBe(EMPTY_CENTER_STATE);
       expect(closeCenterTab(EMPTY_CENTER_STATE, 'diff')).toBe(EMPTY_CENTER_STATE);
+      expect(closeCenterTab(EMPTY_CENTER_STATE, 'conflict')).toBe(EMPTY_CENTER_STATE);
+    });
+
+    it('opens the conflict editor on one path and retargets it', () => {
+      const opened = openConflict(EMPTY_CENTER_STATE, 'src/a.ts');
+      expect(opened.active).toBe('conflict');
+      expect(opened.conflictTarget).toEqual({ path: 'src/a.ts' });
+      // The same path twice is not a change: the tab is already showing it.
+      expect(openConflict(opened, 'src/a.ts')).toBe(opened);
+
+      const retargeted = openConflict(opened, 'src/b.ts');
+      expect(retargeted.active).toBe('conflict');
+      expect(retargeted.conflictTarget).toEqual({ path: 'src/b.ts' });
+      // The input is untouched: the reducers never mutate what they are given.
+      expect(opened.conflictTarget).toEqual({ path: 'src/a.ts' });
+    });
+
+    it('closes the conflict editor without touching the other tabs', () => {
+      const opened = openConflict(openWorkingDiff(EMPTY_CENTER_STATE), 'src/a.ts');
+
+      const closed = closeCenterTab(opened, 'conflict');
+      expect(closed.active).toBe('terminal');
+      expect(closed.conflictTarget).toBeNull();
+      expect(closed.diffOpen).toBe(true);
+
+      // Closing it from another surface keeps that surface.
+      const elsewhere = closeCenterTab({ ...opened, active: 'diff' }, 'conflict');
+      expect(elsewhere.active).toBe('diff');
+      expect(elsewhere.conflictTarget).toBeNull();
+    });
+
+    it('activates the conflict surface only while a path is open', () => {
+      expect(activateCenterSurface(EMPTY_CENTER_STATE, 'conflict')).toBe(EMPTY_CENTER_STATE);
+
+      const opened = openConflict(EMPTY_CENTER_STATE, 'src/a.ts');
+      const onTerminal = activateCenterSurface(opened, 'terminal');
+      expect(onTerminal.active).toBe('terminal');
+      expect(onTerminal.conflictTarget).toEqual({ path: 'src/a.ts' });
+      expect(activateCenterSurface(onTerminal, 'conflict').active).toBe('conflict');
     });
 
     it('activates an open surface only', () => {
@@ -179,6 +219,7 @@ describe('center tabs', () => {
         graphRef: null,
         selectedCommitHash: null,
         fileTarget: null,
+        conflictTarget: null,
       });
       expect(store.getTask('b').graphRef).toBe('nest/b');
       expect(store.getTask('b').diffOpen).toBe(false);
@@ -208,6 +249,25 @@ describe('center tabs', () => {
         graphOpen: true,
         fileTarget: null,
       });
+    });
+
+    it('keeps one conflict target per task', () => {
+      const store = makeStore();
+      store.openConflict('a', 'src/a.ts');
+      store.openConflict('b', 'src/b.ts');
+
+      expect(store.getTask('a')).toMatchObject({
+        active: 'conflict',
+        conflictTarget: { path: 'src/a.ts' },
+      });
+      expect(store.getTask('b')).toMatchObject({
+        active: 'conflict',
+        conflictTarget: { path: 'src/b.ts' },
+      });
+
+      store.closeCenterTab('a', 'conflict');
+      expect(store.getTask('a')).toMatchObject({ active: 'terminal', conflictTarget: null });
+      expect(store.getTask('b')).toMatchObject({ conflictTarget: { path: 'src/b.ts' } });
     });
 
     it('never creates a task entry for a no-op transition', () => {

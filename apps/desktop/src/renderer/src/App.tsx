@@ -365,6 +365,19 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   );
 
   /**
+   * A conflict row of `Source Control` opens its own editor, never the unstaged
+   * patch: the patch would show markers as text with no way to resolve them.
+   */
+  const openConflict = useCallback(
+    (path: string) => {
+      if (!selectedTaskId) return;
+      centerTabs.openConflict(selectedTaskId, path);
+      showCenterTool();
+    },
+    [centerTabs, selectedTaskId, showCenterTool],
+  );
+
+  /**
    * `Inspect branch…`: the graph opens with the ref picker focused, so the user
    * chooses a branch without checking anything out.
    */
@@ -863,6 +876,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onOpenGraph={openGraph}
           onOpenCompareDiff={openCompareDiff}
           onOpenFile={openFilePreview}
+          onOpenConflict={openConflict}
           pluginPanels={pluginSnapshot.panels}
           onRunPluginCommand={runPluginCommand}
         />

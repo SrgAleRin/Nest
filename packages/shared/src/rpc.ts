@@ -29,6 +29,13 @@ import {
 } from './git.js';
 import { FileBlameRangeSchema, FileContentSchema, WorkspaceFilesSchema } from './files.js';
 import {
+  ConflictDelegateBlockSchema,
+  ConflictDelegateResultSchema,
+  ConflictReadResultSchema,
+  ConflictSaveResultSchema,
+  ConflictSnapshotRefSchema,
+} from './conflicts.js';
+import {
   ExtensionIdSchema,
   ExtensionInstallResultSchema,
   ExtensionRecordSchema,
@@ -304,6 +311,44 @@ export const rpcMethods = {
       side: z.enum(['staged', 'unstaged', 'both']).optional(),
     }),
     result: GitStatusSchema,
+  },
+
+  'git.conflict.read': {
+    params: z.object({ taskId: id, path: z.string().min(1).max(4096) }),
+    result: ConflictReadResultSchema,
+  },
+  'git.conflict.save': {
+    params: z.object({
+      taskId: id,
+      path: z.string().min(1).max(4096),
+      /** The snapshot the draft was built on; the write is refused if it moved. */
+      expectedSnapshot: ConflictSnapshotRefSchema,
+      /** The whole file, conflict markers already resolved. */
+      content: z.string().max(4_000_000),
+    }),
+    result: ConflictSaveResultSchema,
+  },
+  'git.conflict.stage': {
+    params: z.object({
+      taskId: id,
+      path: z.string().min(1).max(4096),
+      expectedSnapshot: ConflictSnapshotRefSchema,
+    }),
+    result: GitStatusSchema,
+  },
+  'git.conflict.delegate': {
+    params: z.object({
+      taskId: id,
+      sessionId: id,
+      path: z.string().min(1).max(4096),
+      /** Matches the `requestId` the agent has to answer with. */
+      requestId: z.string().min(1).max(200),
+      mode: z.enum(['blocks', 'file']),
+      instruction: z.string().max(4000).optional(),
+      blocks: z.array(ConflictDelegateBlockSchema).optional(),
+      fileText: z.string().max(4_000_000).optional(),
+    }),
+    result: ConflictDelegateResultSchema,
   },
 
   'files.list': {

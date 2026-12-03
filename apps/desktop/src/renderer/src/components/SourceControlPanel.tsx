@@ -49,6 +49,12 @@ interface SourceControlPanelProps {
   /** Opens or activates the center `Diff` tab; never resizes the panel. */
   onOpenDiff: () => void;
   /**
+   * Opens the center `Resolve Conflict` tab of one unmerged path. Optional so
+   * the panel still works without the workbench: without it a conflict row
+   * falls back to its unstaged patch.
+   */
+  onOpenConflict?: (path: string) => void;
+  /**
    * Opens or activates the center `Graph` tab with every branch. Optional so
    * this panel still typechecks and runs without the center workbench.
    */
@@ -101,6 +107,7 @@ export function SourceControlPanel({
   onNotify,
   onOpenPatch,
   onOpenDiff,
+  onOpenConflict,
   onOpenGraph,
   onInspectBranch,
   onOpenHistory,
@@ -198,6 +205,23 @@ export function SourceControlPanel({
       onOpenPatch();
     },
     [onOpenPatch, store, taskId],
+  );
+
+  /**
+   * A conflict row is not a patch: it opens the editor that reads the sides,
+   * the markers and the index of that path. The list stays where it is, so the
+   * next conflict is one click away.
+   */
+  const openConflict = useCallback(
+    (path: string) => {
+      if (!taskId) return;
+      if (onOpenConflict) {
+        onOpenConflict(path);
+        return;
+      }
+      openSelection(path, 'unstaged');
+    },
+    [onOpenConflict, openSelection, taskId],
   );
 
   const stage = useCallback(
@@ -716,6 +740,7 @@ export function SourceControlPanel({
           hasHead={hasHead === true}
           stagedPaths={stagedPaths}
           onOpen={openSelection}
+          onOpenConflict={openConflict}
           onStage={stage}
           onUnstage={unstage}
           onDiscard={discard}

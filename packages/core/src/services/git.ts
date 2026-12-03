@@ -2,6 +2,9 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { DEFAULT_DIFF_MODE } from '@nest/shared';
 import type {
+  ConflictReadResult,
+  ConflictSaveResult,
+  ConflictSnapshotRef,
   DiffDescriptor,
   DiffFile,
   DiffMode,
@@ -34,6 +37,7 @@ import { buildUntrackedDiff, parseUnifiedDiff } from '../git/diff.js';
 import { parseNumstat, sumNumstat, type NumstatSides } from '../git/numstat.js';
 import { assertRef } from '../git/refs.js';
 import { parseStatus } from '../git/status.js';
+import { readConflict, saveConflict, stageConflict } from '../git/conflicts.js';
 import type { TaskService } from './tasks.js';
 
 const BINARY_CHECK_BYTES = 8000;
@@ -258,6 +262,48 @@ export class GitService {
       await unstageTargets(task.workspacePath, targets);
       this.emit({ type: 'git:changed', taskId });
       return readStatus(task.workspacePath);
+    });
+  }
+
+  /**
+   * Reads one conflicted path: the snapshot the editor is bound to, the blocks
+   * of the working file and the three index sides. Reading never waits on the
+   * mutation queue.
+   */
+  async readConflict(taskId: string, filePath: string): Promise<ConflictReadResult> {
+    const task = this.tasks.get(taskId);
+    return readConflict(task.workspacePath, task.id, filePath);
+  }
+
+  /**
+   * Saves an editor draft. The write is guarded by the snapshot the draft was
+   * built on and never stages anything, so the path stays unmerged.
+   */
+  async saveConflict(
+    taskId: string,
+    filePath: string,
+    expectedSnapshot: ConflictSnapshotRef,
+    content: string,
+  ): Promise<ConflictSaveResult> {
+    const task = this.tasks.get(taskId);
+    return this.mutations.run(task.workspacePath, () =>
+      saveConflict(task.workspacePath, task.id, filePath, expectedSnapshot, content),
+    );
+  }
+
+  /**
+   * Stages exactly one path as resolved. The saved file has to be free of
+   * conflict markers, and the snapshot has to still match the disk and index.
+   */
+  async stageConflict(
+    taskId: string,
+    filePath: string,
+    expectedSnapshot: ConflictSnapshotRef,
+  ): Promise<GitStatus> {
+    const task = this.tasks.get(taskId);
+    return this.mutations.run(task.workspacePath, async () => {
+      await stageConflict(task.workspacePath, task.id, filePath, expectedSnapshot, this.emit);
+      return this.readAndSync(task);
     });
   }
 

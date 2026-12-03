@@ -119,6 +119,8 @@ export interface RightPanelProps {
   /** Opens a read-only comparison of two revisions in the center patch. */
   onOpenCompareDiff: (target: CompareDiffTarget) => void;
   onOpenFile: (target: FilePreviewTarget) => void;
+  /** Opens the center `Resolve Conflict` tab of one unmerged path. */
+  onOpenConflict?: (path: string) => void;
   // Layout: the width and the collapsed state are local UI preferences.
   open: boolean;
   drawer: boolean;
@@ -351,6 +353,7 @@ export function RightPanel(props: RightPanelProps) {
             selectedSessionId={props.selectedSessionId}
             onOpenPatch={props.onOpenWorkingDiff}
             onOpenDiff={props.onOpenWholeDiff}
+            onOpenConflict={props.onOpenConflict}
             onOpenGraph={() => props.onOpenGraph()}
             onOpenHistory={() => props.onOpenGraph({ scope: 'head' })}
             onOpenCompare={() => setTab('compare')}

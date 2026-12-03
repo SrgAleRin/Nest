@@ -26,6 +26,8 @@ interface ChangeSectionsProps {
   /** Paths that also have a staged side, so an unstaged row of one is partial. */
   stagedPaths: ReadonlySet<string>;
   onOpen: (path: string, mode: ChangeSide) => void;
+  /** Opens the `Resolve Conflict` tab of one unmerged path. */
+  onOpenConflict: (path: string) => void;
   onStage: (paths: string[]) => void;
   onUnstage: (paths: string[]) => void;
   onDiscard: (row: AnyRow) => void;
@@ -35,7 +37,8 @@ interface ChangeSectionsProps {
 /**
  * `Staged`, `Unstaged`, `Untracked` and `Conflicts` as independent sections,
  * built from the explicit booleans of the status. Arrow keys walk the rows,
- * Enter opens the row's side as a patch and Escape clears the selection.
+ * Enter opens the row's side as a patch and Escape clears the selection. A row
+ * of `Conflicts` is never a patch: it opens the conflict editor instead.
  */
 export function ChangeList({
   sections,
@@ -47,6 +50,7 @@ export function ChangeList({
   hasHead,
   stagedPaths,
   onOpen,
+  onOpenConflict,
   onStage,
   onUnstage,
   onDiscard,
@@ -161,6 +165,7 @@ export function ChangeList({
         selection.mode === row.side
       }
       onOpen={onOpen}
+      onOpenConflict={onOpenConflict}
       onStage={onStage}
       onUnstage={onUnstage}
       onDiscard={onDiscard}
@@ -218,6 +223,7 @@ function ChangeRowView({
   stagedPaths,
   selected,
   onOpen,
+  onOpenConflict,
   onStage,
   onUnstage,
   onDiscard,
@@ -231,6 +237,7 @@ function ChangeRowView({
   stagedPaths: ReadonlySet<string>;
   selected: boolean;
   onOpen: (path: string, mode: ChangeSide) => void;
+  onOpenConflict: (path: string) => void;
   onStage: (paths: string[]) => void;
   onUnstage: (paths: string[]) => void;
   onDiscard: (row: AnyRow) => void;
@@ -258,8 +265,8 @@ function ChangeRowView({
       <button
         type="button"
         className="change-open"
-        aria-label={`${row.letter} ${row.path} — open ${isConflict ? 'conflict' : side} patch`}
-        onClick={() => onOpen(row.path, isConflict ? 'unstaged' : side)}
+        aria-label={`${row.letter} ${row.path} — open ${isConflict ? 'the conflict editor' : `${side} patch`}`}
+        onClick={() => (isConflict ? onOpenConflict(row.path) : onOpen(row.path, side))}
       >
         <span className={`git-letter ${rowTone(row)}`}>{row.letter}</span>
         {view === 'tree' ? <TreeFileIcon path={row.path} /> : null}

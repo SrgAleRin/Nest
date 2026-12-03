@@ -30,6 +30,7 @@ they stay in the language they were written in.
 | [right-panel-plan.md](right-panel-plan.md) | the right panel rework (ADR-011) |
 | [right-panel-review-plan.md](right-panel-review-plan.md) | the right panel review and the follow-up work plan |
 | [extensions-plan.md](extensions-plan.md) | proposed implementation of plugin packages, themes and the plugin API |
+| [merge-conflicts-plan.md](merge-conflicts-plan.md) | Source Control conflict resolution and agent delegation |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.

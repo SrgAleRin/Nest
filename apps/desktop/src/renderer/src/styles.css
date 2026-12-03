@@ -4610,6 +4610,701 @@ code,
   min-height: 0;
 }
 
+/* ---------- conflict editor ---------- */
+
+/*
+ * The manual resolver: one header with the path and the two commits, the block
+ * cards, the draft and the two separate finishing actions. It scrolls inside
+ * its own column, so the tool tabs above never move.
+ */
+.conflict-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.conflict-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 6px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.conflict-path {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--text);
+  font: calc(11.5px * var(--density)) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conflict-path em {
+  overflow: hidden;
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conflict-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: calc(10px * var(--density));
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.conflict-badge.dirty {
+  border-color: color-mix(in srgb, var(--amber) 45%, transparent);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  color: var(--amber);
+}
+
+.conflict-head-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.conflict-roles {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 4px 10px 8px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+}
+
+.conflict-role {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.conflict-role em {
+  color: var(--dim);
+  font-style: normal;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: calc(10px * var(--density));
+}
+
+.conflict-error {
+  padding: 8px 10px;
+}
+
+.conflict-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 10px 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+  color: var(--amber);
+  font-size: calc(11px * var(--density));
+}
+
+.conflict-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.conflict-note {
+  margin: 6px 10px 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: calc(11px * var(--density));
+}
+
+.conflict-note.info {
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  color: var(--green);
+}
+
+.conflict-note.warn {
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  color: var(--amber);
+}
+
+.conflict-note.error {
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--red);
+}
+
+.conflict-resolved {
+  margin: 6px 10px 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--green) 40%, transparent);
+  border-radius: 6px;
+  color: var(--green);
+  font-size: calc(11px * var(--density));
+}
+
+.conflict-unsupported {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 10px;
+}
+
+.conflict-unsupported-title {
+  margin: 0;
+  color: var(--text);
+  font-size: calc(12px * var(--density));
+}
+
+.conflict-unsupported-detail {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+}
+
+.conflict-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+  padding: 8px 10px 0;
+}
+
+.conflict-blocks-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.conflict-blocks-head .section-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.conflict-blocks-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.conflict-blocks {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.conflict-blocks-empty {
+  padding: 8px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--dim);
+  font-size: calc(11px * var(--density));
+}
+
+.conflict-block {
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.conflict-block.is-selected {
+  border-color: var(--border-strong);
+}
+
+/* A block ticked for the agent keeps its own tint, apart from the open one. */
+.conflict-block.is-delegated {
+  border-color: color-mix(in srgb, var(--blue) 55%, transparent);
+  background: color-mix(in srgb, var(--blue) 8%, var(--panel));
+}
+
+.conflict-block-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  color: var(--muted);
+  font: calc(11px * var(--density)) var(--mono);
+  text-align: left;
+}
+
+.conflict-block-select {
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+
+.conflict-block-select:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.conflict-block-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.conflict-block-open:hover {
+  background: var(--panel-2);
+}
+
+/* The two delegation actions above the block cards. */
+.conflict-agent-bar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.conflict-agent-count {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+}
+
+.conflict-agent-request {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--dim);
+  font: calc(10px * var(--density)) var(--mono);
+  white-space: nowrap;
+}
+
+.conflict-block-range {
+  flex: 1;
+  min-width: 0;
+}
+
+.conflict-block-warning {
+  color: var(--amber);
+  font-family: var(--sans);
+}
+
+.conflict-block-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 8px 8px;
+}
+
+.conflict-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.conflict-side-label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.conflict-side-label em {
+  color: var(--muted);
+  font-style: normal;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.conflict-side pre {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-left: 2px solid var(--border);
+  border-radius: 0 6px 6px 0;
+  background: var(--surface-sunken);
+  color: var(--text);
+  font: calc(11.5px * var(--density)) / 1.45 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.conflict-side.current pre {
+  border-left-color: var(--green);
+}
+
+.conflict-side.incoming pre {
+  border-left-color: var(--blue);
+}
+
+.conflict-side.base pre {
+  border-left-color: var(--amber);
+}
+
+.conflict-block-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.conflict-editor {
+  flex: 1;
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
+}
+
+.conflict-editor-dirty {
+  color: var(--amber);
+  font-style: normal;
+}
+
+.conflict-editor-textarea {
+  flex: 1;
+  min-height: 180px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(12px * var(--density)) / 1.5 var(--mono);
+  resize: vertical;
+  outline: none;
+  tab-size: 2;
+}
+
+.conflict-editor-textarea:focus {
+  border-color: var(--blue);
+}
+
+.conflict-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.conflict-foot-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The proposal review of the conflict editor: paste field, block comparison
+   and the whole-file diff, all inside the same scrolling body. */
+.conflict-proposal {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.conflict-proposal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.conflict-proposal-request {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  font: calc(10px * var(--density)) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conflict-proposal-hint,
+.conflict-proposal-note {
+  margin: 0;
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+}
+
+.conflict-proposal-input {
+  min-height: 84px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(11.5px * var(--density)) / 1.5 var(--mono);
+  resize: vertical;
+  outline: none;
+  tab-size: 2;
+}
+
+.conflict-proposal-input:focus {
+  border-color: var(--blue);
+}
+
+.conflict-proposal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.conflict-proposal-error {
+  flex: 1;
+  min-width: 0;
+  color: var(--red);
+  font-size: calc(10.5px * var(--density));
+}
+
+.conflict-proposal-review {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.conflict-proposal-blocks,
+.conflict-proposal-file {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.conflict-proposal-file-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.conflict-proposal-block {
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.conflict-proposal-block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  color: var(--muted);
+  font: calc(11px * var(--density)) var(--mono);
+}
+
+.conflict-proposal-sides {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 8px 8px;
+}
+
+.conflict-proposal-sides .conflict-side {
+  flex: 1 1 180px;
+}
+
+.conflict-side.proposal pre {
+  border-left-color: color-mix(in srgb, var(--green) 45%, transparent);
+}
+
+.conflict-proposal-diff {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--surface-input);
+  font: calc(11.5px * var(--density)) / 1.45 var(--mono);
+}
+
+.conflict-diff-row {
+  display: flex;
+  gap: 6px;
+  padding: 0 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.conflict-diff-row.add {
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+}
+
+.conflict-diff-row.remove {
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+
+.conflict-diff-gutter {
+  flex: 0 0 34px;
+  color: var(--dim);
+  text-align: right;
+}
+
+.conflict-diff-sign {
+  flex: 0 0 8px;
+  color: var(--dim);
+}
+
+/* The delegation composer: one dialog over the editor, nothing modal in the
+   terminal layer behind it. */
+.conflict-dialog-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: color-mix(in srgb, #000 45%, transparent);
+}
+
+.conflict-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(720px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 18px 48px color-mix(in srgb, #000 45%, transparent);
+}
+
+.conflict-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.conflict-dialog-head .section-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.conflict-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.conflict-dialog-select,
+.conflict-dialog-textarea {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(11.5px * var(--density)) var(--mono);
+  outline: none;
+}
+
+.conflict-dialog-textarea {
+  min-height: 56px;
+  resize: vertical;
+}
+
+.conflict-dialog-select:focus,
+.conflict-dialog-textarea:focus {
+  border-color: var(--blue);
+}
+
+.conflict-dialog-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+}
+
+.conflict-dialog-empty p {
+  margin: 0;
+}
+
+.conflict-dialog-preview {
+  max-height: 260px;
+  margin: 0;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--surface-input);
+  color: var(--muted);
+  font: calc(11px * var(--density)) / 1.45 var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.conflict-dialog-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.conflict-dialog-note {
+  flex: 1;
+  min-width: 0;
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+}
+
 /* ---------- Git graph ---------- */
 
 .graph-panel {

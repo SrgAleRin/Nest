@@ -15,16 +15,29 @@ export interface GitOptions {
   timeout?: number;
 }
 
+/** Every git failure becomes a NestError with the command and its stderr. */
+function toGitError(args: string[], error: unknown): NestError {
+  const err = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
+  if (err.code === 'ENOENT') {
+    return new NestError('git_not_found', 'git is not installed or not on PATH');
+  }
+  const details = (err.stderr || err.stdout || err.message || '').trim();
+  return new NestError('git_failed', `git ${args.join(' ')} failed`, details);
+}
+
+/** execFile reports a missing workspace as ENOENT, like a missing executable. */
+function assertWorkspace(cwd: string): void {
+  if (!existsSync(cwd)) {
+    throw new NestError('workspace_missing', `Workspace not found: ${cwd}`);
+  }
+}
+
 export async function git(
   cwd: string,
   args: string[],
   options: GitOptions = {},
 ): Promise<GitResult> {
-  // execFile reports a missing working directory as ENOENT, exactly like a
-  // missing executable, so check the workspace first for an accurate error.
-  if (!existsSync(cwd)) {
-    throw new NestError('workspace_missing', `Workspace not found: ${cwd}`);
-  }
+  assertWorkspace(cwd);
   try {
     const { stdout, stderr } = await execFileAsync('git', args, {
       cwd,
@@ -35,12 +48,35 @@ export async function git(
     });
     return { stdout, stderr };
   } catch (error) {
-    const err = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
-    if (err.code === 'ENOENT') {
-      throw new NestError('git_not_found', 'git is not installed or not on PATH');
-    }
-    const details = (err.stderr || err.stdout || err.message || '').trim();
-    throw new NestError('git_failed', `git ${args.join(' ')} failed`, details);
+    throw toGitError(args, error);
+  }
+}
+
+/**
+ * Raw stdout of a git command, for object content that must not be decoded.
+ *
+ * `git cat-file -p <oid>` returns the bytes of a blob: a binary file or one in
+ * an encoding Nest does not support would be mangled by a utf8 read, and a
+ * lossy decode cannot tell e.g. an invalid sequence from a replacement
+ * character. Callers decode the buffer themselves and decide what to report.
+ */
+export async function gitBuffer(
+  cwd: string,
+  args: string[],
+  options: GitOptions = {},
+): Promise<Buffer> {
+  assertWorkspace(cwd);
+  try {
+    const result = (await execFileAsync('git', args, {
+      cwd,
+      encoding: 'buffer',
+      maxBuffer: 64 * 1024 * 1024,
+      windowsHide: true,
+      ...(options.timeout ? { timeout: options.timeout } : {}),
+    })) as unknown as { stdout: Buffer };
+    return result.stdout;
+  } catch (error) {
+    throw toGitError(args, error);
   }
 }
 

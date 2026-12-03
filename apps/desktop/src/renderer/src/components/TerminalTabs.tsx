@@ -3,6 +3,7 @@ import type { HarnessProfile, Session } from '@nest/shared';
 import { ChevronIcon, CloseIcon, HarnessIcon, PlusIcon } from './Icons';
 import { hasOverflow, revealTab, scrollTabsBy } from '../tabScroll';
 import type { CenterSurface, CenterTabId } from '../state/centerTabs';
+import { basename } from '../utils';
 
 /**
  * The one header strip of the center: the session tabs and the plus control on
@@ -258,10 +259,12 @@ export function NewTabControl({
   );
 }
 
-/** The tool tabs of the workbench: `Diff` and `Graph`, each with its own close. */
+/** The tool tabs of the workbench: `Diff`, `Graph`, `File` and the conflict editor. */
 export interface CenterToolTabsProps {
   open: Record<CenterTabId, boolean>;
   active: CenterSurface;
+  /** The path the `Resolve Conflict` tab edits; labels that tab. */
+  conflictPath?: string | null;
   onSelect: (tab: CenterTabId) => void;
   onClose: (tab: CenterTabId) => void;
 }
@@ -270,9 +273,20 @@ const TOOL_TABS: readonly { id: CenterTabId; label: string; title: string }[] = 
   { id: 'diff', label: 'Diff', title: 'The patch of this task in the center' },
   { id: 'graph', label: 'Graph', title: 'Every branch of this repository, read-only' },
   { id: 'file', label: 'File', title: 'Read-only preview of the selected file' },
+  {
+    id: 'conflict',
+    label: 'Resolve Conflict',
+    title: 'The two sides of one merge conflict, edited in the center',
+  },
 ];
 
-export function CenterToolTabs({ open, active, onSelect, onClose }: CenterToolTabsProps) {
+export function CenterToolTabs({
+  open,
+  active,
+  conflictPath = null,
+  onSelect,
+  onClose,
+}: CenterToolTabsProps) {
   const tabs = TOOL_TABS.filter((tab) => open[tab.id]);
   if (tabs.length === 0) return null;
   return (
@@ -286,7 +300,7 @@ export function CenterToolTabs({ open, active, onSelect, onClose }: CenterToolTa
           data-testid={`center-${tab.id}-tab`}
           data-tool={tab.id}
           className={`center-tool-tab ${active === tab.id ? 'selected' : ''}`}
-          title={tab.title}
+          title={tab.id === 'conflict' && conflictPath ? conflictPath : tab.title}
           onClick={() => onSelect(tab.id)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {
@@ -301,7 +315,11 @@ export function CenterToolTabs({ open, active, onSelect, onClose }: CenterToolTa
             }
           }}
         >
-          <span className="center-tool-tab-label">{tab.label}</span>
+          <span className="center-tool-tab-label">
+            {tab.id === 'conflict' && conflictPath
+              ? `Conflict: ${basename(conflictPath)}`
+              : tab.label}
+          </span>
           <button
             type="button"
             className="center-tool-tab-close"

@@ -13,7 +13,7 @@
 export type CenterSurface = 'terminal' | CenterTabId;
 
 /** A tool tab of the center, which the user can close. */
-export type CenterTabId = 'diff' | 'graph' | 'file';
+export type CenterTabId = 'diff' | 'graph' | 'file' | 'conflict';
 
 /** What the graph reads, mirroring the `scope` of `git.log`. */
 export type GraphScope = 'all' | 'branches' | 'head' | 'ref';
@@ -32,6 +32,11 @@ export interface FilePreviewTarget {
   ref: string | null;
 }
 
+/** The unmerged path the `Resolve Conflict` tab edits. */
+export interface ConflictTarget {
+  path: string;
+}
+
 export interface TaskCenterState {
   /** The surface on screen; always a surface that is open. */
   active: CenterSurface;
@@ -47,6 +52,8 @@ export interface TaskCenterState {
   graphRef: string | null;
   selectedCommitHash: string | null;
   fileTarget: FilePreviewTarget | null;
+  /** The path the `Resolve Conflict` tab edits; `null` closes that tab. */
+  conflictTarget: ConflictTarget | null;
 }
 
 export const EMPTY_CENTER_STATE: TaskCenterState = {
@@ -58,6 +65,7 @@ export const EMPTY_CENTER_STATE: TaskCenterState = {
   graphRef: null,
   selectedCommitHash: null,
   fileTarget: null,
+  conflictTarget: null,
 };
 
 export type CenterTabsMap = Readonly<Record<string, TaskCenterState>>;
@@ -128,10 +136,28 @@ export function openFilePreview(
 }
 
 /**
+ * Opens the conflict editor on one unmerged path. The tab is a real surface of
+ * the workbench, not a mode of the patch: the conflict of a different path is
+ * another target on the same tab, and closing it drops the target only.
+ */
+export function openConflict(state: TaskCenterState, path: string): TaskCenterState {
+  if (state.active === 'conflict' && state.conflictTarget?.path === path) return state;
+  return { ...state, active: 'conflict', conflictTarget: { path } };
+}
+
+/**
  * Closing the active tool returns to the terminals. Only the closed tab's
  * payload is dropped.
  */
 export function closeCenterTab(state: TaskCenterState, tab: CenterTabId): TaskCenterState {
+  if (tab === 'conflict') {
+    if (!state.conflictTarget) return state;
+    return {
+      ...state,
+      active: state.active === 'conflict' ? 'terminal' : state.active,
+      conflictTarget: null,
+    };
+  }
   if (tab === 'file') {
     if (!state.fileTarget) return state;
     return {
@@ -171,6 +197,7 @@ export function activateCenterSurface(
   if (surface === 'diff' && !state.diffOpen) return state;
   if (surface === 'graph' && !state.graphOpen) return state;
   if (surface === 'file' && !state.fileTarget) return state;
+  if (surface === 'conflict' && !state.conflictTarget) return state;
   return { ...state, active: surface };
 }
 
@@ -232,8 +259,15 @@ function sameCenterState(left: TaskCenterState, right: TaskCenterState): boolean
     left.graphOpen === right.graphOpen &&
     left.graphScope === right.graphScope &&
     left.graphRef === right.graphRef &&
-    left.selectedCommitHash === right.selectedCommitHash
+    left.selectedCommitHash === right.selectedCommitHash &&
+    sameConflictTarget(left.conflictTarget, right.conflictTarget)
   );
+}
+
+function sameConflictTarget(left: ConflictTarget | null, right: ConflictTarget | null): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return left.path === right.path;
 }
 
 /** The center state of every task, with the transitions above as methods. */
@@ -247,6 +281,8 @@ export interface CenterTabsStore {
   openCompareDiff(taskId: string, target: CompareDiffTarget): void;
   openGraph(taskId: string, focus?: GraphFocus): void;
   openFilePreview(taskId: string, target: FilePreviewTarget): void;
+  /** Opens (or retargets) the `Resolve Conflict` tab of one unmerged path. */
+  openConflict(taskId: string, path: string): void;
   closeCenterTab(taskId: string, tab: CenterTabId): void;
   activateCenterSurface(taskId: string, surface: CenterSurface): void;
   forgetTaskCenter(taskId: string): void;
@@ -299,6 +335,9 @@ export function createCenterTabsStore(): CenterTabsStore {
     },
     openFilePreview(taskId, target) {
       apply(taskId, (current) => openFilePreview(current, target));
+    },
+    openConflict(taskId, path) {
+      apply(taskId, (current) => openConflict(current, path));
     },
     closeCenterTab(taskId, tab) {
       apply(taskId, (current) => closeCenterTab(current, tab));

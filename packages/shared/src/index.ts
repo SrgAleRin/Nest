@@ -1,4 +1,5 @@
 export * from './comments.js';
+export * from './conflicts.js';
 export * from './extensions.js';
 export * from './plugins.js';
 export * from './themes.js';

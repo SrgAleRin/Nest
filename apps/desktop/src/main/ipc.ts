@@ -1,7 +1,9 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import {
+  formatConflictDelegationPrompt,
   rpcMethods,
   type AppInfo,
+  type ConflictDelegateFailureReason,
   type ExtensionRecord,
   type NestEvent,
   type RpcErrorShape,
@@ -195,6 +197,59 @@ export function registerIpc(context: IpcContext): void {
       core.git.checkout(taskId, branch, { create, from }),
 
     'git.discard': async ({ taskId, paths, side }) => core.git.discard(taskId, paths, side),
+
+    'git.conflict.read': ({ taskId, path }) => core.git.readConflict(taskId, path),
+
+    'git.conflict.save': ({ taskId, path, expectedSnapshot, content }) =>
+      core.git.saveConflict(taskId, path, expectedSnapshot, content),
+
+    'git.conflict.stage': ({ taskId, path, expectedSnapshot }) =>
+      core.git.stageConflict(taskId, path, expectedSnapshot),
+
+    'git.conflict.delegate': ({
+      taskId,
+      sessionId,
+      path,
+      requestId,
+      mode,
+      instruction,
+      blocks,
+      fileText,
+    }) => {
+      const task = core.tasks.get(taskId);
+      // The prompt is built before the session is checked, so a refusal can
+      // still show the user exactly what would have been sent.
+      const text = formatConflictDelegationPrompt({
+        requestId,
+        path,
+        mode,
+        instruction,
+        blocks,
+        fileText,
+      });
+      const refuse = (reason: ConflictDelegateFailureReason) => ({ sent: false, reason, text });
+
+      // A session that is gone is reported, not thrown: the editor stays usable
+      // and the user can start another session instead.
+      const target = (() => {
+        try {
+          return core.sessions.get(sessionId);
+        } catch {
+          return null;
+        }
+      })();
+      if (target === null) return refuse('no_active_session');
+      if (target.taskId !== task.id) return refuse('session_belongs_to_another_task');
+      // A stopped or failed session has no PTY to write into.
+      if (target.status !== 'running' && target.status !== 'idle') {
+        return refuse('session_not_running');
+      }
+      // A plain shell cannot answer the structured proposal the prompt asks for.
+      if (target.harnessId === 'shell') return refuse('unsupported_harness');
+
+      core.sessions.writeText(target.id, text);
+      return { sent: true, text };
+    },
 
     'files.list': ({ taskId, ref }) => core.files.list(taskId, ref),
 

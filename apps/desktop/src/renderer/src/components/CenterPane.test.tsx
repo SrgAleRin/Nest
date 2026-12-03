@@ -5,6 +5,7 @@ import { DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
 import { CenterPane, centerLayerClass, type CenterPaneProps } from './CenterPane';
 import {
   EMPTY_CENTER_STATE,
+  openConflict,
   openFilePreview,
   openGraph,
   openWorkingDiff,
@@ -93,7 +94,10 @@ function render(center: CenterPaneProps['center'], currentTask: Task | null = nu
 }
 
 /** The class list of one layer, without parsing the whole document. */
-function layerClass(html: string, name: 'terminal' | 'diff' | 'graph' | 'file'): string {
+function layerClass(
+  html: string,
+  name: 'terminal' | 'diff' | 'graph' | 'file' | 'conflict',
+): string {
   const match = new RegExp(`<div class="([^"]*)" data-testid="center-${name}-layer"`).exec(html);
   return match?.[1] ?? '';
 }
@@ -155,6 +159,20 @@ describe('center layers', () => {
     expect(html).toContain('data-testid="center-file-tab"');
     expect(html).toContain('src/main.ts');
     expect(html).toContain('feature (read-only)');
+  });
+
+  it('shows the conflict editor as its own layer and tab', () => {
+    const html = render(openConflict(EMPTY_CENTER_STATE, 'src/server.ts'), task);
+
+    expect(layerClass(html, 'conflict')).toContain('is-active');
+    expect(layerClass(html, 'terminal')).toContain('is-hidden');
+    expect(html).toContain('data-testid="center-conflict-tab"');
+    expect(html).toContain('Conflict: server.ts');
+    expect(html).toContain('data-testid="conflict-resolve-panel"');
+    // The editor of a conflict reads git; a task is what names the worktree.
+    expect(
+      layerClass(render(openConflict(EMPTY_CENTER_STATE, 'src/server.ts'), null), 'conflict'),
+    ).toBe('');
   });
 
   it('shows the tool tabs of the open surfaces only', () => {

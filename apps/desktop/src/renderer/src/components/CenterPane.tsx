@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   HarnessProfile,
   NestClient,
@@ -7,13 +7,18 @@ import type {
   TerminalPreferences,
   ThemeTerminalPalette,
 } from '@nest/shared';
+import { ConflictResolvePanel, useConflictDraft } from './ConflictResolvePanel';
+import { ConfirmAction } from './ConfirmAction';
+import type { ConfirmRequest } from '../confirm';
 import { DiffPanel } from './DiffPanel';
 import { FilePreviewPanel } from './FilePreviewPanel';
 import { GitGraphPanel, type GraphActions } from './GitGraphPanel';
 import { TerminalPane } from './TerminalPane';
 import { CenterToolTabs, NewTabControl, SessionTabStrip } from './TerminalTabs';
 import { useGitTaskMemory } from '../state/GitSnapshotProvider';
+import { conflictDrafts } from '../state/conflictDrafts';
 import type { CenterSurface, CenterTabId, TaskCenterState } from '../state/centerTabs';
+import { basename } from '../utils';
 
 /**
  * The class of one layer of the center. Layers are stacked in one box and the
@@ -72,25 +77,54 @@ export interface CenterPaneProps {
  */
 export function CenterPane(props: CenterPaneProps) {
   const { center, task } = props;
-  const { fileTarget } = center;
+  const { fileTarget, conflictTarget } = center;
   const surface = center.active;
   const taskId = task?.id ?? null;
   const memory = useGitTaskMemory(taskId);
   const onCloseTab = props.onCloseTab;
+  const conflictPath = conflictTarget?.path ?? null;
+  const conflictDraft = useConflictDraft(taskId ?? '', conflictPath ?? '');
+  /** Closing the conflict editor while its draft is unsaved asks first. */
+  const [discardDraft, setDiscardDraft] = useState<ConfirmRequest | null>(null);
+
+  const closeTab = (tab: CenterTabId): void => {
+    if (tab === 'conflict' && conflictDraft.dirty) {
+      setDiscardDraft({
+        title: `Discard the unsaved result of ${conflictPath ? basename(conflictPath) : 'this conflict'}?`,
+        body: [
+          'The editor holds changes that were never saved to the file.',
+          'Closing the tab drops them and reads the conflict from disk again.',
+        ],
+        acceptLabel: 'Discard and close',
+        destructive: true,
+      });
+      return;
+    }
+    onCloseTab(tab);
+  };
+
+  /** The user agreed: the draft goes, so reopening the tab reads the file. */
+  const discardAndClose = (): void => {
+    if (taskId !== null && conflictPath !== null) conflictDrafts.forget(taskId, conflictPath);
+    setDiscardDraft(null);
+    onCloseTab('conflict');
+  };
 
   // Escape closes the active tool tab. A panel that owns the key first (the
   // comment composer) marks the event handled, and the terminal surface is
-  // never closed this way.
+  // never closed this way. The draft confirmation owns Escape while it is up.
+  // The effect has no dependency array on purpose: the handler closes over the
+  // draft and the confirmation of this render, and re-registering is cheap.
   useEffect(() => {
-    if (surface === 'terminal') return;
+    if (surface === 'terminal' || discardDraft !== null) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
-      onCloseTab(surface);
+      closeTab(surface);
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [onCloseTab, surface]);
+  });
 
   const selectSession = (sessionId: string): void => {
     props.onSelectSession(sessionId);
@@ -120,10 +154,16 @@ export function CenterPane(props: CenterPaneProps) {
         </div>
 
         <CenterToolTabs
-          open={{ diff: center.diffOpen, graph: center.graphOpen, file: fileTarget !== null }}
+          open={{
+            diff: center.diffOpen,
+            graph: center.graphOpen,
+            file: fileTarget !== null,
+            conflict: conflictTarget !== null,
+          }}
           active={surface}
+          conflictPath={conflictPath}
           onSelect={props.onActivateSurface}
-          onClose={props.onCloseTab}
+          onClose={closeTab}
         />
       </div>
 
@@ -196,7 +236,37 @@ export function CenterPane(props: CenterPaneProps) {
             />
           </div>
         ) : null}
+
+        {conflictTarget !== null && taskId !== null ? (
+          <div
+            className={centerLayerClass(surface, 'conflict')}
+            data-testid="center-conflict-layer"
+          >
+            <ConflictResolvePanel
+              key={`${taskId}:${conflictTarget.path}`}
+              client={props.client}
+              taskId={taskId}
+              path={conflictTarget.path}
+              refreshKey={props.refreshKey}
+              sessions={props.sessions}
+              selectedSessionId={props.selectedSessionId}
+              harnesses={props.harnesses}
+              newSessionDefault={props.newSessionDefault}
+              onStartSession={props.onStart}
+              onActivateSurface={props.onActivateSurface}
+              onGitChanged={props.onGitChanged}
+            />
+          </div>
+        ) : null}
       </div>
+
+      {discardDraft !== null ? (
+        <ConfirmAction
+          request={discardDraft}
+          onAccept={discardAndClose}
+          onCancel={() => setDiscardDraft(null)}
+        />
+      ) : null}
     </section>
   );
 }

@@ -130,3 +130,5 @@ export type { ExtensionServiceOptions, ValidatedPackage } from './services/exten
 export { PluginStoreService } from './services/pluginStore.js';
 export { parseUnifiedDiff, buildUntrackedDiff } from './git/diff.js';
 export { gitDir } from './git/exec.js';
+export { detectOperation } from './git/conflicts.js';
+export type { ConflictOperationInfo } from './git/conflicts.js';
