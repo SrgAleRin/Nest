@@ -13,6 +13,12 @@ export interface GitResult {
 export interface GitOptions {
   /** Kill the child process after this many milliseconds (fetch, push). */
   timeout?: number;
+  /**
+   * Extra environment for this one command, merged over `process.env` by the
+   * caller. A rebase needs it: git reads its sequence editor from the
+   * environment, and the drop has to see one no profile can override.
+   */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** Every git failure becomes a NestError with the command and its stderr. */
@@ -45,6 +51,7 @@ export async function git(
       maxBuffer: 64 * 1024 * 1024,
       windowsHide: true,
       ...(options.timeout ? { timeout: options.timeout } : {}),
+      ...(options.env ? { env: options.env } : {}),
     });
     return { stdout, stderr };
   } catch (error) {

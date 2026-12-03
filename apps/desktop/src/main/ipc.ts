@@ -217,6 +217,11 @@ export function registerIpc(context: IpcContext): void {
     'git.revert': async ({ taskId, hashes, expectedHead, expectedBranch }) =>
       core.git.revert(taskId, hashes, { expectedHead, expectedBranch }),
 
+    'git.dropPreview': async ({ taskId, hashes }) => core.git.dropPreview(taskId, hashes),
+
+    'git.drop': async ({ taskId, hashes, expectedHead, expectedBranch }) =>
+      core.git.drop(taskId, hashes, { expectedHead, expectedBranch }),
+
     'git.operationContinue': async ({ taskId }) => core.git.operationContinue(taskId),
 
     'git.operationAbort': async ({ taskId }) => core.git.operationAbort(taskId),

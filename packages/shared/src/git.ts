@@ -187,6 +187,71 @@ export const GitCommitSchema = z.object({
 });
 export type GitCommit = z.infer<typeof GitCommitSchema>;
 
+/**
+ * The refs a `Drop from current branch` must never be offered on: the well-known
+ * default branches, plus the project's own base ref when it is a local branch.
+ */
+export const DROP_PROTECTED_BRANCHES: readonly string[] = ['main', 'master'];
+
+/**
+ * What every drop answer carries, because no local check can promise more: the
+ * refs Nest can read are the ones on this disk, and the server may have moved
+ * past them since the last fetch.
+ */
+export const DROP_LIMITATION_NOTICE =
+  'This check reads the refs known to this local repository only. It cannot prove the server has no newer state; fetch and compare before rewriting anything you did not create here.';
+
+/**
+ * A protected branch is one the project never rewrites by accident: the
+ * well-known defaults, and the base ref new tasks branch from when it is a
+ * local branch of the same name.
+ */
+export function isProtectedBranch(branch: string, baseRef: string | null = null): boolean {
+  if (DROP_PROTECTED_BRANCHES.includes(branch)) return true;
+  return baseRef !== null && baseRef === branch;
+}
+
+/**
+ * The answer to a `Drop from current branch` confirmation: whether the selected
+ * commits may be removed, and the exact range git would rewrite if they were.
+ * A refusal is data, not an error, so the panel can show the concrete reason.
+ */
+export const GitDropPreviewSchema = z.object({
+  allowed: z.boolean(),
+  /** Why the drop is refused; `null` when it is allowed. */
+  reason: z.string().nullable(),
+  /** Current local branch; `null` in a detached HEAD. */
+  branch: z.string().nullable(),
+  /** Commit HEAD resolved to; `null` in an unborn repository. */
+  head: z.string().nullable(),
+  /** Parent of the oldest selected commit: the base of the rebase. */
+  baseParent: z.string().nullable(),
+  /** Every commit the rebase rewrites, newest first, dropped ones included. */
+  rewrittenCommits: z.array(GitCommitSchema),
+  /** The selected commits actually dropped, in graph order. */
+  dropHashes: z.array(z.string()),
+  /** What local ref checks can and cannot promise. */
+  limitationNotice: z.string(),
+});
+export type GitDropPreview = z.infer<typeof GitDropPreviewSchema>;
+
+/**
+ * The outcome of one drop. A conflict stops the rebase with the commits still
+ * queued: `operation` is then `rebase`, and `git.operationContinue` or
+ * `git.operationAbort` ends it. The recovery ref exists either way.
+ */
+export const GitDropResultSchema = z.object({
+  status: GitStatusSchema,
+  completed: z.boolean(),
+  conflicted: z.boolean(),
+  operation: z.string().nullable(),
+  /** Ref pointing at the pre-drop HEAD, kept after the rewrite on purpose. */
+  recoveryRef: z.string(),
+  /** The one command that puts the original history back. */
+  restoreCommand: z.string(),
+});
+export type GitDropResult = z.infer<typeof GitDropResultSchema>;
+
 export const GitLogSchema = z.object({
   commits: z.array(GitCommitSchema),
   /** More commits exist past the requested window. */

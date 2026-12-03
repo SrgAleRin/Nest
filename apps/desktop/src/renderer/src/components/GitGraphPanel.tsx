@@ -6,6 +6,7 @@ import type {
   GitBranches,
   GitCommit,
   GitCommitSummary,
+  GitDropPreview,
   GitLog,
   NestClient,
   Task,
@@ -264,6 +265,11 @@ export function GitGraphPanel({
   /** The series waiting for its confirmation; `null` when no dialog is open. */
   const [sequence, setSequence] = useState<SequenceState | null>(null);
   const [sequenceBusy, setSequenceBusy] = useState(false);
+  /** The preview of a drop waiting for its confirmation. */
+  const [drop, setDrop] = useState<DropState | null>(null);
+  const [dropBusy, setDropBusy] = useState(false);
+  /** How to undo the last drop; shown until the user dismisses it. */
+  const [dropRecovery, setDropRecovery] = useState<DropRecovery | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
   /** Only the newest log answer may be applied; scope and search race. */
@@ -502,8 +508,10 @@ export function GitGraphPanel({
         commits: page?.commits ?? [],
         status,
         operation: sequencer.operation,
+        detached: branches?.detached ?? false,
+        baseRef: branches?.baseRef ?? null,
       }),
-    [page, selection, sequencer.operation, status],
+    [branches, page, selection, sequencer.operation, status],
   );
 
   /** The branch to offer in `Return to <branch>`, when it still exists. */
@@ -666,6 +674,101 @@ export function GitGraphPanel({
     }
     if (id === 'cherry-pick' || id === 'revert') {
       setSequence(sequenceRequest(id));
+      return;
+    }
+    if (id === 'drop') {
+      void requestDrop();
+    }
+  }
+
+  /**
+   * The drop asks git first: the preview is where a refusal lives, with the
+   * concrete reason (a protected branch, a published commit, a dirty tree), so
+   * the panel never opens a confirmation for a rewrite that cannot run.
+   */
+  async function requestDrop(): Promise<void> {
+    if (!taskId) return;
+    const hashes = selectedCommits(selection, page?.commits ?? []).map((commit) => commit.hash);
+    if (hashes.length === 0) return;
+    try {
+      const preview = await client.invoke('git.dropPreview', { taskId, hashes });
+      if (!preview.allowed) {
+        onNotify('warn', preview.reason ?? 'This commit cannot be dropped');
+        return;
+      }
+      setDrop({ preview, request: dropRequest(preview) });
+    } catch (previewError) {
+      onNotify('error', errorMessage(previewError));
+    }
+  }
+
+  /**
+   * The drop confirmation: the exact range git rewrites, the commits that leave
+   * it marked `drop`, and the two promises the operation makes — a recovery ref
+   * before it starts, and what local ref checks cannot know.
+   */
+  function dropRequest(preview: GitDropPreview): ConfirmRequest {
+    const dropped = new Set(preview.dropHashes);
+    const target = preview.branch ?? 'the current branch';
+    return {
+      title: `Drop ${commitCountLabel(preview.dropHashes.length)} from ${target}?`,
+      body: [
+        `Target: ${target}.`,
+        'Git replays the commits of this range in place and leaves out the ones marked drop (newest first):',
+        ...preview.rewrittenCommits.map(
+          (commit) =>
+            `${dropped.has(commit.hash) ? 'drop' : 'keep'} ${shortHash(commit.hash, 10)} ${commit.subject || '(no message)'}`,
+        ),
+        'Before the rebase starts, Nest keeps the current HEAD under a refs/nest-recovery/ ref, so the whole drop can be undone with git reset --hard <recoveryRef>.',
+        preview.limitationNotice,
+      ],
+      acceptLabel: 'Drop commits',
+      destructive: true,
+    };
+  }
+
+  async function confirmDrop(): Promise<void> {
+    if (!taskId || drop === null) return;
+    const { preview } = drop;
+    if (preview.head === null || preview.branch === null) return;
+    setDropBusy(true);
+    try {
+      const result = await client.invoke('git.drop', {
+        taskId,
+        hashes: preview.dropHashes,
+        expectedHead: preview.head,
+        expectedBranch: preview.branch,
+      });
+      setDrop(null);
+      // Both outcomes moved HEAD, so the status, the branches and the tree are
+      // read again before the next step; the recovery ref exists in both.
+      onGitChanged();
+      setDropRecovery({
+        recoveryRef: result.recoveryRef,
+        restoreCommand: result.restoreCommand,
+        dropped: commitCountLabel(preview.dropHashes.length),
+      });
+      if (result.conflicted) {
+        const first = result.status.files.find((file) => file.conflict) ?? null;
+        onNotify(
+          'warn',
+          `The drop stopped on a conflict${first ? ` in ${first.path}` : ''}; resolve and stage it, then continue or abort`,
+        );
+        if (first !== null) actions.onOpenConflict?.(first.path);
+      } else {
+        onNotify(
+          'info',
+          `Dropped ${commitCountLabel(preview.dropHashes.length)}; undo with ${result.restoreCommand}`,
+        );
+        actions.onSelection(clearSelection());
+      }
+      await refresh();
+    } catch (dropError) {
+      onNotify('error', errorMessage(dropError));
+      setDrop(null);
+      await refresh();
+    } finally {
+      setDropBusy(false);
     }
   }
 
@@ -1012,6 +1115,25 @@ export function GitGraphPanel({
         </div>
       ) : null}
 
+      {dropRecovery !== null ? (
+        <div className="graph-drop-note" data-testid="drop-recovery">
+          <span>
+            Dropped {dropRecovery.dropped}. Recovery ref{' '}
+            <code data-testid="drop-recovery-ref">{dropRecovery.recoveryRef}</code>; undo with{' '}
+            <code>{dropRecovery.restoreCommand}</code>.
+          </span>
+          <button
+            type="button"
+            className="mini-btn"
+            data-testid="drop-recovery-dismiss"
+            title="Hide this note; the recovery ref stays in the repository"
+            onClick={() => setDropRecovery(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
       {sequencer.operation !== null ? (
         <SequenceBanner
           operation={sequencer.operation}
@@ -1219,6 +1341,15 @@ export function GitGraphPanel({
         />
       ) : null}
 
+      {drop !== null ? (
+        <ConfirmAction
+          request={drop.request}
+          busy={dropBusy}
+          onAccept={() => void confirmDrop()}
+          onCancel={() => setDrop(null)}
+        />
+      ) : null}
+
       {branchForm !== null ? (
         <BranchFormDialog
           form={branchForm}
@@ -1334,6 +1465,20 @@ export function SelectionSummary({
       </ul>
     </div>
   );
+}
+
+/** A drop waiting for its confirmation: the verified preview and its dialog. */
+export interface DropState {
+  preview: GitDropPreview;
+  request: ConfirmRequest;
+}
+
+/** The recovery ref of the last drop, and the command that undoes it. */
+export interface DropRecovery {
+  recoveryRef: string;
+  restoreCommand: string;
+  /** `3 commits`, so the note says what went away. */
+  dropped: string;
 }
 
 /**
