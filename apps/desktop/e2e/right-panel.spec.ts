@@ -936,10 +936,15 @@ test('puts a conflicted merge in its own section without a stage action', async 
     await expect(row.getByRole('button', { name: 'Stage', exact: true })).toHaveCount(0);
     await expect(row.getByRole('button', { name: 'Unstage', exact: true })).toHaveCount(0);
     await expect(row.locator('.git-letter')).toHaveText('UU');
-    // Reading the conflict in the patch does not touch the index either.
+    // A conflict row is not a patch: it opens the conflict editor, and opening
+    // the editor does not touch the index either.
     const indexBefore = git(['ls-files', '--stage'], repo);
     await row.locator('.change-open').click();
-    await expect(page.locator('.diff-target-label')).toHaveText('conflict.txt · unstaged side');
+    await expect(page.locator('[data-testid="conflict-resolve-panel"]')).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.locator('[data-testid="center-conflict-layer"]')).toHaveClass(/is-active/);
+    await expect(page.locator('[data-testid="center-diff-layer"]')).toHaveCount(0);
     expect(git(['ls-files', '--stage'], repo)).toBe(indexBefore);
     expect(git(['status', '--porcelain'], repo)).toContain('UU conflict.txt');
   } finally {
