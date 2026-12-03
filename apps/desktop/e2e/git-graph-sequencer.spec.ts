@@ -27,6 +27,8 @@ const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'nest-sequencer-e2e-'));
 const repoPath = path.join(tempRoot, 'sequencer-repo');
 
 let app: ElectronApplication | null = null;
+/** Commit of the seeded `main`; every test starts from it. */
+let seedTip = '';
 /** The commit that introduced app.txt; undoing it conflicts with the edit on top. */
 let appHash = '';
 /** `series`: three commits that only add files, so a replay never conflicts. */
@@ -70,6 +72,15 @@ function unmerged(): string {
   return gitInRepo(['diff', '--name-only', '--diff-filter=U']);
 }
 
+/** A git call whose failure means "there was nothing to do", e.g. an abort. */
+function tryGitInRepo(args: string[]): void {
+  try {
+    gitInRepo(args);
+  } catch {
+    // No operation of that kind was in progress.
+  }
+}
+
 test.beforeAll(() => {
   mkdirSync(repoPath, { recursive: true });
   gitInRepo(['init', '-b', 'main']);
@@ -101,12 +112,37 @@ test.beforeAll(() => {
 
   gitInRepo(['switch', 'main']);
   write('app.txt', 'main\n');
-  commit('M');
+  seedTip = commit('M');
 });
 
-test.afterAll(async () => {
+/**
+ * Each test gets a private app root: its own database, user data and worktree
+ * directory. A shared root would hand the second test the database of the first,
+ * where the fixture repository is already registered.
+ */
+test.beforeEach(() => {
+  // The repository is one fixture, so the previous test's commits are undone
+  // instead of being inherited.
+  tryGitInRepo(['cherry-pick', '--abort']);
+  tryGitInRepo(['revert', '--abort']);
+  gitInRepo(['switch', '-f', 'main']);
+  gitInRepo(['reset', '--hard', seedTip]);
+  gitInRepo(['clean', '-f', '-d']);
+});
+
+test.afterEach(async () => {
   await app?.close().catch(() => {});
-  rmSync(tempRoot, { recursive: true, force: true });
+  app = null;
+});
+
+test.afterAll(() => {
+  try {
+    // Windows releases the handles of a closed app a moment later; the retry
+    // waits for them, and a tree that stays locked is reclaimed by the OS.
+    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    // The temp tree is left to the OS.
+  }
 });
 
 /** Opens the graph of the checkout task on every branch. */
@@ -153,7 +189,7 @@ async function runSeries(page: Page, action: 'cherry-pick' | 'revert'): Promise<
 }
 
 test('cherry-picks a series in graph order and continues through a conflict', async () => {
-  app = await launchNest({ root: tempRoot });
+  app = await launchNest({ root: path.join(tempRoot, 'run-cherry-pick') });
   const page = await app.firstWindow();
   await page.waitForSelector('.app', { timeout: 60_000 });
 
@@ -223,7 +259,7 @@ test('cherry-picks a series in graph order and continues through a conflict', as
 });
 
 test('aborts a conflicted revert back to the commit it started from', async () => {
-  app = await launchNest({ root: tempRoot });
+  app = await launchNest({ root: path.join(tempRoot, 'run-revert') });
   const page = await app.firstWindow();
   await page.waitForSelector('.app', { timeout: 60_000 });
 
