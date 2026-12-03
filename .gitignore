@@ -15,3 +15,5 @@ Thumbs.db
 .env.local
 .nest/
 .cache/
+# Local worktrees an agent kept inside the checkout; never part of the tree.
+git-graph-p*/
