@@ -8625,3 +8625,29 @@ button.status-plugin-item:hover {
   overflow-wrap: anywhere;
   text-align: left;
 }
+
+/* The recovery ref of a finished drop: what it points at, and the one command
+   that puts the original history back. Kept until the user dismisses it. */
+.graph-drop-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  flex: 0 0 auto;
+  margin: 0 8px 6px;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--green) 35%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--green) 7%, transparent);
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+  overflow-wrap: anywhere;
+}
+
+.graph-drop-note code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg);
+  font-family: var(--mono);
+}

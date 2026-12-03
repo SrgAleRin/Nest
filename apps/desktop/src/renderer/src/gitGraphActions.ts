@@ -1,4 +1,5 @@
 import type { GitCommit, GitStatus } from '@nest/shared';
+import { isProtectedBranch } from '@nest/shared';
 import type { GraphSelection } from './gitGraphSelection';
 import { selectedInGraphOrder, selectionCount } from './gitGraphSelection';
 
@@ -15,7 +16,8 @@ export type GraphActionId =
   | 'checkout-commit'
   | 'create-branch'
   | 'cherry-pick'
-  | 'revert';
+  | 'revert'
+  | 'drop';
 
 export interface GraphActionDescriptor {
   id: GraphActionId;
@@ -35,6 +37,10 @@ export interface GraphActionContext {
   status: GitStatus | null;
   /** Merge, rebase, cherry-pick or revert in progress, when the caller knows one. */
   operation?: string | null;
+  /** HEAD points at no branch, so there is no local branch to rewrite. */
+  detached?: boolean;
+  /** The project's base ref: dropping on it is protected like `main`. */
+  baseRef?: string | null;
 }
 
 export const MULTIPLE_CHECKOUT_REASON =
@@ -43,6 +49,8 @@ export const MULTIPLE_BRANCH_REASON =
   'Unavailable for multiple commits: a branch needs a single starting commit';
 export const MERGE_COMMIT_REASON =
   'Unavailable for a merge commit: a series replays single-parent commits only';
+export const ROOT_COMMIT_REASON =
+  'Unavailable for the root commit: it has no parent to rebase onto';
 
 /**
  * The commits the selection names, in graph order, as the inspector lists them.
@@ -171,6 +179,28 @@ export function graphActions(context: GraphActionContext): GraphActionDescriptor
   // working tree, on HEAD or on a merge in progress: one commit is enough.
   const askReason = count === 0 ? 'Select at least one commit to ask about it' : null;
 
+  // A drop rewrites the branch ref itself, so it needs the same quiet workspace
+  // as a series plus a local branch nobody shares.
+  const branch = context.status?.branch ?? null;
+  const detached = context.detached === true || branch === null || branch === 'HEAD';
+  const rootCommit = commits.find((commit) => commit.parents.length === 0) ?? null;
+  let dropReason: string | null = null;
+  if (count === 0) dropReason = 'Select at least one commit to drop';
+  else if (context.status === null) dropReason = 'The working tree is still being read';
+  else if (operation !== null) {
+    dropReason = `A ${operation} is in progress; finish or abort it first`;
+  } else if (context.status.files.length > 0) {
+    dropReason = 'The working tree has uncommitted changes; commit or discard them first';
+  } else if (detached) {
+    dropReason = 'Drop needs a local branch; HEAD is detached';
+  } else if (branch !== null && isProtectedBranch(branch, context.baseRef ?? null)) {
+    dropReason = `Drop is not allowed on ${branch}: it is a protected branch, so commits are never rewritten there`;
+  } else if (mergeCommit !== null) {
+    dropReason = MERGE_COMMIT_REASON;
+  } else if (rootCommit !== null) {
+    dropReason = ROOT_COMMIT_REASON;
+  }
+
   return [
     {
       id: 'open-commit-diff',
@@ -225,6 +255,15 @@ export function graphActions(context: GraphActionContext): GraphActionDescriptor
         sequenceReason ?? `Undo ${commitCountLabel(count)} with inverse commits, descendants first`,
       enabled: sequenceReason === null,
       disabledReason: sequenceReason,
+    },
+    {
+      id: 'drop',
+      label: 'Drop from current branch',
+      hint:
+        dropReason ??
+        `Remove ${commitCountLabel(count)} from ${branch ?? 'the current branch'}; the other commits of the range are replayed`,
+      enabled: dropReason === null,
+      disabledReason: dropReason,
     },
   ];
 }

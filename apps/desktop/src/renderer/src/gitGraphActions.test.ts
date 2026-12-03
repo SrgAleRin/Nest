@@ -4,6 +4,7 @@ import {
   MERGE_COMMIT_REASON,
   MULTIPLE_BRANCH_REASON,
   MULTIPLE_CHECKOUT_REASON,
+  ROOT_COMMIT_REASON,
   cherryPickOrder,
   commitCountLabel,
   graphActions,
@@ -73,6 +74,9 @@ const DIRTY: GitStatus = {
   ],
 };
 
+/** The same clean tree, on the branch a drop is meant for. */
+const CLEAN_FEATURE: GitStatus = { ...CLEAN, branch: 'feature' };
+
 const CONFLICTED: GitStatus = {
   ...CLEAN,
   files: [
@@ -100,8 +104,12 @@ function byId(id: string) {
 }
 
 describe('graph action availability', () => {
-  it('offers every action for one commit on a clean tree', () => {
-    const list = actions();
+  it('offers every action for one commit on a clean feature branch', () => {
+    const list = graphActions({
+      selection: selectSingle(EMPTY_GRAPH_SELECTION, 'c3'),
+      commits: CHAIN,
+      status: CLEAN_FEATURE,
+    });
     expect(list.map((action) => action.id)).toEqual([
       'open-commit-diff',
       'ask-agent',
@@ -109,6 +117,7 @@ describe('graph action availability', () => {
       'create-branch',
       'cherry-pick',
       'revert',
+      'drop',
     ]);
     expect(list.every((action) => action.enabled)).toBe(true);
     expect(list.every((action) => action.disabledReason === null)).toBe(true);
@@ -295,6 +304,102 @@ describe('series actions', () => {
   it('labels one commit in the singular', () => {
     expect(commitCountLabel(1)).toBe('1 commit');
     expect(commitCountLabel(3)).toBe('3 commits');
+  });
+});
+
+describe('drop from current branch', () => {
+  function dropAction(
+    status: GitStatus | null = CLEAN_FEATURE,
+    selection: GraphSelection = selectSingle(EMPTY_GRAPH_SELECTION, 'c3'),
+    extra: {
+      commits?: readonly GitCommit[];
+      operation?: string | null;
+      detached?: boolean;
+      baseRef?: string | null;
+    } = {},
+  ) {
+    return graphActions({
+      selection,
+      commits: extra.commits ?? CHAIN,
+      status,
+      ...(extra.operation !== undefined ? { operation: extra.operation } : {}),
+      ...(extra.detached !== undefined ? { detached: extra.detached } : {}),
+      ...(extra.baseRef !== undefined ? { baseRef: extra.baseRef } : {}),
+    }).find((action) => action.id === 'drop');
+  }
+
+  it('is offered for one commit on a local branch', () => {
+    const action = dropAction();
+    expect(action?.enabled).toBe(true);
+    expect(action?.disabledReason).toBeNull();
+    expect(action?.label).toBe('Drop from current branch');
+    expect(action?.hint).toContain('feature');
+  });
+
+  it('is offered for several commits, dropped or not', () => {
+    const selection = { activeHash: 'c3', selectedHashes: ['c3', 'c2'], anchorHash: 'c2' };
+    const action = dropAction(CLEAN_FEATURE, selection);
+    expect(action?.enabled).toBe(true);
+    expect(action?.hint).toContain('2 commits');
+  });
+
+  it('is unavailable without a selection', () => {
+    const action = dropAction(CLEAN_FEATURE, EMPTY_GRAPH_SELECTION);
+    expect(action?.enabled).toBe(false);
+    expect(action?.disabledReason).toBe('Select at least one commit to drop');
+  });
+
+  it('is unavailable on a protected branch', () => {
+    const action = dropAction(CLEAN);
+    expect(action?.enabled).toBe(false);
+    expect(action?.disabledReason).toContain('main');
+    expect(action?.disabledReason).toContain('protected branch');
+  });
+
+  it('is unavailable on the project base ref', () => {
+    const action = dropAction(CLEAN_FEATURE, selectSingle(EMPTY_GRAPH_SELECTION, 'c3'), {
+      baseRef: 'feature',
+    });
+    expect(action?.enabled).toBe(false);
+    expect(action?.disabledReason).toContain('protected branch');
+  });
+
+  it('is unavailable in a detached HEAD', () => {
+    const action = dropAction({ ...CLEAN_FEATURE, branch: 'HEAD' }, undefined, {
+      detached: true,
+    });
+    expect(action?.enabled).toBe(false);
+    expect(action?.disabledReason).toBe('Drop needs a local branch; HEAD is detached');
+  });
+
+  it('is unavailable on a dirty working tree', () => {
+    const action = dropAction({ ...DIRTY, branch: 'feature' });
+    expect(action?.enabled).toBe(false);
+    expect(action?.disabledReason).toContain('uncommitted changes');
+  });
+
+  it('is unavailable while another operation is in progress', () => {
+    const action = dropAction(CLEAN_FEATURE, undefined, { operation: 'rebase' });
+    expect(action?.enabled).toBe(false);
+    expect(action?.disabledReason).toBe('A rebase is in progress; finish or abort it first');
+  });
+
+  it('says the working tree is still being read instead of guessing it is clean', () => {
+    const action = dropAction(null);
+    expect(action?.enabled).toBe(false);
+    expect(action?.disabledReason).toContain('still being read');
+  });
+
+  it('is unavailable for the root commit and for a merge commit', () => {
+    const root = dropAction(CLEAN_FEATURE, selectSingle(EMPTY_GRAPH_SELECTION, 'c1'));
+    expect(root?.enabled).toBe(false);
+    expect(root?.disabledReason).toBe(ROOT_COMMIT_REASON);
+
+    const merge = dropAction(CLEAN_FEATURE, selectSingle(EMPTY_GRAPH_SELECTION, 'm1'), {
+      commits: [MERGE],
+    });
+    expect(merge?.enabled).toBe(false);
+    expect(merge?.disabledReason).toBe(MERGE_COMMIT_REASON);
   });
 });
 

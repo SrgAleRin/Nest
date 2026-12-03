@@ -26,6 +26,8 @@ import {
   GitCompareDiffSchema,
   GitCompareSchema,
   GitDiffSchema,
+  GitDropPreviewSchema,
+  GitDropResultSchema,
   GitLogSchema,
   GitOperationStateSchema,
   GitSequenceResultSchema,
@@ -391,6 +393,35 @@ export const rpcMethods = {
       expectedBranch: z.string().min(1).max(250).nullable().optional(),
     }),
     result: GitSequenceResultSchema,
+  },
+
+  /**
+   * Whether the selected commits may be dropped from the current local branch,
+   * and the exact range the rewrite would touch. A refusal is a result here, so
+   * the panel can explain it before the user confirms anything.
+   */
+  'git.dropPreview': {
+    params: z.object({
+      taskId: id,
+      /** Commits to drop, in graph order (newest first). */
+      hashes: z.array(z.string().min(1).max(250)).min(1).max(64),
+    }),
+    result: GitDropPreviewSchema,
+  },
+
+  /**
+   * Drops the selected commits with one controlled interactive rebase. The
+   * HEAD and the branch the caller saw are required: a rewrite is never run on
+   * a checkout that moved since the graph was read.
+   */
+  'git.drop': {
+    params: z.object({
+      taskId: id,
+      hashes: z.array(z.string().min(1).max(250)).min(1).max(64),
+      expectedHead: z.string().min(1).max(250),
+      expectedBranch: z.string().min(1).max(250),
+    }),
+    result: GitDropResultSchema,
   },
 
   /** Finishes the merge, rebase, cherry-pick or revert that is in progress. */

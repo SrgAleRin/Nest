@@ -2,6 +2,8 @@ import {
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   DEFAULT_UPDATE_FEED_URL,
+  DROP_LIMITATION_NOTICE,
+  isProtectedBranch,
   formatConflictDelegationPrompt,
   hasConflictMarkers,
   parseConflictBlocks,
@@ -23,6 +25,7 @@ import type {
   GitBranches,
   GitCommit,
   GitDiff,
+  GitDropPreview,
   GitOperation,
   GitStatus,
   HarnessProfile,
@@ -858,6 +861,114 @@ export function createMockClient(): NestClient {
     worktreesRoot: 'C:\\Users\\mock\\AppData\\Roaming\\Nest\\worktrees',
     defaultWorktreesRoot: 'C:\\Users\\mock\\AppData\\Roaming\\Nest\\worktrees',
   };
+
+  /**
+   * The mock's stand-in for `analyzeDrop`: the same refusals in the same order,
+   * read from the fixture instead of git. The fixture sits on `main` with
+   * uncommitted changes, so it demonstrates the refusal path honestly.
+   */
+  function dropPreview(params: Record<string, unknown>): GitDropPreview {
+    const hashes = ((params.hashes as string[] | undefined) ?? []).map((hash) =>
+      hash.toLowerCase(),
+    );
+    const head = branches.local.find((branch) => branch.current)?.tip ?? null;
+    const branch = branches.detached ? null : branches.current;
+    const ancestorsOf = (hash: string): Set<string> => {
+      const seen = new Set<string>();
+      const stack = [hash];
+      while (stack.length > 0) {
+        const next = stack.pop() as string;
+        if (seen.has(next)) continue;
+        seen.add(next);
+        for (const parent of commitByHash.get(next)?.parents ?? []) stack.push(parent);
+      }
+      return seen;
+    };
+    const short = (hash: string): string => hash.slice(0, 10);
+    const refuse = (reason: string): GitDropPreview => ({
+      allowed: false,
+      reason,
+      branch,
+      head,
+      baseParent: null,
+      rewrittenCommits: [],
+      dropHashes: [],
+      limitationNotice: DROP_LIMITATION_NOTICE,
+    });
+
+    if (hashes.length === 0) return refuse('Select at least one commit to drop');
+    if (operation !== null) {
+      return refuse(`A ${operation} is in progress; finish or abort it first`);
+    }
+    if (status.files.length > 0) {
+      return refuse(
+        'The working tree has uncommitted changes; commit or discard them before dropping',
+      );
+    }
+    if (branch === null) return refuse('Drop needs a local branch; HEAD is detached');
+    if (isProtectedBranch(branch, branches.baseRef)) {
+      return refuse(
+        `Drop is not allowed on ${branch}: it is a protected branch, so commits are never rewritten there`,
+      );
+    }
+
+    const selected = hashes.flatMap((hash) => {
+      const commit = commitByHash.get(hash);
+      return commit ? [commit] : [];
+    });
+    if (selected.length !== hashes.length) {
+      return refuse('A selected commit is not in this repository anymore');
+    }
+    for (const commit of selected) {
+      if (commit.parents.length === 0) {
+        return refuse(`${short(commit.hash)} is the root commit: it has no parent to rebase onto`);
+      }
+      if (commit.parents.length > 1) {
+        return refuse(`${short(commit.hash)} is a merge commit; a linear rewrite cannot remove it`);
+      }
+    }
+
+    let oldest = selected[0]!;
+    for (const commit of selected.slice(1)) {
+      if (ancestorsOf(oldest.hash).has(commit.hash)) {
+        oldest = commit;
+        continue;
+      }
+      if (!ancestorsOf(commit.hash).has(oldest.hash)) {
+        return refuse(
+          `${short(oldest.hash)} and ${short(commit.hash)} are not on one line, so no single range can be rewritten`,
+        );
+      }
+    }
+    const baseParent = oldest.parents[0] ?? null;
+    if (baseParent === null) {
+      return refuse(`${short(oldest.hash)} has no parent to rebase onto`);
+    }
+    const headCommit = head === null ? undefined : commitByHash.get(head);
+    if (!headCommit) return refuse('Nothing is committed yet, so there is nothing to drop');
+
+    const rewritten = ancestorsOf(headCommit.hash);
+    for (const hash of ancestorsOf(baseParent)) rewritten.delete(hash);
+    const range = commits.filter((commit) => rewritten.has(commit.hash));
+    const merge = range.find((commit) => commit.parents.length !== 1);
+    if (merge) {
+      return refuse(
+        `The range from ${short(baseParent)} to HEAD contains a merge or a root commit (${short(merge.hash)}); drop needs a strictly linear range`,
+      );
+    }
+    return {
+      allowed: true,
+      reason: null,
+      branch,
+      head,
+      baseParent,
+      rewrittenCommits: range,
+      dropHashes: range
+        .filter((commit) => hashes.includes(commit.hash))
+        .map((commit) => commit.hash),
+      limitationNotice: DROP_LIMITATION_NOTICE,
+    };
+  }
 
   async function handle(method: RpcMethod, params: Record<string, unknown>): Promise<unknown> {
     switch (method) {
@@ -1762,6 +1873,46 @@ export function createMockClient(): NestClient {
         operation = null;
         emit({ type: 'git:changed', taskId: String(params.taskId) });
         return { status, completed: true, conflicted: false, operation: null };
+      }
+      case 'git.dropPreview': {
+        return dropPreview(params);
+      }
+      case 'git.drop': {
+        const tip = branches.local.find((branch) => branch.current)?.tip ?? null;
+        if (params.expectedHead !== undefined && params.expectedHead !== tip) {
+          throw new Error('HEAD moved since the history was read');
+        }
+        const preview = dropPreview(params);
+        if (!preview.allowed) throw new Error(preview.reason ?? 'Drop is not allowed');
+        const dropped = new Set(preview.dropHashes);
+        // The preview has no rebase to run, so the dropped commits leave the
+        // fixture at once and every kept commit points past them.
+        const parents = new Map(commits.map((commit) => [commit.hash, commit.parents]));
+        const kept = commits.filter((commit) => !dropped.has(commit.hash));
+        for (const commit of kept) {
+          const resolved: string[] = [];
+          for (const parent of parents.get(commit.hash) ?? []) {
+            let next: string | null = parent;
+            while (next !== null && dropped.has(next)) next = parents.get(next)?.[0] ?? null;
+            if (next !== null && !resolved.includes(next)) resolved.push(next);
+          }
+          commit.parents = resolved;
+        }
+        commits.splice(0, commits.length, ...kept);
+        const head = kept[0]?.hash ?? null;
+        for (const branch of branches.local) if (branch.current && head !== null) branch.tip = head;
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return {
+          status,
+          completed: true,
+          conflicted: false,
+          operation: null,
+          recoveryRef:
+            preview.branch === null
+              ? 'refs/nest-recovery/head'
+              : `refs/nest-recovery/${preview.branch}`,
+          restoreCommand: `git reset --hard refs/nest-recovery/${preview.branch ?? 'head'}`,
+        };
       }
       case 'git.operationContinue': {
         if (operation === null) throw new Error('No operation is in progress');

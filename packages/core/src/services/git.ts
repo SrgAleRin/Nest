@@ -17,6 +17,8 @@ import type {
   GitCompare,
   GitCompareDiff,
   GitDiff,
+  GitDropPreview,
+  GitDropResult,
   GitFile,
   GitLog,
   GitOperationState,
@@ -43,6 +45,7 @@ import { parseNumstat, sumNumstat, type NumstatSides } from '../git/numstat.js';
 import { assertRef } from '../git/refs.js';
 import { parseStatus } from '../git/status.js';
 import { readConflict, saveConflict, stageConflict, detectOperation } from '../git/conflicts.js';
+import { analyzeDrop, recoveryRefName, restoreCommand, runDropRebase } from '../git/drop.js';
 import type { TaskService } from './tasks.js';
 
 const BINARY_CHECK_BYTES = 8000;
@@ -112,6 +115,17 @@ export interface SequenceOptions {
   expectedHead?: string;
   /** Branch the series must run on; `null` means detached HEAD. */
   expectedBranch?: string | null;
+}
+
+/**
+ * The checkout a drop must still be on. It pins both halves, because a drop
+ * rewrites the branch ref instead of adding commits to it.
+ */
+export interface DropOptions {
+  /** Commit HEAD resolved to when the caller read the graph. */
+  expectedHead: string;
+  /** Branch the graph was read on; a rewrite never runs on another one. */
+  expectedBranch: string;
 }
 
 /** The two sequencer operations that replay or undo a series of commits. */
@@ -901,6 +915,85 @@ export class GitService {
     options: SequenceOptions = {},
   ): Promise<GitSequenceResult> {
     return this.runSequence(taskId, hashes, options, 'revert');
+  }
+
+  /**
+   * Whether the selected commits may be dropped from the current branch, and
+   * the exact range the rewrite would touch. Read-only: the panel asks this
+   * before it shows a confirmation, and the answer explains a refusal instead
+   * of throwing.
+   */
+  async dropPreview(taskId: string, hashes: string[]): Promise<GitDropPreview> {
+    const task = this.tasks.get(taskId);
+    const analysis = await analyzeDrop(task.workspacePath, {
+      hashes,
+      baseRef: this.projectBaseRef(task.projectId),
+    });
+    return {
+      allowed: analysis.allowed,
+      reason: analysis.refusal?.message ?? null,
+      branch: analysis.branch,
+      head: analysis.head,
+      baseParent: analysis.baseParent,
+      rewrittenCommits: analysis.range,
+      dropHashes: analysis.dropHashes,
+      limitationNotice: analysis.notice,
+    };
+  }
+
+  /**
+   * `Drop from current branch`: one controlled interactive rebase that marks the
+   * selected commits as `drop` and every other commit of the range as `pick`.
+   *
+   * The whole safety analysis runs again inside the mutation slot, so a fetch, a
+   * click or a checkout that landed meanwhile cannot slip between the preview
+   * and the rewrite. The recovery ref points at the pre-drop HEAD and is created
+   * before the rebase starts: `git reset --hard <recoveryRef>` restores the exact
+   * original history, even after a conflict was aborted the wrong way.
+   */
+  async drop(taskId: string, hashes: string[], options: DropOptions): Promise<GitDropResult> {
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    return this.mutations.run(cwd, async () => {
+      const analysis = await analyzeDrop(cwd, {
+        hashes,
+        baseRef: this.projectBaseRef(task.projectId),
+        expectedHead: options.expectedHead,
+        expectedBranch: options.expectedBranch,
+      });
+      if (!analysis.allowed || analysis.baseParent === null) {
+        throw new NestError(
+          analysis.refusal?.code ?? 'drop_not_allowed',
+          analysis.refusal?.message ?? 'Drop is not allowed in this checkout',
+        );
+      }
+
+      const recoveryRef = recoveryRefName(analysis.branch ?? 'head');
+      await git(cwd, ['update-ref', recoveryRef, options.expectedHead]);
+
+      const result = await runDropRebase(cwd, analysis.baseParent, analysis.dropHashes);
+      this.emit({ type: 'git:changed', taskId });
+      return {
+        status: await this.readAndSync(task),
+        completed: result.completed,
+        conflicted: result.conflicted,
+        operation: result.conflicted ? 'rebase' : null,
+        recoveryRef,
+        restoreCommand: restoreCommand(recoveryRef),
+      };
+    });
+  }
+
+  /**
+   * The project's configured base ref, read from the row instead of the git
+   * state: a drop must refuse the branch new tasks branch from even when it is
+   * not called `main`.
+   */
+  private projectBaseRef(projectId: string): string | null {
+    const row = this.db
+      .prepare('SELECT default_base_ref AS baseRef FROM projects WHERE id = ?')
+      .get(projectId) as { baseRef: string | null } | undefined;
+    return row?.baseRef ?? null;
   }
 
   /**
