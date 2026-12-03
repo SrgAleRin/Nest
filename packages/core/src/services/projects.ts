@@ -34,6 +34,7 @@ import { normalizeSetupScript } from './setup.js';
 
 export class ProjectService {
   private beforeRemove: (project: Project) => void | Promise<void> = () => {};
+  private afterAdd: (project: Project) => void | Promise<void> = () => {};
 
   constructor(
     private readonly db: Db,
@@ -46,6 +47,10 @@ export class ProjectService {
    */
   onBeforeRemove(handler: (project: Project) => void | Promise<void>): void {
     this.beforeRemove = handler;
+  }
+
+  onAfterAdd(handler: (project: Project) => void | Promise<void>): void {
+    this.afterAdd = handler;
   }
 
   list(): Project[] {
@@ -121,8 +126,11 @@ export class ProjectService {
       throw new NestError('project_exists', `${projectPath} is already added to Nest`);
     }
 
-    const head = await git(projectPath, ['rev-parse', '--verify', 'HEAD']).catch(() => null);
-    if (!head) {
+    if (
+      inspected.kind === 'main'
+        ? inspected.unborn
+        : !(await git(projectPath, ['rev-parse', '--verify', 'HEAD']).catch(() => null))
+    ) {
       throw new NestError(
         'empty_repository',
         'Repository has no commits yet. Create an initial commit before adding it to Nest.',
@@ -380,10 +388,13 @@ export class ProjectService {
    * between BEGIN and COMMIT, so a failed candidate leaves nothing behind.
    */
   private async insertProject(projectPath: string): Promise<{ project: Project; checkout: Task }> {
-    const branch = (await git(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
     // The base is resolved once, here, and stored: a checkout of another branch
     // later must not silently move where new tasks branch from.
-    const defaultBaseRef = await resolveDefaultBase(projectPath);
+    const [branchResult, defaultBaseRef] = await Promise.all([
+      git(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD']),
+      resolveDefaultBase(projectPath),
+    ]);
+    const branch = branchResult.stdout.trim();
     const projectId = newId();
     const checkoutId = newId();
     const createdAt = nowIso();
@@ -424,6 +435,7 @@ export class ProjectService {
     const project = this.get(projectId);
     const checkout = this.checkout(projectId);
     if (!checkout) throw new NestError('checkout_missing', 'Failed to create main checkout');
+    await this.afterAdd(project);
     return { project, checkout };
   }
 

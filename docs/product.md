@@ -153,7 +153,8 @@ conversations from supported CLIs separately from that scrollback.
 3. Nest checks that it is a git repository and remembers the default base ref: `origin/HEAD` if it
    resolves, otherwise the current branch. Without the network: a stale `origin/HEAD` is acceptable,
    `fetch` stays a separate action.
-4. The project appears in the tree. No worktrees are created, nothing starts.
+4. The project and its existing Git worktrees appear in the tree. Nest does not create a worktree,
+   run setup or start a session. Existing worktrees get the same workspace actions as new tasks.
 
 ### 5.2 Create a task
 

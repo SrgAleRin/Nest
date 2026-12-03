@@ -518,6 +518,9 @@ The detailed rework plan, the mockup, the stage breakdown and the outcome are in
   short — a relative path qualifier only where the tree does not already explain the directory — and
   search matches paths too. Folder rows only expand and collapse; a drag reorders a repository among
   its own siblings.
+- **Discovery follows repository boundaries.** Selecting a checkout does not scan its contents.
+  Composite discovery searches plain folders within a small depth, directory and time budget, and
+  stops at each repository. Pick independent nested repositories directly.
 - **A pure list planner (`sidebarPlan.ts`).** Filtering, search, the `Pinned` section, grouping
   (`Project` / `Status` / `None`), sorting (`Agent Activity` / `Recent` / `Name` / `Manual`, with a
   5-minute `CREATE_GRACE_MS` protection window so that background output in an old task does not sink a
@@ -967,9 +970,9 @@ of the desktop app, not of core, and is unpacked from asar (`asarUnpack`).
   registration is re-checked afterwards; Nest never deletes branches;
 - deleting a project stops and waits for every PTY of the project's tasks, the main checkout included;
   if a stop is not confirmed the project and all rows stay. After a confirmed stop only the records are
-  deleted (tasks, sessions, comments, settings), while the checkout and worktrees stay on disk and are
-  not registered again when the project is added back; Nest does not run `git worktree remove` to delete
-  a project;
+  deleted (tasks, sessions, comments, settings), while the checkout and worktrees stay on disk.
+  Adding the project back can register the remaining worktrees as tasks, without restoring old
+  task metadata. Nest does not run `git worktree remove` to delete a project;
 - submodules and LFS are not supported in the MVP, we show a warning;
 - a detached HEAD in a worktree task — the task is not created, an error is shown;
 - a detached HEAD in the main checkout — you can work, but we show a warning and refuse to create a
@@ -982,8 +985,9 @@ of the desktop app, not of core, and is unpacked from asar (`asarUnpack`).
   overwrite without a warning;
 - an attempt to create a second main checkout returns the existing singleton instead of creating a
   duplicate;
-- `git worktree list --porcelain` includes the main worktree (the project root) — during a sync we skip
-  it so as not to create a duplicate main checkout;
+- on project registration and at startup, `git worktree list --porcelain -z` finds existing linked
+  worktrees regardless of their location. Nest verifies their Git metadata, skips the main checkout
+  and existing tasks, and registers new entries as ordinary worktree tasks without running setup;
 - the workspace disappeared or was renamed outside — `git()` checks `cwd` and returns
   `workspace_missing` instead of a misleading `git_not_found`; the panel shows an error with a retry and
   the task stays in the list.

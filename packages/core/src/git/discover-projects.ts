@@ -10,13 +10,12 @@ import { gitOrNull } from './exec.js';
  * The selected folder may be a single checkout, a folder of repositories, or a
  * subdirectory of a checkout. Discovery never guesses: a candidate is reported
  * only when Git itself confirms that the candidate is the top level of a main
- * checkout. Linked worktrees and bare repositories are reported as warnings and
- * pruned, because neither can be registered as a project.
+ * checkout. Discovery stops at repository boundaries: worktrees belong to
+ * their main project, and independent nested repositories can be picked directly.
  */
 
 export type DiscoveryWarningCode =
   | 'unreadable_directory'
-  | 'symlink_skipped'
   | 'bare_repository'
   | 'linked_worktree'
   | 'empty_repository'
@@ -59,10 +58,11 @@ export type InspectedGitDirectory =
   | { kind: 'not_a_repository' }
   | { kind: 'nested_inside_repo'; topLevel: string; isLinkedWorktree: boolean };
 
-const DEFAULT_MAX_DEPTH = 10;
-const DEFAULT_MAX_DIRECTORIES = 10_000;
+const DEFAULT_MAX_DEPTH = 4;
+const DEFAULT_MAX_DIRECTORIES = 512;
 const DEFAULT_MAX_CANDIDATES = 500;
-const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 5_000;
+const DEPENDENCY_DIRECTORIES = new Set(['node_modules', '.pnpm', '.venv', '.cache']);
 
 const WINDOWS = process.platform === 'win32';
 
@@ -125,10 +125,14 @@ export async function inspectGitDirectory(dirPath: string): Promise<InspectedGit
   // not actually rooted here.
   if (marker?.isSymbolicLink()) return { kind: 'not_a_repository' };
 
-  const bare = await gitOrNull(canonical, ['rev-parse', '--is-bare-repository']);
-  if (bare === null) return { kind: 'not_a_repository' };
-
-  const gitDirRaw = await gitOrNull(canonical, ['rev-parse', '--git-dir']);
+  const metadata = await gitOrNull(canonical, [
+    'rev-parse',
+    '--is-bare-repository',
+    '--path-format=absolute',
+    '--git-dir',
+    '--git-common-dir',
+  ]);
+  const [bare, gitDirRaw, commonRaw] = metadata?.split(/\r?\n/) ?? [];
   if (!gitDirRaw) return { kind: 'not_a_repository' };
   const gitDir = await canonicalizeGitPath(canonical, gitDirRaw);
 
@@ -140,7 +144,6 @@ export async function inspectGitDirectory(dirPath: string): Promise<InspectedGit
   if (!topLevelRaw) return { kind: 'not_a_repository' };
   const topLevel = await canonicalizeExistingDirectory(topLevelRaw);
 
-  const commonRaw = await gitOrNull(canonical, ['rev-parse', '--git-common-dir']);
   const gitCommonDir = commonRaw ? await canonicalizeGitPath(canonical, commonRaw) : gitDir;
 
   if (!sameDirectory(topLevel, canonical)) {
@@ -156,32 +159,13 @@ export async function inspectGitDirectory(dirPath: string): Promise<InspectedGit
     return { kind: 'linked_worktree', topLevel, gitDir, gitCommonDir };
   }
 
-  const superproject = await gitOrNull(canonical, [
-    'rev-parse',
-    '--show-superproject-working-tree',
+  const [superproject, head] = await Promise.all([
+    gitOrNull(canonical, ['rev-parse', '--show-superproject-working-tree']),
+    gitOrNull(canonical, ['rev-parse', '--verify', 'HEAD']),
   ]);
   const isSubmodule =
     Boolean(superproject) || (marker?.isFile() === true && looksLikeSubmoduleGitDir(gitDir));
-  const head = await gitOrNull(canonical, ['rev-parse', '--verify', 'HEAD']);
-
   return { kind: 'main', topLevel, gitDir, isSubmodule, unborn: head === null };
-}
-
-/** A bare repository keeps HEAD, objects, refs and config without a `.git` entry. */
-function looksLikeBareRepository(entries: Dirent[]): boolean {
-  const byName = new Map(entries.map((entry) => [platformKey(entry.name), entry]));
-  const head = byName.get('head');
-  const config = byName.get('config');
-  const objects = byName.get('objects');
-  const refs = byName.get('refs');
-  return (
-    head !== undefined &&
-    config !== undefined &&
-    head.isDirectory() === false &&
-    config.isDirectory() === false &&
-    objects?.isDirectory() === true &&
-    refs?.isDirectory() === true
-  );
 }
 
 function errorMessage(error: unknown): string {
@@ -201,10 +185,9 @@ function describeReason(error: unknown): string {
  * Find the Git repositories at or below `inputPath`.
  *
  * The walk is breadth-first over sorted entry names, so the result is
- * deterministic. Directories that cannot contribute nested repositories (bare
- * repositories, linked worktrees) are pruned; `.git` metadata and symbolic links
- * are never entered. A bound that stops the walk, a subtree cut by the depth
- * limit, and any directory that cannot be read, all mark the scan incomplete.
+ * deterministic. Repositories are leaves; dependency directories, `.git`
+ * metadata and symbolic links are never entered. Limits and unreadable
+ * directories mark the scan incomplete.
  */
 export async function discoverProjects(
   inputPath: string,
@@ -229,6 +212,7 @@ export async function discoverProjects(
   const pending: Array<{ dirPath: string; depth: number }> = [{ dirPath: rootPath, depth: 0 }];
   let directoriesRead = 0;
   let depthLimitReported = false;
+  let enclosingRepoPath: string | null = null;
 
   while (pending.length > 0) {
     const current = pending.shift();
@@ -249,36 +233,31 @@ export async function discoverProjects(
       break;
     }
 
-    let entries: Dirent[];
-    try {
-      entries = await readdir(current.dirPath, { withFileTypes: true });
-    } catch (error) {
-      unreadable = true;
-      warn(
-        current.dirPath,
-        'unreadable_directory',
-        `Could not read ${current.dirPath}: ${describeReason(error)}`,
-      );
-      continue;
-    }
     directoriesRead += 1;
-    entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
-
-    const hasGitMarker = entries.some((entry) => platformKey(entry.name) === '.git');
-    let pruned = false;
-
-    if (hasGitMarker || looksLikeBareRepository(entries)) {
-      // Git is only spawned for directories that can plausibly be repositories.
+    const marker = await lstat(path.join(current.dirPath, '.git')).catch(() => null);
+    const bareHead = marker
+      ? null
+      : await lstat(path.join(current.dirPath, 'HEAD')).catch(() => null);
+    if (current.depth === 0 || marker?.isDirectory() || marker?.isFile() || bareHead?.isFile()) {
       const inspected = await inspectGitDirectory(current.dirPath).catch(
         (): InspectedGitDirectory => ({ kind: 'not_a_repository' }),
       );
 
       if (inspected.kind === 'bare') {
-        warn(current.dirPath, 'bare_repository', `Skipped bare repository ${current.dirPath}`);
-        pruned = true;
+        warn(current.dirPath, 'bare_repository', 'Bare repositories have no checkout to open');
+        continue;
       } else if (inspected.kind === 'linked_worktree') {
-        warn(current.dirPath, 'linked_worktree', `Skipped linked worktree ${current.dirPath}`);
-        pruned = true;
+        if (current.depth === 0) {
+          warn(current.dirPath, 'linked_worktree', 'Select its main checkout to add this worktree');
+        }
+        continue;
+      } else if (inspected.kind === 'nested_inside_repo' && current.depth === 0) {
+        if (inspected.isLinkedWorktree) {
+          warn(current.dirPath, 'linked_worktree', 'Select its main checkout to add this worktree');
+        } else {
+          enclosingRepoPath = inspected.topLevel;
+        }
+        continue;
       } else if (inspected.kind === 'main') {
         if (candidates.length >= maxCandidates) {
           truncated = true;
@@ -302,36 +281,33 @@ export async function discoverProjects(
           warn(
             inspected.topLevel,
             'empty_repository',
-            `Repository ${inspected.topLevel} has no commits yet`,
+            'An initial commit is required before this repository can be added',
           );
         }
-      }
-      // `not_a_repository` and `nested_inside_repo` keep their children in scope:
-      // a fake or corrupted marker must not hide real repositories below it.
-    }
-
-    if (pruned) continue;
-
-    for (const entry of entries) {
-      if (platformKey(entry.name) === '.git') continue;
-      const childPath = path.join(current.dirPath, entry.name);
-
-      if (entry.isSymbolicLink()) {
-        warn(childPath, 'symlink_skipped', `Skipped symbolic link or junction ${childPath}`);
         continue;
       }
-      let isDirectory = entry.isDirectory();
-      if (!isDirectory && !entry.isFile()) {
-        // File systems that report no type force one extra lstat.
-        const info = await lstat(childPath).catch(() => null);
-        if (!info) continue;
-        if (info.isSymbolicLink()) {
-          warn(childPath, 'symlink_skipped', `Skipped symbolic link or junction ${childPath}`);
-          continue;
-        }
-        isDirectory = info.isDirectory();
+    }
+
+    let entries: Dirent[];
+    try {
+      entries = await readdir(current.dirPath, { withFileTypes: true });
+    } catch (error) {
+      unreadable = true;
+      warn(
+        current.dirPath,
+        'unreadable_directory',
+        `Could not scan folder: ${describeReason(error)}`,
+      );
+      continue;
+    }
+    entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+
+    for (const entry of entries) {
+      const key = platformKey(entry.name);
+      if (!entry.isDirectory() || key === '.git' || DEPENDENCY_DIRECTORIES.has(key)) {
+        continue;
       }
-      if (!isDirectory) continue;
+      const childPath = path.join(current.dirPath, entry.name);
 
       if (current.depth + 1 > maxDepth) {
         // Only this subtree is cut: siblings already queued at or above the
@@ -349,29 +325,6 @@ export async function discoverProjects(
         continue;
       }
       pending.push({ dirPath: childPath, depth: current.depth + 1 });
-    }
-  }
-
-  let enclosingRepoPath: string | null = null;
-  if (candidates.length === 0) {
-    // Nothing to register below the selection: report the checkout that contains
-    // it so the UI can explain the folder instead of failing silently.
-    const inspected = await inspectGitDirectory(rootPath).catch((): InspectedGitDirectory => ({
-      kind: 'not_a_repository',
-    }));
-    if (inspected.kind === 'nested_inside_repo' && !inspected.isLinkedWorktree) {
-      enclosingRepoPath = inspected.topLevel;
-    } else if (inspected.kind === 'nested_inside_repo' || inspected.kind === 'linked_worktree') {
-      const topLevel = inspected.kind === 'nested_inside_repo' ? inspected.topLevel : null;
-      const alreadyReported = warnings.some(
-        (warning) =>
-          warning.code === 'linked_worktree' &&
-          (sameDirectory(warning.path, rootPath) ||
-            (topLevel !== null && sameDirectory(warning.path, topLevel))),
-      );
-      if (!alreadyReported) {
-        warn(rootPath, 'linked_worktree', `The selected folder belongs to a linked worktree`);
-      }
     }
   }
 

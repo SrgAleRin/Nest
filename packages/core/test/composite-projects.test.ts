@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { createCore, migrate, NestError, openDatabase, type Core } from '../src/index.js';
 import { migrations } from '../src/db/migrations.js';
+import * as gitExec from '../src/git/exec.js';
 import './gitEnv.js';
 
 const fakeHarnessScript = fileURLToPath(
@@ -134,6 +135,79 @@ describe('projects.add', () => {
       status: 'active',
     });
     expect(core.projects.findByPath(repo)?.id).toBe(project.id);
+  });
+
+  it('registers live nested and sibling Git worktrees as ordinary tasks', async () => {
+    const core = makeCore('external-worktrees');
+    const parent = scratch('external-worktrees');
+    const repo = repoWithCommit(path.join(parent, 'main'));
+    const nested = linkedWorktree(repo, path.join(repo, 'worktrees', 'nested'), 'feature/nested');
+    const sibling = path.join(parent, 'sibling worktree');
+    git(['worktree', 'add', '--detach', sibling], repo);
+    const missing = linkedWorktree(repo, path.join(parent, 'missing'), 'missing');
+    rmSync(missing, { recursive: true, force: true });
+    const unrelated = linkedWorktree(repo, path.join(parent, 'unrelated'), 'unrelated');
+    rmSync(unrelated, { recursive: true, force: true });
+    repoWithCommit(unrelated);
+
+    const { project } = await core.projects.add(repo);
+    const tasks = core.tasks.list(project.id);
+    expect(tasks).toHaveLength(3);
+    expect(tasks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          workspacePath: nested,
+          branch: 'feature/nested',
+          kind: 'worktree',
+          slug: 'nested',
+          baseRef: null,
+        }),
+        expect.objectContaining({ workspacePath: sibling, branch: 'HEAD', kind: 'worktree' }),
+      ]),
+    );
+    const external = tasks.find((task) => task.workspacePath === sibling)!;
+    await expect(core.tasks.setup(external.id)).resolves.toMatchObject({ setupError: null });
+    await core.tasks.archive(external.id);
+
+    expect(await core.tasks.syncLinkedWorktrees()).toBe(false);
+    expect(core.tasks.list(project.id)).toHaveLength(3);
+    expect(core.tasks.get(external.id).status).toBe('archived');
+    expect(existsSync(sibling)).toBe(true);
+    core.tasks.restore(external.id);
+    writeFileSync(path.join(sibling, 'dirty.txt'), 'local change');
+    await expect(core.tasks.remove(external.id)).rejects.toMatchObject({ code: 'workspace_dirty' });
+    await core.tasks.remove(external.id, { force: true });
+    expect(existsSync(sibling)).toBe(false);
+  });
+
+  it('backfills a previously registered project and leaves managed tasks unchanged', async () => {
+    const core = makeCore('backfill-worktrees');
+    const repo = repoWithCommit(scratch('backfill-main'));
+    const { project } = await core.projects.add(repo);
+    const external = linkedWorktree(repo, path.join(scratch('backfill-linked'), 'linked'));
+    const [managed, changed] = await Promise.all([
+      core.tasks.create({ projectId: project.id, title: 'Linked' }),
+      core.tasks.syncLinkedWorktrees(),
+    ]);
+
+    expect(changed).toBe(true);
+    const gitCalls = vi.spyOn(gitExec, 'git');
+    const metadataCalls = vi.spyOn(gitExec, 'gitOrNull');
+    try {
+      expect(await core.tasks.syncLinkedWorktrees()).toBe(false);
+      expect(gitCalls.mock.calls.map(([, args]) => args)).toEqual([
+        ['worktree', 'list', '--porcelain', '-z'],
+      ]);
+      expect(metadataCalls).not.toHaveBeenCalled();
+    } finally {
+      gitCalls.mockRestore();
+      metadataCalls.mockRestore();
+    }
+    expect(core.tasks.list(project.id)).toHaveLength(3);
+    expect(core.tasks.get(managed.id)).toEqual(managed);
+    expect(core.tasks.list(project.id)).toContainEqual(
+      expect.objectContaining({ workspacePath: external, kind: 'worktree', slug: 'linked-2' }),
+    );
   });
 
   it('resolves a subfolder of a main checkout to that checkout', async () => {

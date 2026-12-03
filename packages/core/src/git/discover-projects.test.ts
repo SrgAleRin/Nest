@@ -158,6 +158,7 @@ describe('discoverProjects', () => {
     const root = scratch('single');
     const repo = repoWithCommit(path.join(root, 'Проект с пробелом'));
     const expected = await canonical(repo);
+    await failReaddir(repo);
 
     const result = await discoverProjects(repo);
 
@@ -177,34 +178,35 @@ describe('discoverProjects', () => {
     expect(result.complete).toBe(true);
   });
 
-  it('finds nested repositories and keeps walking inside a main checkout', async () => {
+  it('finds repositories through plain folders and stops at checkouts and dependency folders', async () => {
     const root = scratch('composite');
     const alpha = repoWithCommit(path.join(root, 'alpha'));
     const beta = repoWithCommit(path.join(root, 'beta'));
     const inner = repoWithCommit(path.join(alpha, 'packages', 'inner'));
-    const other = repoWithCommit(path.join(beta, 'vendor', 'lib'));
+    const other = repoWithCommit(path.join(root, 'vendor', 'lib'));
+    repoWithCommit(path.join(root, 'node_modules', 'ignored'));
 
     const result = await discoverProjects(root);
 
     expect(result.candidates.map((candidate) => candidate.relativePath)).toEqual([
       'alpha',
-      'alpha/packages/inner',
       'beta',
-      'beta/vendor/lib',
+      'vendor/lib',
     ]);
     const byRelativePath = new Map(
       result.candidates.map((candidate) => [candidate.relativePath, candidate]),
     );
     expect(byRelativePath.get('alpha')?.path).toBe(await canonical(alpha));
     expect(byRelativePath.get('alpha')?.name).toBe('alpha');
-    expect(byRelativePath.get('alpha/packages/inner')?.path).toBe(await canonical(inner));
-    expect(byRelativePath.get('beta/vendor/lib')?.path).toBe(await canonical(other));
+    expect(byRelativePath.get('beta')?.path).toBe(await canonical(beta));
+    expect(byRelativePath.get('vendor/lib')?.path).toBe(await canonical(other));
+    expect((await discoverProjects(inner)).candidates[0]?.path).toBe(await canonical(inner));
     expect(result.enclosingRepoPath).toBeNull();
     expect(result.warnings).toEqual([]);
     expect(result.complete).toBe(true);
   });
 
-  it('treats an initialized submodule as a main checkout candidate', async () => {
+  it('recognizes an initialized submodule when selected directly', async () => {
     const root = scratch('submodule');
     const parent = repoWithCommit(path.join(root, 'parent'));
     const source = repoWithCommit(path.join(root, 'source'));
@@ -220,7 +222,9 @@ describe('discoverProjects', () => {
     );
 
     expect(byRelativePath.get('parent')).toMatchObject({ isSubmodule: false });
-    expect(byRelativePath.get('parent/vendor/lib')).toMatchObject({
+    expect(byRelativePath.has('parent/vendor/lib')).toBe(false);
+    const submodule = await discoverProjects(path.join(parent, 'vendor', 'lib'));
+    expect(submodule.candidates[0]).toMatchObject({
       isSubmodule: true,
       unborn: false,
       name: 'lib',
@@ -240,8 +244,7 @@ describe('discoverProjects', () => {
     const result = await discoverProjects(root);
 
     expect(result.candidates.map((candidate) => candidate.relativePath)).toEqual(['main']);
-    const warning = result.warnings.find((entry) => entry.code === 'linked_worktree');
-    expect(warning?.path).toBe(await canonical(linked));
+    expect(result.warnings).toEqual([]);
     expect(result.candidates.some((candidate) => candidate.path === path.resolve(hidden))).toBe(
       false,
     );
@@ -294,16 +297,18 @@ describe('discoverProjects', () => {
     expect(result.complete).toBe(true);
   });
 
-  it('does not climb out of a selection that holds a repository', async () => {
+  it('opens the enclosing checkout without scanning a selected subfolder', async () => {
     const root = scratch('inside-main-nested');
     const repo = repoWithCommit(path.join(root, 'repo'));
     const selection = path.join(repo, 'tools');
     repoWithCommit(path.join(selection, 'inner'));
+    await failReaddir(selection);
 
     const result = await discoverProjects(selection);
 
-    expect(result.candidates.map((candidate) => candidate.relativePath)).toEqual(['inner']);
-    expect(result.enclosingRepoPath).toBeNull();
+    expect(result.candidates).toEqual([]);
+    expect(result.enclosingRepoPath).toBe(await canonical(repo));
+    expect(result.warnings).toEqual([]);
   });
 
   it('skips a bare repository and prunes its subtree', async () => {
@@ -391,13 +396,7 @@ describe('discoverProjects', () => {
     const result = await discoverProjects(root);
 
     expect(result.candidates).toEqual([]);
-    expect(result.warnings.map((warning) => warning.code)).toEqual([
-      'symlink_skipped',
-      'symlink_skipped',
-    ]);
-    expect(result.warnings.map((warning) => warning.path)).toEqual(
-      [repoLink, folderLink].map((entry) => path.join(root, path.basename(entry))).sort(),
-    );
+    expect(result.warnings).toEqual([]);
     expect(result.complete).toBe(true);
   });
 
@@ -567,13 +566,13 @@ describe('discoverProjects', () => {
     expect(first.complete).toBe(true);
   });
 
-  it('lists the selected checkout before nested repositories', async () => {
+  it('returns only the selected checkout even when it contains other repositories', async () => {
     const root = repoWithCommit(scratch('dot-first'));
     repoWithCommit(path.join(root, 'nested'));
 
     const result = await discoverProjects(root);
 
-    expect(result.candidates.map((candidate) => candidate.relativePath)).toEqual(['.', 'nested']);
+    expect(result.candidates.map((candidate) => candidate.relativePath)).toEqual(['.']);
     expect(result.candidates[0]?.name).toBe(path.basename(root));
     expect(result.complete).toBe(true);
   });

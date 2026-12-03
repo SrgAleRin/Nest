@@ -181,7 +181,7 @@ export function ImportProjectsDialog({
                   {discovery.complete
                     ? 'The scan reported warnings'
                     : discovery.truncated
-                      ? 'The scan was truncated, so repositories may be missing'
+                      ? 'Some folders were not scanned. Add a missing repository directly.'
                       : 'The scan could not finish, so repositories may be missing'}
                 </span>
               </div>
@@ -189,7 +189,7 @@ export function ImportProjectsDialog({
                 <ul className="import-projects-warnings">
                   {discovery.warnings.map((warning) => (
                     <li key={`${warning.code}:${warning.path}`}>
-                      <code title={warning.path}>{warning.path}</code> {warning.message}
+                      {warning.message} <code title={warning.path}>{warning.path}</code>
                     </li>
                   ))}
                 </ul>

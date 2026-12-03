@@ -68,6 +68,9 @@ export function createCore(options: CoreOptions): Core {
     const current = settings.get();
     return { worktreeRoot: current.worktreeRoot, copyEnvFiles: current.copyEnvFiles };
   });
+  projects.onAfterAdd(async (project) => {
+    await tasks.registerLinkedWorktrees(project);
+  });
   const git = new GitService(db, tasks, emit);
   const files = new FilesService(tasks);
   const discovery = new HarnessDiscovery();

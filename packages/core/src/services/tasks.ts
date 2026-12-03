@@ -5,7 +5,6 @@ import {
   MAIN_CHECKOUT_SLUG,
   newId,
   nowIso,
-  slugify,
   type NestEvent,
   type Project,
   type Task,
@@ -15,10 +14,12 @@ import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
 import { baseRefExists, currentBranch } from '../git/base.js';
 import { git, gitOrNull } from '../git/exec.js';
+import { listLinkedWorktrees } from '../git/worktrees.js';
 import { ProjectService, normalizePath } from './projects.js';
 import { prepareWorkspace } from './setup.js';
 import { resolveWorktreesRoot } from './settings.js';
 import { toTask, type TaskRow } from './rows.js';
+import { insertWorktreeTask, nextTaskSlug } from './worktree-task.js';
 
 export interface CreateTaskInput {
   projectId: string;
@@ -85,9 +86,8 @@ export class TaskService {
   private beforeRemove: (task: Task) => void | Promise<void> = () => {};
   private beforeArchive: (task: Task) => void | Promise<void> = () => {};
   /**
-   * One tail per project: two concurrent creations would otherwise race for the
-   * same slug, workspace path and branch. The stored promise never rejects, so
-   * a failed creation does not block the next one.
+   * One tail per project keeps new and discovered tasks from racing for the
+   * same slug, workspace path or branch.
    */
   private readonly creating = new Map<string, Promise<unknown>>();
   /** Live and recently finished creations, keyed by the renderer's operation id. */
@@ -136,8 +136,7 @@ export class TaskService {
 
   get(taskId: string): Task {
     const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as
-      | TaskRow
-      | undefined;
+      TaskRow | undefined;
     if (!row) throw new NestError('task_not_found', `Task ${taskId} was not found`);
     return toTask(row);
   }
@@ -212,15 +211,10 @@ export class TaskService {
     this.pruneOperations();
     this.operations.set(operationId, operation);
 
-    const previous = this.creating.get(input.projectId) ?? Promise.resolve();
-    const run = previous.then(
-      () => this.createTask(input, operation, operationId),
-      () => this.createTask(input, operation, operationId),
-    );
-    const tail = run.catch(() => {});
-    this.creating.set(input.projectId, tail);
     try {
-      const task = await run;
+      const task = await this.queueRegistration(input.projectId, () =>
+        this.createTask(input, operation, operationId),
+      );
       operation.state = 'settled';
       operation.taskId = task.id;
       this.emit({
@@ -243,9 +237,60 @@ export class TaskService {
         ...(aborted ? {} : { message: errorText(error) }),
       });
       throw error;
-    } finally {
-      if (this.creating.get(input.projectId) === tail) this.creating.delete(input.projectId);
     }
+  }
+
+  private async queueRegistration<T>(projectId: string, register: () => Promise<T>): Promise<T> {
+    const previous = this.creating.get(projectId) ?? Promise.resolve();
+    const run = previous.then(register);
+    const tail = run.catch(() => {});
+    this.creating.set(projectId, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.creating.get(projectId) === tail) this.creating.delete(projectId);
+    }
+  }
+
+  async syncLinkedWorktrees(): Promise<boolean> {
+    const projects = this.projects.list();
+    let changed = false;
+    for (let index = 0; index < projects.length; index += 4) {
+      const results = await Promise.all(
+        projects.slice(index, index + 4).map((project) => this.registerLinkedWorktrees(project)),
+      );
+      changed = results.some(Boolean) || changed;
+    }
+    return changed;
+  }
+
+  /** Registers existing checkouts without fetching, creating a branch or running setup. */
+  registerLinkedWorktrees(project: Project): Promise<boolean> {
+    return this.queueRegistration(project.id, async () => {
+      // Include archived tasks so rediscovery preserves their metadata and state.
+      const tasks = this.list(project.id);
+      const linked = await listLinkedWorktrees(
+        project.path,
+        tasks.map((task) => task.workspacePath),
+      ).catch(() => []);
+      if (!linked.length || !this.projects.checkout(project.id)) return false;
+      const slugs = new Set(tasks.map((task) => task.slug));
+      for (const worktree of linked) {
+        const title = path.basename(worktree.path);
+        const slug = nextTaskSlug(title, slugs);
+        insertWorktreeTask(this.db, {
+          id: newId(),
+          projectId: project.id,
+          slug,
+          title,
+          branch: worktree.branch,
+          baseRef: null,
+          workspacePath: worktree.path,
+        });
+        slugs.add(slug);
+      }
+      return true;
+    });
   }
 
   /**
@@ -360,24 +405,16 @@ export class TaskService {
     }
 
     const id = newId();
-    const timestamp = nowIso();
     try {
-      this.db
-        .prepare(
-          `INSERT INTO tasks (id, project_id, kind, slug, title, branch, base_ref, workspace_path, status, created_at, updated_at)
-           VALUES (?, ?, 'worktree', ?, ?, ?, ?, ?, 'active', ?, ?)`,
-        )
-        .run(
-          id,
-          project.id,
-          slug,
-          input.title.trim(),
-          branch,
-          base,
-          worktreePath,
-          timestamp,
-          timestamp,
-        );
+      insertWorktreeTask(this.db, {
+        id,
+        projectId: project.id,
+        slug,
+        title: input.title.trim(),
+        branch,
+        baseRef: base,
+        workspacePath: worktreePath,
+      });
       operation.taskId = id;
       // Cancelled between the worktree and the row: the row is this operation's
       // own, so it goes away together with the worktree and the branch.
@@ -462,13 +499,7 @@ export class TaskService {
       ).map((row) => row.slug),
     );
 
-    const baseSlug = slugify(title);
-    let slug = baseSlug === 'main' ? 'main-task' : baseSlug;
-    let counter = 2;
-    while (existing.has(slug)) {
-      slug = `${baseSlug}-${counter}`;
-      counter += 1;
-    }
+    const slug = nextTaskSlug(title, existing);
 
     let branch = `nest/${slug}`;
     let branchCounter = 2;
@@ -739,7 +770,9 @@ export class TaskService {
     const task = this.get(taskId);
     if (task.status === 'active') return task;
     this.db
-      .prepare("UPDATE tasks SET status = 'active', archived_at = NULL, updated_at = ? WHERE id = ?")
+      .prepare(
+        "UPDATE tasks SET status = 'active', archived_at = NULL, updated_at = ? WHERE id = ?",
+      )
       .run(nowIso(), taskId);
     const updated = this.get(taskId);
     this.emit({ type: 'task:updated', task: updated });

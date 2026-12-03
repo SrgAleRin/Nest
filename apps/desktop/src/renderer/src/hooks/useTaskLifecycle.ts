@@ -218,18 +218,22 @@ export function useTaskLifecycle({
         const candidates = discovery.candidates;
         const first = candidates[0];
 
-        // The selected folder is exactly one main checkout: nothing to preview.
-        if (discovery.complete && candidates.length === 1 && first?.relativePath === '.') {
-          if (first.alreadyAdded && first.existingProjectId) {
-            await selectExistingCheckout(first.existingProjectId);
+        const direct = candidates.length === 1 && first?.relativePath === '.' ? first : null;
+        const projectPath = direct?.path ?? discovery.enclosingRepoPath;
+        if (discovery.complete && projectPath) {
+          const existingId = direct?.existingProjectId ?? discovery.enclosingProjectId;
+          if (existingId) {
+            await selectExistingCheckout(existingId);
             return;
           }
           const { project, checkout } = await client.invoke('projects.add', {
-            path: discovery.rootPath,
+            path: projectPath,
           });
           setProjects((prev) => upsert(prev, project));
           setTasks((prev) => upsert(prev, checkout));
           setSelectedTaskId(checkout.id);
+          const workspaces = await client.invoke('tasks.list', { projectId: project.id });
+          setTasks((prev) => workspaces.reduce((list, task) => upsert(list, task), prev));
           notify('info', `Added ${project.name}`);
           return;
         }
@@ -247,23 +251,6 @@ export function useTaskLifecycle({
             error: null,
             result: null,
           });
-          return;
-        }
-
-        // Nothing below the folder: a complete scan of a subdirectory of a main
-        // checkout keeps the old single-project flow.
-        if (discovery.complete && discovery.enclosingRepoPath) {
-          if (discovery.enclosingProjectId) {
-            await selectExistingCheckout(discovery.enclosingProjectId);
-            return;
-          }
-          const { project, checkout } = await client.invoke('projects.add', {
-            path: discovery.enclosingRepoPath,
-          });
-          setProjects((prev) => upsert(prev, project));
-          setTasks((prev) => upsert(prev, checkout));
-          setSelectedTaskId(checkout.id);
-          notify('info', `Added ${project.name}`);
           return;
         }
 
@@ -864,7 +851,7 @@ export function useTaskLifecycle({
       notify(
         skipped > 0 ? 'warn' : 'info',
         `Removed ${removed} archived workspace${removed === 1 ? '' : 's'}` +
-          (skipped > 0 ? `, skipped ${skipped} with local changes` : ''),
+          (skipped > 0 ? `, left ${skipped} untouched` : ''),
       );
     },
     [centerTabs, client, gitStore, notify, setTasks],

@@ -203,8 +203,13 @@ test('imports a composite folder, nests repositories, labels workspaces and surv
     await page.waitForSelector('.app', { timeout: 60_000 });
     // The platform repository is registered before the composite import, so the
     // preview has to mark it as already added instead of duplicating it.
-    await addProject(page, platform);
+    await stubDirectoryPicker(app, platform);
+    await addProjectButton(page).click();
     await expect(page.locator('.ws-group-header', { hasText: 'platform' })).toBeVisible();
+    await expect(
+      page.locator('[data-testid="workspace-card"]', { hasText: 'platform-linked' }),
+    ).toHaveAttribute('data-task-kind', 'worktree');
+    await expect(importDialog(page)).toHaveCount(0);
 
     // --- Preview, before any write ---------------------------------------
     await stubDirectoryPicker(app, suite);
@@ -220,14 +225,14 @@ test('imports a composite folder, nests repositories, labels workspaces and surv
       dialog.locator(`[data-relative-path="${relativePath}"]`);
     await expect(candidate('platform')).toHaveAttribute('data-already-added', 'true');
     await expect(candidate('platform')).toContainText('Already added');
-    await expect(candidate('platform/plugins/api')).toHaveAttribute('data-already-added', 'false');
+    await expect(candidate('platform/plugins/api')).toHaveCount(0);
     await expect(candidate('services/Проект с пробелом')).toHaveAttribute(
       'data-already-added',
       'false',
     );
     // The linked worktree is pruned from the candidates entirely.
     await expect(candidate('platform-linked')).toHaveCount(0);
-    await expect(dialog.locator('.import-projects-list li')).toHaveCount(3);
+    await expect(dialog.locator('.import-projects-list li')).toHaveCount(2);
     // Registered repositories cannot be checked twice.
     await expect(candidate('platform').locator('input[type="checkbox"]')).toBeDisabled();
 
@@ -242,10 +247,9 @@ test('imports a composite folder, nests repositories, labels workspaces and surv
     });
     expect(projectCount).toBe(1);
 
-    // --- Confirm a subset -------------------------------------------------
+    // --- Confirm the new repository --------------------------------------
     await addProjectButton(page).click();
     await expect(dialog).toBeVisible();
-    await candidate('platform/plugins/api').locator('input[type="checkbox"]').uncheck();
     await dialog.getByRole('button', { name: 'Import selected' }).click();
     await expect(dialog).toHaveCount(0, { timeout: 60_000 });
     await expect(page.locator('.toast')).toContainText('imported 1 repository');
@@ -261,7 +265,7 @@ test('imports a composite folder, nests repositories, labels workspaces and surv
     await expect(servicesRow).toBeVisible();
     expect(await rowDepth(platformRow)).toBe(1);
     expect(await rowDepth(servicesRow)).toBe(1);
-    // The unchecked repository was not imported.
+    // Repository contents were not scanned, so the nested repository was not imported.
     await expect(page.locator('.ws-group-header', { hasText: 'plugins/api' })).toHaveCount(0);
     // Hovering a repository row exposes its absolute path.
     expect(normalizeComparablePath(await platformRow.getAttribute('title'))).toBe(
