@@ -39,6 +39,7 @@ export interface DiscoverProjectsOptions {
   maxDepth?: number;
   maxDirectories?: number;
   maxCandidates?: number;
+  /** Optional time budget checked between directories. */
   timeoutMs?: number;
 }
 
@@ -61,7 +62,6 @@ export type InspectedGitDirectory =
 const DEFAULT_MAX_DEPTH = 4;
 const DEFAULT_MAX_DIRECTORIES = 512;
 const DEFAULT_MAX_CANDIDATES = 500;
-const DEFAULT_TIMEOUT_MS = 5_000;
 const DEPENDENCY_DIRECTORIES = new Set(['node_modules', '.pnpm', '.venv', '.cache']);
 
 const WINDOWS = process.platform === 'win32';
@@ -196,7 +196,7 @@ export async function discoverProjects(
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
   const maxDirectories = options.maxDirectories ?? DEFAULT_MAX_DIRECTORIES;
   const maxCandidates = options.maxCandidates ?? DEFAULT_MAX_CANDIDATES;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const { timeoutMs } = options;
 
   const rootPath = await canonicalizeExistingDirectory(inputPath);
   const candidates: DiscoveredGitCandidate[] = [];
@@ -208,7 +208,7 @@ export async function discoverProjects(
     warnings.push({ path: warningPath, code, message });
   };
 
-  const deadline = Date.now() + Math.max(0, timeoutMs);
+  const deadline = timeoutMs === undefined ? null : Date.now() + Math.max(0, timeoutMs);
   const pending: Array<{ dirPath: string; depth: number }> = [{ dirPath: rootPath, depth: 0 }];
   let directoriesRead = 0;
   let depthLimitReported = false;
@@ -218,7 +218,7 @@ export async function discoverProjects(
     const current = pending.shift();
     if (!current) break;
 
-    if (Date.now() >= deadline) {
+    if (deadline !== null && Date.now() >= deadline) {
       truncated = true;
       warn(rootPath, 'scan_truncated', `Scan stopped: the ${timeoutMs} ms time budget ran out`);
       break;

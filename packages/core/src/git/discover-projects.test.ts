@@ -13,7 +13,10 @@ import {
  * Directories whose `readdir` must fail. `chmod` cannot deny an owner access on
  * Windows, so the failure is injected instead of relying on file permissions.
  */
-const state = vi.hoisted(() => ({ unreadable: new Set<string>() }));
+const state = vi.hoisted(() => ({
+  unreadable: new Set<string>(),
+  onRead: undefined as (() => void) | undefined,
+}));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -32,7 +35,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       Object.assign(error, { code: 'EACCES' });
       throw error;
     }
-    return realReaddir(target, options);
+    const entries = await realReaddir(target, options);
+    state.onRead?.();
+    return entries;
   }) as unknown as typeof actual.readdir;
   return { ...actual, default: actual, readdir };
 });
@@ -478,6 +483,27 @@ describe('discoverProjects', () => {
     );
     expect(truncationWarnings).toHaveLength(1);
     expect(truncationWarnings[0]?.path).toBe(await canonical(path.join(root, 'a', 'deep')));
+  });
+
+  it('finishes discovery even when scanning takes more than five seconds', async () => {
+    const root = scratch('slow-scan');
+    repoWithCommit(path.join(root, 'alpha'));
+    repoWithCommit(path.join(root, 'beta'));
+
+    const started = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started);
+    try {
+      // Advance the clock when the root has been read but before any child is visited.
+      state.onRead = () => clock.mockReturnValue(started + 6_000);
+
+      const result = await discoverProjects(root);
+      expect(result.candidates.map((candidate) => candidate.relativePath)).toEqual(['alpha', 'beta']);
+      expect(result.complete).toBe(true);
+      expect(result.warnings).toEqual([]);
+    } finally {
+      state.onRead = undefined;
+      clock.mockRestore();
+    }
   });
 
   it('reports a truncated scan when a bound stops the walk', async () => {

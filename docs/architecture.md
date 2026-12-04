@@ -519,8 +519,8 @@ The detailed rework plan, the mockup, the stage breakdown and the outcome are in
   search matches paths too. Folder rows only expand and collapse; a drag reorders a repository among
   its own siblings.
 - **Discovery follows repository boundaries.** Selecting a checkout does not scan its contents.
-  Composite discovery searches plain folders within a small depth, directory and time budget, and
-  stops at each repository. Pick independent nested repositories directly.
+  Composite discovery limits depth, directories and candidates rather than imposing a fixed time
+  budget, and stops at each repository. Pick independent nested repositories directly.
 - **A pure list planner (`sidebarPlan.ts`).** Filtering, search, the `Pinned` section, grouping
   (`Project` / `Status` / `None`), sorting (`Agent Activity` / `Recent` / `Name` / `Manual`, with a
   5-minute `CREATE_GRACE_MS` protection window so that background output in an old task does not sink a
