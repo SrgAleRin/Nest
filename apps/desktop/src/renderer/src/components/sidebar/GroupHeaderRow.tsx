@@ -1,13 +1,44 @@
 import type { Project } from '@nest/shared';
 import type { CSSProperties, DragEvent as ReactDragEvent } from 'react';
 import type { SidebarRow } from '../../sidebarPlan';
-import { ChevronIcon, FolderIcon, MoreHorizontalIcon, PinIcon, PlusIcon } from '../Icons';
+import {
+  ChevronIcon,
+  FolderIcon,
+  GitMergeIcon,
+  MoreHorizontalIcon,
+  PinIcon,
+  PlusIcon,
+  RepoIcon,
+} from '../Icons';
 import { WorkflowStatusIcon } from './WorkspaceStatusSlot';
 
 export type GroupHeaderRowData = Extract<
   SidebarRow,
   { kind: 'pinned-header' | 'folder-header' | 'group-header' }
 >;
+
+/** What a header stands for: a saved folder, a repository, a status or pinned. */
+export type GroupHeaderKind = 'folder' | 'project' | 'status' | 'pinned';
+
+/** The one class that tells each header kind apart in the stylesheet. */
+const GROUP_HEADER_KIND_CLASSES: Record<GroupHeaderKind, string> = {
+  folder: 'ws-folder-header',
+  project: 'ws-project-header',
+  status: 'ws-status-header',
+  pinned: 'ws-pinned-header',
+};
+
+/** A composite root folder, a repository, a status group or the pinned section. */
+export function groupHeaderKind(row: GroupHeaderRowData): GroupHeaderKind {
+  if (row.kind === 'pinned-header') return 'pinned';
+  if (row.kind === 'folder-header') return 'folder';
+  return row.groupType === 'project' ? 'project' : 'status';
+}
+
+/** The semantic modifier class for a header row, so kinds never blur together. */
+export function groupHeaderKindClass(row: GroupHeaderRowData): string {
+  return GROUP_HEADER_KIND_CLASSES[groupHeaderKind(row)];
+}
 
 export interface GroupHeaderRowProps {
   row: GroupHeaderRowData;
@@ -28,6 +59,10 @@ export interface GroupHeaderRowProps {
   onDropProject?: (projectId: string) => void;
   onDragEndProject?: () => void;
   dragOver?: boolean;
+  /** The first top-level header keeps its space; the following ones separate. */
+  firstGroup?: boolean;
+  /** Worktrees folded away as already merged into the main checkout. */
+  mergedCount?: number;
 }
 
 /**
@@ -49,7 +84,10 @@ export function GroupHeaderRow({
   onDropProject,
   onDragEndProject,
   dragOver = false,
+  firstGroup = false,
+  mergedCount = 0,
 }: GroupHeaderRowProps) {
+  const kind = groupHeaderKind(row);
   const project =
     row.kind === 'group-header' && row.groupType === 'project' ? row.project : undefined;
   const workflowStatus = row.kind === 'group-header' ? row.workflowStatus : undefined;
@@ -82,10 +120,11 @@ export function GroupHeaderRow({
 
   const className = [
     'ws-group-header',
-    folder ? 'ws-folder-header' : '',
+    groupHeaderKindClass(row),
     row.collapsed ? 'collapsed' : 'expanded',
     focused ? 'focused' : '',
     dragOver ? 'drag-over' : '',
+    !firstGroup && row.depth === 0 ? 'ws-group-separated' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -111,6 +150,7 @@ export function GroupHeaderRow({
       role="button"
       tabIndex={focused ? 0 : -1}
       title={title}
+      data-group-kind={kind}
       aria-expanded={!row.collapsed}
       style={{ '--tree-depth': row.depth } as CSSProperties}
       onClick={() => onToggleCollapse(row.key)}
@@ -134,13 +174,15 @@ export function GroupHeaderRow({
         <ChevronIcon size={11} />
       </span>
       <span className="ws-group-icon" aria-hidden="true">
-        {row.kind === 'pinned-header' ? (
+        {kind === 'pinned' ? (
           <PinIcon size={12} />
+        ) : kind === 'folder' ? (
+          <FolderIcon size={11} />
+        ) : kind === 'project' ? (
+          <RepoIcon size={12} />
         ) : workflowStatus ? (
           <WorkflowStatusIcon status={workflowStatus} size={12} />
-        ) : (
-          <FolderIcon size={12} />
-        )}
+        ) : null}
       </span>
       <span className="ws-group-label">
         {row.kind === 'pinned-header' ? (
@@ -157,6 +199,13 @@ export function GroupHeaderRow({
         </span>
       ) : null}
       <span className="ws-group-count">{folder ? folder.projectCount : row.count}</span>
+
+      {project && mergedCount > 0 && !row.collapsed ? (
+        <span className="ws-group-merged" title={`${mergedCount} merged worktrees`}>
+          <GitMergeIcon size={10} />
+          {mergedCount}
+        </span>
+      ) : null}
 
       {row.collapsed ? (
         <span className="ws-group-summary">

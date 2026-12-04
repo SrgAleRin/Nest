@@ -2,7 +2,7 @@ import type { GitStatus, HarnessProfile, Session, Task, TaskWorkflowStatus } fro
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent as ReactDragEvent } from 'react';
 import type { StartFailure } from '../../newTask';
-import { WORKFLOW_STATUS_LABELS, type WorkspaceItem } from '../../sidebarPlan';
+import { WORKFLOW_STATUS_LABELS, type TaskAgentState, type WorkspaceItem } from '../../sidebarPlan';
 import type { SidebarShownProperties } from '../../sidebarView';
 import { changedPathCount } from '../../sourceControl';
 import {
@@ -10,9 +10,8 @@ import {
   CheckIcon,
   ChevronIcon,
   FileTextIcon,
+  GitMergeIcon,
   MoreHorizontalIcon,
-  PlusIcon,
-  TerminalIcon,
 } from '../Icons';
 import { TaskNotesPopover } from './TaskNotesPopover';
 import { WorkflowStatusIcon, WorkspaceStatusSlot } from './WorkspaceStatusSlot';
@@ -34,6 +33,78 @@ export function formatGitBadge(status: GitStatus | null | undefined): GitBadge |
     ahead: status.ahead,
     behind: status.behind,
   };
+}
+
+/**
+ * Whether the branch chip adds anything to the title. A branch that only
+ * restates the title (`fix login` / `fix-login`, or `nest/fix-login`) is a
+ * duplicate, and a card that repeats itself is noise.
+ */
+export function shouldShowBranchMeta(title: string, branch: string): boolean {
+  const trimmedBranch = branch.trim();
+  if (trimmedBranch.length === 0) return false;
+  const normalizedBranch = trimmedBranch.toLowerCase();
+  const normalizedTitle = title.trim().toLowerCase();
+  if (normalizedBranch === normalizedTitle) return false;
+  const withoutPrefix = normalizedBranch.startsWith('nest/')
+    ? normalizedBranch.slice('nest/'.length)
+    : normalizedBranch;
+  if (withoutPrefix === normalizedTitle) return false;
+  return withoutPrefix !== normalizedTitle.replace(/\s+/g, '-');
+}
+
+/** `claude · running`, `2 sessions · waiting`; a bare label without a state. */
+export function formatAgentStatus(
+  agentLabel: string | null,
+  agentState: TaskAgentState | null,
+): string | null {
+  if (!agentLabel) return null;
+  if (!agentState) return agentLabel;
+  return `${agentLabel} · ${agentState}`;
+}
+
+/**
+ * Whether the row-1 badge cluster has anything to draw. An empty cluster still
+ * costs a flex slot in a narrow panel, so it is not rendered at all.
+ */
+export function hasCardBadges(items: {
+  unread: boolean;
+  setup: boolean;
+  retry: boolean;
+  workflow?: boolean;
+  time?: boolean;
+}): boolean {
+  return (
+    items.unread ||
+    items.setup ||
+    items.retry ||
+    (items.workflow ?? false) ||
+    (items.time ?? false)
+  );
+}
+
+/**
+ * Whether the second row of a worktree card has anything to draw. The row
+ * carries its own top margin, so an empty one would make cards uneven.
+ */
+export function hasWorktreeMeta(items: {
+  branch: boolean;
+  git: boolean;
+  merged: boolean;
+  agent: boolean;
+  notes: boolean;
+}): boolean {
+  return items.branch || items.git || items.merged || items.agent || items.notes;
+}
+
+/** The branch a checkout card leads with: the fetched one, else the task's. */
+export function checkoutDisplayBranch(
+  task: Pick<Task, 'branch'>,
+  gitStatus?: GitStatus | null,
+): string {
+  const branch = gitStatus?.branch;
+  if (branch && branch.trim().length > 0) return branch;
+  return task.branch;
 }
 
 /**
@@ -78,15 +149,26 @@ export interface WorkspaceCardProps {
   depth: number;
   /** Manual sorting is the only mode where a card can be dragged. */
   manualSortable: boolean;
-  harnesses: HarnessProfile[];
+  /** Starting a session lives in the terminal tabs and the menus, not here. */
+  harnesses?: HarnessProfile[];
   startFailure?: StartFailure;
   gitStatus?: GitStatus | null;
   selectedSessionId: string | null;
   renaming: boolean;
   editingNotes: boolean;
+  /** Part of a multi-selection, so the row reads as one of several chosen. */
+  multiSelected?: boolean;
   onSelectTask: (taskId: string) => void;
+  /**
+   * Card click with the modifier keys, for multi-select. Without it a click
+   * falls back to a plain single selection.
+   */
+  onCardClick?: (
+    taskId: string,
+    modifiers: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+  ) => void;
   onSelectSession: (session: Session) => void;
-  onStartSession: (taskId: string, harnessId: string) => void;
+  onStartSession?: (taskId: string, harnessId: string) => void;
   onRetryStart: (taskId: string, harnessId: string) => void;
   onToggleUnread: (task: Task) => void;
   onSetWorkflowStatus: (task: Task, status: TaskWorkflowStatus) => void;
@@ -158,9 +240,10 @@ function RenameInput({ task, onCommit, onCancel }: RenameInputProps) {
 }
 
 /**
- * One workspace row: status, title, attention badges, the workflow stage, the
- * meta facts the view asks for, and the inline editors for rename and notes.
- * Purely presentational: every mutation leaves through a prop.
+ * One workspace row: runtime status, title, attention badges, the facts the
+ * view asks for, and the inline editors for rename and notes. A checkout is a
+ * single compact root row; a worktree adds a meta row. Purely presentational:
+ * every mutation leaves through a prop.
  */
 export function WorkspaceCard({
   item,
@@ -172,15 +255,15 @@ export function WorkspaceCard({
   projectLabel,
   depth,
   manualSortable,
-  harnesses,
   startFailure,
   gitStatus,
   selectedSessionId,
   renaming,
   editingNotes,
+  multiSelected = false,
   onSelectTask,
+  onCardClick,
   onSelectSession,
-  onStartSession,
   onRetryStart,
   onToggleUnread,
   onSetWorkflowStatus,
@@ -198,28 +281,24 @@ export function WorkspaceCard({
   dragOver = false,
 }: WorkspaceCardProps) {
   const { task, project, summary } = item;
+  const isCheckout = task.kind === 'checkout';
   const [workflowPickerOpen, setWorkflowPickerOpen] = useState(false);
-  const [harnessPickerOpen, setHarnessPickerOpen] = useState(false);
   const [liveSessionsOpen, setLiveSessionsOpen] = useState(false);
   const workflowRef = useRef<HTMLSpanElement | null>(null);
-  const harnessRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!workflowPickerOpen && !harnessPickerOpen) return;
+    if (!workflowPickerOpen) return;
 
     function onPointerDown(event: PointerEvent): void {
       const target = event.target as Node;
       if (workflowRef.current?.contains(target)) return;
-      if (harnessRef.current?.contains(target)) return;
       setWorkflowPickerOpen(false);
-      setHarnessPickerOpen(false);
     }
 
     function onKeyDown(event: KeyboardEvent): void {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
       setWorkflowPickerOpen(false);
-      setHarnessPickerOpen(false);
     }
 
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -228,7 +307,7 @@ export function WorkspaceCard({
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [workflowPickerOpen, harnessPickerOpen]);
+  }, [workflowPickerOpen]);
 
   const dragProps = manualSortable
     ? {
@@ -252,20 +331,200 @@ export function WorkspaceCard({
       }
     : {};
 
-  const availableHarnesses = harnesses.filter((harness) => harness.available);
+  const checkoutBranch = isCheckout ? checkoutDisplayBranch(task, gitStatus) : task.branch;
   const gitBadge = shownProperties.gitChanges ? formatGitBadge(gitStatus) : null;
   const hasGitFacts =
     gitBadge !== null && (gitBadge.files > 0 || gitBadge.ahead > 0 || gitBadge.behind > 0);
 
   const cardClass = [
     'ws-card',
+    isCheckout ? 'ws-card-checkout' : '',
     selected ? 'selected' : '',
     focused ? 'focused' : '',
     compact ? 'compact' : '',
+    multiSelected ? 'multi-selected' : '',
     dragOver ? 'drag-over' : '',
   ]
     .filter(Boolean)
     .join(' ');
+
+  const statusSlot = (
+    <WorkspaceStatusSlot
+      status={summary.status}
+      agentState={summary.agentState}
+      taskKind={task.kind}
+      unreadCount={summary.unreadCount}
+      onToggleUnread={() => onToggleUnread(task)}
+    />
+  );
+
+  const projectPrefix = showProjectPrefix ? (
+    <span className="ws-project-prefix" title={project.path}>
+      {projectLabel} /
+    </span>
+  ) : null;
+
+  const unreadBadge =
+    summary.unreadCount > 0 ? <span className="unread-badge">{summary.unreadCount}</span> : null;
+
+  const setupBadge = task.setupError ? (
+    <span className="task-warn" title={task.setupError}>
+      setup
+    </span>
+  ) : null;
+
+  const retryBadge = startFailure ? (
+    <button
+      type="button"
+      className="task-warn task-warn-action"
+      title={startFailure.message}
+      onClick={(event) => {
+        event.stopPropagation();
+        onRetryStart(task.id, startFailure.harnessId);
+      }}
+    >
+      retry
+    </button>
+  ) : null;
+
+  const gitFacts =
+    hasGitFacts && gitBadge ? (
+      <span className="ws-git" title={`${gitBadge.files} changed files`}>
+        {gitBadge.files > 0 ? <span className="ws-git-files">{`• ${gitBadge.files}`}</span> : null}
+        {gitBadge.ahead > 0 ? <span className="ws-git-ahead">{`↑${gitBadge.ahead}`}</span> : null}
+        {gitBadge.behind > 0 ? (
+          <span className="ws-git-behind">{`↓${gitBadge.behind}`}</span>
+        ) : null}
+      </span>
+    ) : null;
+
+  const showBranchMeta = shownProperties.branch && shouldShowBranchMeta(task.title, task.branch);
+  const showMerged = shownProperties.gitChanges && gitStatus?.mergedIntoBase === true;
+  const showNotes = Boolean(shownProperties.notes && task.notes);
+
+  const agentStatus = formatAgentStatus(summary.agentLabel, summary.agentState);
+  const agentPill =
+    shownProperties.agentActivity && agentStatus ? (
+      <span className="ws-agents" title={agentStatus}>
+        <span className="ws-agents-label">{agentStatus}</span>
+        {summary.liveSessions.length > 1 ? (
+          <button
+            type="button"
+            className="ws-agents-toggle"
+            aria-label="Toggle live sessions"
+            aria-expanded={liveSessionsOpen}
+            onClick={(event) => {
+              event.stopPropagation();
+              setLiveSessionsOpen((open) => !open);
+            }}
+          >
+            <ChevronIcon size={13} />
+          </button>
+        ) : null}
+      </span>
+    ) : null;
+
+  /* The workflow clock is opt-in: by default it appears nowhere on a card. */
+  const workflowChip = shownProperties.workflowStatus ? (
+    <span className="ws-wf-chip-wrap" ref={workflowRef}>
+      <button
+        type="button"
+        className="ws-wf-chip"
+        title={WORKFLOW_STATUS_LABELS[task.workflowStatus]}
+        aria-label={`Workflow status: ${WORKFLOW_STATUS_LABELS[task.workflowStatus]}`}
+        aria-expanded={workflowPickerOpen}
+        onClick={(event) => {
+          event.stopPropagation();
+          setWorkflowPickerOpen((open) => !open);
+        }}
+      >
+        <WorkflowStatusIcon status={task.workflowStatus} size={14} />
+      </button>
+      {workflowPickerOpen ? (
+        <div
+          className="ws-wf-picker"
+          role="menu"
+          aria-label="Workflow status"
+          onClick={(event) => event.stopPropagation()}
+        >
+          {WORKFLOW_STATUS_CYCLE.map((status) => (
+            <button
+              key={status}
+              type="button"
+              role="menuitemradio"
+              aria-checked={status === task.workflowStatus}
+              className={`ws-wf-option ${status === task.workflowStatus ? 'active' : ''}`.trim()}
+              onClick={() => {
+                setWorkflowPickerOpen(false);
+                onSetWorkflowStatus(task, status);
+              }}
+            >
+              <WorkflowStatusIcon status={status} size={13} />
+              <span>{WORKFLOW_STATUS_LABELS[status]}</span>
+              {status === task.workflowStatus ? <CheckIcon size={13} /> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </span>
+  ) : null;
+
+  /* An empty badge cluster or meta row still draws its gap, so neither is
+     rendered when every item inside it is absent. */
+  const hasBadges = hasCardBadges({
+    unread: summary.unreadCount > 0,
+    setup: Boolean(task.setupError),
+    retry: Boolean(startFailure),
+    workflow: !isCheckout && shownProperties.workflowStatus,
+    time: !isCheckout && summary.relativeTime !== null,
+  });
+  const hasMeta = hasWorktreeMeta({
+    branch: showBranchMeta,
+    git: hasGitFacts,
+    merged: showMerged,
+    agent: agentPill !== null,
+    notes: showNotes,
+  });
+
+  const cardActions = (
+    <div className="ws-card-actions">
+      <button
+        type="button"
+        className="ws-card-action"
+        aria-label="Workspace actions"
+        title="Workspace actions"
+        onClick={(event) => {
+          event.stopPropagation();
+          const rect = event.currentTarget.getBoundingClientRect();
+          onOpenContextMenu(item, { x: rect.left, y: rect.bottom });
+        }}
+      >
+        <MoreHorizontalIcon size={14} />
+      </button>
+    </div>
+  );
+
+  const titleNode = isCheckout ? (
+    <span className="ws-title ws-checkout-branch" title={`Main checkout (${checkoutBranch})`}>
+      {checkoutBranch}
+    </span>
+  ) : renaming ? (
+    <RenameInput
+      task={task}
+      onCommit={(title) => onCommitRename(task, title)}
+      onCancel={onCancelRename}
+    />
+  ) : (
+    <span
+      className="ws-title"
+      title={task.title}
+      onDoubleClick={() => {
+        if (selected) onBeginRename(task.id);
+      }}
+    >
+      {task.title}
+    </span>
+  );
 
   return (
     <div
@@ -274,241 +533,105 @@ export function WorkspaceCard({
       data-task-id={task.id}
       data-task-kind={task.kind}
       data-status={summary.status}
+      data-multi-selected={multiSelected ? 'true' : undefined}
       style={{ '--tree-depth': depth } as CSSProperties}
       role="option"
       aria-selected={selected}
       tabIndex={focused ? 0 : -1}
-      onClick={() => onSelectTask(task.id)}
+      onClick={(event) => {
+        const modifiers = {
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+        };
+        if (onCardClick) onCardClick(task.id, modifiers);
+        else onSelectTask(task.id);
+      }}
       onContextMenu={(event) => {
         event.preventDefault();
         onOpenContextMenu(item, { x: event.clientX, y: event.clientY });
       }}
       {...dragProps}
     >
-      <div className="ws-card-top">
-        <WorkspaceStatusSlot
-          status={summary.status}
-          workflowStatus={task.workflowStatus}
-          unreadCount={summary.unreadCount}
-          onToggleUnread={() => onToggleUnread(task)}
-        />
-
-        <div className="ws-card-title">
-          {showProjectPrefix ? (
-            <span className="ws-project-prefix" title={project.path}>
-              {projectLabel} /
-            </span>
-          ) : null}
-          {task.kind === 'checkout' ? <span className="task-kind task-kind-main">main</span> : null}
-          {renaming ? (
-            <RenameInput
-              task={task}
-              onCommit={(title) => onCommitRename(task, title)}
-              onCancel={onCancelRename}
-            />
-          ) : (
-            <span
-              className="ws-title"
-              title={task.title}
-              onDoubleClick={() => {
-                if (selected && task.kind === 'worktree') onBeginRename(task.id);
-              }}
-            >
-              {task.kind === 'checkout' ? 'Main checkout' : task.title}
-            </span>
-          )}
-          {/* The title leads; the type chip follows it, so a narrow card still
-              reads `Fix login  Worktree` instead of a chip-only row. */}
-          {task.kind === 'worktree' ? (
-            <span className="task-kind task-kind-worktree">Worktree</span>
-          ) : null}
-        </div>
-
-        <div className="ws-card-badges">
-          {summary.unreadCount > 0 ? (
-            <span className="unread-badge">{summary.unreadCount}</span>
-          ) : null}
-          {task.setupError ? (
-            <span className="task-warn" title={task.setupError}>
-              setup
-            </span>
-          ) : null}
-          {startFailure ? (
-            <button
-              type="button"
-              className="task-warn task-warn-action"
-              title={startFailure.message}
-              onClick={(event) => {
-                event.stopPropagation();
-                onRetryStart(task.id, startFailure.harnessId);
-              }}
-            >
-              retry
-            </button>
-          ) : null}
-
-          <span className="ws-wf-chip-wrap" ref={workflowRef}>
-            <button
-              type="button"
-              className="ws-wf-chip"
-              title={WORKFLOW_STATUS_LABELS[task.workflowStatus]}
-              aria-label={`Workflow status: ${WORKFLOW_STATUS_LABELS[task.workflowStatus]}`}
-              aria-expanded={workflowPickerOpen}
-              onClick={(event) => {
-                event.stopPropagation();
-                setHarnessPickerOpen(false);
-                setWorkflowPickerOpen((open) => !open);
-              }}
-            >
-              <WorkflowStatusIcon status={task.workflowStatus} size={14} />
-            </button>
-            {workflowPickerOpen ? (
-              <div
-                className="ws-wf-picker"
-                role="menu"
-                aria-label="Workflow status"
-                onClick={(event) => event.stopPropagation()}
-              >
-                {WORKFLOW_STATUS_CYCLE.map((status) => (
-                  <button
-                    key={status}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={status === task.workflowStatus}
-                    className={`ws-wf-option ${status === task.workflowStatus ? 'active' : ''}`.trim()}
-                    onClick={() => {
-                      setWorkflowPickerOpen(false);
-                      onSetWorkflowStatus(task, status);
-                    }}
-                  >
-                    <WorkflowStatusIcon status={status} size={13} />
-                    <span>{WORKFLOW_STATUS_LABELS[status]}</span>
-                    {status === task.workflowStatus ? <CheckIcon size={13} /> : null}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </span>
-        </div>
-
-        <div className="ws-card-actions" ref={harnessRef}>
-          <button
-            type="button"
-            className="ws-card-action"
-            aria-label="New session in workspace"
-            title="New session in workspace"
-            onClick={(event) => {
-              event.stopPropagation();
-              setWorkflowPickerOpen(false);
-              setHarnessPickerOpen((open) => !open);
-            }}
-          >
-            <PlusIcon size={14} />
-          </button>
-          <button
-            type="button"
-            className="ws-card-action"
-            aria-label="Workspace actions"
-            title="Workspace actions"
-            onClick={(event) => {
-              event.stopPropagation();
-              const rect = event.currentTarget.getBoundingClientRect();
-              onOpenContextMenu(item, { x: rect.left, y: rect.bottom });
-            }}
-          >
-            <MoreHorizontalIcon size={14} />
-          </button>
-          {harnessPickerOpen ? (
-            <div
-              className="ws-harness-picker"
-              role="menu"
-              aria-label="New session in workspace"
-              onClick={(event) => event.stopPropagation()}
-            >
-              {availableHarnesses.length > 0 ? (
-                availableHarnesses.map((harness) => (
-                  <button
-                    key={harness.id}
-                    type="button"
-                    role="menuitem"
-                    className="ws-harness-option"
-                    title={harness.description}
-                    onClick={() => {
-                      setHarnessPickerOpen(false);
-                      onStartSession(task.id, harness.id);
-                    }}
-                  >
-                    <TerminalIcon size={13} />
-                    <span>{harness.label}</span>
-                  </button>
-                ))
-              ) : (
-                <div className="ws-harness-empty">No harness available</div>
-              )}
+      {isCheckout ? (
+        <div className="ws-card-top">
+          {statusSlot}
+          <div className="ws-card-title">
+            {projectPrefix}
+            {titleNode}
+            <span className="ws-checkout-tag">checkout</span>
+          </div>
+          {gitFacts}
+          {agentPill}
+          {hasBadges ? (
+            <div className="ws-card-badges">
+              {unreadBadge}
+              {setupBadge}
+              {retryBadge}
             </div>
           ) : null}
+          {cardActions}
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="ws-card-top">
+            {statusSlot}
+            <div className="ws-card-title">
+              {projectPrefix}
+              {titleNode}
+            </div>
+            {hasBadges ? (
+              <div className="ws-card-badges">
+                {unreadBadge}
+                {setupBadge}
+                {retryBadge}
+                {workflowChip}
+                {summary.relativeTime ? (
+                  <span className="ws-time">{summary.relativeTime}</span>
+                ) : null}
+              </div>
+            ) : null}
+            {cardActions}
+          </div>
 
-      {!compact ? (
-        <div className="ws-card-meta">
-          {shownProperties.branch ? (
-            <span className="ws-branch" title={task.branch}>
-              <BranchIcon size={10} />
-              <span>{task.branch}</span>
-            </span>
-          ) : null}
+          {!compact && hasMeta ? (
+            <div className="ws-card-meta">
+              {showBranchMeta ? (
+                <span className="ws-branch" title={task.branch}>
+                  <BranchIcon size={10} />
+                  <span>{task.branch}</span>
+                </span>
+              ) : null}
 
-          {hasGitFacts && gitBadge ? (
-            <span className="ws-git" title={`${gitBadge.files} changed files`}>
-              {gitBadge.files > 0 ? (
-                <span className="ws-git-files">{`• ${gitBadge.files}`}</span>
-              ) : null}
-              {gitBadge.ahead > 0 ? (
-                <span className="ws-git-ahead">{`↑${gitBadge.ahead}`}</span>
-              ) : null}
-              {gitBadge.behind > 0 ? (
-                <span className="ws-git-behind">{`↓${gitBadge.behind}`}</span>
-              ) : null}
-            </span>
-          ) : null}
+              {gitFacts}
 
-          {shownProperties.agentActivity && summary.agentLabel ? (
-            <span className="ws-agents" title={summary.agentLabel}>
-              <span className="ws-agents-label">{summary.agentLabel}</span>
-              {summary.liveSessions.length > 1 ? (
+              {showMerged ? (
+                <span className="ws-merged-chip" title="Merged into the base branch">
+                  <GitMergeIcon size={10} />
+                  <span>merged</span>
+                </span>
+              ) : null}
+
+              {agentPill}
+
+              {showNotes && task.notes ? (
                 <button
                   type="button"
-                  className="ws-agents-toggle"
-                  aria-label="Toggle live sessions"
-                  aria-expanded={liveSessionsOpen}
+                  className="ws-notes-chip"
+                  title={task.notes}
+                  aria-label="Edit notes"
                   onClick={(event) => {
                     event.stopPropagation();
-                    setLiveSessionsOpen((open) => !open);
+                    onEditNotes(task.id);
                   }}
                 >
-                  <ChevronIcon size={13} />
+                  <FileTextIcon size={12} />
                 </button>
               ) : null}
-            </span>
+            </div>
           ) : null}
-
-          {shownProperties.notes && task.notes ? (
-            <button
-              type="button"
-              className="ws-notes-chip"
-              title={task.notes}
-              aria-label="Edit notes"
-              onClick={(event) => {
-                event.stopPropagation();
-                onEditNotes(task.id);
-              }}
-            >
-              <FileTextIcon size={12} />
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+        </>
+      )}
 
       {liveSessionsOpen && summary.liveSessions.length > 1 ? (
         <div className="ws-live-sessions">

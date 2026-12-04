@@ -43,6 +43,7 @@ const SHOWN_PROPERTY_OPTIONS: ReadonlyArray<{
   { key: 'gitChanges', label: 'Git changes' },
   { key: 'agentActivity', label: 'Agent activity' },
   { key: 'notes', label: 'Notes' },
+  { key: 'workflowStatus', label: 'Workflow status' },
 ];
 
 export interface SidebarOptionsMenuProps {

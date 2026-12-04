@@ -1,7 +1,7 @@
-import type { TaskWorkflowStatus } from '@nest/shared';
+import type { Task, TaskWorkflowStatus } from '@nest/shared';
 import type { ComponentType } from 'react';
-import { WORKFLOW_STATUS_LABELS, type TaskCardStatus } from '../../sidebarPlan';
-import { CheckCircleIcon, CircleIcon, ClockIcon, EyeIcon } from '../Icons';
+import type { TaskAgentState, TaskCardStatus } from '../../sidebarPlan';
+import { BranchIcon, CheckCircleIcon, CircleIcon, ClockIcon, EyeIcon, HomeIcon } from '../Icons';
 
 const WORKFLOW_ICONS: Record<TaskWorkflowStatus, ComponentType<{ size?: number }>> = {
   todo: CircleIcon,
@@ -15,7 +15,7 @@ export interface WorkflowStatusIconProps {
   size?: number;
 }
 
-/** Stage icon shared by the status slot, the workflow chip and a status header. */
+/** Stage icon shared by the optional workflow chip and a status header. */
 export function WorkflowStatusIcon({ status, size = 12 }: WorkflowStatusIconProps) {
   const Icon = WORKFLOW_ICONS[status];
   return <Icon size={size} />;
@@ -23,15 +23,23 @@ export function WorkflowStatusIcon({ status, size = 12 }: WorkflowStatusIconProp
 
 export interface WorkspaceStatusSlotProps {
   status: TaskCardStatus;
-  workflowStatus: TaskWorkflowStatus;
+  /** Runtime state of the live agent; only `live` uses it, as a dot modifier. */
+  agentState: TaskAgentState | null;
+  /** Workspace kind, so an inactive row still says checkout or worktree. */
+  taskKind: Task['kind'];
   unreadCount: number;
   onToggleUnread?: () => void;
 }
 
-/** Unread and failure override the normal workflow icon. */
+/**
+ * The left slot of a card: attention first (failed, unread), then life (a live
+ * agent), and finally the quiet workspace kind. Workflow clocks live elsewhere,
+ * because the status grouping and the card menu already carry the stage.
+ */
 export function WorkspaceStatusSlot({
   status,
-  workflowStatus,
+  agentState,
+  taskKind,
   unreadCount,
   onToggleUnread,
 }: WorkspaceStatusSlotProps) {
@@ -54,22 +62,35 @@ export function WorkspaceStatusSlot({
     );
   }
 
-  if (status !== 'failed') {
+  if (status === 'failed') {
     return (
       <span className="ws-status-slot">
-        <span
-          className={`ws-workflow-icon ws-wf-${workflowStatus}`}
-          title={WORKFLOW_STATUS_LABELS[workflowStatus]}
-        >
-          <WorkflowStatusIcon status={workflowStatus} />
-        </span>
+        <span className="ws-status-dot ws-dot-failed" title="Failed" />
+      </span>
+    );
+  }
+
+  if (status === 'live') {
+    const modifier =
+      agentState === 'running' ? ' ws-dot-running' : agentState === 'idle' ? ' ws-dot-idle' : '';
+    return (
+      <span className="ws-status-slot">
+        <span className={`ws-status-dot ws-dot-live${modifier}`} title="Live session" />
       </span>
     );
   }
 
   return (
     <span className="ws-status-slot">
-      <span className="ws-status-dot ws-dot-failed" title="Failed" />
+      {taskKind === 'checkout' ? (
+        <span className="ws-kind-icon ws-kind-checkout" title="Main checkout">
+          <HomeIcon size={12} />
+        </span>
+      ) : (
+        <span className="ws-kind-icon ws-kind-worktree" title="Worktree">
+          <BranchIcon size={12} />
+        </span>
+      )}
     </span>
   );
 }

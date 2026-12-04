@@ -70,6 +70,41 @@ export function BranchIcon({ size = 14 }: IconProps) {
   );
 }
 
+/** A repository: the book-of-branches glyph, distinct from a plain folder. */
+export function RepoIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h7.5v10H4a1.5 1.5 0 0 0-1.5 1.5z" />
+      <path d="M2.5 3.5V13A1 1 0 0 0 3.5 14h8" />
+      <path d="M5.5 5.5h3.5M5.5 8h3.5" />
+    </svg>
+  );
+}
+
+/** The main checkout: a house, not a branch. */
+export function HomeIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="M2.5 7 8 2.5 13.5 7" />
+      <path d="M4 8v4.5a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V8" />
+      <path d="M6.5 13.5v-3h3v3" />
+    </svg>
+  );
+}
+
+/** A fed and merged branch: the badge a worktree carries once it is in base. */
+export function GitMergeIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <circle cx="4.5" cy="4" r="1.5" />
+      <circle cx="4.5" cy="12" r="1.5" />
+      <circle cx="11.5" cy="12" r="1.5" />
+      <path d="M4.5 5.5v5" />
+      <path d="M11.5 10.5V7a3 3 0 0 0-3-3h-2" />
+    </svg>
+  );
+}
+
 export function TerminalIcon({ size = 14 }: IconProps) {
   return (
     <svg {...svgProps(size)}>

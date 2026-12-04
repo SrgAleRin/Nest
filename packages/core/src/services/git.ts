@@ -205,6 +205,7 @@ export class GitService {
   async statusWithCounts(taskId: string): Promise<GitStatus> {
     const task = this.tasks.get(taskId);
     const status = await readStatusWithCounts(task.workspacePath);
+    status.mergedIntoBase = await mergedIntoBase(task, status);
     this.tasks.syncBranch(task.id, status.branch);
     return status;
   }
@@ -212,6 +213,7 @@ export class GitService {
   /** `git status` plus the branch mirror; the single source of truth is Git. */
   private async readAndSync(task: Task): Promise<GitStatus> {
     const status = await readStatus(task.workspacePath);
+    status.mergedIntoBase = await mergedIntoBase(task, status);
     this.tasks.syncBranch(task.id, status.branch);
     return status;
   }
@@ -1890,6 +1892,59 @@ async function readStatusWithCounts(cwd: string): Promise<GitStatus> {
 
   await countUntracked(status.files, cwd);
   return status;
+}
+
+/**
+ * `mergedIntoBase` for one status read. Only a worktree task with a known base
+ * and a commit of its own can be merged, and a base the repository no longer
+ * resolves is not a reason to fail the status: the flag stays `false`.
+ */
+async function mergedIntoBase(task: Task, status: GitStatus): Promise<boolean> {
+  const baseRef = task.baseRef;
+  if (task.kind !== 'worktree' || !baseRef || status.unborn) return false;
+  // A branch compared with itself says nothing about a merge.
+  if (task.branch === baseRef || status.branch === baseRef) return false;
+  return isMergedIntoBase(task.workspacePath, baseRef).catch(() => false);
+}
+
+/**
+ * Whether `HEAD` is already contained in `baseRef` via a merge rather than
+ * simply sitting on an older commit of `baseRef` itself.
+ *
+ * Three cases have to stay distinct:
+ * 1. `HEAD === baseRef`: a fresh worktree with no commits yet (not merged).
+ * 2. `HEAD` sits on the `--first-parent` chain of `baseRef`: an untouched
+ *    worktree whose base moved ahead with other commits (not merged).
+ * 3. `HEAD` is an ancestor of `baseRef` AND is NOT on its `--first-parent`
+ *    chain: the worktree branch had its own commit(s) that landed in `baseRef`
+ *    through a merge commit (merged!).
+ */
+async function isMergedIntoBase(cwd: string, baseRef: string): Promise<boolean> {
+  const ref = assertRef(baseRef, 'base ref');
+  const [headSha, baseSha] = await Promise.all([
+    gitOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']),
+    gitOrNull(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]),
+  ]);
+  if (!headSha || !baseSha || headSha === baseSha) return false;
+  try {
+    // Exit code 0 means HEAD is an ancestor of the base; 1 means it is not.
+    await git(cwd, ['merge-base', '--is-ancestor', headSha, baseSha]);
+  } catch {
+    return false;
+  }
+  // Exclude untouched worktrees left behind on an earlier commit of baseRef:
+  // walking `--first-parent` from baseRef stops at HEAD's parents (`HEAD^@`)
+  // and only visits HEAD itself if HEAD lies on the base's first-parent line.
+  const firstParent = await gitOrNull(cwd, [
+    'rev-list',
+    '--first-parent',
+    baseSha,
+    '--not',
+    `${headSha}^@`,
+  ]);
+  if (firstParent === null) return false;
+  const onBaseLine = firstParent.split(/\r?\n/).includes(headSha);
+  return !onBaseLine;
 }
 
 /**

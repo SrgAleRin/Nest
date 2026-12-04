@@ -75,7 +75,9 @@ test('marks finished sessions unread and routes notification clicks', async () =
     // the project and its checkout into the UI.
     await page.reload();
     await page.waitForSelector('.app', { timeout: 60_000 });
-    await expect(page.locator('.task-kind-main')).toBeVisible();
+    await expect(
+      page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]'),
+    ).toBeVisible();
 
     const start = (): Promise<{ id: string }> =>
       page.evaluate(async (id) => {

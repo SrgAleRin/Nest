@@ -93,7 +93,9 @@ test('the packaged app starts, runs a PTY and keeps its database', async () => {
   await page.reload();
   await page.waitForSelector('.app', { timeout: 60_000 });
   await expect(page.locator('.project-name')).toHaveText('packaged-repo');
-  await expect(page.locator('.task-kind-main')).toBeVisible();
+  await expect(
+    page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]'),
+  ).toBeVisible();
 
   // The workspace watcher is a native module: the packaged build must load it
   // from the asar and refresh the Git panel after an external file write.

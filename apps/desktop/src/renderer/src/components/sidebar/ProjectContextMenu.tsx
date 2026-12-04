@@ -1,6 +1,16 @@
 import type { Project } from '@nest/shared';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
-import { FolderOpenIcon, GearIcon, PlusIcon, SlidersIcon, TrashIcon } from '../Icons';
+import { FolderOpenIcon, GearIcon, GitMergeIcon, PlusIcon, SlidersIcon, TrashIcon } from '../Icons';
+
+/**
+ * The cleanup item's label: `null` when there is nothing to clean, singular for
+ * one merged worktree and plural otherwise.
+ */
+export function mergedCleanupLabel(count: number): string | null {
+  if (count <= 0) return null;
+  if (count === 1) return 'Clean up 1 merged worktree…';
+  return `Clean up ${count} merged worktrees…`;
+}
 
 export interface ProjectContextMenuProps {
   project: Project;
@@ -16,6 +26,10 @@ export interface ProjectContextMenuProps {
   onRemoveProject: () => void;
   /** Present only when this repository also carries a saved folder grouping. */
   onRemoveGrouping?: () => void;
+  /** Worktrees folded away as already merged into the main checkout. */
+  mergedCount?: number;
+  /** Removes the merged worktrees; shown only while `mergedCount > 0`. */
+  onCleanUpMerged?: () => void;
 }
 
 /**
@@ -35,7 +49,10 @@ export function ProjectContextMenu({
   onHideProject,
   onRemoveProject,
   onRemoveGrouping,
+  mergedCount = 0,
+  onCleanUpMerged,
 }: ProjectContextMenuProps) {
+  const cleanupLabel = mergedCleanupLabel(mergedCount);
   const items: ContextMenuItem[] = [
     {
       label: 'New task…',
@@ -48,6 +65,15 @@ export function ProjectContextMenu({
       icon: <FolderOpenIcon size={12} />,
       onSelect: onOpenCheckout,
     },
+    ...(cleanupLabel && onCleanUpMerged
+      ? [
+          {
+            label: cleanupLabel,
+            icon: <GitMergeIcon size={12} />,
+            onSelect: onCleanUpMerged,
+          },
+        ]
+      : []),
     {
       label: 'Project settings…',
       icon: <SlidersIcon size={12} />,

@@ -82,7 +82,9 @@ test('navigates tasks, actions and starts a harness from the palette', async () 
 
     await page.reload();
     await page.waitForSelector('.app', { timeout: 60_000 });
-    await expect(page.locator('.task-kind-main')).toBeVisible();
+    await expect(
+      page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]'),
+    ).toBeVisible();
 
     // Shortcut opens the palette with focus in its search field.
     await page.keyboard.press('Control+Shift+P');

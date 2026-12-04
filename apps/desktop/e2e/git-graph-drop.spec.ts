@@ -117,7 +117,7 @@ test.afterAll(async () => {
 /** Opens the graph of the checkout task on every branch. */
 async function openGraph(): Promise<Page> {
   const current = page!;
-  await current.locator('[data-testid="workspace-card"]', { hasText: 'Main checkout' }).click();
+  await current.locator('[data-testid="workspace-card"][data-task-kind="checkout"]').click();
   await current.locator('#right-tab-source-control').click();
   const menu = await openPanelMenu(current);
   await menu.getByRole('menuitem', { name: 'History' }).click();

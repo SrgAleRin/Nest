@@ -127,10 +127,14 @@ test('reads a historical diff and keeps the graph state', async () => {
   expect(git(['status', '--porcelain'], repoPath)).toBe('');
   expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], repoPath)).toBe('main');
 
+  // The checkout card is titled by its branch, so it is selected by task kind.
+  const selectCheckoutTask = async (): Promise<void> => {
+    await page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]').click();
+  };
   const selectTask = async (title: string): Promise<void> => {
     await page.locator('[data-testid="workspace-card"]', { hasText: title }).click();
   };
-  await selectTask('Main checkout');
+  await selectCheckoutTask();
 
   // `History` opens the graph in the center on HEAD; `All branches` reaches the
   // whole fixture.
@@ -306,7 +310,7 @@ test('reads a historical diff and keeps the graph state', async () => {
   // starts on its terminal, as it never opened a graph.
   await selectTask('Task B');
   await expect(page.locator('[data-testid="center-terminal-layer"]')).toHaveClass(/is-active/);
-  await selectTask('Main checkout');
+  await selectCheckoutTask();
   await expect(page.locator('[data-testid="center-graph-layer"]')).toHaveClass(/is-active/);
   await expect(centerTab(page, 'graph')).toHaveAttribute('aria-selected', 'true');
   await expect(search).toHaveValue('');

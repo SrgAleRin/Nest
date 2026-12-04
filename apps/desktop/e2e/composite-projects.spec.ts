@@ -12,10 +12,10 @@ import { addProject, launchNest } from './helpers';
  * A folder of repositories is imported through the real discovery and import
  * code in main; only the native folder picker is stubbed, because a test cannot
  * drive an OS dialog. The specs then read the tree the renderer builds: relative
- * labels, depth, repository nesting, the `Main checkout`/`Worktree` labels, the
- * alternate views, search, keyboard navigation at a narrow width, persistence
- * across a restart, a separately added nested repository, and the removal of a
- * grouping that must leave projects, tasks and disk alone.
+ * labels, depth, repository nesting, the redesigned checkout and worktree
+ * cards, the alternate views, search, keyboard navigation at a narrow width,
+ * persistence across a restart, a separately added nested repository, and the
+ * removal of a grouping that must leave projects, tasks and disk alone.
  */
 
 /** A nested repository with a commit, so discovery accepts it. */
@@ -287,24 +287,31 @@ test('imports a composite folder, nests repositories, labels workspaces and surv
     await expect(page.locator('.ws-group-header', { hasText: 'platform' })).toHaveCount(1);
 
     // --- Explicit workspace type labels ----------------------------------
+    // A checkout card is a branch plus a `checkout` tag: the old kind badges are
+    // gone, so the card itself carries the kind in `data-task-kind`.
     const platformTasks = await tasksOfProject(page, platform);
     const platformCheckout = platformTasks.find((task) => task.kind === 'checkout');
     if (!platformCheckout) throw new Error('platform has no checkout task');
-    await expect(
-      page.locator(`[data-testid="workspace-card"][data-task-id="${platformCheckout.id}"]`),
-    ).toContainText('Main checkout');
-    await expect(
-      page
-        .locator(`[data-testid="workspace-card"][data-task-id="${platformCheckout.id}"]`)
-        .locator('.task-kind-main'),
-    ).toHaveText('main');
+    const checkoutCard = page.locator(
+      `[data-testid="workspace-card"][data-task-kind="checkout"][data-task-id="${platformCheckout.id}"]`,
+    );
+    await expect(checkoutCard).toBeVisible();
+    await expect(checkoutCard).toHaveClass(/\bws-card-checkout\b/);
+    await expect(checkoutCard.locator('.ws-checkout-branch')).toHaveText('main');
+    await expect(checkoutCard.locator('.ws-checkout-tag')).toHaveText('checkout');
+    await expect(checkoutCard.locator('[class*="task-kind-"]')).toHaveCount(0);
 
     await createWorktreeTask(page, 'platform', 'Platform feature');
     const worktreeCard = page.locator('[data-testid="workspace-card"]', {
       hasText: 'Platform feature',
     });
-    await expect(worktreeCard.locator('.task-kind-worktree')).toHaveText('Worktree');
     await expect(worktreeCard).toHaveAttribute('data-task-kind', 'worktree');
+    await expect(worktreeCard).toHaveClass(/\bws-card\b/);
+    await expect(worktreeCard.locator('[class*="task-kind-"]')).toHaveCount(0);
+
+    // Group headers name their kind in `data-group-kind`.
+    await expect(platformRow).toHaveAttribute('data-group-kind', 'project');
+    await expect(folderRow).toHaveAttribute('data-group-kind', 'folder');
 
     // --- Alternate views keep the qualified repository label --------------
     await worktreeCard.click({ button: 'right' });
@@ -353,7 +360,7 @@ test('imports a composite folder, nests repositories, labels workspaces and surv
     const search = page.getByLabel('Search workspaces');
     await search.fill('plugins/api');
     await expect(
-      page.locator('[data-testid="workspace-card"]', { hasText: 'Main checkout' }),
+      page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]'),
     ).toHaveCount(1);
     await expect(
       page.locator('.ws-group-header', { hasText: 'plugins/api' }).first(),
@@ -502,7 +509,7 @@ test('removes a folder grouping without touching projects, tasks or disk', async
       page.locator('.ws-group-header', { hasText: 'alpha' }).first(),
     ).not.toHaveAttribute('aria-expanded', 'false');
     expect(
-      await page.locator('[data-testid="workspace-card"]', { hasText: 'Main checkout' }).count(),
+      await page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]').count(),
     ).toBeGreaterThan(0);
     await expect(
       page.locator('[data-testid="workspace-card"]', { hasText: 'Alpha feature' }),

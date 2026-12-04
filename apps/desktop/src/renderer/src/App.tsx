@@ -228,9 +228,11 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     selectTask,
     updateTask,
     archiveTask,
+    archiveTasks,
     setupTask,
     restoreTask,
     cleanUpArchived,
+    cleanUpMerged,
     reorderTasks,
     reorderProjects,
     updateProject,
@@ -852,10 +854,12 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onUpdateTask={(task, patch) => void updateTask(task, patch)}
           onReorderTasks={reorderTasks}
           onArchiveTask={(task) => void archiveTask(task)}
+          onArchiveTasks={(targets) => void archiveTasks(targets)}
           onSetupTask={(task) => void setupTask(task)}
           onRestoreTask={(task) => void restoreTask(task)}
           onDeleteTask={setDeleteTaskTarget}
           onCleanUpArchived={(targets) => void cleanUpArchived(targets)}
+          onCleanUpMerged={(targets) => void cleanUpMerged(targets)}
           onRevealTask={revealTask}
           onCopyText={copyText}
         />

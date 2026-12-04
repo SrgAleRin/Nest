@@ -59,6 +59,15 @@ export const GitStatusSchema = z.object({
    * never has to infer it from a branch list that may still be loading.
    */
   unborn: z.boolean(),
+  /**
+   * The worktree branch already landed in the task's `baseRef`: `HEAD` is an
+   * ancestor of that ref. The equal-tip case stays `false` on purpose — a
+   * worktree that was just branched off its base and a branch that was
+   * fast-forwarded into it share the base tip, and a fresh worktree has
+   * nothing to clean up. Only ever set for a `worktree` task with a known
+   * `baseRef` and a commit of its own.
+   */
+  mergedIntoBase: z.boolean().optional(),
   files: z.array(GitFileSchema),
 });
 export type GitStatus = z.infer<typeof GitStatusSchema>;

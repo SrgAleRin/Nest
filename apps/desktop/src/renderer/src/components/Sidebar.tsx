@@ -1,7 +1,8 @@
-import type { HarnessProfile, Project, ProjectRoot, Session, Task } from '@nest/shared';
+import type { GitStatus, HarnessProfile, Project, ProjectRoot, Session, Task } from '@nest/shared';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
+  CSSProperties,
   DragEvent as ReactDragEvent,
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
@@ -20,10 +21,21 @@ import {
   type WorkspaceItem,
 } from '../sidebarPlan';
 import {
+  EMPTY_MULTI_SELECTION,
+  applyMultiSelectClick,
+  bulkActionableWorktrees,
+  mergedWorktreesByProject,
+  nextAttentionSession,
+  pruneMultiSelection,
+  type MultiSelectionState,
+} from '../sidebarSelection';
+import {
   readSidebarView,
   revealTaskFilters,
   setGroupCollapsed,
+  setInactiveGroupExpanded,
   toggleCollapsedGroup,
+  toggleInactiveGroupExpanded,
   writeSidebarView,
   type SidebarCardLayout,
   type SidebarStorage,
@@ -31,7 +43,14 @@ import {
 } from '../sidebarView';
 import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import type { TaskOperations } from '../state/taskOperations';
-import { ArchiveIcon, EyeIcon, PanelLeftOpenIcon, PlusIcon, TerminalIcon } from './Icons';
+import {
+  ArchiveIcon,
+  ChevronIcon,
+  EyeIcon,
+  PanelLeftOpenIcon,
+  PlusIcon,
+  TerminalIcon,
+} from './Icons';
 import { ArchivedTasksDrawer } from './sidebar/ArchivedTasksDrawer';
 import { FolderContextMenu } from './sidebar/FolderContextMenu';
 import { GroupHeaderRow } from './sidebar/GroupHeaderRow';
@@ -101,10 +120,14 @@ export interface SidebarProps {
   ) => void;
   onReorderTasks: (taskIds: string[]) => void;
   onArchiveTask: (task: Task) => void;
+  /** Archives several selected worktrees at once; the checkout never leaves. */
+  onArchiveTasks?: (tasks: Task[]) => void;
   onSetupTask: (task: Task) => void;
   onRestoreTask: (task: Task) => void;
   onDeleteTask: (task: Task) => void;
   onCleanUpArchived: (tasks: Task[]) => void;
+  /** Removes the merged worktrees of the given tasks; the callback re-checks. */
+  onCleanUpMerged?: (tasks: Task[]) => void;
   onRevealTask: (task: Task) => void;
   onCopyText: (value: string, label: string) => void;
 }
@@ -118,7 +141,7 @@ const ROW_HEIGHT_CARD_DETAILED = 58;
 /** Background git reads wait for the panel to settle, never for the first paint. */
 const GIT_BATCH_DELAY_MS = 250;
 /** Statuses fetched in one deferred batch. */
-const GIT_BATCH_SIZE = 4;
+const GIT_BATCH_SIZE = 8;
 
 type WorkspaceRow = Extract<SidebarRow, { kind: 'workspace-card' }>;
 
@@ -148,8 +171,25 @@ function browserStorage(): SidebarStorage | null {
 function rowHeight(row: SidebarRow | undefined, layout: SidebarCardLayout): number {
   if (!row) return ROW_HEIGHT_CARD_COMPACT;
   if (row.kind === 'pending-task') return ROW_HEIGHT_PENDING;
+  if (row.kind === 'inactive-toggle') return ROW_HEIGHT_HEADER;
   if (row.kind !== 'workspace-card') return ROW_HEIGHT_HEADER;
+  // The main checkout is always one compact row, whatever the layout says.
+  if (row.item.task.kind === 'checkout') return ROW_HEIGHT_CARD_COMPACT;
   return layout === 'compact' ? ROW_HEIGHT_CARD_COMPACT : ROW_HEIGHT_CARD_DETAILED;
+}
+
+/** Failed sessions come first: they are the ones a user has to answer. */
+function attentionWeight(session: Session): number {
+  if (session.status === 'failed') return 0;
+  if (session.status === 'exited') return 1;
+  return 2;
+}
+
+/** Why a session is waiting: a failure, an exit, or just unseen output. */
+function attentionReason(session: Session): string {
+  if (session.status === 'failed') return 'Failed';
+  if (session.status === 'exited') return 'Finished';
+  return 'Agent notification';
 }
 
 /** Attribute selectors need quotes and backslashes escaped; row keys hold neither. */
@@ -255,6 +295,10 @@ export function Sidebar(props: SidebarProps) {
   const [fileDragOver, setFileDragOver] = useState(false);
   /** A workspace that must be scrolled to as soon as its row exists. */
   const [pendingScrollTaskId, setPendingScrollTaskId] = useState<string | null>(null);
+  /** Cards the user picked with `Ctrl/Cmd+Click` or `Shift+Click`. */
+  const [multiSelection, setMultiSelection] = useState<MultiSelectionState>(EMPTY_MULTI_SELECTION);
+  /** The compact attention bar only lists its sessions once the user asks. */
+  const [attentionExpanded, setAttentionExpanded] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -299,6 +343,48 @@ export function Sidebar(props: SidebarProps) {
   const selectedTask = tasks.find((task) => task.id === selectedTaskId) ?? null;
   const hiddenProjects = plan.hiddenProjects;
   const maxWidth = leftPanelMaxWidth(typeof window === 'undefined' ? 1440 : window.innerWidth);
+
+  const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
+
+  /** The visible cards in list order; a `Shift+Click` range follows this order. */
+  const orderedCardIds = useMemo(
+    () => rows.flatMap((row) => (row.kind === 'workspace-card' ? [row.item.task.id] : [])),
+    [rows],
+  );
+
+  // A task hidden by a search, a filter or a folded group must not stay in the
+  // selection: a bulk action would then touch a card the user cannot see.
+  const effectiveMultiSelection = useMemo(
+    () => pruneMultiSelection(multiSelection, new Set(orderedCardIds)),
+    [multiSelection, orderedCardIds],
+  );
+
+  const actionableBulkTasks = useMemo(
+    () => bulkActionableWorktrees(effectiveMultiSelection.ids, tasksById),
+    [effectiveMultiSelection.ids, tasksById],
+  );
+
+  /** Merged worktrees per project, for the header badge and the project menu. */
+  const mergedByProject = useMemo(() => {
+    const gitStatusByTaskId: Record<string, GitStatus | null> = {};
+    for (const [taskId, snapshot] of Object.entries(gitState)) {
+      gitStatusByTaskId[taskId] = snapshot.status.data;
+    }
+    return mergedWorktreesByProject(tasks, gitStatusByTaskId);
+  }, [gitState, tasks]);
+
+  /** The first top-level header keeps its spacing; the ones after it separate. */
+  const firstTopLevelHeaderKey = useMemo(
+    () =>
+      rows.find(
+        (row) =>
+          row.depth === 0 &&
+          (row.kind === 'pinned-header' ||
+            row.kind === 'folder-header' ||
+            row.kind === 'group-header'),
+      )?.key ?? null,
+    [rows],
+  );
 
   const archivedTasks = useMemo(
     () =>
@@ -351,6 +437,43 @@ export function Sidebar(props: SidebarProps) {
     [drawer, onClose, props],
   );
 
+  /**
+   * A card click either picks a single workspace or, with a modifier held,
+   * adds to the multi-selection without navigating away from the open one.
+   */
+  const handleCardClick = useCallback(
+    (taskId: string, modifiers: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
+      if (modifiers.ctrlKey || modifiers.metaKey || modifiers.shiftKey) {
+        setMultiSelection((previous) =>
+          applyMultiSelectClick(previous, {
+            taskId,
+            orderedCardIds,
+            ctrlOrMeta: modifiers.ctrlKey || modifiers.metaKey,
+            shiftKey: modifiers.shiftKey,
+            currentSelectedTaskId: selectedTaskId,
+          }),
+        );
+        return;
+      }
+      setMultiSelection(EMPTY_MULTI_SELECTION);
+      selectTask(taskId);
+    },
+    [orderedCardIds, selectTask, selectedTaskId],
+  );
+
+  // Escape leaves the multi-selection before it closes a drawer; the capture
+  // phase runs first, and `preventDefault` stops the drawer handler below.
+  useEffect(() => {
+    if (effectiveMultiSelection.ids.length === 0) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setMultiSelection(EMPTY_MULTI_SELECTION);
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [effectiveMultiSelection.ids.length]);
+
   // Closing the panel puts the focus on the rail button that opens it again.
   useEffect(() => {
     if (previousOpen.current && !open && !drawer) railButtonRef.current?.focus();
@@ -401,11 +524,12 @@ export function Sidebar(props: SidebarProps) {
     };
   }, [hiddenMenuOpen]);
 
-  // Git facts of the list are a background nicety: only a detailed list that
-  // actually shows them asks for statuses, and only after the first paint.
+  // Git facts of the list are a background nicety: only a list that actually
+  // shows them asks for statuses, and only after the first paint. The main
+  // checkout card and the merged indicator read the same snapshot.
   useEffect(() => {
     if (!open || archiveOpen) return;
-    if (view.cardLayout !== 'detailed' || !view.shownProperties.gitChanges) return;
+    if (!view.shownProperties.gitChanges) return;
 
     const missing: string[] = [];
     for (const item of plan.visibleItems) {
@@ -420,24 +544,17 @@ export function Sidebar(props: SidebarProps) {
       for (const taskId of missing) void gitStore.requestStatus(taskId);
     }, GIT_BATCH_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [
-    archiveOpen,
-    gitState,
-    gitStore,
-    open,
-    plan.visibleItems,
-    view.cardLayout,
-    view.shownProperties.gitChanges,
-  ]);
+  }, [archiveOpen, gitState, gitStore, open, plan.visibleItems, view.shownProperties.gitChanges]);
 
-  const isTaskInactive = useCallback(
-    (task: Task): boolean =>
+  /** The activity summary the filters and the attention bar read for a task. */
+  const summaryOfTask = useCallback(
+    (task: Task) =>
       buildTaskActivitySummary({
         task,
         sessions: sessions.filter((session) => session.taskId === task.id),
         unread,
         startFailure: startFailures[task.id],
-      }).isInactive,
+      }),
     [sessions, startFailures, unread],
   );
 
@@ -452,19 +569,23 @@ export function Sidebar(props: SidebarProps) {
   );
 
   /**
-   * Drops whatever hides a task: the search text, the filter rules, and the
-   * folded group it sits in. The row is scrolled to once it exists again.
+   * Drops whatever hides a task: the search text, the filter rules, the quick
+   * filter and the folded groups it sits in, including the inactive worktrees
+   * a project folded automatically. The row is scrolled to once it exists again.
    */
   const revealTask = useCallback(
     (task: Task, clearSearch = true) => {
       if (clearSearch) setSearchQuery('');
+      const summary = summaryOfTask(task);
+      const hasAttention = summary.status === 'unread' || summary.status === 'failed';
       updateView((previous) => {
-        const unfiltered = revealTaskFilters(previous, task, isTaskInactive(task));
-        return setGroupCollapsed(unfiltered, groupKeyForTask(task), false);
+        const unfiltered = revealTaskFilters(previous, task, summary.isInactive, hasAttention);
+        const unfolded = setInactiveGroupExpanded(unfiltered, `project:${task.projectId}`, true);
+        return setGroupCollapsed(unfolded, groupKeyForTask(task), false);
       });
       setPendingScrollTaskId(task.id);
     },
-    [groupKeyForTask, isTaskInactive, updateView],
+    [groupKeyForTask, summaryOfTask, updateView],
   );
 
   // The palette asks for the selected workspace: drop whatever hides it. The
@@ -585,10 +706,17 @@ export function Sidebar(props: SidebarProps) {
     // A header toggles itself with Enter; handling it here as well would undo it.
     if (event.defaultPrevented) return;
     const target = event.target as HTMLElement;
+    // The folding row is a real button, yet the list still has to navigate away
+    // from it and toggle it with Space, so it is let through below.
+    const onInactiveToggle = target.dataset['testid'] === 'inactive-toggle';
     // An inline editor or a focused control owns its own keys; the list only
     // navigates while the row itself (or the row wrapper) has the focus.
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
-    if (target !== event.currentTarget && target.closest('button, a, select, [role="menu"]')) {
+    if (
+      !onInactiveToggle &&
+      target !== event.currentTarget &&
+      target.closest('button, a, select, [role="menu"]')
+    ) {
       return;
     }
 
@@ -626,6 +754,21 @@ export function Sidebar(props: SidebarProps) {
 
     const row = rows.find((candidate) => candidate.key === effectiveFocusedKey);
     if (!row) return;
+
+    // The smart folding row is a real control: Enter and Space toggle it, and
+    // ArrowLeft walks back up to the header that owns it.
+    if (row.kind === 'inactive-toggle') {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        updateView((previous) => toggleInactiveGroupExpanded(previous, row.groupKey));
+        return;
+      }
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        focusRow(row.groupKey);
+      }
+      return;
+    }
 
     if (event.key === 'ArrowLeft') {
       if (row.kind === 'pending-task') return;
@@ -760,11 +903,21 @@ export function Sidebar(props: SidebarProps) {
     if (contextMenu.kind === 'project') {
       const project = contextMenu.project;
       const rootIds = contextMenu.rootIds;
+      const mergedTasks = mergedByProject.get(project.id) ?? [];
       return (
         <ProjectContextMenu
           project={project}
           anchor={contextMenu.anchor}
           onClose={() => setContextMenu(null)}
+          mergedCount={mergedTasks.length}
+          {...(mergedTasks.length > 0
+            ? {
+                onCleanUpMerged: () => {
+                  setContextMenu(null);
+                  props.onCleanUpMerged?.(mergedTasks);
+                },
+              }
+            : {})}
           onNewTask={() => props.onNewTask(project.id)}
           onOpenCheckout={() => props.onOpenCheckout(project.id)}
           onOpenSettings={() => props.onOpenProjectSettings(project)}
@@ -813,6 +966,22 @@ export function Sidebar(props: SidebarProps) {
   };
 
   const renderRow = (row: SidebarRow) => {
+    if (row.kind === 'inactive-toggle') {
+      return (
+        <button
+          type="button"
+          className={`ws-inactive-toggle ${focusedKey === row.key ? 'focused' : ''}`.trim()}
+          data-testid="inactive-toggle"
+          style={{ '--tree-depth': row.depth } as CSSProperties}
+          tabIndex={focusedKey === row.key ? 0 : -1}
+          onClick={() =>
+            updateView((previous) => toggleInactiveGroupExpanded(previous, row.groupKey))
+          }
+        >
+          Show {row.hiddenCount} more inactive…
+        </button>
+      );
+    }
     if (row.kind === 'pending-task') {
       return (
         <PendingTaskRow
@@ -838,15 +1007,15 @@ export function Sidebar(props: SidebarProps) {
           projectLabel={row.projectLabel}
           depth={row.depth}
           manualSortable={view.sortBy === 'manual'}
-          harnesses={harnesses}
           startFailure={startFailures[task.id]}
           gitStatus={gitState[task.id]?.status.data ?? null}
           selectedSessionId={selectedSessionId}
           renaming={renamingTaskId === task.id}
           editingNotes={editingNotesTaskId === task.id}
+          multiSelected={effectiveMultiSelection.ids.includes(task.id)}
+          onCardClick={handleCardClick}
           onSelectTask={selectTask}
           onSelectSession={selectSession}
-          onStartSession={props.onStartSession}
           onRetryStart={props.onRetryStart}
           onToggleUnread={(target) =>
             props.onUpdateTask(target, { unread: !item.summary.hasUnread })
@@ -892,6 +1061,12 @@ export function Sidebar(props: SidebarProps) {
       <GroupHeaderRow
         row={row}
         focused={focusedKey === row.key}
+        firstGroup={row.key === firstTopLevelHeaderKey}
+        mergedCount={
+          row.kind === 'group-header' && row.project
+            ? (mergedByProject.get(row.project.id)?.length ?? 0)
+            : 0
+        }
         manualProjectSortable={view.groupBy === 'project' && view.projectOrderBy === 'manual'}
         onToggleCollapse={(key) => {
           setFocusedKey(key);
@@ -926,47 +1101,102 @@ export function Sidebar(props: SidebarProps) {
     );
   };
 
-  const unreadSessions = useMemo(() => {
-    const taskById = new Map(tasks.map((task) => [task.id, task]));
-    return sessions.flatMap((session) => {
-      if (!unread[session.id]) return [];
-      const task = taskById.get(session.taskId);
-      return task ? [{ task, session }] : [];
-    });
-  }, [sessions, tasks, unread]);
+  const unreadSessions = useMemo(
+    () =>
+      sessions
+        .flatMap((session) => {
+          if (!unread[session.id]) return [];
+          const task = tasksById.get(session.taskId);
+          return task ? [{ task, session }] : [];
+        })
+        .sort((left, right) => attentionWeight(left.session) - attentionWeight(right.session)),
+    [sessions, tasksById, unread],
+  );
+
+  // A collapsed attention bar is the resting state: an empty list cannot keep
+  // it open, so a later unread session starts compact again.
+  useEffect(() => {
+    if (unreadSessions.length === 0) setAttentionExpanded(false);
+  }, [unreadSessions.length]);
+
+  /** The session `Next` opens: forward from the open one, wrapping around. */
+  const attentionTarget = nextAttentionSession(unreadSessions, selectedSessionId);
+  /**
+   * The entry behind `attentionTarget`, with its whole task: the helper narrows
+   * a task to its id, while the bar names the workspace it would open.
+   */
+  const attentionEntry =
+    attentionTarget === null
+      ? null
+      : (unreadSessions.find((entry) => entry.session.id === attentionTarget.session.id) ?? null);
+
   const unreadSection = unreadSessions.length > 0 && (
     <section className="ws-unread-sessions" aria-label="Unread sessions">
-      <div className="ws-unread-heading" role="status">
-        Unread sessions <span className="unread-badge">{unreadSessions.length}</span>
-      </div>
-      {unreadSessions.map(({ task, session }) => {
-        const reason =
-          session.status === 'failed'
-            ? 'Failed'
-            : session.status === 'exited'
-              ? 'Finished'
-              : 'Agent notification';
-        return (
-          <button
-            key={session.id}
-            type="button"
-            className="ws-unread-session"
-            title={`${task.title} / ${session.title}: ${reason}`}
-            onClick={() => {
-              props.onSelectSession(session);
-              if (drawer) onClose();
-            }}
-          >
-            <TerminalIcon size={13} />
-            <span className="ws-unread-session-text">
-              <span>
-                {task.title} / {session.title}
-              </span>
-              <small>{reason}</small>
+      <div className="ws-attention-bar">
+        <button
+          type="button"
+          className="ws-attention-jump"
+          title={
+            attentionEntry
+              ? `Jump to ${attentionEntry.task.title} / ${attentionEntry.session.title}`
+              : 'Jump to next unread session'
+          }
+          onClick={() => {
+            if (attentionTarget) selectSession(attentionTarget.session);
+          }}
+        >
+          <span className="unread-badge">
+            {unreadSessions.length > 99 ? '99+' : unreadSessions.length}
+          </span>
+          {attentionEntry && unreadSessions.length === 1 ? (
+            <span className="ws-attention-text">
+              {attentionEntry.task.title} / {attentionEntry.session.title} ·{' '}
+              {attentionReason(attentionEntry.session)}
             </span>
+          ) : (
+            <>
+              <span className="ws-attention-text">
+                {unreadSessions.length} waiting for attention
+              </span>
+              <span className="ws-attention-next">Next →</span>
+            </>
+          )}
+        </button>
+        {unreadSessions.length > 1 ? (
+          <button
+            type="button"
+            className="ws-attention-toggle"
+            aria-expanded={attentionExpanded}
+            aria-label="Toggle unread sessions list"
+            title={attentionExpanded ? 'Hide unread sessions' : 'Show unread sessions'}
+            onClick={() => setAttentionExpanded((previous) => !previous)}
+          >
+            <ChevronIcon size={12} />
           </button>
-        );
-      })}
+        ) : null}
+      </div>
+      {attentionExpanded && unreadSessions.length > 1
+        ? unreadSessions.map(({ task, session }) => {
+            const reason = attentionReason(session);
+            return (
+              <button
+                key={session.id}
+                type="button"
+                className="ws-unread-session"
+                title={`${task.title} / ${session.title}: ${reason}`}
+                onClick={() => selectSession(session)}
+              >
+                <TerminalIcon size={13} />
+                <span className="ws-unread-session-text">
+                  <span>
+                    {task.title} / {session.title}
+                  </span>
+                  <small>{reason}</small>
+                </span>
+              </button>
+            );
+          })
+        : null}
     </section>
   );
 
@@ -999,6 +1229,7 @@ export function Sidebar(props: SidebarProps) {
           title={`${unreadSessions.length} unread sessions`}
           aria-label={`Show unread sessions (${unreadSessions.length})`}
           onClick={() => {
+            setAttentionExpanded(true);
             onSetArchiveOpen(false);
             onOpenPanel();
           }}
@@ -1079,8 +1310,7 @@ export function Sidebar(props: SidebarProps) {
             onUpdateView={updateView}
             onCollapse={onClose}
             onNewTaskDefault={newTaskDefault}
-            onNewTaskForProject={(projectId) => props.onNewTask(projectId)}
-            onAddProject={props.onAddProject}
+            counts={plan.counts}
           />
 
           {unreadSection}
@@ -1154,6 +1384,41 @@ export function Sidebar(props: SidebarProps) {
               </div>
             )}
           </div>
+
+          {effectiveMultiSelection.ids.length > 0 ? (
+            <div className="ws-bulk-bar" role="toolbar" aria-label="Bulk workspace actions">
+              <span className="ws-bulk-count">{effectiveMultiSelection.ids.length} selected</span>
+              <div className="ws-bulk-actions">
+                <button
+                  type="button"
+                  className="ws-bulk-btn"
+                  disabled={actionableBulkTasks.length === 0}
+                  title={
+                    actionableBulkTasks.length === 0
+                      ? 'The main checkout cannot be archived; select a worktree'
+                      : `Archive ${actionableBulkTasks.length} workspace${
+                          actionableBulkTasks.length === 1 ? '' : 's'
+                        }`
+                  }
+                  onClick={() => {
+                    if (props.onArchiveTasks) props.onArchiveTasks(actionableBulkTasks);
+                    else for (const task of actionableBulkTasks) props.onArchiveTask(task);
+                    setMultiSelection(EMPTY_MULTI_SELECTION);
+                  }}
+                >
+                  Archive
+                </button>
+                <button
+                  type="button"
+                  className="ws-bulk-btn"
+                  title="Clear the selection"
+                  onClick={() => setMultiSelection(EMPTY_MULTI_SELECTION)}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           <footer className="sidebar-foot">
             <button type="button" className="sidebar-foot-btn" onClick={props.onAddProject}>

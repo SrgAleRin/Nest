@@ -76,7 +76,7 @@ test('selects commits and runs the actions they allow', async () => {
   await page.waitForSelector('.app', { timeout: 60_000 });
 
   await addProject(page, repoPath);
-  await page.locator('[data-testid="workspace-card"]', { hasText: 'Main checkout' }).click();
+  await page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]').click();
 
   // The graph opens on the whole tree, with the fixture's four commits.
   await page.locator('#right-tab-source-control').click();

@@ -123,9 +123,13 @@ export interface TaskLifecycle {
     },
   ) => Promise<void>;
   archiveTask: (task: Task) => Promise<void>;
+  /** Archives every active worktree in `targets`; the checkout never leaves. */
+  archiveTasks: (targets: Task[]) => Promise<void>;
   setupTask: (task: Task) => Promise<void>;
   restoreTask: (task: Task) => Promise<void>;
   cleanUpArchived: (targets: Task[]) => Promise<void>;
+  /** Removes the worktrees of `targets` that already merged and are clean. */
+  cleanUpMerged: (targets: Task[]) => Promise<void>;
   reorderTasks: (taskIds: string[]) => void;
   reorderProjects: (projectIds: string[]) => void;
   updateProject: (project: Project, patch: { hidden?: boolean }) => Promise<void>;
@@ -133,6 +137,22 @@ export interface TaskLifecycle {
   revealTask: (task: Task) => void;
   copyText: (value: string, label: string) => void;
   abortOperation: (operationId: string) => void;
+}
+
+/**
+ * The task to select once `removed` is gone: the checkout of the same project,
+ * any sibling of it, any other checkout, or the first task left.
+ */
+function selectionAfterRemoval(remaining: Task[], removed: Task): string | null {
+  return (
+    remaining.find(
+      (candidate) => candidate.projectId === removed.projectId && candidate.kind === 'checkout',
+    )?.id ??
+    remaining.find((candidate) => candidate.projectId === removed.projectId)?.id ??
+    remaining.find((candidate) => candidate.kind === 'checkout')?.id ??
+    remaining[0]?.id ??
+    null
+  );
 }
 
 /**
@@ -768,23 +788,68 @@ export function useTaskLifecycle({
           delete next[task.id];
           return next;
         });
-        setSelectedTaskId((current) => {
-          if (current !== task.id) return current;
-          return (
-            remaining.find(
-              (candidate) =>
-                candidate.projectId === task.projectId && candidate.kind === 'checkout',
-            )?.id ??
-            remaining.find((candidate) => candidate.projectId === task.projectId)?.id ??
-            remaining.find((candidate) => candidate.kind === 'checkout')?.id ??
-            remaining[0]?.id ??
-            null
-          );
-        });
+        setSelectedTaskId((current) =>
+          current !== task.id ? current : selectionAfterRemoval(remaining, task),
+        );
         notify('info', `Archived ${task.title}`);
       } catch (error) {
         notify('error', errorMessage(error));
       }
+    },
+    [client, notify, setSelectedTaskId, setTasks, tasksRef],
+  );
+
+  /**
+   * Bulk archive from the multi-selection: one request per active worktree,
+   * one summary toast for all of them. The main checkout is never in `targets`
+   * (the sidebar filters the selection), and a stray one would be skipped here.
+   */
+  const archiveTasks = useCallback(
+    async (targets: Task[]) => {
+      const worktrees = targets.filter(
+        (task) => task.kind === 'worktree' && task.status === 'active',
+      );
+      if (worktrees.length === 0) return;
+      let archived = 0;
+      let failed = 0;
+      const archivedIds = new Set<string>();
+      for (const task of worktrees) {
+        try {
+          const result = await client.invoke('tasks.archive', { taskId: task.id });
+          setTasks((prev) => upsert(prev, result));
+          setStartFailures((prev) => {
+            if (!(task.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[task.id];
+            return next;
+          });
+          // `tasksRef` is only as fresh as the last render, so the ids archived
+          // in this loop are excluded by hand; otherwise the fallback could
+          // pick a task that just left the active list.
+          archivedIds.add(task.id);
+          setSelectedTaskId((current) =>
+            current !== task.id
+              ? current
+              : selectionAfterRemoval(
+                  tasksRef.current.filter(
+                    (candidate) =>
+                      candidate.id !== task.id &&
+                      candidate.status === 'active' &&
+                      !archivedIds.has(candidate.id),
+                  ),
+                  task,
+                ),
+          );
+          archived += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      if (archived === 0) {
+        notify('error', `Could not archive ${failed === 1 ? 'that workspace' : 'any workspace'}`);
+        return;
+      }
+      notify('info', `Archived ${archived} workspace${archived === 1 ? '' : 's'}`);
     },
     [client, notify, setSelectedTaskId, setTasks, tasksRef],
   );
@@ -865,6 +930,81 @@ export function useTaskLifecycle({
       );
     },
     [centerTabs, client, gitStore, notify, setTasks],
+  );
+
+  /**
+   * Cleanup of merged worktrees: only a worktree that git still reports clean
+   * and already merged is removed, one after another, and the toast says how
+   * many were left alone because they carry work.
+   */
+  const cleanUpMerged = useCallback(
+    async (targets: Task[]) => {
+      const worktrees = targets.filter(
+        (task) => task.kind === 'worktree' && task.status === 'active',
+      );
+      if (worktrees.length === 0) return;
+      let removed = 0;
+      let skipped = 0;
+      const removedIds = new Set<string>();
+      for (const task of worktrees) {
+        try {
+          const status = await client.invoke('git.status', { taskId: task.id });
+          if (status.files.length !== 0 || status.mergedIntoBase !== true) {
+            skipped += 1;
+            continue;
+          }
+        } catch {
+          // A status that cannot be read is never a reason to delete work.
+          skipped += 1;
+          continue;
+        }
+        try {
+          await client.invoke('tasks.remove', {
+            taskId: task.id,
+            force: false,
+            deleteBranch: false,
+          });
+          removed += 1;
+          removedIds.add(task.id);
+          setTasks((prev) => prev.filter((candidate) => candidate.id !== task.id));
+          forgetTaskViews(
+            { git: gitStore, center: centerTabs, files: filesViewActions, graph: graphMemory },
+            task.id,
+          );
+          setStartFailures((prev) => {
+            if (!(task.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[task.id];
+            return next;
+          });
+          setSelectedTaskId((current) =>
+            current !== task.id
+              ? current
+              : selectionAfterRemoval(
+                  tasksRef.current.filter(
+                    (candidate) =>
+                      candidate.id !== task.id &&
+                      candidate.status === 'active' &&
+                      !removedIds.has(candidate.id),
+                  ),
+                  task,
+                ),
+          );
+        } catch {
+          skipped += 1;
+        }
+      }
+      if (removed === 0) {
+        notify('warn', 'No clean merged worktrees to remove');
+        return;
+      }
+      const summary = `Removed ${removed} merged worktree${removed === 1 ? '' : 's'}`;
+      notify(
+        skipped > 0 ? 'warn' : 'info',
+        skipped > 0 ? `${summary} (${skipped} skipped with uncommitted changes)` : summary,
+      );
+    },
+    [centerTabs, client, gitStore, notify, setSelectedTaskId, setTasks, tasksRef],
   );
 
   const reorderTasks = useCallback(
@@ -1002,9 +1142,11 @@ export function useTaskLifecycle({
     selectTask,
     updateTask,
     archiveTask,
+    archiveTasks,
     setupTask,
     restoreTask,
     cleanUpArchived,
+    cleanUpMerged,
     reorderTasks,
     reorderProjects,
     updateProject,

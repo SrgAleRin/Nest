@@ -1,9 +1,35 @@
 import type { Project } from '@nest/shared';
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import type { SidebarViewState } from '../../sidebarView';
+import type { SidebarQuickFilter, SidebarViewState } from '../../sidebarView';
 import { PanelLeftCloseIcon, PlusIcon, SearchIcon, SlidersIcon } from '../Icons';
 import { SidebarOptionsMenu } from './SidebarOptionsMenu';
+
+/** How many tasks each quick-filter pill would show; all three are optional. */
+export interface SidebarQuickFilterCounts {
+  all: number;
+  active: number;
+  attention: number;
+}
+
+const QUICK_FILTER_PILLS: ReadonlyArray<{ value: SidebarQuickFilter; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'active', label: 'Active' },
+  { value: 'attention', label: 'Attention' },
+];
+
+/**
+ * The pill the toolbar should show after one is clicked: `All` always wins,
+ * and clicking the pill that is already active folds back to `All`, so one
+ * click never leaves the list in a state the user cannot undo.
+ */
+export function nextQuickFilter(
+  current: SidebarQuickFilter,
+  clicked: SidebarQuickFilter,
+): SidebarQuickFilter {
+  if (clicked === 'all') return 'all';
+  return current === clicked ? 'all' : clicked;
+}
 
 export interface SidebarToolbarProps {
   searchQuery: string;
@@ -17,14 +43,19 @@ export interface SidebarToolbarProps {
   onCollapse: () => void;
   /** Default project new task, or `Add project` while no project exists. */
   onNewTaskDefault: () => void;
-  onNewTaskForProject: (projectId: string) => void;
-  onAddProject: () => void;
+  /** Kept for callers that still offer a per-project New task entry point. */
+  onNewTaskForProject?: (projectId: string) => void;
+  /** Kept for callers that still offer `Add project` from the toolbar. */
+  onAddProject?: () => void;
+  /** Task counts behind each quick-filter pill; omit to hide the counts. */
+  counts?: SidebarQuickFilterCounts;
 }
 
 /**
- * The sidebar head: collapse, search, view options and the split create button.
- * The two popovers are local to the toolbar and close on an outside pointer
- * down or Escape, so they never obey a shortcut meant for the list behind them.
+ * The sidebar head: collapse, search, view options, one create button and the
+ * quick-filter pills below them. The options popover is local to the toolbar
+ * and closes on an outside pointer down or Escape, so it never obeys a shortcut
+ * meant for the list behind it.
  */
 export function SidebarToolbar({
   searchQuery,
@@ -36,30 +67,23 @@ export function SidebarToolbar({
   onUpdateView,
   onCollapse,
   onNewTaskDefault,
-  onNewTaskForProject,
-  onAddProject,
+  counts,
 }: SidebarToolbarProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
-  const [newMenuOpen, setNewMenuOpen] = useState(false);
   const optionsRef = useRef<HTMLDivElement | null>(null);
-  const newMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!optionsOpen && !newMenuOpen) return;
+    if (!optionsOpen) return;
 
     function onPointerDown(event: PointerEvent): void {
-      const target = event.target as Node;
-      if (optionsOpen && optionsRef.current?.contains(target)) return;
-      if (newMenuOpen && newMenuRef.current?.contains(target)) return;
+      if (optionsRef.current?.contains(event.target as Node)) return;
       setOptionsOpen(false);
-      setNewMenuOpen(false);
     }
 
     function onKeyDown(event: KeyboardEvent): void {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
       setOptionsOpen(false);
-      setNewMenuOpen(false);
     }
 
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -68,154 +92,132 @@ export function SidebarToolbar({
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [optionsOpen, newMenuOpen]);
+  }, [optionsOpen]);
 
-  const visibleProjects = projects.filter((project) => !project.hidden);
+  const quickFilter = view.filters.quickFilter;
 
-  const closeMenus = () => {
-    setOptionsOpen(false);
-    setNewMenuOpen(false);
+  const pillCount = (value: SidebarQuickFilter): number | undefined => {
+    if (!counts) return undefined;
+    const count = counts[value];
+    return count > 0 ? count : undefined;
   };
 
   return (
-    <div className="sidebar-toolbar">
-      <button
-        type="button"
-        className="sidebar-collapse-btn"
-        title="Collapse sidebar (Ctrl+Shift+B)"
-        aria-label="Collapse sidebar"
-        onClick={onCollapse}
-      >
-        <PanelLeftCloseIcon size={16} />
-      </button>
+    <div className="sidebar-head">
+      <div className="sidebar-toolbar sidebar-toolbar-row">
+        <button
+          type="button"
+          className="sidebar-collapse-btn"
+          title="Collapse sidebar (Ctrl+Shift+B)"
+          aria-label="Collapse sidebar"
+          onClick={onCollapse}
+        >
+          <PanelLeftCloseIcon size={16} />
+        </button>
 
-      <div className="sidebar-search">
-        <SearchIcon size={12} />
-        <input
-          ref={searchInputRef}
-          type="search"
-          placeholder="Search workspaces…"
-          aria-label="Search workspaces"
-          value={searchQuery}
-          onChange={(event) => onSearchChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape' || searchQuery.length === 0) return;
-            // Escape in a filled search box clears it instead of collapsing the panel.
-            event.preventDefault();
-            event.stopPropagation();
-            onSearchChange('');
-          }}
-        />
-        {searchQuery.length > 0 ? (
+        <div className="sidebar-search">
+          <SearchIcon size={12} />
+          <input
+            ref={searchInputRef}
+            type="search"
+            placeholder="Search workspaces…"
+            aria-label="Search workspaces"
+            value={searchQuery}
+            onChange={(event) => onSearchChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || searchQuery.length === 0) return;
+              // Escape in a filled search box clears it instead of collapsing the panel.
+              event.preventDefault();
+              event.stopPropagation();
+              onSearchChange('');
+            }}
+          />
+          {searchQuery.length > 0 ? (
+            <button
+              type="button"
+              className="sidebar-search-clear"
+              title="Clear search"
+              aria-label="Clear search"
+              onClick={() => {
+                onSearchChange('');
+                searchInputRef?.current?.focus();
+              }}
+            >
+              ×
+            </button>
+          ) : null}
+        </div>
+
+        <div className="sidebar-options" ref={optionsRef}>
           <button
             type="button"
-            className="sidebar-search-clear"
-            title="Clear search"
-            aria-label="Clear search"
-            onClick={() => {
-              onSearchChange('');
-              searchInputRef?.current?.focus();
-            }}
+            className="sidebar-options-btn"
+            title="Workspace options"
+            aria-label="Workspace options"
+            aria-expanded={optionsOpen}
+            onClick={() => setOptionsOpen((open) => !open)}
           >
-            ×
+            <SlidersIcon size={15} />
+            {activeFilters > 0 ? (
+              <span className="sidebar-filter-badge">
+                {activeFilters > 9 ? '9+' : String(activeFilters)}
+              </span>
+            ) : null}
           </button>
-        ) : null}
-      </div>
-
-      <div className="sidebar-options" ref={optionsRef}>
-        <button
-          type="button"
-          className="sidebar-options-btn"
-          title="Workspace options"
-          aria-label="Workspace options"
-          aria-expanded={optionsOpen}
-          onClick={() => {
-            setNewMenuOpen(false);
-            setOptionsOpen((open) => !open);
-          }}
-        >
-          <SlidersIcon size={15} />
-          {activeFilters > 0 ? (
-            <span className="sidebar-filter-badge">
-              {activeFilters > 9 ? '9+' : String(activeFilters)}
-            </span>
+          {optionsOpen ? (
+            <SidebarOptionsMenu
+              view={view}
+              projects={projects}
+              onUpdateView={onUpdateView}
+              onClose={() => setOptionsOpen(false)}
+            />
           ) : null}
-        </button>
-        {optionsOpen ? (
-          <SidebarOptionsMenu
-            view={view}
-            projects={projects}
-            onUpdateView={onUpdateView}
-            onClose={() => setOptionsOpen(false)}
-          />
-        ) : null}
-      </div>
+        </div>
 
-      <div className="sidebar-new-split" ref={newMenuRef}>
         <button
           type="button"
-          className="sidebar-new-primary"
-          title="New task"
+          className="sidebar-new-btn"
+          title="New task (Ctrl+N)"
           aria-label="New task"
           onClick={onNewTaskDefault}
         >
           <PlusIcon size={14} />
         </button>
-        <button
-          type="button"
-          className="sidebar-new-caret"
-          title="New task options"
-          aria-label="New task options"
-          aria-expanded={newMenuOpen}
-          onClick={() => {
-            setOptionsOpen(false);
-            setNewMenuOpen((open) => !open);
-          }}
-        >
-          ▾
-        </button>
-        {newMenuOpen ? (
-          <div className="sidebar-new-menu" role="menu" aria-label="New task">
+      </div>
+
+      <div className="sidebar-quick-filters" role="tablist" aria-label="Quick filters">
+        {QUICK_FILTER_PILLS.map((pill) => {
+          const count = pillCount(pill.value);
+          const active = quickFilter === pill.value;
+          const className = [
+            'sidebar-quick-filter',
+            active ? 'active' : '',
+            pill.value === 'attention' && count !== undefined ? 'has-attention' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          return (
             <button
+              key={pill.value}
               type="button"
-              role="menuitem"
-              className="sidebar-new-item"
-              onClick={() => {
-                closeMenus();
-                onNewTaskDefault();
-              }}
+              role="tab"
+              className={className}
+              aria-selected={active}
+              onClick={() =>
+                onUpdateView((prev) => {
+                  const next = nextQuickFilter(prev.filters.quickFilter, pill.value);
+                  if (next === prev.filters.quickFilter) return prev;
+                  return { ...prev, filters: { ...prev.filters, quickFilter: next } };
+                })
+              }
             >
-              <span>New task…</span>
-              <span className="sidebar-new-shortcut">Ctrl+N</span>
+              <span className="sidebar-quick-filter-label">{pill.label}</span>
+              {count !== undefined ? (
+                <span className="sidebar-quick-filter-count">{count}</span>
+              ) : null}
             </button>
-            {visibleProjects.map((project) => (
-              <button
-                key={project.id}
-                type="button"
-                role="menuitem"
-                className="sidebar-new-item"
-                onClick={() => {
-                  closeMenus();
-                  onNewTaskForProject(project.id);
-                }}
-              >
-                {project.name}
-              </button>
-            ))}
-            <div className="sidebar-new-separator" role="separator" />
-            <button
-              type="button"
-              role="menuitem"
-              className="sidebar-new-item"
-              onClick={() => {
-                closeMenus();
-                onAddProject();
-              }}
-            >
-              Add project…
-            </button>
-          </div>
-        ) : null}
+          );
+        })}
       </div>
     </div>
   );

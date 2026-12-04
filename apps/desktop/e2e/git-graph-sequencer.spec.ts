@@ -194,7 +194,7 @@ test('cherry-picks a series in graph order and continues through a conflict', as
   await page.waitForSelector('.app', { timeout: 60_000 });
 
   await addProject(page, repoPath);
-  await page.locator('[data-testid="workspace-card"]', { hasText: 'Main checkout' }).click();
+  await page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]').click();
   await openGraph(page);
   await expect(row(page, p3Hash)).toBeVisible({ timeout: 30_000 });
 
@@ -264,7 +264,7 @@ test('aborts a conflicted revert back to the commit it started from', async () =
   await page.waitForSelector('.app', { timeout: 60_000 });
 
   await addProject(page, repoPath);
-  await page.locator('[data-testid="workspace-card"]', { hasText: 'Main checkout' }).click();
+  await page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]').click();
   await openGraph(page);
   await expect(row(page, p3Hash)).toBeVisible({ timeout: 30_000 });
 

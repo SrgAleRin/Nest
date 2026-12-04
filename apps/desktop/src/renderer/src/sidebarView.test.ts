@@ -10,7 +10,9 @@ import {
   revealTaskFilters,
   serializeSidebarView,
   setGroupCollapsed,
+  setInactiveGroupExpanded,
   toggleCollapsedGroup,
+  toggleInactiveGroupExpanded,
   writeSidebarView,
   type SidebarFilters,
   type SidebarStorage,
@@ -48,17 +50,21 @@ describe('defaults', () => {
     expect(DEFAULT_SIDEBAR_VIEW.projectOrderBy).toBe('manual');
     expect(DEFAULT_SIDEBAR_VIEW.cardLayout).toBe('detailed');
     expect(DEFAULT_SIDEBAR_VIEW.collapsedGroups).toEqual({});
+    expect(DEFAULT_SIDEBAR_VIEW.expandedInactiveGroups).toEqual({});
     expect(DEFAULT_SIDEBAR_VIEW.shownProperties).toEqual({
       branch: true,
       gitChanges: true,
       agentActivity: true,
       notes: true,
+      // Workflow badges are opt-in in the redesigned cards.
+      workflowStatus: false,
     });
     expect(DEFAULT_SIDEBAR_VIEW.filters).toEqual({
       projectIds: [],
       hideInactive: false,
       exceptMainCheckout: true,
       hideMainCheckout: false,
+      quickFilter: 'all',
     });
   });
 });
@@ -71,8 +77,15 @@ describe('persisted view', () => {
       sortBy: 'recent',
       cardLayout: 'compact',
       collapsedGroups: { 'status:active': true },
-      filters: filters({ projectIds: ['p1'], hideInactive: true }),
-      shownProperties: { branch: false, gitChanges: true, agentActivity: false, notes: true },
+      expandedInactiveGroups: { 'project:p1': true },
+      filters: filters({ projectIds: ['p1'], hideInactive: true, quickFilter: 'attention' }),
+      shownProperties: {
+        branch: false,
+        gitChanges: true,
+        agentActivity: false,
+        notes: true,
+        workflowStatus: true,
+      },
     });
 
     writeSidebarView(storage, stored);
@@ -112,15 +125,62 @@ describe('persisted view', () => {
       sortBy: 'smart',
       projectOrderBy: 'recent',
       cardLayout: 'detailed',
-      shownProperties: { branch: false, gitChanges: true, agentActivity: true, notes: true },
+      shownProperties: {
+        branch: false,
+        gitChanges: true,
+        agentActivity: true,
+        notes: true,
+        workflowStatus: false,
+      },
       collapsedGroups: { 'project:p1': true },
+      expandedInactiveGroups: {},
       filters: {
         projectIds: ['p1'],
         hideInactive: true,
         exceptMainCheckout: true,
         hideMainCheckout: false,
+        quickFilter: 'all',
       },
     });
+  });
+
+  it('falls back to the safe quick filter and workflow toggle', () => {
+    const parsed = parseSidebarView(
+      JSON.stringify({
+        shownProperties: { workflowStatus: 'yes' },
+        filters: { quickFilter: 'everything' },
+      }),
+    );
+
+    expect(parsed?.shownProperties.workflowStatus).toBe(false);
+    expect(parsed?.filters.quickFilter).toBe('all');
+
+    const kept = parseSidebarView(
+      JSON.stringify({
+        shownProperties: { workflowStatus: true },
+        filters: { quickFilter: 'attention' },
+      }),
+    );
+    expect(kept?.shownProperties.workflowStatus).toBe(true);
+    expect(kept?.filters.quickFilter).toBe('attention');
+    expect(serializeSidebarView(kept ?? DEFAULT_SIDEBAR_VIEW)).toContain(
+      '"quickFilter":"attention"',
+    );
+  });
+
+  it('keeps an old stored view readable', () => {
+    // Written before the redesign: no quick filter, no workflow toggle.
+    const legacy = JSON.stringify({
+      groupBy: 'project',
+      sortBy: 'smart',
+      shownProperties: { branch: true, gitChanges: true, agentActivity: true, notes: true },
+      filters: { projectIds: [], hideInactive: false, exceptMainCheckout: true },
+    });
+
+    const parsed = parseSidebarView(legacy);
+    expect(parsed?.filters.quickFilter).toBe('all');
+    expect(parsed?.shownProperties.workflowStatus).toBe(false);
+    expect(parsed?.expandedInactiveGroups).toEqual({});
   });
 
   it('parses a partial object without losing the rest of the defaults', () => {
@@ -137,16 +197,29 @@ describe('filters', () => {
     expect(activeFilterCount(filters({ projectIds: ['p1'] }))).toBe(1);
     expect(activeFilterCount(filters({ hideInactive: true }))).toBe(1);
     expect(activeFilterCount(filters({ hideMainCheckout: true }))).toBe(1);
+    expect(activeFilterCount(filters({ quickFilter: 'active' }))).toBe(1);
+    expect(activeFilterCount(filters({ quickFilter: 'attention' }))).toBe(1);
     expect(
       activeFilterCount(
         filters({ projectIds: ['p1', 'p2'], hideInactive: true, hideMainCheckout: true }),
       ),
     ).toBe(3);
+    expect(
+      activeFilterCount(
+        filters({
+          projectIds: ['p1'],
+          hideInactive: true,
+          hideMainCheckout: true,
+          quickFilter: 'attention',
+        }),
+      ),
+    ).toBe(4);
   });
 
   it('resets every rule', () => {
     const reset = resetSidebarFilters();
     expect(reset).toEqual(DEFAULT_SIDEBAR_FILTERS);
+    expect(reset.quickFilter).toBe('all');
     expect(activeFilterCount(reset)).toBe(0);
     // A fresh object, so the caller can keep mutating its copy.
     expect(reset.projectIds).not.toBe(DEFAULT_SIDEBAR_FILTERS.projectIds);
@@ -195,6 +268,35 @@ describe('filters', () => {
       });
       expect(revealTaskFilters(noException, checkout, true).filters.hideInactive).toBe(false);
     });
+
+    it('drops an active quick filter that would hide an inactive task', () => {
+      const current = view({ filters: filters({ quickFilter: 'active' }) });
+
+      const revealed = revealTaskFilters(current, worktree, true);
+      expect(revealed.filters.quickFilter).toBe('all');
+      expect(current.filters.quickFilter).toBe('active');
+
+      // An active task is not blocked by the same pill.
+      expect(revealTaskFilters(current, worktree, false)).toBe(current);
+    });
+
+    it('drops an attention quick filter that would hide a task without attention', () => {
+      const current = view({ filters: filters({ quickFilter: 'attention' }) });
+
+      expect(revealTaskFilters(current, worktree, false, false).filters.quickFilter).toBe('all');
+      // Without the optional fourth argument the task is treated as hidden.
+      expect(revealTaskFilters(current, worktree, false).filters.quickFilter).toBe('all');
+      // A task with attention survives the pill untouched.
+      expect(revealTaskFilters(current, worktree, false, true)).toBe(current);
+    });
+
+    it('keeps the quick filter while fixing an unrelated rule', () => {
+      const current = view({ filters: filters({ quickFilter: 'active', hideMainCheckout: true }) });
+      const revealed = revealTaskFilters(current, checkout, false);
+
+      expect(revealed.filters.hideMainCheckout).toBe(false);
+      expect(revealed.filters.quickFilter).toBe('active');
+    });
   });
 });
 
@@ -220,5 +322,26 @@ describe('collapsed groups', () => {
     const collapsed = setGroupCollapsed(current, 'project:p1', true);
     expect(setGroupCollapsed(collapsed, 'project:p1', true)).toBe(collapsed);
     expect(setGroupCollapsed(collapsed, 'project:p1', false).collapsedGroups).toEqual({});
+  });
+});
+
+describe('expanded inactive groups', () => {
+  it('stores an explicit expansion per project key', () => {
+    const current = view({});
+    const expanded = setInactiveGroupExpanded(current, 'project:p1', true);
+
+    expect(expanded.expandedInactiveGroups).toEqual({ 'project:p1': true });
+    expect(current.expandedInactiveGroups).toEqual({});
+    expect(setInactiveGroupExpanded(expanded, 'project:p1', true)).toBe(expanded);
+    expect(setInactiveGroupExpanded(expanded, 'project:p1', false).expandedInactiveGroups).toEqual(
+      {},
+    );
+  });
+
+  it('toggles the way the fold row does', () => {
+    const current = view({});
+    const expanded = toggleInactiveGroupExpanded(current, 'project:p1');
+    expect(expanded.expandedInactiveGroups).toEqual({ 'project:p1': true });
+    expect(toggleInactiveGroupExpanded(expanded, 'project:p1').expandedInactiveGroups).toEqual({});
   });
 });

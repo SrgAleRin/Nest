@@ -63,9 +63,9 @@ async function createWorktreeTask(page: Page, title: string): Promise<void> {
   await expect(dialog).toBeVisible();
   await dialog.getByLabel('Title').fill(title);
   await dialog.getByRole('button', { name: 'Create task' }).click();
-  await expect(
-    page.locator('[data-testid="workspace-card"]', { hasText: title }),
-  ).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('[data-testid="workspace-card"]', { hasText: title })).toBeVisible({
+    timeout: 60_000,
+  });
 }
 
 test('opens the exact background agent from a collapsed sidebar notification', async () => {
@@ -88,7 +88,9 @@ test('opens the exact background agent from a collapsed sidebar notification', a
     const unread = page.getByRole('region', { name: 'Unread sessions' });
     await unread.getByRole('button', { name: /Agent notification/ }).click();
     await expect(agentTab).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('Continue? [y/n]');
+    await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText(
+      'Continue? [y/n]',
+    );
     await expect(unread).toHaveCount(0);
   } finally {
     await app.close().catch(() => {});
@@ -105,10 +107,7 @@ test('covers cards, rename, pin, grouping, filters, archive/restore, delete dial
       if (!res.ok || !res.data[0]) throw new Error('missing project');
       return res.data[0].id;
     });
-    const slowScript =
-      process.platform === 'win32'
-        ? 'ping -n 6 127.0.0.1 >nul'
-        : 'sleep 5';
+    const slowScript = process.platform === 'win32' ? 'ping -n 6 127.0.0.1 >nul' : 'sleep 5';
     await page.evaluate(
       async ({ id, setupScript }) => {
         const res = await window.nest!.invoke('projects.update', { projectId: id, setupScript });
@@ -144,6 +143,21 @@ test('covers cards, rename, pin, grouping, filters, archive/restore, delete dial
     const authCard = page.locator('[data-testid="workspace-card"]', { hasText: 'Feature auth' });
     const cleanupCard = page.locator('[data-testid="workspace-card"]', { hasText: 'Cleanup logs' });
     const mainCard = page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]');
+
+    // The redesigned cards carry no legacy kind badge, no workflow clock unless
+    // `Workflow status` is on, and no inline `New session` button: the card kinds
+    // live in `data-task-kind`, and the checkout shows a branch plus a tag.
+    await expect(authCard).toHaveAttribute('data-task-kind', 'worktree');
+    await expect(mainCard).toHaveAttribute('data-task-kind', 'checkout');
+    await expect(mainCard).toHaveClass(/\bws-card-checkout\b/);
+    await expect(mainCard.locator('.ws-checkout-branch')).toHaveText('main');
+    await expect(mainCard.locator('.ws-checkout-tag')).toHaveText('checkout');
+    await expect(page.locator('[class*="task-kind-"]')).toHaveCount(0);
+    await expect(authCard.locator('.ws-wf-chip')).toHaveCount(0);
+    await expect(mainCard.locator('.ws-wf-chip')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'New session in workspace' })).toHaveCount(0);
+    await expect(authCard.getByRole('button', { name: 'Workspace actions' })).toHaveCount(1);
+    await expect(mainCard.getByRole('button', { name: 'Workspace actions' })).toHaveCount(1);
 
     // 3. Inline rename via F2: Escape cancels, Enter commits while terminal keeps running.
     await authCard.click();
@@ -226,7 +240,7 @@ test('covers cards, rename, pin, grouping, filters, archive/restore, delete dial
 
     await page.getByRole('button', { name: 'Workspace options' }).click();
     const optionsPopover = page.locator('.sidebar-options-popover');
-    await optionsPopover.getByLabel('Status').check();
+    await optionsPopover.getByLabel('Status', { exact: true }).check();
     await expect(page.locator('.ws-group-header', { hasText: 'In review' })).toBeVisible();
 
     // Filter: Hide inactive workspaces hides Cleanup logs while keeping main checkout.
@@ -262,7 +276,68 @@ test('covers cards, rename, pin, grouping, filters, archive/restore, delete dial
       { timeout: 15_000 },
     );
 
-    // 8. Dirty worktree delete dialog shows uncommitted file and removes branch when checked.
+    // 8. Quick filters: `Active` hides a quiet worktree and keeps live sessions,
+    // clicking the active pill again (or `All`) brings it back.
+    const restoredAuth = page.locator('[data-testid="workspace-card"]', { hasText: 'Auth v2' });
+    await expect(renamedCard.locator('.ws-wf-chip')).toHaveCount(0);
+    await expect(restoredAuth.locator('.ws-wf-chip')).toHaveCount(0);
+
+    // The restored workspace gets a live agent, so `Active` has a card to keep.
+    await startHarness(page, 'fake');
+    await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('FakeHarness', {
+      timeout: 30_000,
+    });
+
+    const quickFilters = page.getByRole('tablist', { name: 'Quick filters' });
+    await expect(quickFilters).toBeVisible();
+    const allPill = quickFilters.getByRole('tab', { name: /^All/ });
+    const activePill = quickFilters.getByRole('tab', { name: /^Active/ });
+    const attentionPill = quickFilters.getByRole('tab', { name: /^Attention/ });
+    await expect(attentionPill).toBeVisible();
+    await expect(allPill).toHaveAttribute('aria-selected', 'true');
+
+    await activePill.click();
+    await expect(activePill).toHaveAttribute('aria-selected', 'true');
+    await expect(restoredAuth).toBeVisible();
+    await expect(cleanupCard).toHaveCount(0);
+
+    // Clicking the pill that is already active folds back to `All`.
+    await activePill.click();
+    await expect(allPill).toHaveAttribute('aria-selected', 'true');
+    await expect(cleanupCard).toBeVisible();
+
+    // `All` always wins, one click after any other pill.
+    await activePill.click();
+    await expect(cleanupCard).toHaveCount(0);
+    await allPill.click();
+    await expect(allPill).toHaveAttribute('aria-selected', 'true');
+    await expect(cleanupCard).toBeVisible();
+
+    // 9. Ctrl+Click multi-select opens the bulk bar; `Clear` and `Escape` drop it.
+    const bulkBar = page.getByRole('toolbar', { name: 'Bulk workspace actions' });
+    await expect(bulkBar).toHaveCount(0);
+    await cleanupCard.click({ modifiers: ['Control'] });
+    await expect(cleanupCard).toHaveAttribute('data-multi-selected', 'true');
+    await expect(bulkBar).toBeVisible();
+    await expect(bulkBar).toContainText('2 selected');
+
+    // Ctrl+Click toggles a card back out of the selection.
+    await cleanupCard.click({ modifiers: ['Control'] });
+    await expect(cleanupCard).not.toHaveAttribute('data-multi-selected', 'true');
+    await expect(bulkBar).toContainText('1 selected');
+
+    await bulkBar.getByRole('button', { name: 'Clear', exact: true }).click();
+    await expect(bulkBar).toHaveCount(0);
+    await expect(page.locator('.ws-card.multi-selected')).toHaveCount(0);
+
+    await cleanupCard.click({ modifiers: ['Control'] });
+    await expect(cleanupCard).toHaveAttribute('data-multi-selected', 'true');
+    await expect(bulkBar).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(bulkBar).toHaveCount(0);
+    await expect(page.locator('.ws-card.multi-selected')).toHaveCount(0);
+
+    // 10. Dirty worktree delete dialog shows uncommitted file and removes branch when checked.
     const cleanupInfo = await page.evaluate(async () => {
       const res = await window.nest!.invoke('tasks.list', {});
       if (!res.ok) throw new Error(res.error.message);
@@ -331,7 +406,9 @@ test('covers cards, rename, pin, grouping, filters, archive/restore, delete dial
     await expect(page.locator('.sidebar-rail')).toBeVisible({ timeout: 30_000 });
     await page.locator('.left-rail-toggle').click();
     await expect(page.locator('.left-drawer')).toBeVisible();
-    await page.locator('[data-testid="left-drawer-backdrop"]').click({ position: { x: 400, y: 20 } });
+    await page
+      .locator('[data-testid="left-drawer-backdrop"]')
+      .click({ position: { x: 400, y: 20 } });
     await expect(page.locator('.left-drawer')).toHaveCount(0);
 
     const horizontalOverflow = await page.evaluate(

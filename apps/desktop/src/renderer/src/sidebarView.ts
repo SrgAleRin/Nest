@@ -13,12 +13,23 @@ export type SidebarSortBy = 'smart' | 'recent' | 'name' | 'manual';
 export type SidebarProjectOrderBy = 'manual' | 'recent';
 export type SidebarCardLayout = 'detailed' | 'compact';
 
-/** Which facts a task card shows; every one is on by default. */
+/**
+ * The quick-filter pills above the list: every task, the ones that still have
+ * a live session or unread output, or only the ones that want an answer.
+ */
+export type SidebarQuickFilter = 'all' | 'active' | 'attention';
+
+/** Which facts a task card shows; all are on by default but `workflowStatus`. */
 export interface SidebarShownProperties {
   branch: boolean;
   gitChanges: boolean;
   agentActivity: boolean;
   notes: boolean;
+  /**
+   * The workflow clock/circle badge. Off by default: the status grouping and
+   * the card menu already carry that fact, and a redesign opts in.
+   */
+  workflowStatus: boolean;
 }
 
 /** Filter rules; `projectIds` is empty when every project is shown. */
@@ -31,6 +42,8 @@ export interface SidebarFilters {
    */
   exceptMainCheckout: boolean;
   hideMainCheckout: boolean;
+  /** Pill-style rule; `'all'` leaves the list alone. */
+  quickFilter: SidebarQuickFilter;
 }
 
 export interface SidebarViewState {
@@ -41,6 +54,11 @@ export interface SidebarViewState {
   shownProperties: SidebarShownProperties;
   /** Group keys the user folded; a missing key means expanded. */
   collapsedGroups: Record<string, boolean>;
+  /**
+   * Project keys whose automatically folded inactive worktrees the user opened
+   * again; a missing key means the smart folding still applies.
+   */
+  expandedInactiveGroups: Record<string, boolean>;
   filters: SidebarFilters;
 }
 
@@ -49,6 +67,7 @@ export const DEFAULT_SIDEBAR_FILTERS: SidebarFilters = {
   hideInactive: false,
   exceptMainCheckout: true,
   hideMainCheckout: false,
+  quickFilter: 'all',
 };
 
 export const DEFAULT_SIDEBAR_SHOWN_PROPERTIES: SidebarShownProperties = {
@@ -56,6 +75,7 @@ export const DEFAULT_SIDEBAR_SHOWN_PROPERTIES: SidebarShownProperties = {
   gitChanges: true,
   agentActivity: true,
   notes: true,
+  workflowStatus: false,
 };
 
 export const DEFAULT_SIDEBAR_VIEW: SidebarViewState = {
@@ -65,6 +85,7 @@ export const DEFAULT_SIDEBAR_VIEW: SidebarViewState = {
   cardLayout: 'detailed',
   shownProperties: DEFAULT_SIDEBAR_SHOWN_PROPERTIES,
   collapsedGroups: {},
+  expandedInactiveGroups: {},
   filters: DEFAULT_SIDEBAR_FILTERS,
 };
 
@@ -72,6 +93,7 @@ const GROUP_BY_VALUES: readonly SidebarGroupBy[] = ['project', 'status', 'none']
 const SORT_BY_VALUES: readonly SidebarSortBy[] = ['smart', 'recent', 'name', 'manual'];
 const PROJECT_ORDER_BY_VALUES: readonly SidebarProjectOrderBy[] = ['manual', 'recent'];
 const CARD_LAYOUT_VALUES: readonly SidebarCardLayout[] = ['detailed', 'compact'];
+const QUICK_FILTER_VALUES: readonly SidebarQuickFilter[] = ['all', 'active', 'attention'];
 
 /** The subset of `Storage` the preference needs. */
 export interface SidebarStorage {
@@ -86,6 +108,7 @@ interface SidebarViewShape {
   cardLayout: SidebarCardLayout;
   shownProperties: SidebarShownProperties;
   collapsedGroups: Record<string, boolean>;
+  expandedInactiveGroups: Record<string, boolean>;
   filters: SidebarFilters;
 }
 
@@ -119,6 +142,7 @@ export function parseSidebarView(raw: string | null): SidebarViewState | null {
     cardLayout: asEnum(record.cardLayout, CARD_LAYOUT_VALUES, DEFAULT_SIDEBAR_VIEW.cardLayout),
     shownProperties: parseShownProperties(shownProperties),
     collapsedGroups: parseCollapsedGroups(record.collapsedGroups),
+    expandedInactiveGroups: parseCollapsedGroups(record.expandedInactiveGroups),
     filters: parseFilters(filters),
   };
 }
@@ -134,13 +158,16 @@ export function serializeSidebarView(view: SidebarViewState): string {
       gitChanges: view.shownProperties.gitChanges,
       agentActivity: view.shownProperties.agentActivity,
       notes: view.shownProperties.notes,
+      workflowStatus: view.shownProperties.workflowStatus,
     },
     collapsedGroups: { ...view.collapsedGroups },
+    expandedInactiveGroups: { ...view.expandedInactiveGroups },
     filters: {
       projectIds: [...view.filters.projectIds],
       hideInactive: view.filters.hideInactive,
       exceptMainCheckout: view.filters.exceptMainCheckout,
       hideMainCheckout: view.filters.hideMainCheckout,
+      quickFilter: view.filters.quickFilter,
     },
   };
   return JSON.stringify(shape);
@@ -163,13 +190,15 @@ export function writeSidebarView(storage: SidebarStorage | null, view: SidebarVi
 
 /**
  * How many filter rules are narrowing the list right now; `exceptMainCheckout`
- * only modifies `hideInactive`, so it is not a rule of its own.
+ * only modifies `hideInactive`, so it is not a rule of its own. A quick filter
+ * other than `'all'` narrows the list too, so it counts as one rule.
  */
 export function activeFilterCount(filters: SidebarFilters): number {
   let count = 0;
   if (filters.projectIds.length > 0) count += 1;
   if (filters.hideInactive) count += 1;
   if (filters.hideMainCheckout) count += 1;
+  if (filters.quickFilter !== 'all') count += 1;
   return count;
 }
 
@@ -180,12 +209,16 @@ export function resetSidebarFilters(): SidebarFilters {
 /**
  * "Show this task": drop only the filter rules that would hide it, and keep
  * every other rule the user set. An inactive main checkout is not hidden by
- * `hideInactive` while `exceptMainCheckout` holds, so that rule stays.
+ * `hideInactive` while `exceptMainCheckout` holds, so that rule stays. The
+ * quick filter falls back to `'all'` when it is the rule in the way; the
+ * optional `hasAttention` is what the caller's summary reports, and without it
+ * an `'attention'` quick filter is treated as hiding the task.
  */
 export function revealTaskFilters(
   view: SidebarViewState,
   task: Pick<Task, 'projectId' | 'kind'>,
   isInactive: boolean,
+  hasAttention?: boolean,
 ): SidebarViewState {
   const filters = view.filters;
 
@@ -201,15 +234,24 @@ export function revealTaskFilters(
     filters.hideInactive && isInactive && !(task.kind === 'checkout' && filters.exceptMainCheckout);
   const hideInactive = hiddenByInactive ? false : filters.hideInactive;
 
+  const hiddenByQuickFilter =
+    (filters.quickFilter === 'active' && isInactive) ||
+    (filters.quickFilter === 'attention' && hasAttention !== true);
+  const quickFilter = hiddenByQuickFilter ? 'all' : filters.quickFilter;
+
   if (
     projectIds === filters.projectIds &&
     hideMainCheckout === filters.hideMainCheckout &&
-    hideInactive === filters.hideInactive
+    hideInactive === filters.hideInactive &&
+    quickFilter === filters.quickFilter
   ) {
     return view;
   }
 
-  return { ...view, filters: { ...filters, projectIds, hideInactive, hideMainCheckout } };
+  return {
+    ...view,
+    filters: { ...filters, projectIds, hideInactive, hideMainCheckout, quickFilter },
+  };
 }
 
 export function toggleCollapsedGroup(view: SidebarViewState, groupKey: string): SidebarViewState {
@@ -226,6 +268,29 @@ export function setGroupCollapsed(
   if (collapsed) collapsedGroups[groupKey] = true;
   else delete collapsedGroups[groupKey];
   return { ...view, collapsedGroups };
+}
+
+/**
+ * Opens or re-folds the inactive worktrees a project folded automatically. The
+ * stored flag means "expanded", the opposite of `collapsedGroups`.
+ */
+export function setInactiveGroupExpanded(
+  view: SidebarViewState,
+  groupKey: string,
+  expanded: boolean,
+): SidebarViewState {
+  if ((view.expandedInactiveGroups[groupKey] === true) === expanded) return view;
+  const expandedInactiveGroups = { ...view.expandedInactiveGroups };
+  if (expanded) expandedInactiveGroups[groupKey] = true;
+  else delete expandedInactiveGroups[groupKey];
+  return { ...view, expandedInactiveGroups };
+}
+
+export function toggleInactiveGroupExpanded(
+  view: SidebarViewState,
+  groupKey: string,
+): SidebarViewState {
+  return setInactiveGroupExpanded(view, groupKey, view.expandedInactiveGroups[groupKey] !== true);
 }
 
 function safeGet(storage: SidebarStorage): string | null {
@@ -259,6 +324,7 @@ function parseShownProperties(value: unknown): SidebarShownProperties {
     gitChanges: asBoolean(record.gitChanges, defaults.gitChanges),
     agentActivity: asBoolean(record.agentActivity, defaults.agentActivity),
     notes: asBoolean(record.notes, defaults.notes),
+    workflowStatus: asBoolean(record.workflowStatus, defaults.workflowStatus),
   };
 }
 
@@ -285,5 +351,6 @@ function parseFilters(value: unknown): SidebarFilters {
     hideInactive: asBoolean(record.hideInactive, defaults.hideInactive),
     exceptMainCheckout: asBoolean(record.exceptMainCheckout, defaults.exceptMainCheckout),
     hideMainCheckout: asBoolean(record.hideMainCheckout, defaults.hideMainCheckout),
+    quickFilter: asEnum(record.quickFilter, QUICK_FILTER_VALUES, defaults.quickFilter),
   };
 }

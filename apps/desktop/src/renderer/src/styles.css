@@ -283,9 +283,11 @@ code,
 
 .sidebar-head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: calc(10px * var(--density)) calc(10px * var(--density)) calc(6px * var(--density));
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 8px 8px 7px 8px;
+  border-bottom: 1px solid var(--border-soft);
 }
 
 .section-label {
@@ -6429,9 +6431,80 @@ code,
 .ws-unread-sessions {
   flex: 0 1 auto;
   max-height: min(180px, 30%);
-  overflow: auto;
-  padding: 4px 6px;
-  border-bottom: 1px solid var(--border);
+  margin: 6px 8px 2px;
+  padding: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, var(--blue) 32%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+}
+
+.ws-attention-bar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.ws-attention-jump {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: calc(11.5px * var(--density));
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-attention-jump:hover {
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+}
+
+.ws-attention-jump > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-attention-next {
+  flex: 0 0 auto;
+  color: var(--blue);
+  font-size: calc(11px * var(--density));
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ws-attention-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--blue) 20%, transparent);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.ws-attention-toggle:hover {
+  color: var(--text);
+}
+
+.ws-attention-toggle svg {
+  transition: transform 0.12s ease;
+}
+
+.ws-attention-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
 }
 
 .ws-unread-heading {
@@ -6447,12 +6520,20 @@ code,
 .ws-unread-session {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   width: 100%;
-  padding: 4px 6px;
-  border-radius: 4px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text);
   text-align: left;
-  font-size: calc(12px * var(--density));
+  font-size: calc(11px * var(--density));
+  cursor: pointer;
+}
+
+.ws-unread-sessions > .ws-unread-session:last-child {
+  margin-bottom: 4px;
 }
 
 .ws-unread-session:is(:hover, :focus-visible) {
@@ -6510,6 +6591,12 @@ code,
   gap: 5px;
   flex: 0 0 auto;
   padding: 8px 9px 6px 6px;
+}
+
+/* The head owns the outer padding, so the toolbar row sits flush inside it. */
+.sidebar-toolbar.sidebar-toolbar-row {
+  padding: 0;
+  gap: 5px;
 }
 
 .sidebar-collapse-btn {
@@ -6623,85 +6710,89 @@ code,
   text-align: center;
 }
 
-.sidebar-new-split {
-  position: relative;
-  display: flex;
-  flex: 0 0 auto;
-}
-
-.sidebar-new-primary,
-.sidebar-new-caret {
+/* One icon button, matching the options and collapse buttons beside it. */
+.sidebar-new-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--accent-btn-border);
-  background: var(--accent-btn-bg);
-  color: var(--accent-btn-text);
-  cursor: pointer;
-}
-
-.sidebar-new-primary {
   width: 28px;
-  border-radius: 5px 0 0 5px;
-}
-
-.sidebar-new-caret {
-  width: 20px;
-  border-left: 0;
-  border-radius: 0 5px 5px 0;
-  font-size: calc(11px * var(--density));
-}
-
-.sidebar-new-primary:hover,
-.sidebar-new-caret:hover,
-.sidebar-new-caret[aria-expanded='true'] {
-  background: var(--accent-btn-bg-hover);
-}
-
-.sidebar-new-menu {
-  position: absolute;
-  top: calc(100% + 5px);
-  right: 0;
-  z-index: 30;
-  min-width: 186px;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-elevated);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
-}
-
-.sidebar-new-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 7px 9px;
-  border: 0;
+  height: 28px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid transparent;
   border-radius: 5px;
   background: none;
-  color: var(--text);
-  font: calc(12.5px * var(--density)) var(--sans);
-  text-align: left;
+  color: var(--muted);
   cursor: pointer;
 }
 
-.sidebar-new-item:hover {
-  background: color-mix(in srgb, var(--text) 5%, transparent);
+.sidebar-new-btn:hover,
+.sidebar-new-btn:focus-visible {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
-.sidebar-new-shortcut {
-  font: calc(10.5px * var(--density)) var(--mono);
-  color: var(--dim);
+.sidebar-quick-filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
-.sidebar-new-separator {
-  height: 1px;
-  margin: 3px 4px;
-  background: var(--border-soft);
+.sidebar-quick-filter {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sidebar-quick-filter:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.sidebar-quick-filter.active {
+  border-color: color-mix(in srgb, var(--blue) 40%, transparent);
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
+  color: var(--blue);
+}
+
+.sidebar-quick-filter.has-attention:not(.active) {
+  color: var(--text);
+}
+
+.sidebar-quick-filter.has-attention:not(.active) .sidebar-quick-filter-count {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+}
+
+.sidebar-quick-filter-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-quick-filter-count {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: inherit;
+  font: calc(10px * var(--density)) var(--mono);
+  line-height: 15px;
 }
 
 /* ---------- left panel: options popover ---------- */
@@ -6986,9 +7077,9 @@ code,
   box-shadow: inset 2px 0 0 var(--blue);
 }
 
-.ws-card.focused {
-  outline: 2px solid var(--blue);
-  outline-offset: -2px;
+.ws-card.focused:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--blue) 75%, transparent);
+  outline-offset: -1.5px;
 }
 
 .ws-card.drag-over {
@@ -7001,6 +7092,7 @@ code,
 }
 
 .ws-card-top {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -8656,16 +8748,41 @@ button.status-plugin-item:hover {
  * its cards step in together and a narrow 220 px panel keeps every label
  * readable: the label truncates, the row never widens the panel.
  */
-.ws-group-header {
-  padding-left: calc(7px + var(--tree-depth, 0) * 10px);
+.ws-group-header,
+.ws-card,
+.ws-pending-row,
+.ws-inactive-toggle {
+  position: relative;
+  padding-left: calc(8px + var(--tree-depth, 0) * 14px);
 }
 
-.ws-card {
-  padding-left: calc(7px + var(--tree-depth, 0) * 10px);
+/*
+ * Guides are painted, not laid out: the gradient box is as wide as the depth
+ * and repeats a 1 px hairline every 14 px, so depth 0 draws nothing and every
+ * deeper row gets exactly one guide per level. No extra DOM, no width change.
+ */
+.ws-card::before,
+.ws-group-header::before,
+.ws-pending-row::before,
+.ws-inactive-toggle::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 13px;
+  width: calc(var(--tree-depth, 0) * 14px);
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    to right,
+    var(--border-soft) 0 1px,
+    transparent 1px 14px
+  );
 }
 
-.ws-pending-row {
-  padding-left: calc(7px + var(--tree-depth, 0) * 10px);
+/* A card carries a 1 px transparent border, so its guides start 1 px earlier
+   to stay in line with the guide of the header above it. */
+.ws-card::before {
+  left: 12px;
 }
 
 .ws-group-header .ws-group-label,
@@ -8676,26 +8793,343 @@ button.status-plugin-item:hover {
   white-space: nowrap;
 }
 
-/* A saved folder is a grouping, not a repository: quieter than a project. */
+/* Four tiers: folder is a section, project a repository, status and pinned
+   are groupings. Virtualized rows never take vertical margins, so the
+   separator is padding plus an inset hairline (offsetHeight counts both). */
+.ws-group-header.ws-group-separated {
+  padding-top: 9px;
+}
+
+.ws-group-header.ws-group-separated::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 8px;
+  left: 8px;
+  height: 1px;
+  background: var(--border-soft);
+  pointer-events: none;
+}
+
 .ws-folder-header {
-  color: var(--muted);
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
 
 .ws-folder-header .ws-group-label {
+  font-weight: 600;
+}
+
+.ws-folder-header .ws-group-icon {
+  color: var(--dim);
+  opacity: 0.85;
+}
+
+.ws-project-header {
+  color: var(--text);
+  font-size: calc(12px * var(--density));
+}
+
+.ws-project-header .ws-group-label {
+  font-weight: 600;
+}
+
+.ws-project-header .ws-group-icon {
+  color: var(--muted);
+}
+
+.ws-status-header,
+.ws-pinned-header {
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ws-group-merged {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--green);
+  font: calc(10px * var(--density)) var(--mono);
+  line-height: 16px;
+}
+
+/* Actions sit over the first row instead of taking the width an idle row
+   needs. They are a child of `.ws-card-top`, so the overlay lands on the
+   timestamp of row 1 and never reaches the agent label of row 2. */
+.ws-card-actions {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding-left: 16px;
+  border-radius: 4px;
+  background: linear-gradient(to right, transparent, var(--panel-2) 38%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ws-card:hover .ws-card-actions,
+.ws-card:focus-within .ws-card-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* The overlay fades over the card's own tint, or it would look cut out. */
+.ws-card.selected .ws-card-actions {
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, var(--blue) 12%, var(--panel)) 38%
+  );
+}
+
+.ws-card.multi-selected .ws-card-actions {
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, var(--blue) 16%, var(--panel)) 38%
+  );
+}
+
+/* The timestamp steps aside so the overlay button never sits on top of it. */
+.ws-card:hover .ws-time,
+.ws-card:focus-within .ws-time {
+  opacity: 0;
+}
+
+.ws-card.ws-card-checkout {
+  min-height: calc(28px * var(--density));
+  padding-top: calc(4px * var(--density));
+  padding-bottom: calc(4px * var(--density));
+  color: var(--muted);
+}
+
+.ws-card.ws-card-checkout:hover,
+.ws-card.ws-card-checkout.selected {
+  color: var(--text);
+}
+
+.ws-checkout-branch {
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: calc(11.5px * var(--density));
   font-weight: 500;
 }
 
-.ws-group-qualifier {
-  flex: 0 1 auto;
-  max-width: 45%;
+.ws-checkout-tag {
+  flex: 0 0 auto;
   color: var(--dim);
   font-size: calc(10px * var(--density));
 }
 
-.task-kind-worktree {
-  color: var(--muted);
-  background: color-mix(in srgb, var(--muted) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--muted) 28%, transparent);
+.ws-card.multi-selected {
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+  box-shadow:
+    inset 2px 0 0 var(--blue),
+    inset 0 0 0 1px color-mix(in srgb, var(--blue) 35%, transparent);
+}
+
+/* ---------- left panel: status slot ---------- */
+
+.ws-dot-live {
+  background: var(--green);
+}
+
+.ws-dot-running {
+  background: var(--green);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 24%, transparent);
+  animation: ws-live-pulse 1.8s ease-in-out infinite;
+}
+
+.ws-dot-idle {
+  background: color-mix(in srgb, var(--green) 65%, var(--dim));
+}
+
+@keyframes ws-live-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 24%, transparent);
+    opacity: 1;
+  }
+
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 8%, transparent);
+    opacity: 0.72;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-dot-running {
+    animation: none;
+  }
+}
+
+.ws-kind-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dim);
+}
+
+.ws-card.selected .ws-kind-icon {
+  color: var(--blue);
+}
+
+/* ---------- left panel: meta row ---------- */
+
+.ws-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin-top: 2px;
+  padding-left: 18px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+}
+
+.ws-branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 52%;
+}
+
+.ws-branch > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-merged-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--green);
+  font: calc(9.5px * var(--density)) var(--mono);
+  line-height: 15px;
+}
+
+.ws-time {
+  flex: 0 0 auto;
+  color: var(--dim);
+  font: calc(10px * var(--density)) var(--mono);
+  transition: opacity 0.1s ease;
+}
+
+.ws-agents {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ws-agents-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- left panel: inactive toggle and bulk bar ---------- */
+
+.ws-inactive-toggle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px 0 calc(8px + var(--tree-depth, 0) * 14px);
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--dim);
+  font: calc(11px * var(--density)) var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-inactive-toggle:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.ws-inactive-toggle.focused {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+.ws-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin: 4px 8px 0;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--blue) 35%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  font-size: calc(11.5px * var(--density));
+}
+
+.ws-bulk-count {
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ws-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ws-bulk-btn {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: calc(11px * var(--density));
+  cursor: pointer;
+}
+
+.ws-bulk-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.ws-bulk-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ws-group-header .ws-group-label {
+  flex: 0 1 auto;
+}
+
+.ws-group-qualifier {
+  flex: 0 99 auto;
+  max-width: 34%;
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
 }
 
 /* ---------- import dialog ---------- */

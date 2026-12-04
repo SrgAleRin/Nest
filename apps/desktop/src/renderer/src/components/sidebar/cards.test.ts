@@ -1,14 +1,29 @@
 import type { GitFile, GitStatus } from '@nest/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  checkoutDisplayBranch,
+  formatAgentStatus,
   formatGitBadge,
+  hasCardBadges,
+  hasWorktreeMeta,
   nextWorkflowStatus,
   reorderIds,
+  shouldShowBranchMeta,
   WORKFLOW_STATUS_CYCLE,
 } from './WorkspaceCard';
 
 /** The helpers have one home in the card module; the test re-exports them for callers. */
-export { formatGitBadge, nextWorkflowStatus, reorderIds, WORKFLOW_STATUS_CYCLE };
+export {
+  checkoutDisplayBranch,
+  formatAgentStatus,
+  formatGitBadge,
+  hasCardBadges,
+  hasWorktreeMeta,
+  nextWorkflowStatus,
+  reorderIds,
+  shouldShowBranchMeta,
+  WORKFLOW_STATUS_CYCLE,
+};
 
 function gitFile(overrides: Partial<GitFile> = {}): GitFile {
   return {
@@ -88,6 +103,104 @@ describe('reorderIds', () => {
     const ids = ['a', 'b', 'c'];
     reorderIds(ids, 'c', 'a');
     expect(ids).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('shouldShowBranchMeta', () => {
+  it('hides an empty branch', () => {
+    expect(shouldShowBranchMeta('Fix login', '')).toBe(false);
+    expect(shouldShowBranchMeta('Fix login', '   ')).toBe(false);
+  });
+
+  it('hides a branch identical to the title, ignoring case and space', () => {
+    expect(shouldShowBranchMeta('Fix login', 'Fix login')).toBe(false);
+    expect(shouldShowBranchMeta('  Fix login ', 'fix LOGIN')).toBe(false);
+  });
+
+  it('hides a nest/ branch that equals the slugified title', () => {
+    expect(shouldShowBranchMeta('Fix login', 'nest/fix-login')).toBe(false);
+    expect(shouldShowBranchMeta('Fix Login Now', 'nest/fix-login-now')).toBe(false);
+  });
+
+  it('hides a nest/ branch equal to the plain title', () => {
+    expect(shouldShowBranchMeta('fix-login', 'nest/fix-login')).toBe(false);
+  });
+
+  it('shows a branch that carries new information', () => {
+    expect(shouldShowBranchMeta('Fix login', 'feature/oauth')).toBe(true);
+    expect(shouldShowBranchMeta('Fix login', 'nest/feature-oauth')).toBe(true);
+  });
+});
+
+describe('formatAgentStatus', () => {
+  it('is null without a label', () => {
+    expect(formatAgentStatus(null, 'running')).toBeNull();
+    expect(formatAgentStatus('', 'running')).toBeNull();
+  });
+
+  it('returns the bare label when the state is unknown', () => {
+    expect(formatAgentStatus('claude', null)).toBe('claude');
+  });
+
+  it('joins the label and state with a middle dot', () => {
+    expect(formatAgentStatus('claude', 'running')).toBe('claude · running');
+    expect(formatAgentStatus('2 sessions', 'waiting')).toBe('2 sessions · waiting');
+    expect(formatAgentStatus('codex', 'idle')).toBe('codex · idle');
+  });
+});
+
+describe('checkoutDisplayBranch', () => {
+  it('prefers the fetched branch', () => {
+    expect(checkoutDisplayBranch({ branch: 'fallback' }, gitStatus({ branch: 'main' }))).toBe(
+      'main',
+    );
+  });
+
+  it('falls back to the task branch without a status', () => {
+    expect(checkoutDisplayBranch({ branch: 'release' }, null)).toBe('release');
+    expect(checkoutDisplayBranch({ branch: 'release' }, undefined)).toBe('release');
+  });
+
+  it('falls back when the fetched branch is empty', () => {
+    expect(checkoutDisplayBranch({ branch: 'release' }, gitStatus({ branch: '  ' }))).toBe(
+      'release',
+    );
+  });
+});
+
+describe('hasCardBadges', () => {
+  const empty = { unread: false, setup: false, retry: false };
+
+  it('is false without any badge', () => {
+    expect(hasCardBadges(empty)).toBe(false);
+    expect(hasCardBadges({ ...empty, workflow: false, time: false })).toBe(false);
+  });
+
+  it('is true for each attention badge', () => {
+    expect(hasCardBadges({ ...empty, unread: true })).toBe(true);
+    expect(hasCardBadges({ ...empty, setup: true })).toBe(true);
+    expect(hasCardBadges({ ...empty, retry: true })).toBe(true);
+  });
+
+  it('counts the opt-in workflow chip and the relative time', () => {
+    expect(hasCardBadges({ ...empty, workflow: true })).toBe(true);
+    expect(hasCardBadges({ ...empty, time: true })).toBe(true);
+  });
+});
+
+describe('hasWorktreeMeta', () => {
+  const empty = { branch: false, git: false, merged: false, agent: false, notes: false };
+
+  it('is false when every meta item is absent', () => {
+    expect(hasWorktreeMeta(empty)).toBe(false);
+  });
+
+  it('is true when any single item is present', () => {
+    expect(hasWorktreeMeta({ ...empty, branch: true })).toBe(true);
+    expect(hasWorktreeMeta({ ...empty, git: true })).toBe(true);
+    expect(hasWorktreeMeta({ ...empty, merged: true })).toBe(true);
+    expect(hasWorktreeMeta({ ...empty, agent: true })).toBe(true);
+    expect(hasWorktreeMeta({ ...empty, notes: true })).toBe(true);
   });
 });
 

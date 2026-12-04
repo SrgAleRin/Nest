@@ -73,7 +73,9 @@ test('runs the fake harness, persists scrollback and recovers after restart', as
   await page.waitForSelector('.app', { timeout: 60_000 });
 
   await expect(page.locator('.project-name')).toHaveText('demo-repo');
-  await expect(page.locator('.task-kind-main')).toBeVisible();
+  await expect(
+    page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]'),
+  ).toBeVisible();
 
   await startHarness(page, 'fake');
   await expect(page.locator('.terminal-tab')).toContainText('Fake harness', { timeout: 30_000 });

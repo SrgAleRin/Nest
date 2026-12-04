@@ -4,11 +4,13 @@ import type { StartFailure } from './newTask';
 import type { TaskOperation } from './state/taskOperations';
 import {
   CREATE_GRACE_MS,
+  SMART_FOLD_INACTIVE_THRESHOLD,
   TASK_CARD_STATUS_RANK,
   WORKFLOW_STATUS_LABELS,
   WORKFLOW_STATUS_ORDER,
   attentionRank,
   buildTaskActivitySummary,
+  formatRelativeTime,
   orderMainCheckoutFirst,
   planSidebarRows,
   sortWorkspaceItems,
@@ -23,6 +25,7 @@ import {
 import {
   DEFAULT_SIDEBAR_FILTERS,
   DEFAULT_SIDEBAR_VIEW,
+  setInactiveGroupExpanded,
   type SidebarFilters,
   type SidebarViewState,
 } from './sidebarView';
@@ -219,6 +222,10 @@ describe('constants', () => {
     });
   });
 
+  it('folds only projects above five inactive worktrees', () => {
+    expect(SMART_FOLD_INACTIVE_THRESHOLD).toBe(5);
+  });
+
   it('puts failed and unread cards above live ones in Agent Activity', () => {
     expect(attentionRank('failed')).toBe(0);
     expect(attentionRank('unread')).toBe(0);
@@ -392,6 +399,81 @@ describe('buildTaskActivitySummary', () => {
       ],
     });
     expect(mixed.agentLabel).toBe('2 sessions');
+  });
+
+  it('reports the agent state of live sessions', () => {
+    expect(
+      summaryFor({ sessions: [session({ id: 'a', taskId: 't1', status: 'running' })] }).agentState,
+    ).toBe('running');
+    expect(
+      summaryFor({ sessions: [session({ id: 'a', taskId: 't1', status: 'starting' })] }).agentState,
+    ).toBe('running');
+    expect(
+      summaryFor({ sessions: [session({ id: 'a', taskId: 't1', status: 'idle' })] }).agentState,
+    ).toBe('idle');
+    expect(
+      summaryFor({
+        sessions: [
+          session({ id: 'a', taskId: 't1', status: 'idle' }),
+          session({ id: 'b', taskId: 't1', status: 'running' }),
+        ],
+      }).agentState,
+    ).toBe('running');
+  });
+
+  it('reports waiting when a live session has unread output', () => {
+    expect(
+      summaryFor({
+        sessions: [session({ id: 'a', taskId: 't1', status: 'running' })],
+        unread: { a: 1 },
+      }).agentState,
+    ).toBe('waiting');
+    expect(
+      summaryFor({
+        task: { unread: true },
+        sessions: [session({ id: 'a', taskId: 't1', status: 'idle' })],
+      }).agentState,
+    ).toBe('waiting');
+  });
+
+  it('has no agent state without a live session', () => {
+    expect(summaryFor({}).agentState).toBeNull();
+    expect(
+      summaryFor({ sessions: [session({ id: 'a', taskId: 't1', status: 'exited' })] }).agentState,
+    ).toBeNull();
+  });
+
+  it('labels the last activity relative to the clock it was given', () => {
+    const summary = summaryFor({
+      task: { createdAt: '2026-05-01T09:00:00.000Z', updatedAt: '2026-05-01T09:00:00.000Z' },
+    });
+    expect(summary.relativeTime).toBe('3h');
+  });
+});
+
+describe('formatRelativeTime', () => {
+  const NOW = Date.parse('2026-05-01T12:00:00.000Z');
+  const ago = (ms: number): string | null => formatRelativeTime(NOW - ms, NOW);
+
+  it('refuses a missing timestamp or a clock that runs backwards', () => {
+    expect(formatRelativeTime(0, NOW)).toBeNull();
+    expect(formatRelativeTime(-5, NOW)).toBeNull();
+    expect(formatRelativeTime(NOW + 1000, NOW)).toBeNull();
+    expect(formatRelativeTime(Number.NaN, NOW)).toBeNull();
+    expect(formatRelativeTime(NOW, Number.NaN)).toBeNull();
+  });
+
+  it('picks the largest unit that fits', () => {
+    expect(ago(0)).toBe('now');
+    expect(ago(59_000)).toBe('now');
+    expect(ago(60_000)).toBe('1m');
+    expect(ago(59 * 60_000)).toBe('59m');
+    expect(ago(60 * 60_000)).toBe('1h');
+    expect(ago(23 * 3_600_000)).toBe('23h');
+    expect(ago(24 * 3_600_000)).toBe('1d');
+    expect(ago(6 * 24 * 3_600_000)).toBe('6d');
+    expect(ago(7 * 24 * 3_600_000)).toBe('1w');
+    expect(ago(21 * 24 * 3_600_000)).toBe('3w');
   });
 });
 
@@ -1374,5 +1456,228 @@ describe('planSidebarRows hierarchy', () => {
       'project:p-alpha',
       'project:p-beta',
     ]);
+  });
+});
+
+describe('quick filters', () => {
+  const alpha = project({ id: 'p1', name: 'Alpha', sortOrder: 0 });
+  const beta = project({ id: 'p2', name: 'Beta', sortOrder: 1 });
+
+  const live = task({ id: 't-live', projectId: 'p1', title: 'Live' });
+  const unread = task({ id: 't-unread', projectId: 'p1', title: 'Unread', unread: true });
+  const failed = task({ id: 't-failed', projectId: 'p1', title: 'Broken', setupError: 'boom' });
+  const quiet = task({ id: 't-quiet', projectId: 'p1', title: 'Quiet' });
+  const betaQuiet = task({ id: 't-beta-quiet', projectId: 'p2', title: 'Beta quiet' });
+
+  const base = {
+    projects: [alpha, beta],
+    tasks: [live, unread, failed, quiet, betaQuiet],
+    sessions: [session({ id: 's-live', taskId: 't-live', status: 'running' })],
+  };
+
+  const quick = (overrides: Partial<SidebarFilters> = {}): Partial<SidebarPlanInput> => ({
+    ...base,
+    view: view({ groupBy: 'none', filters: filters(overrides) }),
+  });
+
+  it('leaves the list alone on all', () => {
+    expect(cardIds(plan(quick()))).toEqual([
+      't-failed',
+      't-unread',
+      't-live',
+      't-beta-quiet',
+      't-quiet',
+    ]);
+  });
+
+  it('keeps live and unread tasks on active', () => {
+    expect(cardIds(plan(quick({ quickFilter: 'active' })))).toEqual([
+      't-failed',
+      't-unread',
+      't-live',
+    ]);
+  });
+
+  it('keeps only the tasks that want an answer on attention', () => {
+    expect(cardIds(plan(quick({ quickFilter: 'attention' })))).toEqual(['t-failed', 't-unread']);
+  });
+
+  it('counts every pill from the candidates in scope', () => {
+    expect(plan(quick()).counts).toEqual({ all: 5, active: 3, attention: 2 });
+
+    // The quick filter itself never shrinks its own badge.
+    const attention = plan(quick({ quickFilter: 'attention' }));
+    expect(attention.counts).toEqual({ all: 5, active: 3, attention: 2 });
+
+    // The project filter does narrow the population.
+    expect(plan(quick({ projectIds: ['p2'] })).counts).toEqual({
+      all: 1,
+      active: 0,
+      attention: 0,
+    });
+  });
+
+  it('counts a task hidden by the hide rules', () => {
+    const result = plan(quick({ hideInactive: true }));
+    // A failed task counts as inactive for the hide rule, yet it stays in the
+    // pill population so `Active 3` still reads true.
+    expect(cardIds(result)).toEqual(['t-unread', 't-live']);
+    // The pills describe the projects in scope, not the rows on screen.
+    expect(result.counts).toEqual({ all: 5, active: 3, attention: 2 });
+  });
+
+  it('adds one to the active filter count', () => {
+    expect(plan(quick({ quickFilter: 'active' })).activeFilterCount).toBe(1);
+    expect(plan(quick({ quickFilter: 'all' })).activeFilterCount).toBe(0);
+    expect(plan(quick({ quickFilter: 'attention', hideInactive: true })).activeFilterCount).toBe(2);
+  });
+
+  it('counts the quick filter as hiding the selection', () => {
+    const result = plan({
+      ...quick({ quickFilter: 'attention' }),
+      selectedTaskId: 't-live',
+    });
+    expect(result.isSelectedTaskHidden).toBe(true);
+    expect(result.selectedTaskHiddenReason).toBe('filters');
+
+    const visible = plan({ ...quick({ quickFilter: 'attention' }), selectedTaskId: 't-unread' });
+    expect(visible.isSelectedTaskHidden).toBe(false);
+  });
+});
+
+describe('smart inactive folding', () => {
+  const alpha = project({ id: 'p1', name: 'Alpha', sortOrder: 0 });
+  const mainCheckout = task({
+    id: 't-main',
+    projectId: 'p1',
+    kind: 'checkout',
+    branch: 'main',
+    sortOrder: 5,
+  });
+  const live = task({ id: 't-live', projectId: 'p1', title: 'Live' });
+  const liveSession = session({ id: 's-live', taskId: 't-live', status: 'running' });
+
+  function staleWorktrees(count: number): Task[] {
+    return Array.from({ length: count }, (_, index) =>
+      task({ id: `t-stale-${index}`, projectId: 'p1', title: `Stale ${index}` }),
+    );
+  }
+
+  function stalePlan(count: number, overrides: Partial<SidebarPlanInput> = {}): SidebarPlanResult {
+    return plan({
+      projects: [alpha],
+      tasks: [mainCheckout, live, ...staleWorktrees(count)],
+      sessions: [liveSession],
+      view: view({ sortBy: 'manual' }),
+      ...overrides,
+    });
+  }
+
+  function toggleFor(result: SidebarPlanResult) {
+    const row = result.rows.find((candidate) => candidate.kind === 'inactive-toggle');
+    return row?.kind === 'inactive-toggle' ? row : undefined;
+  }
+
+  it('never folds a project of five or fewer inactive worktrees', () => {
+    const result = stalePlan(SMART_FOLD_INACTIVE_THRESHOLD);
+    expect(toggleFor(result)).toBeUndefined();
+    expect(cardIds(result)).toEqual([
+      't-main',
+      't-live',
+      't-stale-0',
+      't-stale-1',
+      't-stale-2',
+      't-stale-3',
+      't-stale-4',
+    ]);
+    expect(result.counts.all).toBe(7);
+  });
+
+  it('folds the excess inactive worktrees behind one toggle row', () => {
+    const result = stalePlan(8);
+
+    expect(toggleFor(result)).toMatchObject({
+      key: 'inactive-toggle:project:p1',
+      groupKey: 'project:p1',
+      hiddenCount: 8,
+      depth: 1,
+    });
+    // The main checkout and the live task stay; every stale worktree folds.
+    expect(cardIds(result)).toEqual(['t-main', 't-live']);
+    expect(visibleIds(result)).toEqual(['t-main', 't-live']);
+    // The header still counts everything inside the project.
+    expect(headerFor(result, 'project:p1')).toMatchObject({ count: 10, collapsed: false });
+    expect(rowKeys(result)[0]).toBe('project:p1');
+    expect(rowKeys(result)[3]).toBe('inactive-toggle:project:p1');
+  });
+
+  it('keeps the selected inactive worktree visible', () => {
+    const result = stalePlan(8, { selectedTaskId: 't-stale-3' });
+
+    expect(cardIds(result)).toEqual(['t-main', 't-live', 't-stale-3']);
+    expect(toggleFor(result)?.hiddenCount).toBe(7);
+    expect(visibleIds(result)).toEqual(['t-main', 't-live', 't-stale-3']);
+  });
+
+  it('never folds a main checkout, even an inactive one', () => {
+    // Only the checkout is kept, so the fold still happens around it.
+    const result = stalePlan(6, { tasks: [mainCheckout, ...staleWorktrees(6)] });
+    expect(cardIds(result)).toEqual(['t-main']);
+    expect(toggleFor(result)?.hiddenCount).toBe(6);
+  });
+
+  it('does not fold a project with nothing else to show', () => {
+    const result = stalePlan(6, { tasks: staleWorktrees(6) });
+    expect(toggleFor(result)).toBeUndefined();
+    expect(cardIds(result)).toHaveLength(6);
+  });
+
+  it('expands the folded worktrees from the stored view', () => {
+    const expandedView = view({
+      sortBy: 'manual',
+      expandedInactiveGroups: setInactiveGroupExpanded(
+        view({ sortBy: 'manual' }),
+        'project:p1',
+        true,
+      ).expandedInactiveGroups,
+    });
+    const result = stalePlan(8, { view: expandedView });
+
+    expect(toggleFor(result)).toBeUndefined();
+    expect(cardIds(result)).toHaveLength(10);
+  });
+
+  it('expands from the plan input as well', () => {
+    const result = stalePlan(8, { expandedInactiveGroups: { 'project:p1': true } });
+    expect(toggleFor(result)).toBeUndefined();
+    expect(cardIds(result)).toHaveLength(10);
+  });
+
+  it('can switch the smart folding off', () => {
+    expect(toggleFor(stalePlan(8, { smartFoldInactive: false }))).toBeUndefined();
+    expect(cardIds(stalePlan(8, { smartFoldInactive: false }))).toHaveLength(10);
+  });
+
+  it('never folds while searching', () => {
+    const result = stalePlan(8, { searchQuery: 'stale' });
+    expect(toggleFor(result)).toBeUndefined();
+    expect(cardIds(result)).toHaveLength(8);
+  });
+
+  it('does not fold when grouping by status or flat', () => {
+    const statusResult = stalePlan(8, { view: view({ sortBy: 'manual', groupBy: 'status' }) });
+    expect(toggleFor(statusResult)).toBeUndefined();
+
+    const flatResult = stalePlan(8, { view: view({ sortBy: 'manual', groupBy: 'none' }) });
+    expect(toggleFor(flatResult)).toBeUndefined();
+    expect(cardIds(flatResult)).toHaveLength(10);
+  });
+
+  it('does not fold when a quick filter already trimmed the project', () => {
+    const result = stalePlan(8, {
+      view: view({ sortBy: 'manual', filters: filters({ quickFilter: 'active' }) }),
+    });
+    expect(toggleFor(result)).toBeUndefined();
+    expect(cardIds(result)).toEqual(['t-live']);
   });
 });

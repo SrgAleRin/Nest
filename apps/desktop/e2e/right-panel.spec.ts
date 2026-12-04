@@ -542,10 +542,14 @@ test('keeps the draft and the selection of each task across A → B → A', asyn
     await page.reload();
     await page.waitForSelector('.app', { timeout: 60_000 });
 
+    // The checkout card is titled by its branch, so it is selected by task kind.
+    const selectCheckout = async (): Promise<void> => {
+      await page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]').click();
+    };
     const select = async (title: string): Promise<void> => {
       await page.locator('[data-testid="workspace-card"]', { hasText: title }).click();
     };
-    await select('Main checkout');
+    await selectCheckout();
     await expect(changeRow(page, 'second.txt', 'unstaged')).toBeVisible({ timeout: 30_000 });
     await page.locator('.commit-message').fill('draft of task A');
     await openPatch(page, 'second.txt', 'unstaged');
@@ -565,7 +569,7 @@ test('keeps the draft and the selection of each task across A → B → A', asyn
 
     // Back to A: its draft, its list, its selected row and its open patch are all
     // still there, so no second click is needed to read the file again.
-    await select('Main checkout');
+    await selectCheckout();
     await expect(page.locator('.commit-message')).toHaveValue('draft of task A', {
       timeout: 30_000,
     });
@@ -590,7 +594,7 @@ test('keeps the draft and the selection of each task across A → B → A', asyn
     await expect(page.locator('.commit-message')).toHaveValue('draft of task B', {
       timeout: 30_000,
     });
-    await select('Main checkout');
+    await selectCheckout();
     await expect(page.locator('.commit-message')).toHaveValue('draft of task A');
     await expect(page.locator('.sidebar')).toContainText('Task B');
     expect(git(['diff', '--name-only'], repo)).toBe('second.txt');

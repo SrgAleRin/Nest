@@ -11,6 +11,7 @@ import {
 } from './sidebarPaths';
 import {
   activeFilterCount,
+  type SidebarFilters,
   type SidebarProjectOrderBy,
   type SidebarSortBy,
   type SidebarViewState,
@@ -38,6 +39,12 @@ export const WORKFLOW_STATUS_LABELS: Record<TaskWorkflowStatus, string> = {
   in_review: 'In review',
   done: 'Done',
 };
+
+/**
+ * How many inactive worktrees a project may keep visible before the rest fold
+ * behind one row. Small projects never fold, so the tree stays predictable.
+ */
+export const SMART_FOLD_INACTIVE_THRESHOLD = 5;
 
 /** What a task card leads with; the first matching kind wins. */
 export type TaskCardStatus = 'failed' | 'unread' | 'live' | 'inactive';
@@ -75,7 +82,18 @@ export interface TaskActivitySummary {
   effectiveRecentActivityAt: number;
   /** Harness name, live session count, or null without live sessions. */
   agentLabel: string | null;
+  /**
+   * Whether the agent is working, waiting for the user or merely alive; `null`
+   * without a live session. A card says `waiting` as soon as output is unread,
+   * because that is the thing the user has to act on.
+   */
+  agentState: TaskAgentState | null;
+  /** `lastActivityAt` as a short label (`now`, `5m`, `3h`, `2d`, `1w`). */
+  relativeTime: string | null;
 }
+
+/** How alive a task's agent sessions look from the sidebar. */
+export type TaskAgentState = 'running' | 'waiting' | 'idle';
 
 /** A task as the sidebar shows it: task, its project, its sessions, its activity. */
 export interface WorkspaceItem {
@@ -163,7 +181,40 @@ export function buildTaskActivitySummary(input: {
       liveSessions.length > 1
         ? `${liveSessions.length} sessions`
         : (liveSessions[0]?.harnessId ?? null),
+    agentState: agentStateOf(liveSessions, hasUnread),
+    relativeTime: formatRelativeTime(lastActivityAt, nowMs),
   };
+}
+
+function agentStateOf(liveSessions: Session[], hasUnread: boolean): TaskAgentState | null {
+  if (liveSessions.length === 0) return null;
+  if (hasUnread) return 'waiting';
+  const busy = liveSessions.some(
+    (session) => session.status === 'running' || session.status === 'starting',
+  );
+  return busy ? 'running' : 'idle';
+}
+
+/**
+ * A short age label for the sidebar (`now`, `5m`, `3h`, `2d`, `1w`); `null`
+ * when the timestamp is missing or in the future, so a clock skew never renders
+ * as `-3m`.
+ */
+export function formatRelativeTime(timestampMs: number, nowMs: number): string | null {
+  if (!Number.isFinite(timestampMs) || !Number.isFinite(nowMs)) return null;
+  if (timestampMs <= 0) return null;
+  const elapsedMs = nowMs - timestampMs;
+  if (elapsedMs < 0) return null;
+
+  const seconds = Math.floor(elapsedMs / 1000);
+  if (seconds < 60) return 'now';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d`;
+  return `${Math.floor(days / 7)}w`;
 }
 
 /** Failed and unread workspaces sort ahead of live and inactive ones. */
@@ -286,6 +337,13 @@ export type SidebarRow =
       showProjectPrefix: boolean;
       projectLabel: string;
       depth: number;
+    }
+  | {
+      kind: 'inactive-toggle';
+      key: string;
+      groupKey: string;
+      hiddenCount: number;
+      depth: number;
     };
 
 export interface SidebarPlanResult {
@@ -297,6 +355,12 @@ export interface SidebarPlanResult {
   activeFilterCount: number;
   isSelectedTaskHidden: boolean;
   selectedTaskHiddenReason: 'search' | 'filters' | 'both' | null;
+  /**
+   * How many tasks the quick-filter pills would show. They count the projects
+   * in scope (the project filter) and ignore search, the hide rules and the
+   * quick filter itself, so a pill badge never disappears under its own filter.
+   */
+  counts: { all: number; active: number; attention: number };
 }
 
 /** A saved composite root: a sidebar folder, not a Git project of its own. */
@@ -321,6 +385,10 @@ export interface SidebarPlanInput {
   searchQuery: string;
   selectedTaskId: string | null;
   nowMs?: number;
+  /** Smart inactive folding; defaults to on and never applies while searching. */
+  smartFoldInactive?: boolean;
+  /** Project keys the user re-expanded; `view.expandedInactiveGroups` is the fallback. */
+  expandedInactiveGroups?: Record<string, boolean>;
 }
 
 interface GroupBadges {
@@ -363,7 +431,10 @@ interface TreeNode {
 /** A node with the items and rows its visible subtree produced. */
 interface RenderedNode {
   node: TreeNode;
+  /** Cards the node renders right now; inactive worktrees may be folded out. */
   items: WorkspaceItem[];
+  /** Inactive worktrees the smart folding keeps behind the toggle row. */
+  folded: WorkspaceItem[];
   pending: TaskOperation[];
   children: RenderedNode[];
   badges: GroupBadges;
@@ -594,6 +665,8 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
   const hiddenProjects = input.projects.filter((project) => project.hidden);
   const visibleProjects = input.projects.filter((project) => !project.hidden);
 
+  const counts = countQuickFilters(candidates, filters);
+
   const topLevelNodes = buildTree(visibleProjects, input.roots ?? []);
   const nodeByProjectId = new Map<string, TreeNode>();
   const collect = (node: TreeNode): void => {
@@ -634,11 +707,22 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
     return true;
   };
 
+  const passesQuickFilter = (item: WorkspaceItem): boolean => {
+    switch (filters.quickFilter) {
+      case 'active':
+        return isActiveCandidate(item);
+      case 'attention':
+        return isAttentionCandidate(item);
+      case 'all':
+        return true;
+    }
+  };
+
   let selectedTaskHiddenReason: SidebarPlanResult['selectedTaskHiddenReason'] = null;
   if (input.selectedTaskId) {
     const selected = candidates.find((item) => item.task.id === input.selectedTaskId);
     if (selected) {
-      const hiddenByFilters = !passesFilters(selected);
+      const hiddenByFilters = !passesFilters(selected) || !passesQuickFilter(selected);
       const hiddenBySearch = !matchesSearch(selected);
       if (hiddenByFilters && hiddenBySearch) selectedTaskHiddenReason = 'both';
       else if (hiddenBySearch) selectedTaskHiddenReason = 'search';
@@ -654,7 +738,9 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
   const pendingFor = (projectId: string): TaskOperation[] =>
     pendingOperations.filter((operation) => operation.projectId === projectId);
 
-  const items = candidates.filter((item) => passesFilters(item) && matchesSearch(item));
+  const items = candidates.filter(
+    (item) => passesFilters(item) && passesQuickFilter(item) && matchesSearch(item),
+  );
   const pinnedItems = sortWorkspaceItems(
     items.filter((item) => item.task.pinned === true),
     view.sortBy,
@@ -671,6 +757,46 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
 
   const rows: SidebarRow[] = [];
   const visibleItems: WorkspaceItem[] = [];
+
+  const smartFoldInactive = input.smartFoldInactive !== false;
+  const expandedInactiveGroups = {
+    ...view.expandedInactiveGroups,
+    ...(input.expandedInactiveGroups ?? {}),
+  };
+  const canFoldInactive = smartFoldInactive && !hasSearch && view.groupBy === 'project';
+
+  /**
+   * Splits a project's cards into the ones it shows and the inactive worktrees
+   * that fold behind a toggle. Never folds the selection, pinned tasks or the
+   * main checkout, and never folds anything a project of five or fewer has.
+   */
+  const splitFoldableInactive = (
+    projectItems: WorkspaceItem[],
+    node: TreeNode,
+  ): { kept: WorkspaceItem[]; folded: WorkspaceItem[] } => {
+    if (!canFoldInactive || node.kind !== 'project') {
+      return { kept: projectItems, folded: [] };
+    }
+    if (expandedInactiveGroups[node.key] === true) {
+      return { kept: projectItems, folded: [] };
+    }
+    const kept: WorkspaceItem[] = [];
+    const foldable: WorkspaceItem[] = [];
+    for (const item of projectItems) {
+      const canFold =
+        item.task.kind === 'worktree' &&
+        item.summary.isInactive &&
+        item.summary.status === 'inactive' &&
+        item.task.id !== input.selectedTaskId &&
+        item.task.pinned !== true;
+      if (canFold) foldable.push(item);
+      else kept.push(item);
+    }
+    if (foldable.length > SMART_FOLD_INACTIVE_THRESHOLD && kept.length > 0) {
+      return { kept, folded: foldable };
+    }
+    return { kept: projectItems, folded: [] };
+  };
 
   const pushPending = (operations: TaskOperation[], depth: number): void => {
     for (const operation of operations) {
@@ -724,11 +850,12 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
               sortWorkspaceItems(unpinnedByProject.get(node.project.id) ?? [], view.sortBy),
             )
           : [];
+      const { kept, folded } = splitFoldableInactive(projectItems, node);
       const pending = node.kind === 'project' && node.project ? pendingFor(node.project.id) : [];
       const children = node.children.map(render);
       orderSiblings(children, view.projectOrderBy);
 
-      const ownAndChildren = [...projectItems, ...children.flatMap(subtreeItemsOf)];
+      const ownAndChildren = [...kept, ...folded, ...children.flatMap(subtreeItemsOf)];
       const collapsed = hasSearch ? false : view.collapsedGroups[node.key] === true;
       const hasVisibleChild = children.some((child) => child.visible);
       const visible =
@@ -743,7 +870,8 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
 
       return {
         node,
-        items: projectItems,
+        items: kept,
+        folded,
         pending,
         children,
         badges: groupBadges(ownAndChildren),
@@ -755,6 +883,7 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
 
     const subtreeItemsOf = (rendered: RenderedNode): WorkspaceItem[] => [
       ...rendered.items,
+      ...rendered.folded,
       ...rendered.children.flatMap(subtreeItemsOf),
     ];
 
@@ -808,6 +937,15 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
       visibleItems.push(...rendered.items);
       pushPending(rendered.pending, node.depth + 1);
       pushCards(rendered.items, 'group', false, node.depth + 1);
+      if (rendered.folded.length > 0) {
+        rows.push({
+          kind: 'inactive-toggle',
+          key: `inactive-toggle:${node.key}`,
+          groupKey: node.key,
+          hiddenCount: rendered.folded.length,
+          depth: node.depth + 1,
+        });
+      }
       for (const child of rendered.children) emit(child);
     };
 
@@ -856,7 +994,45 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
     activeFilterCount: activeFilterCount(filters),
     isSelectedTaskHidden: selectedTaskHiddenReason !== null,
     selectedTaskHiddenReason,
+    counts,
   };
+}
+
+/**
+ * Quick-filter pill badges. The project filter narrows the population, while
+ * search, the hide rules and the quick filter itself are ignored so a pill
+ * keeps its count under its own filter.
+ */
+function countQuickFilters(
+  candidates: WorkspaceItem[],
+  filters: SidebarFilters,
+): SidebarPlanResult['counts'] {
+  let all = 0;
+  let active = 0;
+  let attention = 0;
+  for (const item of candidates) {
+    if (filters.projectIds.length > 0 && !filters.projectIds.includes(item.task.projectId)) {
+      continue;
+    }
+    all += 1;
+    if (isActiveCandidate(item)) active += 1;
+    if (isAttentionCandidate(item)) attention += 1;
+  }
+  return { all, active, attention };
+}
+
+/**
+ * `active` means a live session, unread output or a failure: a card whose
+ * harness never started has no live session, yet it is the last thing the user
+ * should lose behind a pill.
+ */
+function isActiveCandidate(item: WorkspaceItem): boolean {
+  return !item.summary.isInactive || item.summary.status === 'failed';
+}
+
+/** `attention` means the user owes the card an answer: unread or failed. */
+function isAttentionCandidate(item: WorkspaceItem): boolean {
+  return item.summary.status === 'unread' || item.summary.status === 'failed';
 }
 
 /**
