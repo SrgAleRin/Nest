@@ -70,6 +70,7 @@ describe('built-in themes', () => {
       'tokyo-night',
       'catppuccin-mocha',
       'catppuccin-latte',
+      'graphite-slate',
     ]);
 
     for (const theme of BUILTIN_CATALOG_THEMES) {
@@ -112,14 +113,13 @@ describe('built-in themes', () => {
 
 describe('listAvailableThemeOptions', () => {
   it('lists built-in catalog themes first and extension themes after', () => {
+    const builtinCount = BUILTIN_CATALOG_THEMES.length;
     const options = listAvailableThemeOptions([acmeExtension]);
-    expect(options.slice(0, 3).map((option) => option.source)).toEqual([
-      'builtin-catalog',
-      'builtin-catalog',
-      'builtin-catalog',
-    ]);
-    expect(options).toHaveLength(4);
-    expect(options[3]).toEqual({
+    expect(options.slice(0, builtinCount).map((option) => option.source)).toEqual(
+      Array.from({ length: builtinCount }, () => 'builtin-catalog'),
+    );
+    expect(options).toHaveLength(builtinCount + 1);
+    expect(options[builtinCount]).toEqual({
       id: 'acme-themes/acme-dark',
       title: 'Acme Dark',
       base: 'dark',
@@ -128,16 +128,17 @@ describe('listAvailableThemeOptions', () => {
   });
 
   it('skips extensions that are disabled or not active', () => {
+    const builtinCount = BUILTIN_CATALOG_THEMES.length;
     expect(
       listAvailableThemeOptions([extension({ themes: [acmeTheme], enabled: false })]).length,
-    ).toBe(3);
+    ).toBe(builtinCount);
     expect(
       listAvailableThemeOptions([extension({ themes: [acmeTheme], status: 'error' })]).length,
-    ).toBe(3);
+    ).toBe(builtinCount);
     expect(
       listAvailableThemeOptions([extension({ themes: [acmeTheme], status: 'incompatible' })]),
-    ).toHaveLength(3);
-    expect(listAvailableThemeOptions([])).toHaveLength(3);
+    ).toHaveLength(builtinCount);
+    expect(listAvailableThemeOptions([])).toHaveLength(builtinCount);
   });
 });
 
