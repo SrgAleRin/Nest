@@ -47,8 +47,7 @@ interface Fixture {
 
 const fixtures: string[] = [];
 
-/** 40 numbered lines: a staged edit and an unstaged edit stay out of each
- * other's context, which is what makes a note land outside the other side. */
+/** 40 numbered lines the cases edit on either side of the index. */
 function mixedBody(edits: { line03?: string; line35?: string } = {}): string {
   const lines: string[] = [];
   for (let index = 1; index <= 40; index += 1) {
@@ -91,6 +90,25 @@ function seedPartialStaging(repo: string): void {
   );
   writeFileSync(path.join(repo, 'second.txt'), 'alpha\nBETA\n', 'utf8');
   writeFileSync(path.join(repo, 'fresh.txt'), 'new\n', 'utf8');
+}
+
+/**
+ * The index appends `LINE41` and the worktree keeps only the first ten lines,
+ * so the staged addition sits on a line the unstaged patch never draws: an open
+ * file shows the whole file, so a note leaves the other patch only when its
+ * line is not in that file at all.
+ */
+/**
+ * The index appends `LINE41` and the worktree keeps only the first ten lines,
+ * so the staged addition sits on a line the unstaged patch never draws: an open
+ * file shows the whole file, so a note leaves the other patch only when its
+ * line is not in that file at all.
+ */
+function seedStagedLineAboveWorktree(repo: string): void {
+  writeFileSync(path.join(repo, 'mixed.txt'), `${mixedBody().trimEnd()}\nLINE41\n`, 'utf8');
+  git(['add', 'mixed.txt'], repo);
+  const kept = mixedBody().split('\n').slice(0, 10).join('\n');
+  writeFileSync(path.join(repo, 'mixed.txt'), `${kept}\n`, 'utf8');
 }
 
 async function openFixture(
@@ -252,7 +270,14 @@ test('opens the patch in the center while the list stays, and switches files in 
     await expect(
       page.locator('.center .diff-line.diff-add .diff-text', { hasText: 'LINE35' }),
     ).toHaveCount(1);
-    await expect(page.locator('.center .diff-text', { hasText: 'LINE03' })).toHaveCount(0);
+    // The expanded view draws the whole file, so the staged line is here as
+    // context; what must not be here is the staged change itself.
+    await expect(
+      page.locator('.center .diff-line.diff-add .diff-text', { hasText: 'LINE03' }),
+    ).toHaveCount(0);
+    await expect(
+      page.locator('.center .diff-line.diff-context .diff-text', { hasText: 'LINE03' }),
+    ).toHaveCount(1);
     // The patch never widens the column: that was the old `Open diff` behaviour.
     const width = await panelWidth(page);
     expect(width).toBeLessThan(600);
@@ -269,8 +294,9 @@ test('opens the patch in the center while the list stays, and switches files in 
     // The other side of the same file is one click too, and keeps the selection.
     await openPatch(page, 'mixed.txt', 'staged');
     await expect(changeRow(page, 'mixed.txt', 'staged')).toHaveAttribute('data-selected', 'true');
-    await expect(page.locator('.center .diff-line.diff-add .diff-text', { hasText: 'LINE03' }))
-      .toHaveCount(1);
+    await expect(
+      page.locator('.center .diff-line.diff-add .diff-text', { hasText: 'LINE03' }),
+    ).toHaveCount(1);
 
     // `Show all files` drops the filter without closing the tab: the whole patch
     // of the current comparison is shown, so the mode still decides the files.
@@ -987,7 +1013,7 @@ test('picks up an external add and branch switch without losing the draft', asyn
 });
 
 test('keeps a note written on the staged side outside the unstaged patch and sends it', async () => {
-  const fixture = await openFixture({ prepare: seedPartialStaging });
+  const fixture = await openFixture({ prepare: seedStagedLineAboveWorktree });
   const { page } = fixture;
   try {
     await startHarness(page, 'fake');
@@ -995,7 +1021,7 @@ test('keeps a note written on the staged side outside the unstaged patch and sen
       timeout: 30_000,
     });
 
-    // The note belongs to the staged side of the partially staged file.
+    // The note belongs to the staged side of the file: the line the index adds.
     await openPatch(page, 'mixed.txt', 'staged');
     const stagedLine = page.locator('.diff-line.diff-add').first();
     await stagedLine.hover();
@@ -1004,10 +1030,11 @@ test('keeps a note written on the staged side outside the unstaged patch and sen
     const addComment = page.getByRole('button', { name: 'Add comment' });
     await expect(addComment).toBeEnabled();
     await addComment.dispatchEvent('click');
-    await expect(page.locator('.comment-anchor')).toHaveText('mixed.txt:3');
+    await expect(page.locator('.comment-anchor')).toHaveText('mixed.txt:41');
 
-    // The unstaged patch does not draw the note inline: its line lives in the
-    // index, so the note is reported outside this patch instead of dropped.
+    // The unstaged patch does not draw the note inline: the worktree stops ten
+    // lines in, so the staged addition has no line to land on and the note is
+    // reported outside this patch instead of dropped.
     await openPatch(page, 'mixed.txt', 'unstaged');
     await expect(page.locator('.comment-thread')).toHaveCount(0);
     const outside = page.locator('.outside-notes');
@@ -1015,7 +1042,7 @@ test('keeps a note written on the staged side outside the unstaged patch and sen
     await expect(outside.locator('.section-label')).toHaveText('Outside this patch');
     await expect(outside.locator('.outside-group-head')).toContainText('Other comparison');
     await expect(outside.locator('.outside-note')).toContainText('this side is staged');
-    await expect(outside.locator('.outside-note .comment-anchor')).toHaveText('mixed.txt:3');
+    await expect(outside.locator('.outside-note .comment-anchor')).toHaveText('mixed.txt:41');
 
     // Sending it puts the `file:line` text into the running harness. The text
     // goes to the PTY wherever the center is showing, so the terminal is opened
@@ -1023,7 +1050,7 @@ test('keeps a note written on the staged side outside the unstaged patch and sen
     // for a 0×0 box.
     await outside.locator('.outside-note').getByRole('button', { name: 'Send' }).click();
     await page.locator('.terminal-tab').first().click();
-    await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('mixed.txt:3', {
+    await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('mixed.txt:41', {
       timeout: 30_000,
     });
     await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText(
