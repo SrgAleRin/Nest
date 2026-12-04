@@ -2199,6 +2199,28 @@ ${comment?.body ?? ''}
           ? { sent: true, text }
           : { sent: false, reason: 'no_active_session' as const, text };
       }
+      case 'comments.sendAll': {
+        const open = comments.filter(
+          (comment) => comment.taskId === params.taskId && comment.status === 'open',
+        );
+        if (open.length === 0) return { count: 0, sent: false, text: '' };
+        const text = open
+          .map(({ filePath, line, endLine, side, body }) => {
+            const range = endLine > line ? `${line}-${endLine}` : String(line);
+            return `Review comment: ${filePath}:${range} (${side})\n\n${body}\n`;
+          })
+          .join('\n');
+        const session = sessions.find(
+          (candidate) =>
+            (params.sessionId === undefined || candidate.id === params.sessionId) &&
+            candidate.taskId === params.taskId &&
+            candidate.harnessId !== 'shell' &&
+            (candidate.status === 'running' || candidate.status === 'idle'),
+        );
+        return session
+          ? { count: open.length, sent: true, text }
+          : { count: open.length, sent: false, reason: 'no_active_session' as const, text };
+      }
       default:
         throw new Error(`Mock does not implement ${method}`);
     }

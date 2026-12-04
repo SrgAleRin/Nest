@@ -22,6 +22,12 @@ const fakeHarnessScript = fileURLToPath(
 );
 const NOTE = 'Review comment — src/a.ts:3 (new)\n\nShould this be guarded?\n';
 
+it('submits a multiline batch once in a line-based harness', () => {
+  expect(buildPaste('First:\ttext\r\n\nSecond: more\n', 'line', { singleSubmission: true })).toBe(
+    'First: text\\n\\nSecond: more\r',
+  );
+});
+
 class FakePty implements PtyProcess {
   readonly written: string[] = [];
   onData(): void {}
@@ -113,9 +119,7 @@ describe('multi-line paste', () => {
   it('wraps a block in bracketed paste and submits it once', () => {
     expect(buildPaste(NOTE, 'bracketed-paste')).toBe(`\x1b[200~${NOTE}\x1b[201~\r`);
     // CRLF and a stray paste terminator inside the note cannot split it.
-    expect(buildPaste('a\r\nb\x1b[201~c', 'bracketed-paste')).toBe(
-      '\x1b[200~a\nbc\x1b[201~\r',
-    );
+    expect(buildPaste('a\r\nb\x1b[201~c', 'bracketed-paste')).toBe('\x1b[200~a\nbc\x1b[201~\r');
   });
 
   it('falls back to plain submitted lines without escape sequences', () => {

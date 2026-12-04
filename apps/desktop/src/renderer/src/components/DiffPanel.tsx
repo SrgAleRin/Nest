@@ -75,6 +75,8 @@ import {
   openOutsideComments,
   openTargetMode,
   outsideSummary,
+  pickActiveSession,
+  sendAllOpenComments,
   sendFailureNotice,
   type OutsideSection,
 } from '../commentPlacement';
@@ -363,6 +365,11 @@ function WorkingDiffPanel({
     );
     return running.find((session) => session.id === selectedSessionId) ?? running[0] ?? null;
   }, [sessions, selectedSessionId]);
+  const openNoteCount = useMemo(
+    () =>
+      comments.filter((comment) => comment.status === 'open' && comment.taskId === task?.id).length,
+    [comments, task?.id],
+  );
 
   /** Exactly what the view asks git for: task, comparison and (maybe) one file. */
   const taskId = task?.id ?? null;
@@ -957,6 +964,23 @@ function WorkingDiffPanel({
     }
   }
 
+  async function sendAllNotes(): Promise<void> {
+    if (!taskId || busy || openNoteCount === 0) return;
+    setBusy(true);
+    try {
+      await sendAllOpenComments({
+        client,
+        taskId,
+        activeSession: pickActiveSession(sessions, selectedSessionId),
+        onNotify,
+      });
+    } catch (error) {
+      onNotify('error', errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   /** Opens an off-patch note: switch to its comparison, then scroll to it. */
   function openComment(comment: CommentView): void {
     setFocusCommentId(comment.id);
@@ -1270,6 +1294,7 @@ function WorkingDiffPanel({
         onMode={setMode}
         onRefresh={() => request && void load(request)}
         onShowAll={target ? showAllFiles : undefined}
+        sendNotes={{ count: openNoteCount, busy, run: () => void sendAllNotes() }}
         onPrevious={
           useInPlaceEditor
             ? cmChunksInfo.hasPrevious
@@ -1491,6 +1516,7 @@ function DiffHead({
   onMode,
   onRefresh,
   onShowAll,
+  sendNotes,
   onPrevious,
   onNext,
 }: {
@@ -1504,6 +1530,7 @@ function DiffHead({
   onRefresh: () => void;
   /** Drops the single-file filter; absent while the whole patch is shown. */
   onShowAll?: (() => void) | undefined;
+  sendNotes?: { count: number; busy: boolean; run: () => void };
   onPrevious?: (() => void) | undefined;
   onNext?: (() => void) | undefined;
 }) {
@@ -1552,6 +1579,17 @@ function DiffHead({
         ))}
       </div>
       <div className="diff-head-actions">
+        {sendNotes ? (
+          <button
+            type="button"
+            className="mini-btn"
+            title="Send all open review notes for this workspace"
+            disabled={sendNotes.busy || sendNotes.count === 0}
+            onClick={sendNotes.run}
+          >
+            <SendIcon /> Send all notes{sendNotes.count > 0 ? ` (${sendNotes.count})` : ''}
+          </button>
+        ) : null}
         <button
           type="button"
           className="icon-btn tiny diff-previous-change"

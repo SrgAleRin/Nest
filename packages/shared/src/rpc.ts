@@ -607,6 +607,17 @@ export const rpcMethods = {
       text: z.string(),
     }),
   },
+  'comments.sendAll': {
+    params: z.object({ taskId: id, sessionId: id.optional() }),
+    result: z.object({
+      count: z.number().int().nonnegative(),
+      sent: z.boolean(),
+      reason: z
+        .enum(['no_active_session', 'session_not_running', 'session_belongs_to_another_task'])
+        .optional(),
+      text: z.string(),
+    }),
+  },
 
   'sessions.list': {
     params: z.object({ taskId: id.optional() }),

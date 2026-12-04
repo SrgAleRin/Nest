@@ -88,9 +88,7 @@ export function groupOutsideComments(comments: readonly CommentView[]): OutsideS
   for (const reason of OUTSIDE_REASON_ORDER) {
     const list = byReason.get(reason);
     if (!list || list.length === 0) continue;
-    list.sort(
-      (a, b) => a.filePath.localeCompare(b.filePath) || a.line - b.line,
-    );
+    list.sort((a, b) => a.filePath.localeCompare(b.filePath) || a.line - b.line);
     sections.push({
       reason,
       label: outsideReasonLabel(reason),
@@ -204,7 +202,8 @@ export function pickActiveSession(
   selectedSessionId: string | null,
 ): Session | null {
   const live = sessions.filter(
-    (session) => session.status === 'running' || session.status === 'idle',
+    (session) =>
+      session.harnessId !== 'shell' && (session.status === 'running' || session.status === 'idle'),
   );
   const selected = live.find((session) => session.id === selectedSessionId);
   return selected ?? live[0] ?? null;
@@ -219,43 +218,26 @@ export interface SendAllOptions {
 }
 
 /**
- * Sends every open note of a task in one action (product §5.4, step 8). Notes
- * that cannot be sent are copied to the clipboard as a batch and the summary
- * says how many did not leave.
+ * Sends every open note of a task as one prompt or copies that prompt to the clipboard.
  */
 export async function sendAllOpenComments(options: SendAllOptions): Promise<void> {
   const { client, taskId, activeSession, onNotify } = options;
-  const comments = await client.invoke('comments.list', { taskId });
-  const open = comments.filter((comment) => comment.status === 'open');
-  if (open.length === 0) {
+  const result = await client.invoke('comments.sendAll', {
+    taskId,
+    ...(activeSession ? { sessionId: activeSession.id } : {}),
+  });
+  if (result.count === 0) {
     onNotify('info', 'No open review comments');
     return;
   }
 
-  const sentTexts: string[] = [];
-  const unsentTexts: string[] = [];
-  for (const comment of open) {
-    const result = await client.invoke('comments.send', {
-      commentId: comment.id,
-      ...(activeSession ? { sessionId: activeSession.id } : {}),
-    });
-    if (result.sent) sentTexts.push(result.text);
-    else unsentTexts.push(result.text);
+  if (result.sent) {
+    onNotify('info', batchSendSummary(result.count, 0, activeSession?.title ?? null));
+    return;
   }
 
-  if (unsentTexts.length > 0) {
-    try {
-      await client.invoke('clipboard.write', { text: unsentTexts.join('\n') });
-    } catch {
-      // The clipboard is the fallback, not the point: the summary still says
-      // that those notes did not reach the session.
-    }
-  }
-
-  onNotify(
-    unsentTexts.length === 0 ? 'info' : 'warn',
-    batchSendSummary(sentTexts.length, unsentTexts.length, activeSession?.title ?? null),
-  );
+  await client.invoke('clipboard.write', { text: result.text });
+  onNotify('warn', batchSendSummary(0, result.count, activeSession?.title ?? null));
 }
 
 /**

@@ -319,4 +319,40 @@ test('virtualizes a large diff, keeps comments working and highlights syntax', a
     'recover staged draft',
   );
   expect(readFileSync(sparsePath, 'utf8')).not.toContain('recover staged draft');
+
+  // The toolbar sends all open workspace notes, even from a single-file diff.
+  await page.evaluate(async () => {
+    const tasks = await window.nest.invoke('tasks.list', {});
+    if (!tasks.ok || !tasks.data[0]) throw new Error('Expected a workspace');
+    const taskId = tasks.data[0].id;
+    for (const [filePath, body, resolved] of [
+      ['big.ts', 'note on another file', false],
+      ['a-small.ts', 'already resolved note', true],
+    ] as const) {
+      const note = await window.nest.invoke('comments.create', {
+        taskId,
+        filePath,
+        line: 1,
+        side: 'new',
+        body,
+      });
+      if (!note.ok) throw new Error(note.error.message);
+      if (resolved) {
+        const updated = await window.nest.invoke('comments.update', {
+          commentId: note.data.id,
+          status: 'resolved',
+        });
+        if (!updated.ok) throw new Error(updated.error.message);
+      }
+    }
+  });
+  await page.locator('.diff-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByRole('button', { name: 'Send all notes (2)', exact: true }).click();
+  await expect(
+    page.getByRole('status').filter({ hasText: '2 notes copied to the clipboard' }),
+  ).toBeVisible();
+  const batch = await app.evaluate(({ clipboard }) => clipboard.readText());
+  expect(batch).toContain('range note');
+  expect(batch).toContain('note on another file');
+  expect(batch).not.toContain('already resolved note');
 });

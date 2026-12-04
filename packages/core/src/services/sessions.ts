@@ -195,13 +195,14 @@ export class SessionService {
     return toSession(row);
   }
 
-  activeForTask(taskId: string): Session | null {
+  activeForTask(taskId: string, options: { agentOnly?: boolean } = {}): Session | null {
     for (const [id, runtime] of this.runtimes) {
       if (
         runtime.taskId === taskId &&
         (runtime.status === 'running' || runtime.status === 'idle')
       ) {
-        return this.get(id);
+        const session = this.get(id);
+        if (!options.agentOnly || session.harnessId !== 'shell') return session;
       }
     }
     return null;
@@ -631,10 +632,10 @@ export class SessionService {
    * one Enter when the profile understands it; otherwise plain submitted lines.
    * See `buildPaste` and `HarnessRegistry.inputMode` for the choice per profile.
    */
-  writeText(sessionId: string, text: string): void {
+  writeText(sessionId: string, text: string, options: { singleSubmission?: boolean } = {}): void {
     const runtime = this.runtime(sessionId);
     const mode = this.harnesses.inputMode(this.get(sessionId).harnessId);
-    runtime.pty.write(buildPaste(text, mode));
+    runtime.pty.write(buildPaste(text, mode, options));
     this.nudgeDiscovery(sessionId);
   }
 

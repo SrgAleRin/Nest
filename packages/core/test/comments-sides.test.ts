@@ -245,4 +245,36 @@ describe('A7 · a note outside the current patch stays live and sendable', () =>
       }
     }
   });
+
+  it('submits open notes across files in one paste and excludes resolved notes', async () => {
+    const otherPath = 'another.txt';
+    writeFileSync(path.join(repoPath, otherPath), 'one\ntwo\n', 'utf8');
+    await core!.comments.create({
+      taskId,
+      filePath: otherPath,
+      line: 1,
+      endLine: 2,
+      side: 'new',
+      body: 'Review both lines',
+    });
+    const resolved = await core!.comments.create({
+      taskId,
+      filePath: otherPath,
+      line: 2,
+      side: 'new',
+      body: 'Already handled',
+    });
+    core!.comments.update(resolved.id, { status: 'resolved' });
+    const open = (await core!.comments.list(taskId)).filter((comment) => comment.status === 'open');
+    const session = await core!.sessions.start({ taskId, harnessId: 'fake' });
+    const result = await core!.comments.sendAll(taskId, session.id);
+    expect(result).toMatchObject({ count: open.length, sent: true });
+    expect(result.text).toContain(`${otherPath}:1-2 (new)\n\nReview both lines`);
+    expect(result.text).toContain('Should delta be covered by a test?');
+    expect(result.text).not.toContain('Already handled');
+    expect(ptys.at(-1)?.written).toEqual([`\x1b[200~${result.text}\x1b[201~\r`]);
+
+    const unavailable = await core!.comments.sendAll(taskId, 'closed-session');
+    expect(unavailable).toEqual({ ...result, sent: false, reason: 'session_not_running' });
+  });
 });

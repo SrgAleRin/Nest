@@ -177,24 +177,19 @@ function session(patch: Partial<Session> = {}): Session {
 }
 
 interface SendCall {
-  commentId: string;
+  taskId: string;
   sessionId?: string;
 }
 
 /** A client that answers the calls a batch send makes. */
-function fakeClient(options: { comments: CommentView[]; failing?: readonly string[] }) {
+function fakeClient(result: { count: number; sent: boolean; text: string }) {
   const sent: SendCall[] = [];
   const clipboard: string[] = [];
   const client = {
     invoke: async (method: string, params: unknown) => {
-      if (method === 'comments.list') return options.comments;
-      if (method === 'comments.send') {
-        const call = params as SendCall;
-        sent.push(call);
-        if ((options.failing ?? []).includes(call.commentId)) {
-          return { sent: false, text: `text of ${call.commentId}`, reason: 'no_active_session' };
-        }
-        return { sent: true, text: `text of ${call.commentId}` };
+      if (method === 'comments.sendAll') {
+        sent.push(params as SendCall);
+        return result;
       }
       if (method === 'clipboard.write') {
         clipboard.push((params as { text: string }).text);
@@ -223,12 +218,20 @@ describe('pickActiveSession', () => {
     expect(pickActiveSession([], 'exited')).toBeNull();
     expect(pickActiveSession([session({ id: 'exited', status: 'exited' })], null)).toBeNull();
   });
+
+  it('does not target a selected shell', () => {
+    const shell = session({ id: 'shell', harnessId: 'shell' });
+    expect(pickActiveSession([shell, session({ id: 'agent' })], 'shell')?.id).toBe('agent');
+    expect(pickActiveSession([shell], 'shell')).toBeNull();
+  });
 });
 
 describe('sendAllOpenComments', () => {
-  it('sends every open note to the active session', async () => {
+  it('sends one request for every open note of the workspace to the active session', async () => {
     const { client, sent, clipboard } = fakeClient({
-      comments: [comment({ id: 'c0' }), comment({ id: 'c1' })],
+      count: 2,
+      sent: true,
+      text: 'first\n\nsecond',
     });
     const notices: [string, string][] = [];
     await sendAllOpenComments({
@@ -238,29 +241,13 @@ describe('sendAllOpenComments', () => {
       onNotify: (level, message) => notices.push([level, message]),
     });
 
-    expect(sent).toEqual([
-      { commentId: 'c0', sessionId: 'session-1' },
-      { commentId: 'c1', sessionId: 'session-1' },
-    ]);
+    expect(sent).toEqual([{ taskId: 'task-1', sessionId: 'session-1' }]);
     expect(clipboard).toEqual([]);
     expect(notices).toEqual([['info', 'Sent 2 notes to review session']]);
   });
 
-  it('leaves resolved notes alone', async () => {
-    const { client, sent } = fakeClient({
-      comments: [comment({ id: 'open' }), comment({ id: 'done', status: 'resolved' })],
-    });
-    await sendAllOpenComments({
-      client,
-      taskId: 'task-1',
-      activeSession: session(),
-      onNotify: () => undefined,
-    });
-    expect(sent.map((call) => call.commentId)).toEqual(['open']);
-  });
-
   it('says so when there is nothing to send', async () => {
-    const { client, sent, clipboard } = fakeClient({ comments: [] });
+    const { client, clipboard } = fakeClient({ count: 0, sent: false, text: '' });
     const notices: [string, string][] = [];
     await sendAllOpenComments({
       client,
@@ -268,15 +255,15 @@ describe('sendAllOpenComments', () => {
       activeSession: session(),
       onNotify: (level, message) => notices.push([level, message]),
     });
-    expect(sent).toEqual([]);
     expect(clipboard).toEqual([]);
     expect(notices).toEqual([['info', 'No open review comments']]);
   });
 
-  it('copies the notes that did not leave and warns', async () => {
+  it('copies the full batch and warns when it did not reach a session', async () => {
     const { client, sent, clipboard } = fakeClient({
-      comments: [comment({ id: 'c0' }), comment({ id: 'c1' })],
-      failing: ['c0'],
+      count: 2,
+      sent: false,
+      text: 'first\n\nsecond',
     });
     const notices: [string, string][] = [];
     await sendAllOpenComments({
@@ -286,11 +273,10 @@ describe('sendAllOpenComments', () => {
       onNotify: (level, message) => notices.push([level, message]),
     });
 
-    // Without a session the notes carry no `sessionId`.
-    expect(sent).toEqual([{ commentId: 'c0' }, { commentId: 'c1' }]);
-    expect(clipboard).toEqual(['text of c0']);
+    expect(sent).toEqual([{ taskId: 'task-1' }]);
+    expect(clipboard).toEqual(['first\n\nsecond']);
     expect(notices).toEqual([
-      ['warn', 'Sent 1 of 2 notes to the session; 1 copied to the clipboard.'],
+      ['warn', 'No notes sent: no running session. 2 notes copied to the clipboard.'],
     ]);
   });
 });

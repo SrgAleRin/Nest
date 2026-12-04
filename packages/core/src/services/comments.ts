@@ -2,6 +2,7 @@ import {
   DEFAULT_DIFF_MODE,
   newId,
   nowIso,
+  sanitizeTerminalText,
   type CommentOutsideReason,
   type CommentPlacement,
   type CommentSide,
@@ -10,6 +11,7 @@ import {
   type DiffFile,
   type DiffMode,
   type ReviewComment,
+  type Task,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
@@ -70,14 +72,27 @@ export class CommentsService {
     options: { mode?: DiffMode; path?: string | undefined } = {},
   ): Promise<CommentView[]> {
     const task = this.tasks.get(taskId);
+    const comments = await this.readAnchoredComments(task);
+    const placements = await this.place(
+      taskId,
+      options.mode ?? DEFAULT_DIFF_MODE,
+      comments,
+      options.path,
+    );
+    return comments.map((comment, index) => ({
+      ...comment,
+      placement: placements[index] ?? { kind: 'inline' },
+    }));
+  }
+
+  private async readAnchoredComments(task: Task, openOnly = false): Promise<ReviewComment[]> {
     const rows = this.db
       .prepare(
-        `SELECT * FROM review_comments WHERE task_id = ?
+        `SELECT * FROM review_comments WHERE task_id = ? AND (? = 0 OR status = 'open')
          ORDER BY file_path, line, created_at`,
       )
-      .all(taskId) as unknown as CommentRow[];
+      .all(task.id, Number(openOnly)) as unknown as CommentRow[];
 
-    const mode = options.mode ?? DEFAULT_DIFF_MODE;
     const contentCache = new Map<string, Promise<string[] | null>>();
     const comments: ReviewComment[] = [];
 
@@ -128,11 +143,7 @@ export class CommentsService {
         a.createdAt.localeCompare(b.createdAt),
     );
 
-    const placements = await this.place(taskId, mode, comments, options.path);
-    return comments.map((comment, index) => ({
-      ...comment,
-      placement: placements[index] ?? { kind: 'inline' },
-    }));
+    return comments;
   }
 
   get(commentId: string): ReviewComment {
@@ -220,6 +231,45 @@ export class CommentsService {
 
     this.sessions.writeText(target.id, text);
     return { sent: true, text };
+  }
+
+  async sendAll(
+    taskId: string,
+    sessionId?: string,
+  ): Promise<CommentSendResult & { count: number }> {
+    const task = this.tasks.get(taskId);
+    const comments = await this.readAnchoredComments(task, true);
+    const count = comments.length;
+    if (count === 0) return { count, sent: false, text: '' };
+
+    const text = comments.map(formatSendText).join('\n');
+    let target;
+    try {
+      target = sessionId
+        ? this.sessions.get(sessionId)
+        : this.sessions.activeForTask(taskId, { agentOnly: true });
+    } catch (error) {
+      if (!(error instanceof NestError) || error.code !== 'session_not_found') throw error;
+      return { count, sent: false, reason: 'session_not_running', text };
+    }
+    if (!target) return { count, sent: false, reason: 'no_active_session', text };
+    if (target.taskId !== taskId) {
+      return { count, sent: false, reason: 'session_belongs_to_another_task', text };
+    }
+    if (target.harnessId === 'shell') {
+      return { count, sent: false, reason: 'no_active_session', text };
+    }
+    if (target.status !== 'running' && target.status !== 'idle') {
+      return { count, sent: false, reason: 'session_not_running', text };
+    }
+    try {
+      const prompt = sanitizeTerminalText(text).replace(/\r\n?/g, '\n');
+      this.sessions.writeText(target.id, prompt, { singleSubmission: true });
+    } catch (error) {
+      if (!(error instanceof NestError) || error.code !== 'session_not_running') throw error;
+      return { count, sent: false, reason: 'session_not_running', text };
+    }
+    return { count, sent: true, text };
   }
 
   /** Comparison a new note is anchored against; `both` when the caller omits it. */

@@ -302,6 +302,7 @@ export function registerIpc(context: IpcContext): void {
     },
 
     'comments.send': ({ commentId, sessionId }) => core.comments.send(commentId, sessionId),
+    'comments.sendAll': ({ taskId, sessionId }) => core.comments.sendAll(taskId, sessionId),
 
     'sessions.list': ({ taskId }) => core.sessions.list(taskId),
     'sessions.history': ({ taskId }) => core.sessions.history(taskId),
