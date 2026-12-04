@@ -142,26 +142,31 @@ describe('ref badges', () => {
   });
 
   it('gives a remote branch and a tag their own icon, and a local branch none', () => {
-    const tip: GitCommit = { ...commit('a'), refs: ['main', 'origin/main', 'tag: v1.0'] };
-    const [node] = buildGitGraph([tip], { headHash: null, hasMore: false });
-    if (!node) throw new Error('expected one row');
-    const html = renderToStaticMarkup(
-      createElement(GraphRow, {
-        node,
-        commit: tip,
-        width: 60,
-        selected: false,
-        onSelect: () => {},
-        onOpenRef: () => {},
-      }),
-    );
+    const renderRow = (refs: string[]): string => {
+      const tip: GitCommit = { ...commit('a'), refs };
+      const [node] = buildGitGraph([tip], { headHash: null, hasMore: false });
+      if (!node) throw new Error('expected one row');
+      return renderToStaticMarkup(
+        createElement(GraphRow, {
+          node,
+          commit: tip,
+          width: 60,
+          selected: false,
+          onSelect: () => {},
+          onOpenRef: () => {},
+        }),
+      );
+    };
+    const html = renderRow(['main', 'origin/main']);
+    const tagged = renderRow(['tag: v1.0']);
 
-    const badge = (kind: string): string =>
-      html.match(new RegExp(`class="graph-badge ${kind}"[\\s\\S]*?</button>`))?.[0] ?? '';
-    expect(badge('remote')).toContain('<svg');
-    expect(badge('tag')).toContain('<svg');
-    expect(badge('local')).not.toContain('<svg');
-    expect(badge('local')).toContain('main');
+    const badge = (row: string, kind: string): string =>
+      row.match(new RegExp(`class="graph-badge ${kind}"[\\s\\S]*?</button>`))?.[0] ?? '';
+    expect(badge(html, 'remote')).toContain('<svg');
+    expect(badge(tagged, 'tag')).toContain('<svg');
+    expect(badge(html, 'local')).not.toContain('<svg');
+    expect(badge(html, 'local')).toContain('main');
+    expect(renderRow(['main', 'origin/main', 'tag: v1.0'])).toContain('Show all 3 refs');
   });
 });
 

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { CommitFileSummary, DiffFile, DiffHunk, GitCommit, NestClient } from '@nest/shared';
 import { FileTree } from './FileTree';
-import { TreeFileIcon } from './Icons';
+import { FileTextIcon, TreeFileIcon } from './Icons';
 import { highlightHunk, tokenStyle, type HunkHighlight } from '../highlight';
 import { absoluteTime, diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
 
@@ -25,6 +25,7 @@ interface CommitDetailProps {
   backLabel?: string;
   /** Opens the commit's tree read-only, without a checkout. */
   onBrowseFiles?: (ref: string) => void;
+  onOpenRef?: (ref: string) => void;
   /** Inspector mode: the commit is listed without patches and a file row opens
    * its patch in the center's `Diff` tab. */
   onOpenFile?: (file: CommitDetailFile) => void;
@@ -32,6 +33,7 @@ interface CommitDetailProps {
   onOpenCommitDiff?: () => void;
   /** The `…` menu of the graph inspector, drawn next to the hash. */
   actionsMenu?: ReactNode;
+  primaryActions?: ReactNode;
   onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
 
@@ -41,9 +43,11 @@ export function CommitDetailView({
   onBack,
   backLabel = 'History',
   onBrowseFiles,
+  onOpenRef,
   onOpenFile,
   onOpenCommitDiff,
   actionsMenu,
+  primaryActions,
   onNotify,
 }: CommitDetailProps) {
   const { commit, files } = detail;
@@ -78,6 +82,137 @@ export function CommitDetailView({
     }
   }
 
+  if (inspector) {
+    return (
+      <div className="panel-scroll commit-detail graph-inspector">
+        <section className="graph-inspector-overview">
+          <div className="graph-inspector-heading">
+            <h3 className="commit-detail-subject">{commit.subject || '(no message)'}</h3>
+            {actionsMenu}
+          </div>
+          <div className="graph-inspector-actions">
+            {onOpenCommitDiff ? (
+              <button
+                type="button"
+                className="mini-btn primary"
+                data-testid="commit-open-diff"
+                onClick={onOpenCommitDiff}
+              >
+                <FileTextIcon size={12} /> Open diff
+              </button>
+            ) : null}
+            {primaryActions}
+          </div>
+          {commit.body ? <pre className="commit-detail-body">{commit.body}</pre> : null}
+          <div className="commit-detail-meta">
+            {commit.authorName} &lt;{commit.authorEmail}&gt;
+            <br />
+            {absoluteTime(commit.authoredAt)}
+          </div>
+          <button
+            type="button"
+            className="commit-detail-hash graph-copy-hash"
+            title="Copy commit hash"
+            aria-label={`Copy commit hash ${commit.hash}`}
+            onClick={() => void copyHash()}
+          >
+            <code>{commit.hash}</code>
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              aria-hidden="true"
+            >
+              <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+              <path d="M3.5 10.5h-.1A1.4 1.4 0 0 1 2 9.1V3.4A1.4 1.4 0 0 1 3.4 2h5.7a1.4 1.4 0 0 1 1.4 1.4v.1" />
+            </svg>
+          </button>
+          {commit.parents.length > 0 ? (
+            <div className="graph-inspector-parents">
+              <span>{commit.parents.length === 1 ? 'Parent' : 'Parents'}</span>
+              {commit.parents.map((hash) => (
+                <code key={hash} title={hash}>
+                  {shortHash(hash)}
+                </code>
+              ))}
+            </div>
+          ) : null}
+          {commit.refs.length > 0 && onOpenRef ? (
+            <div className="commit-detail-refs">
+              {commit.refs.map((ref) => (
+                <button
+                  key={ref}
+                  type="button"
+                  className="graph-badge"
+                  onClick={() => onOpenRef(ref)}
+                >
+                  {ref.replace(/^(HEAD -> |tag: )/, '')}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </section>
+        <section className="graph-inspector-files" aria-label="Changed files">
+          <div className="graph-inspector-files-head">
+            <h4>
+              Files <span>{files.length}</span>
+            </h4>
+            <span className="commit-detail-stat">
+              <em>+{totals.additions}</em> <del>-{totals.deletions}</del>
+            </span>
+          </div>
+          {files.length === 0 ? (
+            <div className="panel-empty">No file changes in this commit</div>
+          ) : null}
+          {files.map((file) => {
+            const slash = file.path.lastIndexOf('/');
+            return (
+              <button
+                key={file.path}
+                type="button"
+                className="git-file graph-inspector-file"
+                data-testid="commit-file-row"
+                title={file.oldPath ? `${file.oldPath} \u2192 ${file.path}` : file.path}
+                onClick={() => onOpenFile(file)}
+              >
+                <TreeFileIcon path={file.path} />
+                <span className="graph-file-name">{file.path.slice(slash + 1)}</span>
+                {slash >= 0 ? (
+                  <span className="graph-file-dir">{file.path.slice(0, slash)}</span>
+                ) : null}
+                <span className="git-stat">
+                  <em>+{file.additions ?? 0}</em> <del>-{file.deletions ?? 0}</del>
+                </span>
+                <span className={`git-letter ${diffStatusTone(file.status)}`}>
+                  {diffStatusLetter(file.status)}
+                </span>
+              </button>
+            );
+          })}
+        </section>
+        <div className="graph-inspector-footer">
+          {onBrowseFiles ? (
+            <button
+              type="button"
+              className="mini-btn"
+              data-testid="commit-browse-files"
+              onClick={() => onBrowseFiles(commit.hash)}
+            >
+              Browse files at this commit
+            </button>
+          ) : null}
+          {onBack ? (
+            <button type="button" className="mini-btn" onClick={onBack}>
+              &larr; {backLabel}
+            </button>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="panel-scroll commit-detail">
       <div className="commit-detail-head">
@@ -107,17 +242,6 @@ export function CommitDetailView({
 
       {onBrowseFiles || onOpenCommitDiff ? (
         <div className="commit-detail-actions">
-          {onOpenCommitDiff ? (
-            <button
-              type="button"
-              className="mini-btn"
-              data-testid="commit-open-diff"
-              title="Open every changed file of this commit in the read-only Diff tab"
-              onClick={onOpenCommitDiff}
-            >
-              Open commit diff
-            </button>
-          ) : null}
           {onBrowseFiles ? (
             <button
               type="button"
@@ -151,10 +275,8 @@ export function CommitDetailView({
           <CommitFileRow
             file={file}
             depth={depth}
-            inspector={inspector}
             expanded={expanded.has(file.path)}
             onToggle={() => toggle(file.path)}
-            onOpen={onOpenFile ? () => onOpenFile(file) : undefined}
           />
         )}
       />
@@ -165,17 +287,13 @@ export function CommitDetailView({
 function CommitFileRow({
   file,
   depth,
-  inspector,
   expanded,
   onToggle,
-  onOpen,
 }: {
   file: CommitDetailFile;
   depth: number;
-  inspector: boolean;
   expanded: boolean;
   onToggle: () => void;
-  onOpen?: (() => void) | undefined;
 }) {
   const name = file.path.split('/').pop() ?? file.path;
   return (
@@ -185,10 +303,10 @@ function CommitFileRow({
         className="git-file tree-row"
         style={{ paddingLeft: 6 + depth * 11 }}
         data-testid="commit-file-row"
-        onClick={onOpen ?? onToggle}
-        title={onOpen ? `Open the patch of ${file.path} in the Diff tab` : file.path}
+        onClick={onToggle}
+        title={file.path}
       >
-        {inspector ? null : <span className={`tree-caret ${expanded ? 'open' : ''}`}>▸</span>}
+        <span className={`tree-caret ${expanded ? 'open' : ''}`}>▸</span>
         <span className={`git-letter ${diffStatusTone(file.status)}`}>
           {diffStatusLetter(file.status)}
         </span>
@@ -199,7 +317,7 @@ function CommitFileRow({
           <em>+{file.additions ?? 0}</em> <del>-{file.deletions ?? 0}</del>
         </span>
       </button>
-      {!inspector && expanded && hasPatch(file) ? <PatchView file={file} /> : null}
+      {expanded && hasPatch(file) ? <PatchView file={file} /> : null}
     </>
   );
 }

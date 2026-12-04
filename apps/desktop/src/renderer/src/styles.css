@@ -5552,6 +5552,7 @@ code,
 /* ---------- Git graph ---------- */
 
 .graph-panel {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -5564,11 +5565,11 @@ code,
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px 4px;
+  padding: 6px 12px 0;
 }
 
 .graph-toolbar-inputs {
-  padding-bottom: 8px;
+  padding-bottom: 6px;
   border-bottom: 1px solid var(--border-soft);
 }
 
@@ -5594,22 +5595,36 @@ code,
   margin-left: auto;
 }
 
-.graph-ref-picker {
+.graph-refresh {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+}
+
+.graph-ref-picker,
+.graph-search-field {
   position: relative;
   display: flex;
   align-items: center;
   gap: 5px;
-  flex: 1 1 320px;
-  min-width: 140px;
-  padding: 0 6px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--panel);
   color: var(--dim);
 }
 
+.graph-ref-picker:focus-within,
+.graph-search-field:focus-within {
+  border-color: var(--blue);
+}
+
 .graph-ref-input,
 .graph-search {
+  flex: 1 1 0;
   min-width: 0;
   padding: 5px 0;
   border: 0;
@@ -5618,14 +5633,6 @@ code,
   font: inherit;
   font-size: calc(11.5px * var(--density));
   outline: none;
-}
-
-.graph-search {
-  flex: 1 1 260px;
-  padding: 5px 7px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel);
 }
 
 .graph-ref-list {
@@ -5718,26 +5725,49 @@ code,
 }
 
 .graph-list {
-  flex: 1 1 70%;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
-.graph-body-split .graph-list {
-  min-width: 380px;
-}
-
 .graph-scroll {
+  --graph-min-width: calc(459px + max(64px, var(--graph-lanes-width)));
   flex: 1;
   min-height: 0;
   overflow: auto;
 }
 
+.graph-columns {
+  display: grid;
+  grid-template-columns:
+    minmax(100px, 1fr)
+    minmax(max(64px, var(--graph-lanes-width)), 0.8fr)
+    minmax(145px, 1.5fr)
+    minmax(78px, 0.74fr)
+    minmax(86px, 0.63fr);
+  align-items: center;
+  column-gap: 8px;
+  padding: 0 8px 0 10px;
+}
+
+.graph-column-head {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  min-width: var(--graph-min-width);
+  height: var(--graph-header-height);
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+  white-space: nowrap;
+}
+
 .graph-rows {
   position: relative;
-  width: 100%;
+  min-width: var(--graph-min-width);
 }
 
 .graph-row {
@@ -5749,15 +5779,10 @@ code,
 }
 
 .graph-commit {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   width: 100%;
-  height: 26px;
-  padding: 0 10px 0 0;
-  border-left: 2px solid transparent;
-  color: var(--muted);
-  font-size: calc(11.5px * var(--density));
+  height: 100%;
+  color: var(--text);
+  font-size: calc(12px * var(--density));
   cursor: pointer;
   user-select: none;
 }
@@ -5767,43 +5792,62 @@ code,
 }
 
 .graph-commit.selected {
-  border-left-color: var(--blue);
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.graph-commit.on-head .graph-subject {
-  color: var(--text);
+  box-shadow: inset 2px 0 var(--blue);
+  background: color-mix(in srgb, var(--blue) 11%, var(--bg));
 }
 
 .graph-lanes {
-  flex: 0 0 auto;
   align-self: stretch;
   overflow: visible;
 }
 
-.graph-subject {
-  flex: 1 1 auto;
+.graph-subject,
+.graph-author,
+.graph-date,
+.graph-refs .graph-badge > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.graph-commit-meta {
-  flex: 0 0 auto;
-  color: var(--dim);
-  font: calc(10px * var(--density)) var(--mono);
-  white-space: nowrap;
+.graph-author,
+.graph-date {
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+}
+
+.graph-date {
+  font-variant-numeric: tabular-nums;
 }
 
 .graph-refs {
-  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 3px;
-  max-width: 45%;
-  overflow: hidden;
+  gap: 4px;
+  min-width: 0;
+}
+
+.graph-refs .graph-badge {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.graph-extra-refs {
+  flex: none;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(10px * var(--density));
+  cursor: pointer;
+}
+
+.graph-extra-refs:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .graph-badge {
@@ -5888,8 +5932,12 @@ code,
   font-size: calc(10.5px * var(--density));
 }
 
-.graph-commit.active {
-  background: color-mix(in srgb, var(--blue) 12%, transparent);
+.graph-commit.active.selected {
+  background: color-mix(in srgb, var(--blue) 19%, var(--bg));
+}
+
+.graph-commit.active:not(.selected) {
+  box-shadow: inset 2px 0 var(--dim);
 }
 
 .graph-actions-wrap {
@@ -6181,12 +6229,148 @@ code,
 /* ---------- commit detail inside the graph ---------- */
 
 .graph-detail {
-  flex: 1 1 30%;
+  flex: 0 0 clamp(264px, 32%, 420px);
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--border);
+}
+
+.graph-inspector {
+  padding: 0;
+}
+
+.graph-inspector-overview {
+  display: grid;
+  gap: 10px;
+  padding: 14px 14px 12px;
+}
+
+.graph-inspector-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.graph-inspector .commit-detail-subject {
+  margin: 0;
+  font-size: calc(14px * var(--density));
+  overflow-wrap: anywhere;
+}
+
+.graph-inspector-actions,
+.graph-inspector-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.graph-inspector .commit-detail-body {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: calc(12px * var(--density)) / 1.45 var(--sans);
+}
+
+.graph-inspector .commit-detail-meta {
+  font: calc(11px * var(--density)) / 1.45 var(--sans);
+  overflow-wrap: anywhere;
+}
+
+.graph-copy-hash {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.graph-copy-hash:hover {
+  color: var(--text);
+}
+
+.graph-copy-hash > svg,
+.graph-inspector-file > svg {
+  flex: none;
+}
+
+.graph-inspector-parents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+}
+
+.graph-inspector-parents code {
+  color: var(--text);
+}
+
+.graph-inspector .commit-detail-refs {
+  margin: 0;
+}
+
+.graph-inspector .commit-detail-refs .graph-badge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.graph-inspector-files-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.graph-inspector-files-head h4 {
+  margin: 0;
+  color: var(--muted);
+  font: 600 calc(11px * var(--density)) var(--sans);
+  text-transform: uppercase;
+}
+
+.graph-inspector-files-head h4 span {
+  margin-left: 4px;
+  color: var(--dim);
+}
+
+.git-file.graph-inspector-file {
+  padding: 4px 14px;
+  text-align: left;
+}
+
+.graph-file-name,
+.graph-file-dir {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-file-dir {
+  flex: 1 2 auto;
+  color: var(--muted);
+  font-size: calc(10px * var(--density));
+}
+
+.graph-inspector-file .git-stat {
+  margin-left: auto;
+}
+
+.graph-inspector-footer {
+  padding: 10px 14px;
 }
 
 .commit-detail-actions {
@@ -6195,30 +6379,20 @@ code,
   padding: 0 10px 6px;
 }
 
-/* Narrow windows: the graph keeps its list and the detail stacks under it. */
-@media (max-width: 1180px) {
-  .graph-body-split {
+/* Stack when the workbench itself is narrow, regardless of the window width. */
+@container (max-width: 700px) {
+  .graph-body {
     flex-direction: column;
   }
 
-  .graph-body-split .graph-list {
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-
   .graph-detail {
-    flex: 0 0 auto;
-    max-height: 45%;
+    flex: 0 1 45%;
     border-top: 1px solid var(--border);
     border-left: 0;
   }
 
-  .graph-commit-meta {
+  .graph-detail-empty {
     display: none;
-  }
-
-  .graph-refs {
-    max-width: 35%;
   }
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { KeyboardEvent } from 'react';
+import type { CSSProperties, KeyboardEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type {
   GitBranch,
@@ -15,7 +15,7 @@ import type {
 } from '@nest/shared';
 import { EmptyState, ErrorState } from '@nest/ui';
 import { AskAgentDialog } from './AskAgentDialog';
-import { BranchIcon, GlobeIcon, RefreshIcon, TagIcon } from './Icons';
+import { BranchIcon, GlobeIcon, RefreshIcon, SearchIcon, TagIcon } from './Icons';
 import { CommitDetailView } from './CommitDetail';
 import { ConfirmAction } from './ConfirmAction';
 import { SequenceBanner, useSequenceOperation } from './SequenceBanner';
@@ -79,18 +79,26 @@ export type ActionMenuSource = 'toolbar' | 'summary' | 'context';
 
 /** Row height of the virtualized list; lanes are drawn for exactly this box. */
 const ROW_HEIGHT = 26;
-const LANE_WIDTH = 14;
-const LANE_PADDING = 8;
+const HEADER_HEIGHT = 28;
+const LANE_WIDTH = 12;
+const LANE_PADDING = 12;
 const LANE_COLORS = [
-  '#7aa2f7',
-  '#9ece6a',
-  '#e0af68',
-  '#bb9af7',
-  '#7dcfff',
-  '#f7768e',
-  '#2ac3de',
-  '#c0caf5',
+  '#449dff',
+  '#e6af3c',
+  '#e361a4',
+  '#54bea6',
+  '#b79bfa',
+  '#e49376',
+  '#8dbd64',
+  '#6fbfd9',
 ];
+const COMMIT_DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+const INLINE_ACTIONS = new Set<GraphActionId>([
+  'checkout-commit',
+  'create-branch',
+  'cherry-pick',
+  'revert',
+]);
 
 export const GRAPH_SCOPES: readonly { scope: GraphScope; label: string; hint: string }[] = [
   {
@@ -461,9 +469,11 @@ export function GitGraphPanel({
   // A multi-selection has no single commit to inspect: the summary replaces it.
   const selectedHash = selection.activeHash;
   const singleSelected = selection.selectedHashes.length === 1;
+  const selectedDetail = detail?.commit.hash === selectedHash ? detail : null;
   useEffect(() => {
     if (!taskId || selectedHash === null || !singleSelected) {
       setDetail(null);
+      setDetailLoading(false);
       return;
     }
     let cancelled = false;
@@ -574,6 +584,8 @@ export function GitGraphPanel({
     count: nodes.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
+    scrollMargin: HEADER_HEIGHT,
+    scrollPaddingStart: HEADER_HEIGHT,
     getItemKey: (index) => nodes[index]?.hash ?? index,
     overscan: 12,
   });
@@ -645,6 +657,7 @@ export function GitGraphPanel({
 
   /** Arrow keys move, `Shift` extends, `Space` toggles and `Escape` clears. */
   function onListKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    if (event.target instanceof HTMLButtonElement) return;
     if (event.key === 'Escape') {
       // An open menu takes the first Escape; the selection is the next one.
       if (menuSource !== null) {
@@ -662,11 +675,12 @@ export function GitGraphPanel({
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      actions.onSelection(
-        moveSelection(selection, visibleHashes, event.key === 'ArrowDown' ? 1 : -1, {
-          extend: event.shiftKey,
-        }),
-      );
+      const next = moveSelection(selection, visibleHashes, event.key === 'ArrowDown' ? 1 : -1, {
+        extend: event.shiftKey,
+      });
+      actions.onSelection(next);
+      const index = next.activeHash === null ? -1 : visibleHashes.indexOf(next.activeHash);
+      if (index !== -1) virtualizer.scrollToIndex(index);
       return;
     }
     if (event.key === ' ' || event.key === 'Spacebar') {
@@ -1026,12 +1040,13 @@ export function GitGraphPanel({
           </button>
           <button
             type="button"
-            className="mini-btn"
+            className="icon-btn graph-refresh"
             disabled={loading}
-            title="Read the tree and the branch list again"
+            aria-label="Refresh"
+            title="Refresh history"
             onClick={() => void refresh()}
           >
-            <RefreshIcon size={11} /> Refresh
+            <RefreshIcon size={14} />
           </button>
         </div>
       </div>
@@ -1090,20 +1105,23 @@ export function GitGraphPanel({
           ) : null}
         </div>
 
-        <input
-          className="graph-search"
-          value={search}
-          placeholder="Filter by message, author or hash"
-          aria-label="Filter commits"
-          spellCheck={false}
-          onChange={(event) => updateSearch(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && search !== '') {
-              event.preventDefault();
-              updateSearch('');
-            }
-          }}
-        />
+        <div className="graph-search-field">
+          <SearchIcon size={12} />
+          <input
+            className="graph-search"
+            value={search}
+            placeholder="Filter by message, author or hash"
+            aria-label="Filter commits"
+            spellCheck={false}
+            onChange={(event) => updateSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && search !== '') {
+                event.preventDefault();
+                updateSearch('');
+              }
+            }}
+          />
+        </div>
       </div>
 
       {selection.selectedHashes.length > 0 || branches?.detached ? (
@@ -1219,11 +1237,7 @@ export function GitGraphPanel({
         <div className="graph-note">Branches could not be read: {branchesError}</div>
       ) : null}
 
-      <div
-        className={`graph-body ${
-          detail || detailLoading || selection.selectedHashes.length > 1 ? 'graph-body-split' : ''
-        }`}
-      >
+      <div className="graph-body">
         <div className="graph-list">
           {error !== null && page === null ? (
             <ErrorState title="History unavailable" onRetry={() => void loadPage(true)}>
@@ -1247,7 +1261,20 @@ export function GitGraphPanel({
             aria-label="Commits"
             data-testid="graph-list"
             onKeyDown={onListKeyDown}
+            style={
+              {
+                '--graph-lanes-width': `${lanesWidth}px`,
+                '--graph-header-height': `${HEADER_HEIGHT}px`,
+              } as CSSProperties
+            }
           >
+            <div className="graph-columns graph-column-head" aria-hidden="true">
+              <span>Branch / Tag</span>
+              <span>Graph</span>
+              <span>Message</span>
+              <span>Author</span>
+              <span>Date</span>
+            </div>
             <div className="graph-rows" style={{ height: totalSize }}>
               {virtualItems.map((item) => {
                 const node = nodes[item.index];
@@ -1262,7 +1289,7 @@ export function GitGraphPanel({
                     // every mount and shifts `item.start`, which moves rows out
                     // from under a click while the list is being scrolled.
                     className="graph-row"
-                    style={{ transform: `translateY(${item.start}px)` }}
+                    style={{ transform: `translateY(${item.start - HEADER_HEIGHT}px)` }}
                   >
                     <GraphRow
                       node={node}
@@ -1303,18 +1330,19 @@ export function GitGraphPanel({
               onRun={runAction}
             />
           </div>
-        ) : detail || detailLoading ? (
+        ) : singleSelected ? (
           <div className="graph-detail" data-testid="graph-commit-detail">
-            {detail ? (
+            {selectedDetail ? (
               <CommitDetailView
                 client={client}
-                detail={detail}
+                detail={selectedDetail}
                 backLabel="Back to the graph"
                 onBack={() => actions.onSelection(clearSelection())}
                 onBrowseFiles={(ref) => actions.onBrowseFiles(ref)}
+                onOpenRef={(ref) => actions.onOpenRef(refName(ref))}
                 onOpenFile={(file) =>
                   actions.onOpenCommitDiff(
-                    detail.commit.hash,
+                    selectedDetail.commit.hash,
                     file.path,
                     file.oldPath ?? null,
                     selectedForNavigation(selection, visibleHashes),
@@ -1322,12 +1350,26 @@ export function GitGraphPanel({
                 }
                 onOpenCommitDiff={() =>
                   actions.onOpenCommitDiff(
-                    detail.commit.hash,
+                    selectedDetail.commit.hash,
                     null,
                     null,
                     selectedForNavigation(selection, visibleHashes),
                   )
                 }
+                primaryActions={descriptors
+                  .filter((action) => INLINE_ACTIONS.has(action.id))
+                  .map((action) => (
+                    <button
+                      key={action.id}
+                      type="button"
+                      className="mini-btn"
+                      disabled={!action.enabled}
+                      title={action.disabledReason ?? action.hint}
+                      onClick={() => runAction(action.id)}
+                    >
+                      {action.label}
+                    </button>
+                  ))}
                 actionsMenu={
                   <div className="graph-actions-wrap">
                     <button
@@ -1356,10 +1398,16 @@ export function GitGraphPanel({
                 onNotify={onNotify}
               />
             ) : (
-              <div className="panel-empty">Loading commit…</div>
+              <div className="panel-empty">
+                {detailLoading ? 'Loading commit\u2026' : 'Commit details unavailable'}
+              </div>
             )}
           </div>
-        ) : null}
+        ) : (
+          <div className="graph-detail graph-detail-empty">
+            <div className="panel-empty">No commit selected</div>
+          </div>
+        )}
       </div>
 
       {menuSource === 'context' && contextMenu !== null ? (
@@ -1836,16 +1884,15 @@ export function GraphRow({
   onContextMenu?: (position: { x: number; y: number }) => void;
   onOpenRef: (ref: string) => void;
 }) {
+  const date = new Date(commit.committedAt);
   return (
     <div
       role="option"
       tabIndex={-1}
       aria-selected={selected}
       data-hash={node.hash}
-      className={`graph-commit ${selected ? 'selected' : ''} ${active ? 'active' : ''} ${
-        node.onHeadPath ? 'on-head' : ''
-      }`}
-      title={commit.subject}
+      className={`graph-columns graph-commit ${selected ? 'selected' : ''} ${active ? 'active' : ''}`}
+      title={`${commit.subject}\n${node.hash}`}
       onClick={(event) =>
         onSelect({ toggle: event.ctrlKey || event.metaKey, range: event.shiftKey })
       }
@@ -1856,18 +1903,13 @@ export function GraphRow({
         onContextMenu({ x: event.clientX, y: event.clientY });
       }}
       onKeyDown={(event) => {
-        if (event.key !== 'Enter') return;
+        if (event.key !== 'Enter' || event.target !== event.currentTarget) return;
         event.preventDefault();
         onSelect({});
       }}
     >
-      <GraphLanes node={node} width={width} />
-      <span className="graph-subject">{commit.subject || '(no message)'}</span>
-      <span className="graph-commit-meta">
-        {shortHash(node.hash)} · {commit.authorName} · {relativeTime(commit.committedAt)}
-      </span>
       <span className="graph-refs">
-        {commit.refs.map((ref) => {
+        {commit.refs.slice(0, 2).map((ref) => {
           const kind = refKind(ref);
           return (
             <button
@@ -1882,20 +1924,46 @@ export function GraphRow({
             >
               {kind === 'remote' ? <GlobeIcon size={10} /> : null}
               {kind === 'tag' ? <TagIcon size={10} /> : null}
-              {refName(ref)}
+              <span>{refName(ref)}</span>
             </button>
           );
         })}
+        {commit.refs.length > 2 ? (
+          <button
+            type="button"
+            className="graph-extra-refs"
+            title={commit.refs.slice(2).map(refName).join('\n')}
+            aria-label={`Show all ${commit.refs.length} refs`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onSelect({});
+            }}
+          >
+            +{commit.refs.length - 2}
+          </button>
+        ) : null}
       </span>
+      <GraphLanes node={node} width={width} merge={commit.parents.length > 1} />
+      <span className="graph-subject">{commit.subject || '(no message)'}</span>
+      <span className="graph-author" title={`${commit.authorName} <${commit.authorEmail}>`}>
+        {commit.authorName}
+      </span>
+      <time
+        className="graph-date"
+        dateTime={commit.committedAt}
+        title={absoluteTime(commit.committedAt)}
+      >
+        {Number.isNaN(date.getTime()) ? '' : COMMIT_DATE.format(date)}
+      </time>
     </div>
   );
 }
 
 /** The lanes of one row: the dot and the SVG lines of its edges. */
-function GraphLanes({ node, width }: { node: GraphNode; width: number }) {
+function GraphLanes({ node, width, merge }: { node: GraphNode; width: number; merge: boolean }) {
   const height = ROW_HEIGHT;
   const middle = height / 2;
-  const x = (lane: number): number => lane * LANE_WIDTH + LANE_WIDTH / 2;
+  const x = (lane: number): number => (lane + 1) * LANE_WIDTH;
   const color = (index: number): string => LANE_COLORS[index % LANE_COLORS.length] as string;
 
   return (
@@ -1927,17 +1995,18 @@ function GraphLanes({ node, width }: { node: GraphNode; width: number }) {
           strokeWidth={1.4}
           strokeLinecap="round"
           fill="none"
-          opacity={node.onHeadPath ? 0.95 : 0.6}
+          opacity={0.88}
         />
       ))}
       <circle
         cx={x(node.lane)}
         cy={middle}
-        r={node.isHead ? 4.5 : node.onHeadPath ? 4 : 3}
-        fill={color(node.color)}
-        stroke={node.isHead ? '#e7ecf6' : 'none'}
-        strokeWidth={node.isHead ? 1.2 : 0}
+        r={node.isHead ? 5 : merge ? 3.8 : 3.4}
+        fill={merge ? 'var(--bg)' : color(node.color)}
+        stroke={merge || node.isHead ? color(node.color) : 'none'}
+        strokeWidth={merge || node.isHead ? 2 : 0}
       />
+      {node.isHead ? <circle cx={x(node.lane)} cy={middle} r={1.4} fill="var(--bg)" /> : null}
     </svg>
   );
 }

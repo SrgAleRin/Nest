@@ -136,6 +136,26 @@ test('reads a historical diff and keeps the graph state', async () => {
   await page.locator('[data-testid="graph-scope-all"]').click();
   await expect(page.locator('.graph-commit').first()).toBeVisible({ timeout: 30_000 });
 
+  const graphList = page.getByTestId('graph-list');
+  const columnHead = graphList.locator('.graph-column-head');
+  await expect(columnHead.locator('span')).toHaveText([
+    'Branch / Tag',
+    'Graph',
+    'Message',
+    'Author',
+    'Date',
+  ]);
+  const topCommit = await graphList.locator('.graph-commit').first().getAttribute('data-hash');
+  const headerTop = (await columnHead.boundingBox())?.y;
+  await graphList.evaluate((list) => {
+    list.scrollTop = 1000;
+  });
+  await expect(graphList.locator(`.graph-commit[data-hash="${topCommit}"]`)).toHaveCount(0);
+  expect((await columnHead.boundingBox())?.y).toBe(headerTop);
+  await graphList.evaluate((list) => {
+    list.scrollTop = 0;
+  });
+
   // Pagination: the first page holds 300 rows, `Load older commits` appends the
   // rest and disappears once the whole history is loaded.
   const older = page.locator('[data-testid="graph-load-older"]');
@@ -158,6 +178,8 @@ test('reads a historical diff and keeps the graph state', async () => {
 
   const inspector = page.locator('[data-testid="graph-commit-detail"]');
   await expect(inspector.locator('.commit-detail-subject')).toHaveText('feat: rename and large');
+  await expect(inspector.getByRole('button', { name: 'Open diff', exact: true })).toBeVisible();
+  await expect(inspector.getByRole('heading', { name: /^Files \d+$/ })).toBeVisible();
   // The inspector is compact: it never loads or draws a patch.
   await expect(inspector.locator('.commit-patch')).toHaveCount(0);
   await expect(inspector.locator('.commit-detail .git-file', { hasText: 'new.txt' })).toBeVisible();
