@@ -59,6 +59,7 @@ import {
   targetLabel,
   type DiffRequest,
 } from '../diffTarget';
+import { changeNavigation, rowKeyIndex } from '../diffChangeNavigation';
 import {
   countSides,
   describeDiff,
@@ -741,25 +742,28 @@ function WorkingDiffPanel({
     () => new Set(changeBlocks.map((index) => rows[index])),
     [changeBlocks, rows],
   );
-  const [jumpedTo, setJumpedTo] = useState<DiffRow | null>(null);
+  // A jump is remembered by row key: `rows` is rebuilt on every refresh, so the
+  // row object a jump was made to is stale by the next render.
+  const [jumpedKey, setJumpedKey] = useState<string | null>(null);
   const firstVisible = virtualizer.range?.startIndex ?? 0;
   const lastVisible = virtualizer.range?.endIndex ?? firstVisible;
-  const jumpedIndex = jumpedTo === null ? -1 : rows.indexOf(jumpedTo);
-  const jumpVisible = jumpedIndex >= firstVisible && jumpedIndex <= lastVisible;
-  const currentChange = jumpVisible ? jumpedIndex : firstVisible;
-  const previousChange = changeBlocks.findLast((index) => index < currentChange);
-  const nextChange = changeBlocks.find((index) => index >= currentChange + Number(jumpVisible));
+  const { previous: previousChange, next: nextChange } = changeNavigation(
+    changeBlocks,
+    firstVisible,
+    lastVisible,
+    rowKeyIndex(rows, jumpedKey),
+  );
 
   useInitialDiffScroll(
     loadedRequest === request ? loadedRequest : null,
     rows,
     changeBlocks[0],
     virtualizer,
-    setJumpedTo,
+    setJumpedKey,
   );
 
   function jumpToChange(index: number): void {
-    setJumpedTo(rows[index] ?? null);
+    setJumpedKey(rows[index]?.key ?? null);
     virtualizer.scrollToIndex(index, { align: 'start' });
   }
 
@@ -2198,7 +2202,7 @@ function useInitialDiffScroll(
   rows: DiffRow[],
   firstChange: number | undefined,
   virtualizer: Virtualizer<HTMLDivElement, Element>,
-  onJump?: (row: DiffRow | null) => void,
+  onJump?: (key: string | null) => void,
 ): void {
   const positioned = useRef<object | null>(null);
   const visible = virtualizer.range !== null;
@@ -2206,7 +2210,7 @@ function useInitialDiffScroll(
     if (request === null || positioned.current === request || !visible) return;
     positioned.current = request;
     virtualizer.scrollToIndex(firstChange ?? 0, { align: 'start' });
-    onJump?.(firstChange === undefined ? null : (rows[firstChange] ?? null));
+    onJump?.(firstChange === undefined ? null : (rows[firstChange]?.key ?? null));
   }, [firstChange, onJump, request, rows, virtualizer, visible]);
 }
 
