@@ -6230,14 +6230,14 @@ code,
   min-width: 0;
 }
 
-/* Mirrors `.right-resizer`: 6 px of pointer target, 1 px line on the edge. */
+/* Straddle the edge so the visible border itself can be grabbed. */
 .left-resizer {
   position: absolute;
   top: 0;
   bottom: 0;
-  right: 0;
-  z-index: 3;
-  width: 6px;
+  right: -5px;
+  z-index: 7;
+  width: 10px;
   cursor: col-resize;
   touch-action: none;
 }
@@ -6246,7 +6246,7 @@ code,
   content: '';
   position: absolute;
   top: 0;
-  right: 0;
+  right: 4px;
   bottom: 0;
   width: 1px;
   background: transparent;
@@ -6257,7 +6257,7 @@ code,
   background: var(--blue);
 }
 
-/* The handle covers the last 6 px of the panel: rows keep their controls clear. */
+/* Keep row controls clear of the resize handle. */
 .sidebar-scroll {
   padding-right: 9px;
 }
