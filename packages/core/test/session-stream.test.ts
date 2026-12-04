@@ -528,4 +528,28 @@ describe('stop and quit', () => {
     expect(reopened.get(session.id).status).not.toBe('exited');
     expect(reopened.snapshot(session.id).data).toContain('live-output');
   });
+
+  it('restarts open shell sessions on launch even with multiple tabs in one task', async () => {
+    const fixture = createFixture();
+    const first = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'shell' });
+    const second = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'shell' });
+    fixture.ptys[0]!.emit('shell-one');
+    fixture.ptys[1]!.emit('shell-two');
+    await waitFor(
+      () =>
+        fixture.sessions.snapshot(first.id).data.includes('shell-one') &&
+        fixture.sessions.snapshot(second.id).data.includes('shell-two'),
+    );
+
+    fixture.sessions.shutdownAll();
+    const reopened = restart(fixture);
+    await waitFor(() => fixture.ptys.length === 4);
+
+    expect(reopened.get(first.id).status).not.toBe('exited');
+    expect(reopened.get(second.id).status).not.toBe('exited');
+    expect(reopened.snapshot(first.id).data).toContain('shell-one');
+    expect(reopened.snapshot(first.id).data).toContain('restart Terminal');
+    expect(reopened.snapshot(second.id).data).toContain('shell-two');
+    expect(reopened.snapshot(second.id).data).toContain('restart Terminal');
+  });
 });

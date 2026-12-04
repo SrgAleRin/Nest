@@ -394,33 +394,40 @@ export class SessionService {
     if (!extraArgs) {
       if (options.exactOnly)
         throw new NestError('resume_unsupported', 'This conversation cannot be opened by ID.');
-      if (harness.resumeArgs.length === 0) {
-        throw new NestError(
-          'resume_unsupported',
-          `${harness.label} has no resume command configured yet. Start a new session instead.`,
-        );
+      if (harness.id === 'shell') {
+        // A plain shell has no conversation to continue, so reopening it starts
+        // a fresh shell in the same tab and keeps the previous scrollback.
+        extraArgs = [];
+      } else {
+        if (harness.resumeArgs.length === 0) {
+          throw new NestError(
+            'resume_unsupported',
+            `${harness.label} has no resume command configured yet. Start a new session instead.`,
+          );
+        }
+        // "Continue the latest conversation" picks whatever is newest in this
+        // workspace. With another tab on the same cwd and harness that may be
+        // that tab's conversation, so an automatic resume waits for the user.
+        if (options.auto && this.siblingConversation(session)) {
+          this.db.prepare('UPDATE sessions SET resume_on_start = 0 WHERE id = ?').run(sessionId);
+          this.emit({
+            type: 'notification',
+            level: 'warn',
+            message: `${harness.label}: another tab uses this workspace, so "Resume latest" could open its conversation. Resume this session manually.`,
+          });
+          return this.get(sessionId);
+        }
+        extraArgs = harness.resumeArgs;
+        // We just continued the newest conversation in this workspace. Give the
+        // CLI a chance to reveal which one it picked; the result is heuristic
+        // because "latest" is chosen by the CLI, not by us.
+        discovery = { since: new Date(), includeUpdated: true };
       }
-      // "Continue the latest conversation" picks whatever is newest in this
-      // workspace. With another tab on the same cwd and harness that may be
-      // that tab's conversation, so an automatic resume waits for the user.
-      if (options.auto && this.siblingConversation(session)) {
-        this.db.prepare('UPDATE sessions SET resume_on_start = 0 WHERE id = ?').run(sessionId);
-        this.emit({
-          type: 'notification',
-          level: 'warn',
-          message: `${harness.label}: another tab uses this workspace, so "Resume latest" could open its conversation. Resume this session manually.`,
-        });
-        return this.get(sessionId);
-      }
-      extraArgs = harness.resumeArgs;
-      // We just continued the newest conversation in this workspace. Give the
-      // CLI a chance to reveal which one it picked; the result is heuristic
-      // because "latest" is chosen by the CLI, not by us.
-      discovery = { since: new Date(), includeUpdated: true };
     }
 
     const task = this.tasks.get(session.taskId);
-    const marker = `\r\n\x1b[90m── resume ${harness.label} ──\x1b[0m\r\n`;
+    const markerVerb = harness.id === 'shell' ? 'restart' : 'resume';
+    const marker = `\r\n\x1b[90m── ${markerVerb} ${harness.label} ──\x1b[0m\r\n`;
     // The marker is appended to the stored snapshot, so it also advances the
     // stream position: the row and the event below describe the same range.
     const snapshot = this.snapshot(sessionId);

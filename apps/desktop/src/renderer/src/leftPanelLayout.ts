@@ -11,10 +11,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 export const LEFT_PANEL_NARROW_WIDTH = 980;
 export const LEFT_PANEL_MIN_WIDTH = 220;
 export const LEFT_PANEL_DEFAULT_WIDTH = 272;
-/** The sidebar holds names and badges; anything wider is a table pretending. */
-export const LEFT_PANEL_MAX_WIDTH = 440;
 /** A share of the window, so the terminal keeps a usable column on big screens. */
-export const LEFT_PANEL_MAX_VIEWPORT_RATIO = 0.38;
+export const LEFT_PANEL_MAX_VIEWPORT_RATIO = 0.6;
 /** One arrow-key step on the resize handle. */
 export const LEFT_PANEL_WIDTH_STEP = 24;
 /** Width of the collapsed rail: an expand button and nothing else. */
@@ -42,13 +40,13 @@ export function isNarrowLeftPanel(viewportWidth: number): boolean {
   return viewportWidth > 0 && viewportWidth <= LEFT_PANEL_NARROW_WIDTH;
 }
 
-/** Roughly 220 px … 38 vw, and never wider than a fixed cap. */
+/** Roughly 220 px … 60 vw, so the center column keeps usable space. */
 export function leftPanelMaxWidth(viewportWidth: number): number {
-  const share = Math.round(viewportWidth * LEFT_PANEL_MAX_VIEWPORT_RATIO);
-  return Math.max(LEFT_PANEL_MIN_WIDTH, Math.min(LEFT_PANEL_MAX_WIDTH, share));
+  const max = Math.round(viewportWidth * LEFT_PANEL_MAX_VIEWPORT_RATIO);
+  return Math.max(LEFT_PANEL_MIN_WIDTH, max);
 }
 
-/** Roughly 220 px … 38 vw; a non-finite value falls back to the default. */
+/** Roughly 220 px … 60 vw; a non-finite value falls back to the default. */
 export function clampLeftPanelWidth(width: number, viewportWidth: number): number {
   if (!Number.isFinite(width)) return clampLeftPanelWidth(LEFT_PANEL_DEFAULT_WIDTH, viewportWidth);
   const max = leftPanelMaxWidth(viewportWidth);

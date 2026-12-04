@@ -29,20 +29,18 @@ function memoryStorage(initial: Record<string, string> = {}): LeftPanelStorage &
 }
 
 describe('width clamping', () => {
-  it('keeps a width between 220 px and min(440 px, 38 vw)', () => {
+  it('keeps a width between 220 px and 60 vw', () => {
     expect(clampLeftPanelWidth(272, 1600)).toBe(272);
     expect(clampLeftPanelWidth(120, 1600)).toBe(LEFT_PANEL_MIN_WIDTH);
-    expect(clampLeftPanelWidth(900, 1600)).toBe(leftPanelMaxWidth(1600));
-    // 38% of 1000 is 380, which is under the fixed cap.
-    expect(leftPanelMaxWidth(1000)).toBe(380);
-    expect(clampLeftPanelWidth(370, 1000)).toBe(370);
-    // 38% of 1600 is 608, so the cap wins.
-    expect(leftPanelMaxWidth(1600)).toBe(440);
+    expect(clampLeftPanelWidth(1400, 1600)).toBe(leftPanelMaxWidth(1600));
+    expect(leftPanelMaxWidth(1000)).toBe(600);
+    expect(clampLeftPanelWidth(580, 1000)).toBe(580);
+    expect(leftPanelMaxWidth(1600)).toBe(960);
   });
 
   it('never goes below the minimum on a tiny window', () => {
-    expect(leftPanelMaxWidth(400)).toBe(LEFT_PANEL_MIN_WIDTH);
-    expect(clampLeftPanelWidth(272, 400)).toBe(LEFT_PANEL_MIN_WIDTH);
+    expect(leftPanelMaxWidth(300)).toBe(LEFT_PANEL_MIN_WIDTH);
+    expect(clampLeftPanelWidth(272, 300)).toBe(LEFT_PANEL_MIN_WIDTH);
   });
 
   it('falls back to the default for a broken value', () => {
@@ -52,7 +50,7 @@ describe('width clamping', () => {
   it('reads the width from the pointer at the right edge', () => {
     expect(leftPanelWidthFromPointer(272, 1600)).toBe(272);
     expect(leftPanelWidthFromPointer(10, 1600)).toBe(LEFT_PANEL_MIN_WIDTH);
-    expect(leftPanelWidthFromPointer(900, 1600)).toBe(leftPanelMaxWidth(1600));
+    expect(leftPanelWidthFromPointer(1400, 1600)).toBe(leftPanelMaxWidth(1600));
   });
 
   it('resizes with arrows, Home and End', () => {
