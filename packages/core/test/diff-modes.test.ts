@@ -52,6 +52,8 @@ beforeAll(async () => {
   git(['config', 'user.email', 'nest@example.com'], repoPath);
   write('one\ntwo\nthree\n', 'base.txt', repoPath);
   write('line1\nline2\n', 'partial.txt', repoPath);
+  const context = Array.from({ length: 200 }, (_, index) => `line ${index + 1}`);
+  write(`${context.join('\n')}\n`, 'context.txt', repoPath);
   git(['add', '.'], repoPath);
   git(['commit', '-m', 'init'], repoPath);
 
@@ -67,6 +69,8 @@ beforeAll(async () => {
   const task = await core.tasks.create({ projectId, title: 'diff modes', baseRef: 'main' });
   worktreeId = task.id;
   workspace = task.workspacePath;
+  context[49] = 'changed';
+  write(`${context.join('\n')}\n`, 'context.txt');
 
   // One file per state the modes must distinguish: staged only, unstaged only,
   // partially staged (index keeps line3, the worktree adds line4) and untracked.
@@ -174,6 +178,34 @@ describe('diff modes', () => {
     expect(diff.files.map((file) => file.path)).toEqual(['staged-only.ts']);
   });
 
+  it('expands context for one file and keeps notes on those lines visible', async () => {
+    const git = core!.git;
+    const notes = core!.comments;
+    const mode = 'unstaged';
+    const filePath = 'context.txt';
+    const overview = await git.diff(worktreeId, { mode });
+    const focused = await git.diff(worktreeId, { mode, path: filePath });
+    const compact = fileByPath(overview, filePath)?.hunks[0]?.lines ?? [];
+    const expanded = fileByPath(focused, filePath)?.hunks[0]?.lines ?? [];
+    expect(compact[0]?.newLine).toBe(47);
+    expect(expanded[0]?.newLine).toBe(1);
+    expect(expanded.at(-1)?.newLine).toBe(130);
+    expect(addedLines(fileByPath(focused, filePath))).toEqual([[50, 'changed']]);
+
+    const note = await notes.create({
+      taskId: worktreeId,
+      filePath,
+      line: 1,
+      side: 'new',
+      body: 'Check the file header',
+      anchor: { mode },
+    });
+    const listed = async (path?: string) =>
+      (await notes.list(worktreeId, { mode, path })).find((item) => item.id === note.id);
+    expect((await listed(filePath))?.placement).toEqual({ kind: 'inline' });
+    expect((await listed())?.placement).toEqual({ kind: 'outside', reason: 'not_in_patch' });
+  });
+
   it('refuses a traversal path instead of reading outside the workspace', async () => {
     await expect(core!.git.diff(worktreeId, { path: '../outside.txt' })).rejects.toMatchObject({
       code: 'invalid_path',
@@ -184,6 +216,36 @@ describe('diff modes', () => {
     await expect(
       core!.git.diff(worktreeId, { path: path.join(repoPath, 'base.txt') }),
     ).rejects.toMatchObject({ code: 'invalid_path' });
+  });
+
+  it('edits only the working file and refuses to save a stale draft', async () => {
+    const service = core!.git;
+    const name = 'editable.txt';
+    write('\uFEFFstaged\r\n', name);
+    git(['add', '--', name], workspace);
+    await expect(service.readDiffEdit(worktreeId, name, 'both')).rejects.toMatchObject({
+      code: 'diff_edit_unavailable',
+    });
+    write('\uFEFFworking\r\n', name);
+    const opened = await service.readDiffEdit(worktreeId, name, 'unstaged');
+    expect(opened.text).toBe('working\n');
+
+    const edit = { path: name, mode: 'unstaged' as const, expectedHash: opened.fileHash };
+    await service.saveDiffEdit(worktreeId, { ...edit, text: 'edited\nagain\n' });
+    expect(read(name)).toBe('\uFEFFedited\r\nagain\r\n');
+    expect(await service.diff(worktreeId, { path: name, mode: 'staged' })).toMatchObject({
+      files: [{ hunks: [{ lines: [{ text: expect.stringContaining('staged') }] }] }],
+    });
+
+    const later = await service.readDiffEdit(worktreeId, name, 'unstaged');
+    write('\uFEFFexternal\r\n', name);
+    await expect(
+      service.saveDiffEdit(worktreeId, { ...edit, expectedHash: later.fileHash, text: 'draft' }),
+    ).rejects.toMatchObject({ code: 'diff_edit_stale' });
+    expect(read(name)).toBe('\uFEFFexternal\r\n');
+    await expect(service.readDiffEdit(worktreeId, '../outside.txt', 'both')).rejects.toMatchObject({
+      code: 'invalid_path',
+    });
   });
 });
 

@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { AppSettings, AppSettingsPatch } from '@nest/shared';
 import {
   AppSettingsSchema,
+  DEFAULT_DIFF_APPEARANCE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   normalizeTerminalFontFamily,
@@ -20,6 +21,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   harnessArgs: {},
   shellCommand: '',
   terminal: { ...DEFAULT_TERMINAL_PREFERENCES },
+  diffAppearance: { ...DEFAULT_DIFF_APPEARANCE },
   worktreeRoot: '',
   copyEnvFiles: false,
   updateFeedUrl: '',
@@ -92,6 +94,7 @@ function cloneDefaults(): AppSettings {
     disabledHarnesses: [],
     harnessArgs: {},
     terminal: { ...DEFAULT_SETTINGS.terminal },
+    diffAppearance: { ...DEFAULT_SETTINGS.diffAppearance },
   };
 }
 
@@ -160,6 +163,7 @@ function normalize(settings: AppSettings): AppSettings {
       ...(settings.terminal.linkToUiTheme === true ? { linkToUiTheme: true } : {}),
     },
     worktreeRoot: settings.worktreeRoot.trim(),
+    diffAppearance: { ...settings.diffAppearance },
     copyEnvFiles: settings.copyEnvFiles,
     updateFeedUrl: settings.updateFeedUrl.trim(),
     updatesEnabled: settings.updatesEnabled,

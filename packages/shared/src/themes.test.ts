@@ -177,8 +177,10 @@ describe('computeAppearanceStylePlan', () => {
 
     expect(plan.dataTheme).toBe('dark');
     expect(plan.resolvedThemeId).toBeNull();
-    expect(plan.setProperties).toEqual({ '--density': '1' });
-    expect([...plan.removeProperties].sort()).toEqual([...ALLOWED_THEME_TOKENS, '--sans'].sort());
+    expect(plan.setProperties).toMatchObject({ '--density': '1', '--diff-font-size': '13px' });
+    expect([...plan.removeProperties].sort()).toEqual(
+      [...ALLOWED_THEME_TOKENS, '--sans', '--diff-font'].sort(),
+    );
     expect(plan.windowBackground).toBe(BUILTIN_WINDOW_BACKGROUNDS.dark);
   });
 
@@ -195,10 +197,12 @@ describe('computeAppearanceStylePlan', () => {
         [acmeTheme],
       );
 
-      expect(plan.setProperties).toEqual({ '--density': '1.1', '--sans': 'Inter' });
+      expect(plan.setProperties).toMatchObject({ '--density': '1.1', '--sans': 'Inter' });
       expect(plan.removeProperties).toContain('--bg');
       expect(plan.removeProperties).toContain('--blue');
-      expect(plan.removeProperties).toHaveLength(ALLOWED_THEME_TOKENS.length);
+      expect(plan.removeProperties.filter((key) => key !== '--diff-font')).toHaveLength(
+        ALLOWED_THEME_TOKENS.length,
+      );
       expect(plan.windowBackground).toBe(BUILTIN_WINDOW_BACKGROUNDS[uiTheme]);
     }
   });
@@ -217,7 +221,7 @@ describe('computeAppearanceStylePlan', () => {
     expect(plan.setProperties['--bg']).toBe('#1a1b26');
     expect(plan.setProperties['--blue']).toBe('#7aa2f7');
     expect(plan.setProperties['--density']).toBe('1');
-    expect(plan.removeProperties).toEqual(['--sans']);
+    expect(plan.removeProperties).toEqual(['--diff-font', '--sans']);
     expect(plan.windowBackground).toBe('#1a1b26');
   });
 

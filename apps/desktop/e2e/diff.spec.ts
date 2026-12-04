@@ -33,7 +33,12 @@ function bigBody(marker: number): string {
 }
 
 function writeSmall(lines: string[]): void {
-  writeFileSync(path.join(repoPath, 'a-small.ts'), `${lines.join('\n')}\n`, 'utf8');
+  const context = Array.from({ length: 12 }, (_, index) => `// context ${index + 1}`);
+  writeFileSync(
+    path.join(repoPath, 'a-small.ts'),
+    `${[...lines, ...context].join('\n')}\n`,
+    'utf8',
+  );
 }
 
 test.beforeAll(() => {
@@ -106,6 +111,15 @@ test('virtualizes a large diff, keeps comments working and highlights syntax', a
   expect(listHeight).toBeGreaterThan(10_000);
   expect(await page.locator('.diff-line').count()).toBeLessThan(250);
 
+  const previousChange = page.getByRole('button', { name: 'Previous change' });
+  const nextChange = page.getByRole('button', { name: 'Next change' });
+  await expect(previousChange).toBeDisabled();
+  await nextChange.click();
+  await nextChange.click();
+  await expect(nextChange).toBeDisabled();
+  await previousChange.click();
+  await expect(previousChange).toBeDisabled();
+
   // A range comment: + on the added line, then Shift+click + on the next one.
   const addedLine = page.locator('.diff-line.diff-add').first();
   await addedLine.hover();
@@ -153,6 +167,8 @@ test('virtualizes a large diff, keeps comments working and highlights syntax', a
   await expect(page.locator('.diff-file-head .diff-path')).toHaveCount(1);
   await expect(page.locator('.diff-file-head .diff-path')).toHaveText('a-small.ts');
   await expect(page.locator('.diff-file-head .diff-path', { hasText: 'big.ts' })).toHaveCount(0);
+  await expect(page.locator('.diff-text', { hasText: '// context 12' })).toBeVisible();
+  await expect(page.locator('.diff-hunk-head')).toHaveCount(0);
 
   // Escape on the list drops the selection, so the viewer goes back to the
   // whole working tree without leaving the `Diff` tab: one viewer, two ways in.
@@ -171,4 +187,38 @@ test('virtualizes a large diff, keeps comments working and highlights syntax', a
     timeout: 20_000,
   });
   await expect(page.locator('.diff-file-head-sticky')).toContainText('big.ts');
+
+  // Cancel is harmless; accepting removes the selected change from the patch.
+  await smallRow.locator('.change-open').click();
+  const undo = page.getByRole('button', { name: 'Undo change in a-small.ts at line 2' });
+  await undo.click();
+  await expect(page.getByRole('alertdialog')).toBeVisible();
+  await page.getByTestId('confirm-cancel').click();
+  await expect(page.locator('.diff-text', { hasText: 'CHANGED' })).toBeVisible();
+  await undo.click();
+  await page.getByTestId('confirm-accept').click();
+  await expect(page.locator('.diff-text', { hasText: 'CHANGED' })).toHaveCount(0);
+  await expect(page.locator('.diff-add .diff-text', { hasText: 'zero' })).toBeVisible();
+
+  const editLine = page.getByRole('button', { name: 'Edit line 1 in a-small.ts' });
+  const editedRow = page.locator('.diff-line.diff-add').filter({ hasText: 'zero' });
+  await editedRow.getByRole('button', { name: 'Edit line 1 in a-small.ts' }).click();
+  const editor = page.locator('.diff-line.diff-add').getByRole('group', { name: 'Editing line 1' });
+  const contents = editor.getByRole('textbox', { name: 'Line 1 contents' });
+  await expect(contents).toHaveValue('zero');
+  await expect(page.locator('.diff-text', { hasText: '// context 12' })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await contents.fill('manual edit\nanother line');
+  await page.keyboard.press('Escape');
+  await expect(editor.getByText('Discard unsaved changes?')).toBeVisible();
+  await editor.getByRole('button', { name: 'Keep editing' }).click();
+  await editor.getByRole('button', { name: 'Save change' }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(page.locator('.diff-add .diff-text', { hasText: 'manual edit' })).toBeVisible();
+  await expect(page.locator('.diff-add .diff-text', { hasText: 'another line' })).toBeVisible();
+
+  await page.locator('.diff-row').getByRole('button', { name: 'Stage', exact: true }).click();
+  await page.getByRole('tab', { name: /^Staged/ }).click();
+  await expect(page.locator('.diff-add .diff-text', { hasText: 'manual edit' })).toBeVisible();
+  await expect(editLine).toHaveCount(0);
 });

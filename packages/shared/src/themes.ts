@@ -8,7 +8,9 @@ import {
   type ThemeTokenKey,
 } from './extensions.js';
 import {
+  DEFAULT_DIFF_APPEARANCE,
   DEFAULT_UI_ACCENT,
+  type DiffAppearance,
   type TerminalPreferences,
   type TerminalTheme,
   type UiTheme,
@@ -366,6 +368,7 @@ export interface AppearanceInput {
   uiDensity: number;
   uiFontFamily: string;
   uiAccent: string;
+  diffAppearance?: DiffAppearance;
 }
 
 export interface AppearanceStylePlan {
@@ -392,11 +395,20 @@ export function computeAppearanceStylePlan(
   activeThemes: readonly ResolvedExtensionTheme[] = [],
 ): AppearanceStylePlan {
   const resolved = resolveUiTheme(appearance.uiTheme, appearance.uiThemeId, activeThemes);
+  const diff = appearance.diffAppearance ?? DEFAULT_DIFF_APPEARANCE;
+  const strong = diff.contrast === 'strong';
 
   const setProperties: Record<string, string> = {
     '--density': String(appearance.uiDensity),
+    '--diff-font-size': `${diff.fontSize}px`,
+    '--diff-line-height': String(diff.lineHeight),
+    '--diff-change-fill': strong ? '29%' : '16%',
+    '--diff-change-fill-light': strong ? '20%' : '10%',
+    '--diff-change-edge': strong ? '3px' : '1px',
   };
   const removeProperties: string[] = [];
+  if (diff.fontFamily) setProperties['--diff-font'] = diff.fontFamily;
+  else removeProperties.push('--diff-font');
 
   const fontFamily = appearance.uiFontFamily.trim();
   if (fontFamily) {

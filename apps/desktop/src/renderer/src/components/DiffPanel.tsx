@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import type { ReactNode } from 'react';
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { DEFAULT_DIFF_MODE } from '@nest/shared';
 import type {
   CommentSide,
@@ -19,7 +20,18 @@ import type {
   Task,
 } from '@nest/shared';
 import { Button, EmptyState, ErrorState } from '@nest/ui';
-import { CheckIcon, ChevronIcon, PlusIcon, SendIcon, TrashIcon } from './Icons';
+import {
+  CheckIcon,
+  ChevronIcon,
+  PencilIcon,
+  PlusIcon,
+  RefreshIcon,
+  RestoreIcon,
+  SendIcon,
+  TrashIcon,
+} from './Icons';
+import { ConfirmAction } from './ConfirmAction';
+import { DiffLineEditor, type DiffEditTarget } from './DiffLineEditor';
 import { DiffPanelSkeleton } from './PanelSkeletons';
 import { panelPhase } from '../panelState';
 import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
@@ -230,6 +242,16 @@ function WorkingDiffPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [editTarget, setEditTarget] = useState<{
+    target: DiffEditTarget;
+    request: DiffRequest;
+    rowKey: string;
+    diff: GitDiff;
+  } | null>(null);
+  const [discard, setDiscard] = useState<{
+    request: DiffRequest;
+    row: Extract<DiffRow, { kind: 'line' }>;
+  } | null>(null);
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [draft, setDraft] = useState('');
   /** Saved note the panel is scrolling to, after "Open" from the off-patch area. */
@@ -266,10 +288,14 @@ function WorkingDiffPanel({
   }, [sessions, selectedSessionId]);
 
   /** Exactly what the view asks git for: task, comparison and (maybe) one file. */
+  const taskId = task?.id ?? null;
   const request = useMemo<DiffRequest | null>(
-    () => (task ? { taskId: task.id, mode, path: targetPath } : null),
-    [task, mode, targetPath],
+    () => (taskId ? { taskId, mode, path: targetPath } : null),
+    [taskId, mode, targetPath],
   );
+  const activeEdit = editTarget && editTarget.request === request ? editTarget : null;
+  // Keep the edited row in place when the watcher refreshes the working copy.
+  const displayedDiff = activeEdit?.diff ?? diff;
 
   const counts = useMemo(
     () => (statusFiles ? countSides(statusFiles) : diffSideCounts(diff)),
@@ -289,7 +315,11 @@ function WorkingDiffPanel({
             mode: wanted.mode,
             ...(wanted.path !== null ? { path: wanted.path } : {}),
           }),
-          client.invoke('comments.list', { taskId: wanted.taskId, mode: wanted.mode }),
+          client.invoke('comments.list', {
+            taskId: wanted.taskId,
+            mode: wanted.mode,
+            ...(wanted.path !== null ? { path: wanted.path } : {}),
+          }),
         ]);
         // Another file or another comparison was asked for while this ran: its
         // answer must never be drawn as the current view.
@@ -329,7 +359,7 @@ function WorkingDiffPanel({
   }, [task?.id, targetKey]);
 
   useEffect(() => {
-    if (!diff) {
+    if (!displayedDiff) {
       setHighlights(new Map());
       return;
     }
@@ -337,7 +367,7 @@ function WorkingDiffPanel({
     let cancelled = false;
     const hunks: Array<{ file: DiffFile; hunk: DiffHunk }> = [];
     let budget = MAX_HIGHLIGHT_TOTAL_LINES;
-    for (const file of diff.files) {
+    for (const file of displayedDiff.files) {
       const lines = file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0);
       if (lines === 0 || lines > MAX_HIGHLIGHT_FILE_LINES || lines > budget) continue;
       budget -= lines;
@@ -361,7 +391,7 @@ function WorkingDiffPanel({
     return () => {
       cancelled = true;
     };
-  }, [diff]);
+  }, [displayedDiff]);
 
   /**
    * The answer restricted to the selected file. A path-filtered diff contains
@@ -369,10 +399,10 @@ function WorkingDiffPanel({
    * file is not in this comparison instead of drawing another patch.
    */
   const targetFile = useMemo(
-    () => pickTargetFile(diff?.files ?? [], targetPath),
-    [diff, targetPath],
+    () => pickTargetFile(displayedDiff?.files ?? [], targetPath),
+    [displayedDiff, targetPath],
   );
-  const targetMissing = targetPath !== null && diff !== null && targetFile === null;
+  const targetMissing = targetPath !== null && displayedDiff !== null && targetFile === null;
   /**
    * The open file has no change on this side: the other side is offered as an
    * explicit action, built from the store's own status, never switched into.
@@ -382,11 +412,13 @@ function WorkingDiffPanel({
     [statusFiles, target],
   );
   const shownDiff = useMemo<GitDiff | null>(() => {
-    if (!diff || targetPath === null) return diff;
+    if (!displayedDiff || targetPath === null) return displayedDiff;
     const files = targetFile ? [targetFile] : [];
-    if (files.length === diff.files.length && files[0] === diff.files[0]) return diff;
-    return { ...diff, files };
-  }, [diff, targetPath, targetFile]);
+    if (files.length === displayedDiff.files.length && files[0] === displayedDiff.files[0]) {
+      return displayedDiff;
+    }
+    return { ...displayedDiff, files };
+  }, [displayedDiff, targetPath, targetFile]);
 
   /**
    * Core places notes against the whole comparison; with one file open, notes
@@ -398,14 +430,25 @@ function WorkingDiffPanel({
   );
 
   const rows = useMemo(
-    () => buildRows(shownDiff, placedComments, composer),
-    [shownDiff, placedComments, composer],
+    () => buildRows(shownDiff, placedComments, composer, targetPath !== null),
+    [shownDiff, placedComments, composer, targetPath],
   );
 
   /** Notes that are real but not on this patch, grouped by why. */
   const outsideGroups = useMemo(() => groupOutsideComments(placedComments), [placedComments]);
   const outsideOpenNotes = useMemo(() => openOutsideComments(placedComments), [placedComments]);
 
+  const editIndex = activeEdit ? rows.findIndex((row) => row.key === activeEdit.rowKey) : -1;
+  const rangeExtractor = useCallback(
+    (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+      const visible = defaultRangeExtractor(range);
+      // Scrolling away from the row must not unmount its unsaved text.
+      return editIndex < 0 || visible.includes(editIndex)
+        ? visible
+        : [...visible, editIndex].sort((a, b) => a - b);
+    },
+    [editIndex],
+  );
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
@@ -414,7 +457,9 @@ function WorkingDiffPanel({
       return row ? estimateRowSize(row) : 0;
     },
     getItemKey: (index) => rows[index]?.key ?? index,
+    rangeExtractor,
     overscan: 10,
+    scrollPaddingStart: 32,
   });
 
   // The composer row can be added below the viewport; bring it into view.
@@ -441,6 +486,24 @@ function WorkingDiffPanel({
   }, [focusCommentId, loading, rows, virtualizer]);
 
   const virtualItems = virtualizer.getVirtualItems();
+  const changeBlocks = useMemo(() => changeBlockStarts(rows), [rows]);
+  const changeStartRows = useMemo(
+    () => new Set(changeBlocks.map((index) => rows[index])),
+    [changeBlocks, rows],
+  );
+  const [jumpedTo, setJumpedTo] = useState<DiffRow | null>(null);
+  const firstVisible = virtualizer.range?.startIndex ?? 0;
+  const lastVisible = virtualizer.range?.endIndex ?? firstVisible;
+  const jumpedIndex = jumpedTo === null ? -1 : rows.indexOf(jumpedTo);
+  const jumpVisible = jumpedIndex >= firstVisible && jumpedIndex <= lastVisible;
+  const currentChange = jumpVisible ? jumpedIndex : firstVisible;
+  const previousChange = changeBlocks.findLast((index) => index < currentChange);
+  const nextChange = changeBlocks.find((index) => index >= currentChange + Number(jumpVisible));
+
+  function jumpToChange(index: number): void {
+    setJumpedTo(rows[index] ?? null);
+    virtualizer.scrollToIndex(index, { align: 'start' });
+  }
 
   /**
    * Escape cancels the comment composer before anything else wants the key:
@@ -457,16 +520,15 @@ function WorkingDiffPanel({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [composer]);
 
-  // Which file the viewport currently sits in, for the sticky header overlay.
+  // Use the viewport, not the overscan rows, to find the current file.
   const stickyFile = useMemo(() => {
-    const first = virtualItems[0];
-    if (!first) return null;
-    for (let index = first.index; index >= 0; index -= 1) {
+    for (let index = firstVisible; index >= 0; index -= 1) {
       const row = rows[index];
-      if (row?.kind === 'file') return index === first.index ? null : row.file;
+      if (row?.kind === 'stale-file') return null;
+      if (row?.kind === 'file') return index === firstVisible ? null : row.file;
     }
     return null;
-  }, [virtualItems, rows]);
+  }, [firstVisible, rows]);
 
   function openComposer(file: DiffFile, line: DiffLine, extend: boolean): void {
     const side: CommentSide = line.type === 'del' ? 'old' : 'new';
@@ -644,6 +706,28 @@ function WorkingDiffPanel({
     }
   }
 
+  async function discardChange(): Promise<void> {
+    if (busy || !discard || discard.request !== request) return;
+    const { row } = discard;
+    setBusy(true);
+    setDiscard(null);
+    try {
+      await client.invoke('git.discardChange', {
+        taskId: request.taskId,
+        path: row.file.path,
+        expanded: request.path !== null,
+        hunk: row.hunk,
+        start: row.lineIndex,
+      });
+      onChanged();
+    } catch (error) {
+      onNotify('error', errorMessage(error));
+    } finally {
+      if (wantedRequest.current === request) await load(request);
+      setBusy(false);
+    }
+  }
+
   /** Back to every file of the comparison, without leaving the tab. */
   function showAllFiles(): void {
     if (!task) return;
@@ -663,7 +747,7 @@ function WorkingDiffPanel({
           <DiffFileHeader
             file={row.file}
             mode={mode}
-            busy={busy}
+            busy={busy || activeEdit !== null}
             onStage={(action) => void changeStage(row.file, action)}
           />
         );
@@ -681,12 +765,30 @@ function WorkingDiffPanel({
         );
       case 'hunk':
         return (
-          <div className="diff-hunk-head">
-            <span className="diff-hunk-title">{row.hunk.header}</span>
+          <div className="diff-hunk-head" title={row.hunk.header}>
+            <span className="diff-hunk-title">{row.hunk.section || 'Change block'}</span>
           </div>
         );
       case 'line': {
         const tokens = highlights.get(row.hunk)?.lines[row.lineIndex] ?? null;
+        const newLine = row.line.newLine;
+        const editing = activeEdit?.rowKey === row.key && newLine !== null;
+        const canEdit =
+          request !== null &&
+          diff !== null &&
+          mode !== 'staged' &&
+          diff.descriptor.mode === mode &&
+          !row.file.staged &&
+          !row.file.binary &&
+          newLine !== null;
+        const canDiscard =
+          request !== null &&
+          diff?.descriptor.mode === mode &&
+          (mode === 'both' || mode === 'unstaged') &&
+          !row.file.staged &&
+          row.file.status === 'modified' &&
+          row.file.oldPath === row.file.path &&
+          changeStartRows.has(row);
         const selected =
           composer !== null &&
           composer.filePath === row.file.path &&
@@ -714,21 +816,58 @@ function WorkingDiffPanel({
             className={`diff-line diff-line-reviewable diff-${row.line.type} ${selected ? 'diff-line-selected' : ''}`}
           >
             {renderCommentButton('left')}
-            <span className="diff-num old">{row.line.oldLine ?? ''}</span>
-            <span className="diff-num new">{row.line.newLine ?? ''}</span>
-            <span className="diff-sign">
-              {row.line.type === 'add' ? '+' : row.line.type === 'del' ? '-' : ' '}
-            </span>
-            <span className="diff-text">
-              {tokens
-                ? tokens.map((token, index) => (
-                    <span key={index} style={tokenStyle(token)}>
-                      {token.content}
-                    </span>
-                  ))
-                : row.line.text || ' '}
-            </span>
-            {renderCommentButton('right')}
+            <DiffLineContent
+              line={row.line}
+              tokens={tokens}
+              editor={
+                editing ? (
+                  <DiffLineEditor
+                    client={client}
+                    target={activeEdit.target}
+                    lineNumber={newLine}
+                    hunk={row.hunk}
+                    onClose={() => setEditTarget(null)}
+                    onSaved={() => {
+                      setEditTarget(null);
+                      onChanged();
+                      if (request) void load(request);
+                    }}
+                  />
+                ) : null
+              }
+            />
+            {editing ? null : renderCommentButton('right')}
+            {canEdit && !editing ? (
+              <button
+                type="button"
+                className="diff-edit-btn"
+                title="Edit this line"
+                aria-label={`Edit line ${newLine} in ${row.file.path}`}
+                disabled={busy || loading || activeEdit !== null}
+                onClick={() =>
+                  setEditTarget({
+                    target: { taskId: request.taskId, path: row.file.path, mode },
+                    request,
+                    rowKey: row.key,
+                    diff,
+                  })
+                }
+              >
+                <PencilIcon size={13} />
+              </button>
+            ) : null}
+            {canDiscard ? (
+              <button
+                type="button"
+                className="diff-discard-btn"
+                title="Undo this change"
+                aria-label={`Undo change in ${row.file.path} at line ${row.anchor}`}
+                disabled={busy || loading || activeEdit !== null}
+                onClick={() => setDiscard({ request, row })}
+              >
+                <RestoreIcon size={13} />
+              </button>
+            ) : null}
           </div>
         );
       }
@@ -834,6 +973,9 @@ function WorkingDiffPanel({
         onMode={setMode}
         onRefresh={() => request && void load(request)}
         onShowAll={target ? showAllFiles : undefined}
+        editing={activeEdit !== null}
+        onPrevious={previousChange === undefined ? undefined : () => jumpToChange(previousChange)}
+        onNext={nextChange === undefined ? undefined : () => jumpToChange(nextChange)}
       />
 
       <OutsidePatchNotes
@@ -882,7 +1024,7 @@ function WorkingDiffPanel({
                 ) : null}
               </div>
             </div>
-          ) : diff.files.length === 0 ? (
+          ) : displayedDiff?.files.length === 0 ? (
             <div className="panel-empty">
               {emptyDiffMessage(mode, counts, diff.descriptor.baseRef)}
             </div>
@@ -909,6 +1051,21 @@ function WorkingDiffPanel({
 
         {stickyFile ? <DiffFileHeader file={stickyFile} mode={mode} sticky /> : null}
       </div>
+      {discard && discard.request === request ? (
+        <ConfirmAction
+          request={{
+            title: 'Undo this change?',
+            body: [
+              `${discard.row.file.path}:${discard.row.anchor}`,
+              'This discards only this block of unstaged changes. Staged changes are kept.',
+            ],
+            acceptLabel: 'Undo change',
+            destructive: true,
+          }}
+          onAccept={() => void discardChange()}
+          onCancel={() => setDiscard(null)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -923,6 +1080,9 @@ function DiffHead({
   onMode,
   onRefresh,
   onShowAll,
+  onPrevious,
+  onNext,
+  editing = false,
 }: {
   descriptor: DiffDescriptor | null;
   count: number | null;
@@ -934,40 +1094,37 @@ function DiffHead({
   onRefresh: () => void;
   /** Drops the single-file filter; absent while the whole patch is shown. */
   onShowAll?: (() => void) | undefined;
+  onPrevious?: (() => void) | undefined;
+  onNext?: (() => void) | undefined;
+  editing?: boolean;
 }) {
   const hint = DIFF_MODE_OPTIONS.find((option) => option.mode === mode)?.hint ?? '';
+  const comparison = describeDiff(descriptor);
   return (
-    <>
-      <div className="diff-head">
-        <span className="section-label">
-          Diff
-          {count !== null ? ` · ${count} file${count === 1 ? '' : 's'}` : ''}
-        </span>
-        <button className="mini-btn" onClick={onRefresh} disabled={loading}>
-          {loading ? 'Loading…' : 'Refresh'}
-        </button>
-      </div>
-
-      {/* One row open: the file and the side it was opened on, stated, not guessed. */}
-      {target ? (
-        <div className="diff-target-bar">
+    <div className="diff-toolbar">
+      <div className={`diff-toolbar-title${target ? ' diff-target-bar' : ''}`}>
+        {target ? (
           <span className="diff-target-label" title={target.path}>
             {targetLabel(target)}
           </span>
-          {onShowAll ? (
-            <button
-              type="button"
-              className="mini-btn diff-show-all"
-              data-testid="diff-show-all"
-              title="Show every changed file of this patch; nothing stays selected in the list"
-              aria-label="Show all files"
-              onClick={onShowAll}
-            >
-              Show all files
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+        ) : (
+          <span className="diff-target-label" title={hint}>
+            {comparison}
+            {count !== null ? ` · ${count} file${count === 1 ? '' : 's'}` : ''}
+          </span>
+        )}
+        {onShowAll ? (
+          <button
+            type="button"
+            className="mini-btn"
+            data-testid="diff-show-all"
+            disabled={editing}
+            onClick={onShowAll}
+          >
+            Show all files
+          </button>
+        ) : null}
+      </div>
 
       {/* The switch is part of the panel: the compared side is explicit, never inferred. */}
       <div className="diff-modes" role="tablist" aria-label="Diff comparison">
@@ -978,6 +1135,7 @@ function DiffHead({
             aria-selected={mode === option.mode}
             className={`mini-btn diff-mode ${mode === option.mode ? 'selected' : ''}`}
             title={option.hint}
+            disabled={editing}
             onClick={() => onMode(option.mode)}
           >
             {option.label}
@@ -986,8 +1144,72 @@ function DiffHead({
           </button>
         ))}
       </div>
-      <div className="diff-mode-hint">{describeDiff(descriptor)}</div>
-      <div className="diff-mode-hint muted">{hint}</div>
+      <div className="diff-head-actions">
+        <button
+          type="button"
+          className="icon-btn tiny diff-previous-change"
+          title="Previous change"
+          aria-label="Previous change"
+          disabled={!onPrevious}
+          onClick={onPrevious}
+        >
+          <ChevronIcon />
+        </button>
+        <button
+          type="button"
+          className="icon-btn tiny diff-next-change"
+          title="Next change"
+          aria-label="Next change"
+          disabled={!onNext}
+          onClick={onNext}
+        >
+          <ChevronIcon />
+        </button>
+        <button
+          type="button"
+          className="icon-btn tiny"
+          title={loading ? 'Refreshing diff' : 'Refresh'}
+          aria-label="Refresh"
+          onClick={onRefresh}
+          disabled={loading}
+        >
+          <RefreshIcon />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function DiffLineContent({
+  line,
+  tokens,
+  editor,
+}: {
+  line: DiffLine;
+  tokens: HunkHighlight['lines'][number];
+  editor?: ReactNode;
+}) {
+  return (
+    <>
+      <span
+        className="diff-num"
+        title={line.oldLine !== null ? `Old line ${line.oldLine}` : undefined}
+      >
+        {line.newLine ?? line.oldLine ?? ''}
+      </span>
+      <span className="diff-sign">
+        {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
+      </span>
+      <div className="diff-text">
+        {editor ??
+          (tokens?.length
+            ? tokens.map((token, index) => (
+                <span key={index} style={tokenStyle(token)}>
+                  {token.content}
+                </span>
+              ))
+            : line.text || ' ')}
+      </div>
     </>
   );
 }
@@ -1372,6 +1594,7 @@ function buildRows(
   diff: GitDiff | null,
   comments: CommentView[],
   composer: ComposerState | null,
+  editorView = false,
 ): DiffRow[] {
   if (!diff) return [];
 
@@ -1411,7 +1634,11 @@ function buildRows(
     }
 
     file.hunks.forEach((hunk, hunkIndex) => {
-      rows.push({ kind: 'hunk', key: `hunk:${fileIndex}:${hunkIndex}`, hunk });
+      const firstLine = hunk.lines[0];
+      const startsAtTop = firstLine && (firstLine.newLine ?? firstLine.oldLine) === 1;
+      if (!editorView || hunkIndex !== 0 || !startsAtTop) {
+        rows.push({ kind: 'hunk', key: `hunk:${fileIndex}:${hunkIndex}`, hunk });
+      }
 
       hunk.lines.forEach((line, lineIndex) => {
         const side: CommentSide = line.type === 'del' ? 'old' : 'new';
@@ -1461,6 +1688,19 @@ function buildRows(
   }
 
   return rows;
+}
+
+function changeBlockStarts(rows: DiffRow[]): number[] {
+  const starts: number[] = [];
+  let inChange = false;
+  rows.forEach((row, index) => {
+    if (row.kind === 'comment' || row.kind === 'composer') return;
+    if (row.kind === 'line' && row.line.type === 'meta') return;
+    const changed = row.kind === 'line' && (row.line.type === 'add' || row.line.type === 'del');
+    if (changed && !inChange) starts.push(index);
+    inChange = changed;
+  });
+  return starts;
 }
 
 function anchorKey(filePath: string, side: CommentSide, line: number): string {
@@ -2114,20 +2354,7 @@ function renderCompareRow(
       const tokens = highlights.get(row.hunk)?.lines[row.lineIndex] ?? null;
       return (
         <div className={`diff-line diff-${row.line.type}`}>
-          <span className="diff-num old">{row.line.oldLine ?? ''}</span>
-          <span className="diff-num new">{row.line.newLine ?? ''}</span>
-          <span className="diff-sign">
-            {row.line.type === 'add' ? '+' : row.line.type === 'del' ? '-' : ' '}
-          </span>
-          <span className="diff-text">
-            {tokens
-              ? tokens.map((token, index) => (
-                  <span key={index} style={tokenStyle(token)}>
-                    {token.content}
-                  </span>
-                ))
-              : row.line.text || ' '}
-          </span>
+          <DiffLineContent line={row.line} tokens={tokens} />
         </div>
       );
     }

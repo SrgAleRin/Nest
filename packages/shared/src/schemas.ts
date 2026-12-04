@@ -267,6 +267,21 @@ export const TerminalPreferencesSchema = z.object({
 });
 export type TerminalPreferences = z.infer<typeof TerminalPreferencesSchema>;
 
+export const DEFAULT_DIFF_APPEARANCE = {
+  fontFamily: '',
+  fontSize: 13,
+  lineHeight: 1.4,
+  contrast: 'strong' as const,
+};
+
+export const DiffAppearanceSchema = z.object({
+  fontFamily: z.string().trim().max(300).default(DEFAULT_DIFF_APPEARANCE.fontFamily),
+  fontSize: z.number().min(9).max(28).default(DEFAULT_DIFF_APPEARANCE.fontSize),
+  lineHeight: z.number().min(1.2).max(2).default(DEFAULT_DIFF_APPEARANCE.lineHeight),
+  contrast: z.enum(['subtle', 'strong']).default(DEFAULT_DIFF_APPEARANCE.contrast),
+});
+export type DiffAppearance = z.infer<typeof DiffAppearanceSchema>;
+
 /**
  * Turns whatever the user typed into a CSS `font-family` list xterm accepts.
  *
@@ -341,6 +356,7 @@ export const AppSettingsSchema = z.object({
   shellCommand: z.string().max(2000).default(''),
   /** Fonts, cursor and colours used by every xterm instance. */
   terminal: TerminalPreferencesSchema.default(DEFAULT_TERMINAL_PREFERENCES),
+  diffAppearance: DiffAppearanceSchema.default(DEFAULT_DIFF_APPEARANCE),
   /**
    * Directory new worktrees are created in; empty keeps the root Nest was
    * started with (`NEST_WORKTREES_ROOT` or `userData/worktrees`). Existing
@@ -377,6 +393,7 @@ export const AppSettingsPatchSchema = z.object({
   harnessArgs: z.partialRecord(HarnessIdSchema, z.string().max(2000)).optional(),
   shellCommand: z.string().max(2000).optional(),
   terminal: TerminalPreferencesSchema.optional(),
+  diffAppearance: DiffAppearanceSchema.optional(),
   worktreeRoot: z.string().max(2000).optional(),
   copyEnvFiles: z.boolean().optional(),
   updateFeedUrl: z.string().max(2000).optional(),

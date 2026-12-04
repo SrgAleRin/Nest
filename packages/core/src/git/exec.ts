@@ -11,6 +11,8 @@ export interface GitResult {
 }
 
 export interface GitOptions {
+  /** Text read by commands that take a patch on stdin. */
+  input?: string;
   /** Kill the child process after this many milliseconds (fetch, push). */
   timeout?: number;
   /**
@@ -45,7 +47,7 @@ export async function git(
 ): Promise<GitResult> {
   assertWorkspace(cwd);
   try {
-    const { stdout, stderr } = await execFileAsync('git', args, {
+    const process = execFileAsync('git', args, {
       cwd,
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
@@ -53,6 +55,12 @@ export async function git(
       ...(options.timeout ? { timeout: options.timeout } : {}),
       ...(options.env ? { env: options.env } : {}),
     });
+    if (options.input !== undefined && process.child.stdin) {
+      // Git can reject a patch before it finishes reading stdin.
+      process.child.stdin.on('error', () => {});
+      process.child.stdin.end(options.input);
+    }
+    const { stdout, stderr } = await process;
     return { stdout, stderr };
   } catch (error) {
     throw toGitError(args, error);

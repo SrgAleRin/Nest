@@ -387,3 +387,42 @@ export function buildUntrackedDiff(path: string, content: string, staged = false
     modeChanged: false,
   };
 }
+
+/** Build a patch for one contiguous run of removed/added lines, not the full hunk. */
+export function buildChangePatch(path: string, hunk: DiffHunk, start: number): string | null {
+  const range = HUNK_RE.exec(hunk.header);
+  const lines = hunk.lines;
+  const first = lines[start];
+  if (!range || !first || (first.type !== 'add' && first.type !== 'del')) return null;
+  let previous = start - 1;
+  while (lines[previous]?.type === 'meta') previous--;
+  if (previous >= 0 && lines[previous]?.type !== 'context') return null;
+
+  let from = start;
+  let to = start + 1;
+  while (lines[to] && lines[to]?.type !== 'context') to++;
+  // Keep only immediately adjacent context so nearby edits stay out of this patch.
+  for (let count = 0; count < 3 && lines[from - 1]?.type === 'context'; count++) from--;
+  for (let count = 0; count < 3 && lines[to]?.type === 'context'; count++) to++;
+  while (lines[to]?.type === 'meta') to++;
+  const selected = lines.slice(from, to);
+  if (selected.some((line) => line.text.includes('\uFFFD'))) return null;
+  const before = lines.slice(0, from);
+  const sideRange = (side: 'oldLine' | 'newLine', index: number): string => {
+    const count = selected.filter((line) => line[side] !== null).length;
+    const offset = before.filter((line) => line[side] !== null).length;
+    const cursor = Number(range[index]) + Number(range[index + 1] === '0') + offset;
+    return `${count === 0 ? cursor - 1 : cursor},${count}`;
+  };
+  const markers = { add: '+', del: '-', context: ' ', meta: '' };
+  const oldPath = encodeGitPath(`a/${path}`);
+  const newPath = encodeGitPath(`b/${path}`);
+  return [
+    `diff --git ${oldPath} ${newPath}`,
+    `--- ${oldPath}`,
+    `+++ ${newPath}`,
+    `@@ -${sideRange('oldLine', 1)} +${sideRange('newLine', 3)} @@`,
+    ...selected.map((line) => `${markers[line.type]}${line.text}`),
+    '',
+  ].join('\n');
+}

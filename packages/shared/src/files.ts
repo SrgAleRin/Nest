@@ -1,6 +1,15 @@
 import { z } from 'zod';
 
 export const MAX_FILE_PREVIEW_LINES = 5000;
+export const MAX_DIFF_EDIT_BYTES = 512 * 1024;
+
+export const DiffEditModeSchema = z.enum(['both', 'unstaged', 'base']);
+export type DiffEditMode = z.infer<typeof DiffEditModeSchema>;
+export const DiffEditSnapshotSchema = z.object({
+  text: z.string().max(MAX_DIFF_EDIT_BYTES),
+  fileHash: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export type DiffEditSnapshot = z.infer<typeof DiffEditSnapshotSchema>;
 
 /** One file of the task workspace; the path is relative to its root. */
 export const WorkspaceFileSchema = z.object({

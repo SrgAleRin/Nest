@@ -5,7 +5,7 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
+import { DEFAULT_DIFF_APPEARANCE, DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
 import { openNewTabPicker } from './helpers';
 
 declare global {
@@ -138,14 +138,14 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
     const customSection = page.locator('.settings-section').filter({ hasText: 'Custom command' });
     const customCommandField = customSection.locator('.field').filter({ hasText: 'Command' });
     const feedField = page.locator('.field').filter({ hasText: 'Update feed' });
-    const fontSizeField = page.locator('.field').filter({ hasText: 'Font size' });
+    const fontSizeField = page.getByRole('spinbutton', { name: 'Font size', exact: true });
 
     const fakeRow = page.locator('.settings-row').filter({ hasText: 'Fake harness' });
     await expect(fakeRow.locator('input')).toBeChecked();
     await fakeRow.locator('input').uncheck();
     await page.getByLabel('Fake harness launch arguments').fill('--demo');
-    await fontSizeField.locator('input').fill('15');
-    await fontSizeField.locator('input').press('Enter');
+    await fontSizeField.fill('15');
+    await fontSizeField.press('Enter');
     await customCommandField.locator('input').fill('node');
     await feedField.locator('input').fill('https://updates.example.com/nest/');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -192,6 +192,7 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
       harnessArgs: { fake: '--demo' },
       shellCommand: '',
       terminal: { ...DEFAULT_TERMINAL_PREFERENCES, fontSize: 15 },
+      diffAppearance: DEFAULT_DIFF_APPEARANCE,
       worktreeRoot: '',
       copyEnvFiles: false,
       updateFeedUrl: 'https://updates.example.com/nest/',
@@ -209,7 +210,7 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
     await expect(customCommandField.locator('input')).toHaveValue('node');
     await expect(feedField.locator('input')).toHaveValue('https://updates.example.com/nest/');
     await expect(page.getByLabel('Fake harness launch arguments')).toHaveValue('--demo');
-    await expect(fontSizeField.locator('input')).toHaveValue('15');
+    await expect(fontSizeField).toHaveValue('15');
     await expect(page.locator('.update-meta')).toContainText('feed configured');
   } finally {
     await app.close();
@@ -251,6 +252,12 @@ test('previews, saves, and restores UI appearance settings (theme, density, acce
     await page.getByRole('button', { name: 'Light', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await page.getByLabel('UI density').fill('1.2');
+    await page.getByLabel('Diff font size').fill('18');
+    await page.getByLabel('Change contrast').selectOption('subtle');
+    await expect(page.locator('.diff-appearance-preview .diff-add')).toHaveCSS(
+      'font-size',
+      '21.6px',
+    );
 
     const lightPreview = await page.evaluate(() => ({
       bg: getComputedStyle(document.body).backgroundColor,
@@ -266,12 +273,22 @@ test('previews, saves, and restores UI appearance settings (theme, density, acce
     await page.keyboard.press('Escape');
     await expect(page.locator('.settings-modal')).toHaveCount(0);
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    expect(
+      await page.evaluate(() =>
+        document.documentElement.style.getPropertyValue('--diff-font-size'),
+      ),
+    ).toBe('13px');
 
     // Reopen, apply Light + 1.15 density + Teal accent + Save -> survives reload.
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: 'Light', exact: true }).click();
     await page.getByLabel('UI density').fill('1.15');
     await page.getByRole('button', { name: 'Teal accent' }).click();
+    await page.getByRole('combobox', { name: /^Diff font\b/ }).selectOption('custom');
+    await page.getByLabel('Custom diff font stack').fill('Consolas, monospace');
+    await page.getByLabel('Diff font size').fill('17');
+    await page.getByLabel('Diff line height').fill('1.6');
+    await page.getByLabel('Change contrast').selectOption('subtle');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.locator('.settings-modal')).toHaveCount(0);
 
@@ -282,10 +299,20 @@ test('previews, saves, and restores UI appearance settings (theme, density, acce
       density: document.documentElement.style.getPropertyValue('--density'),
       blue: getComputedStyle(document.documentElement).getPropertyValue('--blue').trim(),
       bg: getComputedStyle(document.body).backgroundColor,
+      diffSize: document.documentElement.style.getPropertyValue('--diff-font-size'),
+      diffFont: document.documentElement.style.getPropertyValue('--diff-font'),
+      diffHeight: document.documentElement.style.getPropertyValue('--diff-line-height'),
+      diffFill: document.documentElement.style.getPropertyValue('--diff-change-fill'),
     }));
     expect(savedVars.density).toBe('1.15');
     expect(savedVars.blue).toBe('#2ac3de');
     expect(savedVars.bg).toBe('rgb(255, 255, 255)');
+    expect(savedVars).toMatchObject({
+      diffSize: '17px',
+      diffFont: 'Consolas, monospace',
+      diffHeight: '1.6',
+      diffFill: '16%',
+    });
   } finally {
     await app.close();
   }

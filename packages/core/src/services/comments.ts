@@ -7,8 +7,8 @@ import {
   type CommentSide,
   type CommentStatus,
   type CommentView,
+  type DiffFile,
   type DiffMode,
-  type GitDiff,
   type ReviewComment,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
@@ -40,9 +40,7 @@ export interface CreateCommentInput {
 }
 
 export type CommentSendFailure =
-  | 'no_active_session'
-  | 'session_not_running'
-  | 'session_belongs_to_another_task';
+  'no_active_session' | 'session_not_running' | 'session_belongs_to_another_task';
 
 export interface CommentSendResult {
   sent: boolean;
@@ -67,7 +65,10 @@ export class CommentsService {
    * A note is never dropped because its hunk left the current diff (staged,
    * committed, another mode): it is real, so it stays listed and sendable.
    */
-  async list(taskId: string, options: { mode?: DiffMode } = {}): Promise<CommentView[]> {
+  async list(
+    taskId: string,
+    options: { mode?: DiffMode; path?: string | undefined } = {},
+  ): Promise<CommentView[]> {
     const task = this.tasks.get(taskId);
     const rows = this.db
       .prepare(
@@ -127,7 +128,7 @@ export class CommentsService {
         a.createdAt.localeCompare(b.createdAt),
     );
 
-    const placements = await this.place(taskId, mode, comments);
+    const placements = await this.place(taskId, mode, comments, options.path);
     return comments.map((comment, index) => ({
       ...comment,
       placement: placements[index] ?? { kind: 'inline' },
@@ -249,20 +250,26 @@ export class CommentsService {
     taskId: string,
     mode: DiffMode,
     comments: ReviewComment[],
+    path?: string,
   ): Promise<CommentPlacement[]> {
     if (comments.length === 0) return [];
 
-    let viewed: GitDiff | null = null;
-    try {
-      viewed = await this.git.diff(taskId, { mode });
-    } catch {
-      // Without a diff nothing can be matched to a row; notes stay reachable
-      // in the outside-patch area instead of disappearing.
-      viewed = null;
-    }
-
-    const anchors = viewed ? visibleAnchors(viewed) : new Set<string>();
-    const onPatch = new Set(viewed?.files.map((file) => file.path) ?? []);
+    // Without a diff nothing can be matched to a row; notes stay reachable
+    // in the outside-patch area instead of disappearing.
+    const [overview, selected] = await Promise.all([
+      comments.some((comment) => comment.filePath !== path)
+        ? this.git.diff(taskId, { mode }).catch(() => null)
+        : null,
+      path !== undefined && comments.some((comment) => comment.filePath === path)
+        ? this.git.diff(taskId, { mode, path }).catch(() => null)
+        : null,
+    ]);
+    const files = [
+      ...(overview?.files.filter((file) => file.path !== path) ?? []),
+      ...(selected?.files.filter((file) => file.path === path) ?? []),
+    ];
+    const anchors = visibleAnchors(files);
+    const onPatch = new Set(files.map((file) => file.path));
     const localChanges = new Map<string, Promise<LocalChange>>();
     const indexText = new Map<string, Promise<string[] | null>>();
 
@@ -366,9 +373,9 @@ interface LocalChange {
  * Diff panel: a removed line belongs to the old side, everything else to the
  * new side.
  */
-function visibleAnchors(diff: GitDiff): Set<string> {
+function visibleAnchors(files: DiffFile[]): Set<string> {
   const anchors = new Set<string>();
-  for (const file of diff.files) {
+  for (const file of files) {
     for (const hunk of file.hunks) {
       for (const line of hunk.lines) {
         const side: CommentSide = line.type === 'del' ? 'old' : 'new';

@@ -28,7 +28,8 @@ import { errorMessage } from '../utils';
 export type Appearance = Pick<
   AppSettings,
   'uiTheme' | 'uiThemeId' | 'uiDensity' | 'uiFontFamily' | 'uiAccent'
->;
+> &
+  Partial<Pick<AppSettings, 'diffAppearance'>>;
 
 /**
  * The themes an installed extension contributes, flattened out of the rows.

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   BUILTIN_CATALOG_THEMES,
+  DEFAULT_DIFF_APPEARANCE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   DEFAULT_UPDATE_FEED_URL,
@@ -10,6 +11,7 @@ import {
   UI_ACCENT_PRESETS,
   type AppInfo,
   type AppSettings,
+  type DiffAppearance,
   type ExtensionRecord,
   type HarnessId,
   type HarnessProfile,
@@ -109,6 +111,7 @@ export function SettingsDialog({
   const [uiDensity, setUiDensity] = useState(1);
   const [uiFontFamily, setUiFontFamily] = useState('');
   const [uiAccent, setUiAccent] = useState(DEFAULT_UI_ACCENT);
+  const [diffAppearance, setDiffAppearance] = useState<DiffAppearance>(DEFAULT_DIFF_APPEARANCE);
   const [extensionList, setExtensionList] = useState<ExtensionRecord[]>(initialExtensions ?? []);
   const [extensionsLoaded, setExtensionsLoaded] = useState(false);
   const [installBusy, setInstallBusy] = useState(false);
@@ -209,6 +212,7 @@ export function SettingsDialog({
       setUiDensity(settings.uiDensity);
       setUiFontFamily(settings.uiFontFamily);
       setUiAccent(settings.uiAccent);
+      setDiffAppearance(settings.diffAppearance);
       setExtensionList(installed);
       setExtensionsLoaded(true);
       savedAppearanceRef.current = {
@@ -217,6 +221,7 @@ export function SettingsDialog({
         uiDensity: settings.uiDensity,
         uiFontFamily: settings.uiFontFamily,
         uiAccent: settings.uiAccent,
+        diffAppearance: settings.diffAppearance,
       };
       previewRef.current = true;
       if (status) setUpdateStatus(status);
@@ -234,8 +239,11 @@ export function SettingsDialog({
   // user judges the density, theme and accent on the layout they will keep.
   useEffect(() => {
     if (!previewRef.current) return;
-    applyAppearance({ uiTheme, uiThemeId, uiDensity, uiFontFamily, uiAccent }, activeThemes);
-  }, [uiTheme, uiThemeId, uiDensity, uiFontFamily, uiAccent, activeThemes]);
+    applyAppearance(
+      { uiTheme, uiThemeId, uiDensity, uiFontFamily, uiAccent, diffAppearance },
+      activeThemes,
+    );
+  }, [uiTheme, uiThemeId, uiDensity, uiFontFamily, uiAccent, diffAppearance, activeThemes]);
 
   useEffect(() => {
     return client.on((event) => {
@@ -414,6 +422,7 @@ export function SettingsDialog({
         harnessArgs: args,
         shellCommand: shellCommand.trim(),
         terminal: normalizedTerminal,
+        diffAppearance,
         worktreeRoot: worktreeRoot.trim(),
         copyEnvFiles,
         updateFeedUrl: updateFeedUrl.trim(),
@@ -612,6 +621,75 @@ export function SettingsDialog({
                 <small className="field-hint">
                   Used by selections, focus rings and the selected row marker.
                 </small>
+              </div>
+            </div>
+
+            <div className="settings-section">
+              <span className="section-label">Diff</span>
+              <FontField
+                label="Diff font"
+                value={diffAppearance.fontFamily}
+                defaultValue={DEFAULT_DIFF_APPEARANCE.fontFamily}
+                fallback="monospace"
+                onChange={(fontFamily) =>
+                  setDiffAppearance((current) => ({ ...current, fontFamily }))
+                }
+              />
+              <div className="settings-grid">
+                <NumberField
+                  label="Diff font size"
+                  value={diffAppearance.fontSize}
+                  min={9}
+                  max={28}
+                  onChange={(fontSize) =>
+                    setDiffAppearance((current) => ({ ...current, fontSize }))
+                  }
+                />
+                <NumberField
+                  label="Diff line height"
+                  value={diffAppearance.lineHeight}
+                  min={1.2}
+                  max={2}
+                  step={0.05}
+                  onChange={(lineHeight) =>
+                    setDiffAppearance((current) => ({ ...current, lineHeight }))
+                  }
+                />
+                <label className="field">
+                  <span>Change contrast</span>
+                  <select
+                    value={diffAppearance.contrast}
+                    onChange={(event) => {
+                      const contrast = event.target.value === 'subtle' ? 'subtle' : 'strong';
+                      setDiffAppearance((current) => ({ ...current, contrast }));
+                    }}
+                  >
+                    <option value="strong">Strong</option>
+                    <option value="subtle">Subtle</option>
+                  </select>
+                </label>
+              </div>
+              <div className="diff-appearance-preview" role="group" aria-label="Diff preview">
+                <div className="diff-line diff-del">
+                  <span className="diff-num">1</span>
+                  <span className="diff-sign">-</span>
+                  <span className="diff-text">const retries = 1;</span>
+                </div>
+                <div className="diff-line diff-add">
+                  <span className="diff-num">1</span>
+                  <span className="diff-sign">+</span>
+                  <span className="diff-text">const retries = 3;</span>
+                </div>
+              </div>
+              <div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setDiffAppearance(DEFAULT_DIFF_APPEARANCE)}
+                >
+                  Reset diff appearance
+                </Button>
               </div>
             </div>
 

@@ -208,6 +208,9 @@ export function registerIpc(context: IpcContext): void {
       core.git.createBranch(taskId, name, from, { checkout }),
 
     'git.discard': async ({ taskId, paths, side }) => core.git.discard(taskId, paths, side),
+    'git.discardChange': ({ taskId, ...change }) => core.git.discardChange(taskId, change),
+    'git.readDiffEdit': ({ taskId, path, mode }) => core.git.readDiffEdit(taskId, path, mode),
+    'git.saveDiffEdit': ({ taskId, ...edit }) => core.git.saveDiffEdit(taskId, edit),
 
     'git.operationStatus': async ({ taskId }) => core.git.operationStatus(taskId),
 
@@ -284,7 +287,7 @@ export function registerIpc(context: IpcContext): void {
     'files.read': ({ taskId, path, ref }) => core.files.read(taskId, path, ref),
     'files.blame': ({ taskId, path, ref }) => core.files.blame(taskId, path, ref),
 
-    'comments.list': ({ taskId, mode }) => core.comments.list(taskId, { mode }),
+    'comments.list': ({ taskId, mode, path }) => core.comments.list(taskId, { mode, path }),
 
     'comments.create': (input) => core.comments.create(input),
 

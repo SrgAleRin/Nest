@@ -2768,6 +2768,49 @@ code,
   flex: 1;
   min-height: 0;
   display: flex;
+  background: color-mix(in srgb, var(--panel) 70%, var(--surface-input));
+}
+
+.diff-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--panel);
+}
+
+.diff-toolbar .diff-toolbar-title {
+  display: flex;
+  align-items: center;
+  flex: 1 1 180px;
+  min-width: 0;
+  gap: 8px;
+  padding: 0;
+}
+
+.diff-toolbar .diff-target-label {
+  color: var(--text);
+  font-size: calc(11px * var(--density));
+}
+
+.diff-toolbar .diff-modes {
+  padding: 0;
+  flex-wrap: wrap;
+}
+
+.diff-toolbar .diff-head-actions {
+  gap: 2px;
+  margin-left: auto;
+}
+
+.diff-previous-change svg {
+  transform: rotate(-90deg);
+}
+
+.diff-next-change svg {
+  transform: rotate(90deg);
 }
 
 .diff-modes {
@@ -2866,10 +2909,11 @@ code,
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 10px;
+  min-height: 30px;
+  padding: 3px 8px;
   border-top: 1px solid var(--border-soft);
   background: var(--surface-input);
-  font: calc(11px * var(--density)) var(--mono);
+  font: calc(12px * var(--density)) var(--mono);
 }
 
 .diff-file-head-sticky {
@@ -2882,6 +2926,34 @@ code,
   background: color-mix(in srgb, var(--surface-input) 96%, transparent);
   backdrop-filter: blur(4px);
   pointer-events: none;
+}
+
+.diff-inline-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: 4px 8px;
+  padding: 3px 0;
+  font: calc(11px * var(--density)) var(--sans);
+  white-space: normal;
+}
+
+.diff-inline-editor textarea {
+  display: block;
+  width: 100%;
+  padding: 0 3px;
+  resize: none;
+  border: 1px solid var(--blue);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+.diff-inline-editor [role='alert'] {
+  color: var(--red);
+  white-space: normal;
 }
 
 .diff-path {
@@ -2906,6 +2978,7 @@ code,
 
 .diff-stat del {
   color: var(--red);
+  text-decoration: none;
 }
 
 .diff-hunk-head {
@@ -2915,9 +2988,9 @@ code,
   padding: 3px 10px;
   border-top: 1px solid var(--border-soft);
   border-bottom: 1px solid var(--border-soft);
-  background: color-mix(in srgb, var(--purple) 6%, transparent);
-  color: var(--purple);
-  font: calc(10px * var(--density)) var(--mono);
+  background: var(--panel);
+  color: var(--muted);
+  font: calc(11px * var(--density)) var(--mono);
   white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2933,34 +3006,56 @@ code,
 
 .diff-line {
   display: grid;
-  grid-template-columns: 38px 38px 14px minmax(0, 1fr) 18px;
+  grid-template-columns: 6ch 2ch minmax(0, 1fr);
   align-items: start;
-  font: calc(11px * var(--density)) / 1.5 var(--mono);
+  font-family: var(--diff-font, var(--mono));
+  font-size: calc(var(--diff-font-size, 13px) * var(--density));
+  line-height: var(--diff-line-height, 1.4);
+  tab-size: 4;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .diff-line-reviewable {
-  grid-template-columns: [comment-left] 18px 38px 38px 14px minmax(0, 1fr) 18px;
+  grid-template-columns:
+    [comment-left] 20px 6ch 2ch minmax(0, 1fr)
+    [comment-right] 20px [edit] 22px [discard] 24px;
 }
 
-.diff-line-reviewable .diff-num.old {
+.diff-line-reviewable .diff-num {
   grid-column: 2;
 }
 
 .diff-line.diff-add {
-  background: color-mix(in srgb, var(--green) 7%, transparent);
+  --diff-change: var(--green);
 }
 
 .diff-line.diff-del {
-  background: color-mix(in srgb, var(--red) 7%, transparent);
+  --diff-change: var(--red);
+}
+
+.diff-line:is(.diff-add, .diff-del) {
+  background: color-mix(in srgb, var(--diff-change) var(--diff-change-fill, 29%), transparent);
+  box-shadow: inset var(--diff-change-edge, 3px) 0 0 var(--diff-change);
+}
+
+[data-theme='light'] .diff-line:is(.diff-add, .diff-del) {
+  background: color-mix(
+    in srgb,
+    var(--diff-change) var(--diff-change-fill-light, 20%),
+    transparent
+  );
+}
+
+.diff-appearance-preview {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-input);
 }
 
 .diff-num {
-  padding-top: 2px;
-  padding-right: 6px;
-  color: var(--dim);
-  font-size: calc(10px * var(--density));
+  padding-right: 4px;
+  color: var(--muted);
   text-align: right;
   user-select: none;
 }
@@ -2970,12 +3065,9 @@ code,
   user-select: none;
 }
 
-.diff-add .diff-sign {
-  color: var(--green);
-}
-
-.diff-del .diff-sign {
-  color: var(--red);
+.diff-line:is(.diff-add, .diff-del) .diff-sign {
+  color: var(--diff-change);
+  font-weight: 700;
 }
 
 .diff-text {
@@ -2993,7 +3085,8 @@ code,
   place-items: center;
   padding: 0;
   border: 0;
-  background: none;
+  border-radius: 4px;
+  background: var(--panel);
   color: var(--blue);
   align-self: stretch;
   cursor: pointer;
@@ -3004,14 +3097,68 @@ code,
   grid-column: comment-left;
 }
 
+.diff-comment-btn-right {
+  grid-column: comment-right;
+}
+
+.diff-edit-btn,
+.diff-discard-btn {
+  display: grid;
+  place-items: center;
+  align-self: start;
+  height: calc(1em * var(--diff-line-height, 1.4));
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.diff-edit-btn {
+  grid-column: edit;
+}
+
+.diff-discard-btn {
+  grid-column: discard;
+}
+
+.diff-context .diff-edit-btn {
+  opacity: 0;
+}
+
+.diff-context:hover .diff-edit-btn,
+.diff-context .diff-edit-btn:focus-visible {
+  opacity: 1;
+}
+
+.diff-edit-btn:hover:not(:disabled),
+.diff-edit-btn:focus-visible,
+.diff-discard-btn:hover:not(:disabled),
+.diff-discard-btn:focus-visible {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.diff-edit-btn:disabled,
+.diff-discard-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .diff-line:hover .diff-comment-btn,
 .diff-line:focus-within .diff-comment-btn {
   opacity: 1;
 }
 
 .diff-line.diff-line-selected {
+  outline: 1px solid var(--blue);
+  outline-offset: -1px;
+}
+
+.diff-line.diff-context.diff-line-selected {
   background: color-mix(in srgb, var(--blue) 16%, transparent);
-  box-shadow: inset 2px 0 0 var(--blue);
 }
 
 .diff-empty {

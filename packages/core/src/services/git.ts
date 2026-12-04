@@ -1,12 +1,16 @@
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_DIFF_MODE } from '@nest/shared';
 import type {
   ConflictReadResult,
   ConflictSaveResult,
   ConflictSnapshotRef,
   DiffDescriptor,
+  DiffEditMode,
+  DiffEditSnapshot,
   DiffFile,
+  DiffHunk,
   DiffMode,
   GitBranches,
   GitBranch,
@@ -40,7 +44,8 @@ import {
 import { LOG_FORMAT, parseLog } from '../git/log.js';
 import { parseNameStatus, toCompareFiles } from '../git/compare.js';
 import { parseRawDiff, toCommitFiles } from '../git/commitFiles.js';
-import { buildUntrackedDiff, parseUnifiedDiff } from '../git/diff.js';
+import { buildChangePatch, buildUntrackedDiff, parseUnifiedDiff } from '../git/diff.js';
+import { readDiffEditFile, saveDiffEditFile } from '../git/diff-edit.js';
 import { parseNumstat, sumNumstat, type NumstatSides } from '../git/numstat.js';
 import { assertRef } from '../git/refs.js';
 import { parseStatus } from '../git/status.js';
@@ -69,7 +74,8 @@ const MAX_COMPARE_COMMITS = 100;
 const MAX_COMPARE_FILES = 2000;
 /** Reading untracked files costs IO; a huge untracked tree only needs a sample. */
 const MAX_UNTRACKED_FILES = 200;
-const DIFF_ARGS = ['--no-color', '-M', '--unified=3', '--src-prefix=a/', '--dst-prefix=b/'];
+const DIFF_ARGS = ['--no-color', '-M', '--src-prefix=a/', '--dst-prefix=b/'];
+const FILE_DIFF_CONTEXT = 80;
 /** The well-known empty tree: the baseline of a root commit's own changes. */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
@@ -226,33 +232,32 @@ export class GitService {
     if (request.path !== undefined) {
       assertInsideWorkspace(cwd, request.path);
     }
+    const args = ['diff', ...DIFF_ARGS, `--unified=${request.path ? FILE_DIFF_CONTEXT : 3}`];
 
     switch (mode) {
       case 'staged':
         return {
           descriptor: descriptorFor('staged', null),
-          files: sortDiffFiles(
-            await this.readDiff(cwd, ['diff', ...DIFF_ARGS, '--cached', ...pathspec], true),
-          ),
+          files: sortDiffFiles(await this.readDiff(cwd, [...args, '--cached', ...pathspec], true)),
         };
 
       case 'base': {
         const baseRef = await this.resolveDiffBase(cwd, task);
-        const files = await this.readDiff(cwd, ['diff', ...DIFF_ARGS, baseRef, ...pathspec], false);
+        const files = await this.readDiff(cwd, [...args, baseRef, ...pathspec], false);
         await appendUntracked(cwd, files, request.path);
         return { descriptor: descriptorFor('base', baseRef), files: sortDiffFiles(files) };
       }
 
       case 'unstaged': {
-        const files = await this.readDiff(cwd, ['diff', ...DIFF_ARGS, ...pathspec], false);
+        const files = await this.readDiff(cwd, [...args, ...pathspec], false);
         await appendUntracked(cwd, files, request.path);
         return { descriptor: descriptorFor('unstaged', null), files: sortDiffFiles(files) };
       }
 
       case 'both': {
         const [unstaged, staged] = await Promise.all([
-          this.readDiff(cwd, ['diff', ...DIFF_ARGS, ...pathspec], false),
-          this.readDiff(cwd, ['diff', ...DIFF_ARGS, '--cached', ...pathspec], true),
+          this.readDiff(cwd, [...args, ...pathspec], false),
+          this.readDiff(cwd, [...args, '--cached', ...pathspec], true),
         ]);
         const files = [...unstaged, ...staged];
         await appendUntracked(cwd, files, request.path);
@@ -559,7 +564,7 @@ export class GitService {
     const [from, to] = commitDiffRange(commit);
     const { stdout } = await git(
       cwd,
-      ['diff', '--no-ext-diff', ...DIFF_ARGS, from, to, '--', ...paths],
+      ['diff', '--no-ext-diff', ...DIFF_ARGS, '--unified=3', from, to, '--', ...paths],
       {
         timeout: LOG_TIMEOUT_MS,
       },
@@ -1181,6 +1186,129 @@ export class GitService {
       this.emit({ type: 'git:changed', taskId });
       return readStatus(cwd);
     });
+  }
+
+  async discardChange(
+    taskId: string,
+    change: { path: string; expanded: boolean; hunk: DiffHunk; start: number },
+  ): Promise<null> {
+    const cwd = this.tasks.get(taskId).workspacePath;
+    const filePath = assertRevisionPath(change.path);
+    assertInsideWorkspace(cwd, filePath);
+    return this.mutations.run(cwd, async () => {
+      const absolute = path.join(cwd, filePath);
+      const info = await lstat(absolute).catch(() => null);
+      if (!info?.isFile()) {
+        throw new NestError(
+          'change_not_discardable',
+          'Only changes in existing files can be undone',
+        );
+      }
+      const [root, resolved] = await Promise.all([realpath(cwd), realpath(absolute)]);
+      assertInsideWorkspace(root, path.relative(root, resolved));
+
+      const files = await this.readDiff(
+        cwd,
+        [
+          '--literal-pathspecs',
+          'diff',
+          ...DIFF_ARGS,
+          '--no-ext-diff',
+          '--no-textconv',
+          `--unified=${change.expanded ? FILE_DIFF_CONTEXT : 3}`,
+          '--',
+          filePath,
+        ],
+        false,
+      );
+      const file = files.find((entry) => entry.path === filePath);
+      const hunk =
+        file?.status === 'modified' && file.oldPath === file.path && !file.binary
+          ? file.hunks.find((entry) => isDeepStrictEqual(entry, change.hunk))
+          : undefined;
+      if (!hunk) {
+        throw new NestError(
+          'stale_change',
+          'This change no longer matches the working file. Refresh the diff and try again.',
+        );
+      }
+      const input = buildChangePatch(filePath, hunk, change.start);
+      if (input === null) {
+        throw new NestError('change_not_discardable', 'This block cannot be undone on its own');
+      }
+      await git(
+        cwd,
+        [
+          '-c',
+          'apply.ignoreWhitespace=no',
+          'apply',
+          '--reverse',
+          '--unidiff-zero',
+          '--whitespace=nowarn',
+          '-',
+        ],
+        { input },
+      );
+      this.emit({ type: 'git:changed', taskId });
+      return null;
+    });
+  }
+
+  async readDiffEdit(
+    taskId: string,
+    filePath: string,
+    mode: DiffEditMode,
+  ): Promise<DiffEditSnapshot> {
+    const cwd = this.tasks.get(taskId).workspacePath;
+    const relative = assertRevisionPath(filePath);
+    await this.assertDiffEditable(taskId, cwd, relative, mode);
+    const { text, fileHash } = await readDiffEditFile(cwd, relative);
+    return { text, fileHash };
+  }
+
+  async saveDiffEdit(
+    taskId: string,
+    edit: { path: string; mode: DiffEditMode; expectedHash: string; text: string },
+  ): Promise<null> {
+    const cwd = this.tasks.get(taskId).workspacePath;
+    const relative = assertRevisionPath(edit.path);
+    return this.mutations.run(cwd, async () => {
+      await this.assertDiffEditable(taskId, cwd, relative, edit.mode);
+      await saveDiffEditFile(cwd, relative, edit.expectedHash, edit.text);
+      this.emit({ type: 'git:changed', taskId });
+      return null;
+    });
+  }
+
+  private async assertDiffEditable(
+    taskId: string,
+    cwd: string,
+    filePath: string,
+    mode: DiffEditMode,
+  ): Promise<void> {
+    const unmerged = await git(cwd, [
+      '--literal-pathspecs',
+      'ls-files',
+      '-u',
+      '-z',
+      '--',
+      filePath,
+    ]);
+    if (unmerged.stdout) {
+      throw new NestError('diff_edit_conflict', 'Resolve this file in the conflict editor.');
+    }
+    const diff = await this.diff(taskId, { path: filePath, mode });
+    if (
+      !diff.files.some(
+        (file) =>
+          file.path === filePath && !file.staged && file.status !== 'deleted' && !file.binary,
+      )
+    ) {
+      throw new NestError(
+        'diff_edit_unavailable',
+        'This file is not editable in the current diff.',
+      );
+    }
   }
 
   /** Default ref for the compare panel: the upstream, then the remote default branch. */

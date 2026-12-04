@@ -67,6 +67,7 @@ function initRepo(cwd: string): void {
   write('a.txt', 'a 1\n', cwd);
   write('b.txt', 'b 1\n', cwd);
   write('clean.txt', 'clean 1\n', cwd);
+  write('change block.txt', 'one\ntwo\nthree\nfour\nfive\nsix\n', cwd);
   git(['add', '.'], cwd);
   git(['commit', '-m', 'seed'], cwd);
 }
@@ -78,7 +79,7 @@ function initRepo(cwd: string): void {
 function shedCommit(cwd: string): void {
   git(['update-ref', '-d', 'refs/heads/main'], cwd);
   git(['rm', '-r', '--cached', '--quiet', '--', '.'], cwd);
-  for (const name of ['partial.txt', 'a.txt', 'b.txt', 'clean.txt']) {
+  for (const name of ['partial.txt', 'a.txt', 'b.txt', 'clean.txt', 'change block.txt']) {
     rmSync(file(name, cwd), { force: true });
   }
 }
@@ -235,5 +236,39 @@ describe('discard', () => {
     const status = await core!.git.stage(taskId, ['a.txt']);
 
     expect(status.files.find((entry) => entry.path === 'a.txt')).toMatchObject({ staged: true });
+  });
+});
+
+describe('discard one change', () => {
+  it('keeps neighboring edits in the same hunk and the staged file intact', async () => {
+    const name = 'change block.txt';
+    const index = 'one\ntwo\nthree\nfour\nfive\nstaged six\n';
+    write(name, index);
+    git(['add', '--', name]);
+    write(name, 'one\nTWO\nthree\nFOUR\nfive\nstaged six\n');
+    const { files } = await core!.git.diff(taskId, { mode: 'unstaged', path: name });
+    expect(files[0]?.hunks).toHaveLength(1);
+    const hunk = files[0]!.hunks[0]!;
+    const change = { path: name, hunk, start: 1, expanded: true };
+
+    await core!.git.discardChange(taskId, change);
+    expect(read(name)).toBe('one\ntwo\nthree\nFOUR\nfive\nstaged six\n');
+    expect(git(['show', `:${name}`])).toBe(index.trim());
+
+    await expect(core!.git.discardChange(taskId, change)).rejects.toMatchObject({
+      code: 'stale_change',
+    });
+    expect(read(name)).toContain('FOUR');
+  });
+
+  it('undoes a replacement with no context and preserves the missing final newline', async () => {
+    const name = 'b.txt';
+    write(name, 'before');
+    git(['add', '--', name]);
+    write(name, 'after\n');
+    const { files } = await core!.git.diff(taskId, { mode: 'unstaged' });
+    const hunk = files.find((entry) => entry.path === name)!.hunks[0]!;
+    await core!.git.discardChange(taskId, { path: name, hunk, start: 0, expanded: false });
+    expect(read(name)).toBe('before');
   });
 });

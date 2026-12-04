@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, lstat, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
   decodeUtf8Normalized,
@@ -21,6 +21,7 @@ import type {
   NestEvent,
 } from '@nest/shared';
 import { NestError } from '../errors.js';
+import { writeFileAtomically } from '../atomic-file.js';
 import { resolveInsideWorkspace } from '../paths.js';
 import { git, gitBuffer, gitOrNull } from './exec.js';
 
@@ -465,31 +466,6 @@ function assertFresh(expected: ConflictSnapshotRef, snapshot: ConflictSnapshot):
   if (!sameIndexEntries(expected.indexEntries, snapshot.indexEntries)) throw staleSnapshot();
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * Writes through a temporary file in the same directory and renames it over the
- * target: a crash leaves either the old file or the new one, never half of a
- * resolution. The original mode is restored, because the temporary file is
- * created with the process umask.
- */
-async function writeAtomically(target: string, bytes: Uint8Array, mode: number): Promise<void> {
-  const temporary = path.join(
-    path.dirname(target),
-    `.${path.basename(target)}.nest-${randomUUID()}.tmp`,
-  );
-  try {
-    await writeFile(temporary, bytes, { mode, flag: 'wx' });
-    await chmod(temporary, mode).catch(() => undefined);
-    await rename(temporary, target);
-  } catch (error) {
-    await rm(temporary, { force: true }).catch(() => undefined);
-    throw new NestError('conflict_write_failed', `Could not write ${target}`, errorText(error));
-  }
-}
-
 /**
  * Saves the editor draft into the working file.
  *
@@ -508,7 +484,15 @@ export async function saveConflict(
   assertFresh(expectedSnapshot, state.snapshot);
 
   const bytes = encodeWithBomAndEol(content, state.snapshot.hasBom, state.snapshot.eol);
-  await writeAtomically(state.resolvedPath, bytes, state.working.mode);
+  try {
+    await writeFileAtomically(state.resolvedPath, bytes, state.working.mode);
+  } catch (error) {
+    throw new NestError(
+      'conflict_write_failed',
+      `Could not write ${state.resolvedPath}`,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
 
   return {
     snapshot: { ...state.snapshot, exists: true, fileHash: hashBytes(bytes) },

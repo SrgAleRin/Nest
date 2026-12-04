@@ -25,6 +25,14 @@ export function PlusIcon({ size = 14 }: IconProps) {
   );
 }
 
+export function PencilIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="m10.7 3.3 2 2M3 13l.7-3.3 7.2-7.2a1.4 1.4 0 0 1 2 2l-7.2 7.8L3 13Z" />
+    </svg>
+  );
+}
+
 export function FolderIcon({ size = 14 }: IconProps) {
   return (
     <svg {...svgProps(size)}>

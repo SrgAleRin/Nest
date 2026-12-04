@@ -18,6 +18,7 @@ import {
   UpdateStatusSchema,
 } from './schemas.js';
 import {
+  DiffHunkSchema,
   DiffModeSchema,
   GitBranchesSchema,
   GitCommitDetailSchema,
@@ -33,7 +34,14 @@ import {
   GitSequenceResultSchema,
   GitStatusSchema,
 } from './git.js';
-import { FileBlameRangeSchema, FileContentSchema, WorkspaceFilesSchema } from './files.js';
+import {
+  DiffEditModeSchema,
+  DiffEditSnapshotSchema,
+  FileBlameRangeSchema,
+  FileContentSchema,
+  MAX_DIFF_EDIT_BYTES,
+  WorkspaceFilesSchema,
+} from './files.js';
 import {
   ConflictDelegateBlockSchema,
   ConflictDelegateResultSchema,
@@ -359,6 +367,30 @@ export const rpcMethods = {
     }),
     result: GitStatusSchema,
   },
+  'git.discardChange': {
+    params: z.object({
+      taskId: id,
+      path: z.string().min(1),
+      expanded: z.boolean(),
+      hunk: DiffHunkSchema,
+      start: z.number().int().nonnegative(),
+    }),
+    result: z.null(),
+  },
+  'git.readDiffEdit': {
+    params: z.object({ taskId: id, path: z.string().min(1).max(4096), mode: DiffEditModeSchema }),
+    result: DiffEditSnapshotSchema,
+  },
+  'git.saveDiffEdit': {
+    params: z.object({
+      taskId: id,
+      path: z.string().min(1).max(4096),
+      mode: DiffEditModeSchema,
+      expectedHash: DiffEditSnapshotSchema.shape.fileHash,
+      text: z.string().max(MAX_DIFF_EDIT_BYTES),
+    }),
+    result: z.null(),
+  },
 
   'git.operationStatus': { params: z.object({ taskId: id }), result: GitOperationStateSchema },
 
@@ -500,6 +532,8 @@ export const rpcMethods = {
   'comments.list': {
     params: z.object({
       taskId: id,
+      /** File opened with expanded context; all notes are still returned. */
+      path: z.string().min(1).optional(),
       /**
        * Comparison the panel is showing. The server keeps every saved note and
        * reports where it belongs in this view: on a row, stale, or outside the

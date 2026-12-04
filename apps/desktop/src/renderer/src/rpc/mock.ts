@@ -1,5 +1,7 @@
 import {
+  DEFAULT_DIFF_APPEARANCE,
   DEFAULT_TERMINAL_PREFERENCES,
+  DiffAppearanceSchema,
   DEFAULT_UI_ACCENT,
   DEFAULT_UPDATE_FEED_URL,
   DROP_LIMITATION_NOTICE,
@@ -275,6 +277,7 @@ export function createMockClient(): NestClient {
     harnessArgs: {},
     shellCommand: '',
     terminal: { ...DEFAULT_TERMINAL_PREFERENCES },
+    diffAppearance: { ...DEFAULT_DIFF_APPEARANCE },
     worktreeRoot: '',
     copyEnvFiles: false,
     updateFeedUrl: '',
@@ -1007,6 +1010,10 @@ export function createMockClient(): NestClient {
             params.terminal === undefined
               ? settings.terminal
               : mergeTerminal(params.terminal, settings.terminal),
+          diffAppearance:
+            params.diffAppearance === undefined
+              ? settings.diffAppearance
+              : DiffAppearanceSchema.parse(params.diffAppearance),
           worktreeRoot:
             typeof params.worktreeRoot === 'string'
               ? params.worktreeRoot.trim()
