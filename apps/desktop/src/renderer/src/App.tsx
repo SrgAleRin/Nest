@@ -161,7 +161,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     busy,
     setActivateSessionId,
     selectedSessionId,
-    selectedSessionIdRef,
+    viewingSessionIdRef,
     sessionStatusRef,
     selectedSessions,
     selectedSession,
@@ -181,6 +181,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     sessions,
     setSessionState,
     selectedTaskId,
+    terminalVisible: centerState.active === 'terminal',
     setSelectedTaskId,
     centerTabs,
   });
@@ -500,6 +501,15 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         case 'session:data':
           eventSessionData(event);
           return;
+        case 'session:attention':
+          if (
+            viewingSessionIdRef.current !== event.sessionId ||
+            !document.hasFocus() ||
+            document.hidden
+          ) {
+            setUnread((prev) => (prev[event.sessionId] ? prev : { ...prev, [event.sessionId]: 1 }));
+          }
+          return;
         case 'session:status': {
           const session = event.session;
           const previous = sessionStatusRef.current.get(session.id);
@@ -512,7 +522,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
             const effect = sessionEndEffect({
               session,
               task: tasksRef.current.find((task) => task.id === session.taskId) ?? null,
-              viewingSessionId: selectedSessionIdRef.current,
+              viewingSessionId: viewingSessionIdRef.current,
               focused: document.hasFocus() && !document.hidden,
             });
             if (effect.markUnread) {
@@ -605,7 +615,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     setSessionState,
     setTasks,
     setUpdateStatus,
-    selectedSessionIdRef,
+    viewingSessionIdRef,
     setUnread,
     tasksRef,
   ]);

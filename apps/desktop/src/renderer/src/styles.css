@@ -6291,17 +6291,62 @@ code,
   color: var(--text);
 }
 
-.rail-status {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 0;
-}
-
 .rail-badge {
   font: calc(10px * var(--density)) var(--mono);
   color: var(--blue);
+}
+
+.ws-unread-sessions {
+  flex: 0 1 auto;
+  max-height: min(180px, 30%);
+  overflow: auto;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ws-unread-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+}
+
+.ws-unread-session {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: 4px;
+  text-align: left;
+  font-size: calc(12px * var(--density));
+}
+
+.ws-unread-session:is(:hover, :focus-visible) {
+  background: var(--surface-hover);
+}
+
+.ws-unread-session > svg {
+  flex: none;
+  color: var(--blue);
+}
+
+.ws-unread-session-text {
+  display: grid;
+  min-width: 0;
+}
+
+.ws-unread-session-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-unread-session-text > small {
+  color: var(--muted);
 }
 
 /* Narrow window: the panel is an overlay drawer over the terminal. */
@@ -6753,14 +6798,6 @@ code,
   height: 6px;
   border-radius: 50%;
   background: var(--dim);
-}
-
-.ws-group-active {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--muted);
-  font: calc(10.5px * var(--density)) var(--mono);
 }
 
 .ws-group-actions {
@@ -7295,15 +7332,6 @@ code,
   background: var(--red);
 }
 
-.ws-dot-working {
-  background: var(--green);
-  animation: ws-dot-pulse 1.6s ease-in-out infinite;
-}
-
-.ws-dot-idle {
-  background: var(--amber);
-}
-
 .ws-dot-unread {
   background: var(--blue);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
@@ -7328,24 +7356,6 @@ code,
 
 .ws-wf-done {
   color: var(--green);
-}
-
-@keyframes ws-dot-pulse {
-  0%,
-  100% {
-    opacity: 0.5;
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--green) 0%, transparent);
-  }
-  50% {
-    opacity: 1;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ws-dot-working {
-    animation: none;
-  }
 }
 
 /* ---------- left panel: pending creation row ---------- */

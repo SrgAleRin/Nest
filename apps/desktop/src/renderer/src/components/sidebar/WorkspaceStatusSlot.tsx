@@ -28,11 +28,7 @@ export interface WorkspaceStatusSlotProps {
   onToggleUnread?: () => void;
 }
 
-/**
- * The leading status column of a workspace card. Unread output is the only
- * interactive state; every other state is a dot, and an inactive task shows the
- * stage it sits in.
- */
+/** Unread and failure override the normal workflow icon. */
 export function WorkspaceStatusSlot({
   status,
   workflowStatus,
@@ -58,7 +54,7 @@ export function WorkspaceStatusSlot({
     );
   }
 
-  if (status === 'inactive') {
+  if (status !== 'failed') {
     return (
       <span className="ws-status-slot">
         <span
@@ -71,16 +67,9 @@ export function WorkspaceStatusSlot({
     );
   }
 
-  const dot =
-    status === 'failed'
-      ? { className: 'ws-dot-failed', title: 'Failed' }
-      : status === 'working'
-        ? { className: 'ws-dot-working', title: 'Working' }
-        : { className: 'ws-dot-idle', title: 'Waiting / idle' };
-
   return (
     <span className="ws-status-slot">
-      <span className={`ws-status-dot ${dot.className}`} title={dot.title} />
+      <span className="ws-status-dot ws-dot-failed" title="Failed" />
     </span>
   );
 }

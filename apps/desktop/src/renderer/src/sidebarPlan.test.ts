@@ -213,21 +213,17 @@ describe('constants', () => {
   it('ranks card statuses from failed to inactive', () => {
     expect(TASK_CARD_STATUS_RANK).toEqual({
       failed: 0,
-      working: 1,
-      idle: 2,
-      unread: 3,
-      inactive: 4,
+      unread: 1,
+      live: 2,
+      inactive: 3,
     });
   });
 
-  it('puts failed and unread cards above working ones in Agent Activity', () => {
+  it('puts failed and unread cards above live ones in Agent Activity', () => {
     expect(attentionRank('failed')).toBe(0);
     expect(attentionRank('unread')).toBe(0);
-    expect(attentionRank('working')).toBe(1);
-    expect(attentionRank('idle')).toBe(2);
-    expect(attentionRank('inactive')).toBe(3);
-    expect(attentionRank('unread')).toBeLessThan(attentionRank('working'));
-    expect(attentionRank('failed')).toBeLessThan(attentionRank('working'));
+    expect(attentionRank('live')).toBe(1);
+    expect(attentionRank('inactive')).toBe(2);
   });
 });
 
@@ -263,37 +259,33 @@ describe('buildTaskActivitySummary', () => {
     expect(summary.status).toBe('failed');
   });
 
-  it('puts a working agent above an idle one and above unread output', () => {
+  it('shows a session notification even when agents are running', () => {
     const summary = summaryFor({
-      task: { unread: true },
       sessions: [
         session({ id: 'busy', taskId: 't1', status: 'running' }),
         session({ id: 'quiet', taskId: 't1', status: 'idle', harnessId: 'codex' }),
       ],
       unread: { busy: 2 },
     });
-    expect(summary.status).toBe('working');
-    expect(summary.workingCount).toBe(1);
-    expect(summary.idleAgentCount).toBe(1);
+    expect(summary.status).toBe('unread');
     expect(summary.liveSessions).toHaveLength(2);
     expect(summary.hasUnread).toBe(true);
   });
 
-  it('puts an idle agent above unread output', () => {
+  it('shows manual unread on a live workspace', () => {
     const summary = summaryFor({
       task: { unread: true },
       sessions: [session({ id: 'quiet', taskId: 't1', status: 'idle' })],
     });
-    expect(summary.status).toBe('idle');
+    expect(summary.status).toBe('unread');
     expect(summary.hasUnread).toBe(true);
   });
 
-  it('does not treat a quiet shell as an idle agent', () => {
+  it('keeps a quiet shell live without marking it unread', () => {
     const quietShell = summaryFor({
       sessions: [session({ id: 'shell', taskId: 't1', status: 'idle', harnessId: 'shell' })],
     });
-    expect(quietShell.idleAgentCount).toBe(0);
-    expect(quietShell.status).toBe('inactive');
+    expect(quietShell.status).toBe('live');
     expect(quietShell.isInactive).toBe(false);
     expect(quietShell.agentLabel).toBe('shell');
 
@@ -370,13 +362,13 @@ describe('buildTaskActivitySummary', () => {
     expect(summary.effectiveRecentActivityAt).toBe(summary.lastActivityAt);
   });
 
-  it('labels a single live session by harness and activity', () => {
+  it('labels a live session by harness without reacting to terminal traffic', () => {
     expect(
       summaryFor({ sessions: [session({ id: 'a', taskId: 't1', status: 'running' })] }).agentLabel,
-    ).toBe('claude · working');
+    ).toBe('claude');
     expect(
       summaryFor({ sessions: [session({ id: 'a', taskId: 't1', status: 'idle' })] }).agentLabel,
-    ).toBe('claude · idle');
+    ).toBe('claude');
     expect(
       summaryFor({
         sessions: [session({ id: 'a', taskId: 't1', status: 'running', harnessId: 'shell' })],
@@ -391,7 +383,7 @@ describe('buildTaskActivitySummary', () => {
         session({ id: 'b', taskId: 't1', status: 'starting' }),
       ],
     });
-    expect(twoWorking.agentLabel).toBe('2 working');
+    expect(twoWorking.agentLabel).toBe('2 sessions');
 
     const mixed = summaryFor({
       sessions: [
@@ -399,7 +391,7 @@ describe('buildTaskActivitySummary', () => {
         session({ id: 'b', taskId: 't1', status: 'idle' }),
       ],
     });
-    expect(mixed.agentLabel).toBe('1 working · 1 idle');
+    expect(mixed.agentLabel).toBe('2 sessions');
   });
 });
 
@@ -414,11 +406,11 @@ describe('sortWorkspaceItems', () => {
     ];
   }
 
-  it('sorts Agent Activity by failed and unread, then working, idle, inactive', () => {
+  it('sorts Agent Activity by failed and unread, then live and inactive', () => {
     const sorted = sortWorkspaceItems(mixedItems(), 'smart');
     const ids = sorted.map((item) => item.task.id);
     expect(ids.slice(0, 2).sort()).toEqual(['failed', 'unread']);
-    expect(ids.slice(2)).toEqual(['working', 'idle', 'inactive']);
+    expect(ids.slice(2)).toEqual(['idle', 'working', 'inactive']);
   });
 
   it('breaks Agent Activity ties by newest activity, then title', () => {
@@ -561,7 +553,6 @@ describe('planSidebarRows', () => {
       label: 'Alpha',
       count: 2,
       collapsed: false,
-      activeCount: 1,
       unreadCount: 0,
       failedCount: 0,
     });
@@ -720,7 +711,6 @@ describe('planSidebarRows', () => {
     expect(headerFor(result, 'project:p1')).toMatchObject({
       count: 4,
       collapsed: true,
-      activeCount: 1,
       unreadCount: 1,
       failedCount: 1,
     });
@@ -916,7 +906,7 @@ describe('planSidebarRows', () => {
       ...base,
       startFailures: { 't-feature': { harnessId: 'claude', message: 'boom' } },
     });
-    expect(headerFor(result, 'project:p1')).toMatchObject({ failedCount: 1, activeCount: 0 });
+    expect(headerFor(result, 'project:p1')).toMatchObject({ failedCount: 1 });
   });
 
   it('counts unread across a group', () => {
@@ -933,8 +923,8 @@ describe('planSidebarRows', () => {
 
 describe('TaskCardStatus typing', () => {
   it('covers every status rank', () => {
-    const statuses: TaskCardStatus[] = ['failed', 'working', 'idle', 'unread', 'inactive'];
-    expect(statuses.map((status) => TASK_CARD_STATUS_RANK[status])).toEqual([0, 1, 2, 3, 4]);
+    const statuses: TaskCardStatus[] = ['failed', 'unread', 'live', 'inactive'];
+    expect(statuses.map((status) => TASK_CARD_STATUS_RANK[status])).toEqual([0, 1, 2, 3]);
   });
 });
 
@@ -1205,7 +1195,6 @@ describe('planSidebarRows hierarchy', () => {
       collapsed: true,
       count: 3,
       projectCount: 3,
-      activeCount: 1,
       unreadCount: 1,
       failedCount: 1,
     });

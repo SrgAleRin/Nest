@@ -19,6 +19,7 @@ export interface SessionLifecycleDeps {
   sessions: Session[];
   setSessionState: Dispatch<SetStateAction<SessionsState>>;
   selectedTaskId: string | null;
+  terminalVisible: boolean;
   setSelectedTaskId: Dispatch<SetStateAction<string | null>>;
   centerTabs: CenterTabsStore;
 }
@@ -33,7 +34,7 @@ export interface SessionLifecycle {
   activateSessionId: string | null;
   setActivateSessionId: Dispatch<SetStateAction<string | null>>;
   selectedSessionId: string | null;
-  selectedSessionIdRef: RefObject<string | null>;
+  viewingSessionIdRef: RefObject<string | null>;
   /** Previous status per session, for the end-of-session policy. */
   sessionStatusRef: RefObject<Map<string, SessionStatus>>;
   selectedSessions: Session[];
@@ -66,6 +67,7 @@ export function useSessionLifecycle({
   sessions,
   setSessionState,
   selectedTaskId,
+  terminalVisible,
   setSelectedTaskId,
   centerTabs,
 }: SessionLifecycleDeps): SessionLifecycle {
@@ -83,9 +85,10 @@ export function useSessionLifecycle({
 
   // The status event handler runs outside the render cycle, so it reads the
   // selected session from a ref.
-  const selectedSessionIdRef = useRef<string | null>(null);
+  const viewingSessionId = terminalVisible ? selectedSessionId : null;
+  const viewingSessionIdRef = useRef<string | null>(null);
   const sessionStatusRef = useRef<Map<string, SessionStatus>>(new Map());
-  selectedSessionIdRef.current = selectedSessionId;
+  viewingSessionIdRef.current = viewingSessionId;
 
   const selectedSessions = useMemo(
     () => sessions.filter((session) => session.taskId === selectedTaskId),
@@ -111,19 +114,9 @@ export function useSessionLifecycle({
   }, [sessions]);
 
   useEffect(() => {
-    if (!selectedSessionId) return;
-    setUnread((prev) => {
-      if (!prev[selectedSessionId]) return prev;
-      const next = { ...prev };
-      delete next[selectedSessionId];
-      return next;
-    });
-  }, [selectedSessionId]);
-
-  useEffect(() => {
     const clearSelected = () => {
-      const sessionId = selectedSessionIdRef.current;
-      if (!sessionId) return;
+      const sessionId = viewingSessionIdRef.current;
+      if (!sessionId || !document.hasFocus() || document.hidden) return;
       setUnread((prev) => {
         if (!prev[sessionId]) return prev;
         const next = { ...prev };
@@ -131,16 +124,14 @@ export function useSessionLifecycle({
         return next;
       });
     };
-    const onVisibility = () => {
-      if (!document.hidden) clearSelected();
-    };
+    clearSelected();
     window.addEventListener('focus', clearSelected);
-    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('visibilitychange', clearSelected);
     return () => {
       window.removeEventListener('focus', clearSelected);
-      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('visibilitychange', clearSelected);
     };
-  }, []);
+  }, [viewingSessionId]);
 
   // A clicked notification brings the window forward and opens its session.
   useEffect(() => {
@@ -330,7 +321,7 @@ export function useSessionLifecycle({
     activateSessionId,
     setActivateSessionId,
     selectedSessionId,
-    selectedSessionIdRef,
+    viewingSessionIdRef,
     sessionStatusRef,
     selectedSessions,
     selectedSession,

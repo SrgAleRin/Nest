@@ -75,7 +75,7 @@ export function SessionsPanel({
                 <TerminalIcon size={14} />
                 <span className="session-card-title">{session.title}</span>
                 {unread[session.id] ? (
-                  <span className="unread-badge" title="Finished while you were away">
+                  <span className="unread-badge" title="Unread session activity">
                     {unread[session.id]}
                   </span>
                 ) : null}

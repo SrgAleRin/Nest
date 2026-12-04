@@ -517,13 +517,12 @@ export function WorkspaceCard({
               key={session.id}
               type="button"
               className={`ws-live-session ${session.id === selectedSessionId ? 'selected' : ''}`.trim()}
-              title={`${session.harnessId} · ${session.status}`}
+              title={session.harnessId}
               onClick={(event) => {
                 event.stopPropagation();
                 onSelectSession(session);
               }}
             >
-              <span className={`dot dot-${session.status}`} />
               <span className="ws-live-session-title">{session.title}</span>
             </button>
           ))}

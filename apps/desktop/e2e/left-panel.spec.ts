@@ -68,6 +68,34 @@ async function createWorktreeTask(page: Page, title: string): Promise<void> {
   ).toBeVisible({ timeout: 60_000 });
 }
 
+test('opens the exact background agent from a collapsed sidebar notification', async () => {
+  const { app, page, root } = await launchOnce();
+  try {
+    await startHarness(page, 'fake');
+    await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('FakeHarness');
+    const agentId = await page.locator('.terminal-tab.selected').getAttribute('data-session-id');
+    if (!agentId) throw new Error('missing agent tab');
+    await startHarness(page, 'shell');
+    const agentTab = page.locator(`.terminal-tab[data-session-id="${agentId}"]`);
+    await expect(agentTab).toHaveAttribute('aria-selected', 'false');
+    await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
+    await page.evaluate(async (sessionId) => {
+      const result = await window.nest!.invoke('sessions.write', { sessionId, data: 'notify\r' });
+      if (!result.ok) throw new Error('failed to write to agent');
+    }, agentId);
+
+    await page.getByRole('button', { name: 'Show unread sessions (1)' }).click();
+    const unread = page.getByRole('region', { name: 'Unread sessions' });
+    await unread.getByRole('button', { name: /Agent notification/ }).click();
+    await expect(agentTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('Continue? [y/n]');
+    await expect(unread).toHaveCount(0);
+  } finally {
+    await app.close().catch(() => {});
+    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+  }
+});
+
 test('covers cards, rename, pin, grouping, filters, archive/restore, delete dialog, resize, shortcuts and drawer', async () => {
   const { app, page, root, repo } = await launchOnce();
   try {

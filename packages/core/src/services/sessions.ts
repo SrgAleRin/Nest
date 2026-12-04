@@ -21,6 +21,7 @@ import {
 } from '../harness/discovery.js';
 import { buildPaste } from '../harness/paste.js';
 import { HarnessRegistry } from '../harness/registry.js';
+import { TerminalAttention } from '../harness/terminalAttention.js';
 import { stopSessionsAndWait, type SessionStopper, type StopSessionsOptions } from './lifecycle.js';
 import { toSession, type SessionRow } from './rows.js';
 import type { TaskService } from './tasks.js';
@@ -542,24 +543,28 @@ export class SessionService {
     };
     this.runtimes.set(sessionId, runtime);
     this.startSnapshotTimer(sessionId, runtime);
+    const attention = input.harness.id === 'shell' ? null : new TerminalAttention();
 
     child.onData((data) => {
       // A closed or already-deleted session must not reach the renderer: the
       // runtime entry is removed before its rows are (close) or together with
       // the confirmed stop that precedes row deletion.
       const active = this.runtimes.get(sessionId);
-      if (!active) return;
+      if (active !== runtime) return;
       this.appendOutput(sessionId, active, data);
+      if (!active.stopping && attention?.push(data)) {
+        this.emit({ type: 'session:attention', sessionId });
+      }
       active.processOutput = (active.processOutput + data).slice(0, MAX_PROCESS_OUTPUT);
       if (active.status === 'starting' || active.status === 'idle') {
-        this.setStatus(sessionId, 'running');
+        this.setPtyActivity(sessionId, 'running');
         active.status = 'running';
       }
       if (active.idleTimer) clearTimeout(active.idleTimer);
       active.idleTimer = setTimeout(() => {
         const current = this.runtimes.get(sessionId);
         if (!current || current.status !== 'running') return;
-        this.setStatus(sessionId, 'idle');
+        this.setPtyActivity(sessionId, 'idle');
         current.status = 'idle';
       }, IDLE_AFTER_MS);
     });
@@ -1155,6 +1160,12 @@ export class SessionService {
       clearInterval(runtime.snapshotTimer);
       runtime.snapshotTimer = null;
     }
+  }
+
+  private setPtyActivity(sessionId: string, status: 'running' | 'idle'): void {
+    // PTY chatter must not move the workspace in the sidebar's recent sort.
+    this.db.prepare('UPDATE sessions SET status = ? WHERE id = ?').run(status, sessionId);
+    this.emitSession(sessionId);
   }
 
   private setStatus(sessionId: string, status: SessionStatus, exitCode?: number): void {

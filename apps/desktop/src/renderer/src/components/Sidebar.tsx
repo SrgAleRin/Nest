@@ -31,7 +31,7 @@ import {
 } from '../sidebarView';
 import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import type { TaskOperations } from '../state/taskOperations';
-import { ArchiveIcon, EyeIcon, PanelLeftOpenIcon, PlusIcon } from './Icons';
+import { ArchiveIcon, EyeIcon, PanelLeftOpenIcon, PlusIcon, TerminalIcon } from './Icons';
 import { ArchivedTasksDrawer } from './sidebar/ArchivedTasksDrawer';
 import { FolderContextMenu } from './sidebar/FolderContextMenu';
 import { GroupHeaderRow } from './sidebar/GroupHeaderRow';
@@ -926,12 +926,49 @@ export function Sidebar(props: SidebarProps) {
     );
   };
 
-  // Collapsed column: a rail with the controls that still make sense there.
-  const railWorking = plan.visibleItems.filter((item) => item.summary.workingCount > 0).length;
-  const railIdle = plan.visibleItems.filter(
-    (item) => item.summary.status === 'idle' || item.summary.status === 'failed',
-  ).length;
-  const railUnread = plan.visibleItems.reduce((sum, item) => sum + item.summary.unreadCount, 0);
+  const unreadSessions = useMemo(() => {
+    const taskById = new Map(tasks.map((task) => [task.id, task]));
+    return sessions.flatMap((session) => {
+      if (!unread[session.id]) return [];
+      const task = taskById.get(session.taskId);
+      return task ? [{ task, session }] : [];
+    });
+  }, [sessions, tasks, unread]);
+  const unreadSection = unreadSessions.length > 0 && (
+    <section className="ws-unread-sessions" aria-label="Unread sessions">
+      <div className="ws-unread-heading" role="status">
+        Unread sessions <span className="unread-badge">{unreadSessions.length}</span>
+      </div>
+      {unreadSessions.map(({ task, session }) => {
+        const reason =
+          session.status === 'failed'
+            ? 'Failed'
+            : session.status === 'exited'
+              ? 'Finished'
+              : 'Agent notification';
+        return (
+          <button
+            key={session.id}
+            type="button"
+            className="ws-unread-session"
+            title={`${task.title} / ${session.title}: ${reason}`}
+            onClick={() => {
+              props.onSelectSession(session);
+              if (drawer) onClose();
+            }}
+          >
+            <TerminalIcon size={13} />
+            <span className="ws-unread-session-text">
+              <span>
+                {task.title} / {session.title}
+              </span>
+              <small>{reason}</small>
+            </span>
+          </button>
+        );
+      })}
+    </section>
+  );
 
   const rail = (
     <aside className="sidebar sidebar-rail" aria-label="Workspaces collapsed">
@@ -955,17 +992,21 @@ export function Sidebar(props: SidebarProps) {
       >
         <PlusIcon size={15} />
       </button>
-      {railWorking > 0 || railIdle > 0 || railUnread > 0 ? (
-        <span
-          className="rail-status"
-          title={`${railWorking} working · ${railIdle} idle · ${railUnread} unread`}
+      {unreadSessions.length > 0 ? (
+        <button
+          type="button"
+          className="rail-action"
+          title={`${unreadSessions.length} unread sessions`}
+          aria-label={`Show unread sessions (${unreadSessions.length})`}
+          onClick={() => {
+            onSetArchiveOpen(false);
+            onOpenPanel();
+          }}
         >
-          {railWorking > 0 ? <span className="ws-status-dot ws-dot-working" /> : null}
-          {railIdle > 0 ? <span className="ws-status-dot ws-dot-idle" /> : null}
-          {railUnread > 0 ? (
-            <span className="rail-badge">{railUnread > 99 ? '99+' : railUnread}</span>
-          ) : null}
-        </span>
+          <span className="rail-badge">
+            {unreadSessions.length > 99 ? '99+' : unreadSessions.length}
+          </span>
+        </button>
       ) : null}
       <button
         type="button"
@@ -1015,14 +1056,17 @@ export function Sidebar(props: SidebarProps) {
       )}
 
       {archiveOpen ? (
-        <ArchivedTasksDrawer
-          tasks={archivedTasks}
-          projects={projects}
-          onBack={() => onSetArchiveOpen(false)}
-          onRestore={props.onRestoreTask}
-          onDelete={props.onDeleteTask}
-          onCleanUpAll={() => props.onCleanUpArchived(archivedTasks)}
-        />
+        <>
+          {unreadSection}
+          <ArchivedTasksDrawer
+            tasks={archivedTasks}
+            projects={projects}
+            onBack={() => onSetArchiveOpen(false)}
+            onRestore={props.onRestoreTask}
+            onDelete={props.onDeleteTask}
+            onCleanUpAll={() => props.onCleanUpArchived(archivedTasks)}
+          />
+        </>
       ) : (
         <>
           <SidebarToolbar
@@ -1038,6 +1082,8 @@ export function Sidebar(props: SidebarProps) {
             onNewTaskForProject={(projectId) => props.onNewTask(projectId)}
             onAddProject={props.onAddProject}
           />
+
+          {unreadSection}
 
           {plan.isSelectedTaskHidden && selectedTask ? (
             <div className="ws-hidden-banner" role="status">

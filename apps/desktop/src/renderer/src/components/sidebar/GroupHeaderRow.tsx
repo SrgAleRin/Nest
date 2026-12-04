@@ -163,12 +163,6 @@ export function GroupHeaderRow({
           {row.failedCount > 0 ? (
             <span className="ws-group-dot ws-dot-failed" title="Failed" />
           ) : null}
-          {row.activeCount > 0 ? (
-            <span className="ws-group-active" title="Active">
-              <span className="ws-group-dot ws-dot-working" />
-              {row.activeCount}
-            </span>
-          ) : null}
           {row.unreadCount > 0 ? <span className="unread-badge">{row.unreadCount}</span> : null}
         </span>
       ) : null}

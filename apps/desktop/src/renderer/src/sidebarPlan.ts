@@ -40,15 +40,14 @@ export const WORKFLOW_STATUS_LABELS: Record<TaskWorkflowStatus, string> = {
 };
 
 /** What a task card leads with; the first matching kind wins. */
-export type TaskCardStatus = 'failed' | 'working' | 'idle' | 'unread' | 'inactive';
+export type TaskCardStatus = 'failed' | 'unread' | 'live' | 'inactive';
 
 /** Severity of a card status, used for plain ranking and stable ties. */
 export const TASK_CARD_STATUS_RANK: Record<TaskCardStatus, number> = {
   failed: 0,
-  working: 1,
-  idle: 2,
-  unread: 3,
-  inactive: 4,
+  unread: 1,
+  live: 2,
+  inactive: 3,
 };
 
 /**
@@ -59,10 +58,6 @@ export interface TaskActivitySummary {
   status: TaskCardStatus;
   /** Sessions that still own a process: `starting`, `running` or `idle`. */
   liveSessions: Session[];
-  /** `starting` + `running` sessions. */
-  workingCount: number;
-  /** `idle` sessions driven by an agent; a quiet shell is not waiting on anyone. */
-  idleAgentCount: number;
   /** Unread output reported per session. */
   sessionUnreadCount: number;
   /** The task-level "new activity" flag the user set or that a watcher raised. */
@@ -78,7 +73,7 @@ export interface TaskActivitySummary {
    * least at its creation time plus the window.
    */
   effectiveRecentActivityAt: number;
-  /** `claude · working`, `2 working · 1 idle`, `shell`, or null without sessions. */
+  /** Harness name, live session count, or null without live sessions. */
   agentLabel: string | null;
 }
 
@@ -102,36 +97,7 @@ function isLiveStatus(status: Session['status']): boolean {
   return status === 'starting' || status === 'running' || status === 'idle';
 }
 
-function isWorkingStatus(status: Session['status']): boolean {
-  return status === 'starting' || status === 'running';
-}
-
-function agentLabelFor(liveSessions: Session[], workingCount: number): string | null {
-  if (liveSessions.length === 0) return null;
-
-  const idleCount = liveSessions.filter((session) => session.status === 'idle').length;
-
-  if (liveSessions.length === 1) {
-    const session = liveSessions[0];
-    if (!session) return null;
-    const harness = session.harnessId.toLowerCase();
-    if (session.harnessId === 'shell') return harness;
-    return `${harness} · ${session.status === 'idle' ? 'idle' : 'working'}`;
-  }
-
-  const parts: string[] = [];
-  if (workingCount > 0) parts.push(`${workingCount} working`);
-  if (idleCount > 0) parts.push(`${idleCount} idle`);
-  return parts.length > 0 ? parts.join(' · ') : null;
-}
-
-/**
- * Card status and badges for one task.
- *
- * Priority is `failed > working > idle > unread > inactive`: a broken start
- * outranks everything, a live agent outranks unread output, and a task with no
- * live session and no unread output is inactive.
- */
+/** Card status describes attention or process lifetime, never PTY traffic. */
 export function buildTaskActivitySummary(input: {
   task: Task;
   sessions: Session[];
@@ -143,10 +109,6 @@ export function buildTaskActivitySummary(input: {
   const { task, sessions } = input;
 
   const liveSessions = sessions.filter((session) => isLiveStatus(session.status));
-  const workingCount = liveSessions.filter((session) => isWorkingStatus(session.status)).length;
-  const idleAgentCount = liveSessions.filter(
-    (session) => session.status === 'idle' && session.harnessId !== 'shell',
-  ).length;
 
   const sessionUnreadCount = sessions.reduce(
     (sum, session) => sum + (input.unread[session.id] ?? 0),
@@ -168,13 +130,11 @@ export function buildTaskActivitySummary(input: {
 
   const status: TaskCardStatus = isFailed
     ? 'failed'
-    : workingCount > 0
-      ? 'working'
-      : idleAgentCount > 0
-        ? 'idle'
-        : hasUnread
-          ? 'unread'
-          : 'inactive';
+    : hasUnread
+      ? 'unread'
+      : liveSessions.length > 0
+        ? 'live'
+        : 'inactive';
 
   const isInactive = liveSessions.length === 0 && !hasUnread;
 
@@ -192,8 +152,6 @@ export function buildTaskActivitySummary(input: {
   return {
     status,
     liveSessions,
-    workingCount,
-    idleAgentCount,
     sessionUnreadCount,
     manualUnread,
     unreadCount,
@@ -201,27 +159,23 @@ export function buildTaskActivitySummary(input: {
     isInactive,
     lastActivityAt,
     effectiveRecentActivityAt,
-    agentLabel: agentLabelFor(liveSessions, workingCount),
+    agentLabel:
+      liveSessions.length > 1
+        ? `${liveSessions.length} sessions`
+        : (liveSessions[0]?.harnessId ?? null),
   };
 }
 
-/**
- * `Agent Activity` rank: what needs the user first.
- *
- * Failed and unread cards come before working ones — a finished or broken task
- * is waiting on a decision, while a working agent needs nothing yet.
- */
+/** Failed and unread workspaces sort ahead of live and inactive ones. */
 export function attentionRank(status: TaskCardStatus): number {
   switch (status) {
     case 'failed':
     case 'unread':
       return 0;
-    case 'working':
+    case 'live':
       return 1;
-    case 'idle':
-      return 2;
     case 'inactive':
-      return 3;
+      return 2;
   }
 }
 
@@ -285,7 +239,6 @@ export type SidebarRow =
       depth: 0;
       count: number;
       collapsed: boolean;
-      activeCount: number;
       unreadCount: number;
       failedCount: number;
     }
@@ -300,7 +253,6 @@ export type SidebarRow =
       projectCount: number;
       count: number;
       collapsed: boolean;
-      activeCount: number;
       unreadCount: number;
       failedCount: number;
     }
@@ -317,7 +269,6 @@ export type SidebarRow =
       depth: number;
       count: number;
       collapsed: boolean;
-      activeCount: number;
       unreadCount: number;
       failedCount: number;
     }
@@ -373,23 +324,20 @@ export interface SidebarPlanInput {
 }
 
 interface GroupBadges {
-  activeCount: number;
   unreadCount: number;
   failedCount: number;
 }
 
 /** Badges count every item of a group, collapsed or not. */
 function groupBadges(items: WorkspaceItem[]): GroupBadges {
-  let activeCount = 0;
   let unreadCount = 0;
   let failedCount = 0;
   for (const item of items) {
     const status = item.summary.status;
-    if (status === 'working' || status === 'idle') activeCount += 1;
     if (status === 'failed') failedCount += 1;
     unreadCount += item.summary.unreadCount;
   }
-  return { activeCount, unreadCount, failedCount };
+  return { unreadCount, failedCount };
 }
 
 /**
