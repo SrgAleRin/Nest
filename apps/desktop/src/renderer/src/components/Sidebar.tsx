@@ -704,19 +704,20 @@ export function Sidebar(props: SidebarProps) {
   const startResize = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) return;
     event.preventDefault();
+    const startX = event.clientX;
     const target = event.currentTarget;
     target.setPointerCapture(event.pointerId);
     const move = (moveEvent: PointerEvent): void => {
-      props.onWidthChange(leftPanelWidthFromPointer(moveEvent.clientX, window.innerWidth));
+      props.onWidthChange(
+        leftPanelWidthFromPointer(width + moveEvent.clientX - startX, window.innerWidth),
+      );
     };
     const stop = (): void => {
       target.removeEventListener('pointermove', move);
-      target.removeEventListener('pointerup', stop);
-      target.removeEventListener('pointercancel', stop);
+      target.removeEventListener('lostpointercapture', stop);
     };
     target.addEventListener('pointermove', move);
-    target.addEventListener('pointerup', stop);
-    target.addEventListener('pointercancel', stop);
+    target.addEventListener('lostpointercapture', stop);
   };
 
   const onFolderDragOver = (event: ReactDragEvent<HTMLElement>): void => {

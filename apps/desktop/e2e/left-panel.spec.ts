@@ -259,14 +259,26 @@ test('covers cards, rename, pin, grouping, filters, archive/restore, delete dial
     const branches = git(['branch', '--list', cleanupInfo.branch], repo);
     expect(branches).toBe('');
 
-    // 9. Keyboard resize, collapse rail, Ctrl+B guard in terminal, Ctrl+Shift+B & narrow drawer.
+    // 9. Resize from the visible border and from the keyboard.
     const resizer = page.locator('.left-resizer');
-    const widthBefore = (await page.locator('.sidebar').boundingBox())?.width ?? 0;
+    const sidebar = page.locator('.sidebar');
+    const bounds = (await sidebar.boundingBox())!;
+    const edgeX = bounds.x + bounds.width - 1;
+    const dragY = bounds.y + bounds.height / 2;
+    await page.mouse.move(edgeX, dragY);
+    await page.mouse.down();
+    await page.mouse.move(edgeX + 40, dragY, { steps: 4 });
+    await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(bounds.width + 40);
+    await page.mouse.move(edgeX, dragY, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(bounds.width);
+
     await resizer.focus();
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowRight');
-    const widthAfter = (await page.locator('.sidebar').boundingBox())?.width ?? 0;
-    expect(widthAfter).toBeGreaterThan(widthBefore);
+    await expect
+      .poll(async () => (await sidebar.boundingBox())?.width ?? 0)
+      .toBeGreaterThan(bounds.width);
 
     // Ctrl+B inside terminal must NOT collapse the left sidebar; Ctrl+Shift+B MUST collapse it.
     await mainCard.click();
