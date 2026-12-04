@@ -75,22 +75,6 @@ export function SourceControlHeader({
           {...(onInspectBranch ? { onInspect: onInspectBranch } : {})}
         />
 
-        {task?.kind === 'checkout' ? (
-          <Badge tone="accent">
-            <span className="main-checkout-badge">Main checkout</span>
-          </Badge>
-        ) : null}
-
-        <span className="git-upstream" title={`Upstream: ${upstreamLabel(status)}`}>
-          {upstreamLabel(status)}
-        </span>
-
-        {track.map((part) => (
-          <span className="track-pill" key={part}>
-            {part}
-          </span>
-        ))}
-
         <div className="source-control-head-actions">
           <button
             type="button"
@@ -144,6 +128,25 @@ export function SourceControlHeader({
             ]}
           />
         </div>
+      </div>
+
+      {/* The state of the branch, one quiet line under it: the badge of a main
+          checkout, the upstream and the two counters. The note below stays for
+          what the user has to act on. */}
+      <div className="source-control-head-meta">
+        {task?.kind === 'checkout' ? (
+          <Badge tone="accent">
+            <span className="main-checkout-badge">Main checkout</span>
+          </Badge>
+        ) : null}
+        <span className="git-upstream" title={`Upstream: ${upstreamLabel(status)}`}>
+          {upstreamLabel(status)}
+        </span>
+        {track.map((part) => (
+          <span className="track-pill" key={part}>
+            {part}
+          </span>
+        ))}
       </div>
 
       {stale ? (

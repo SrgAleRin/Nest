@@ -114,6 +114,57 @@ export function TerminalIcon({ size = 14 }: IconProps) {
   );
 }
 
+/** Two stacked chevrons: fold every directory in the panel at once. */
+export function CollapseAllIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="m4 7.5 4-4 4 4" />
+      <path d="m4 12.5 4-4 4 4" />
+    </svg>
+  );
+}
+
+/** A hierarchy: one stem with rows branching off it. */
+export function ListTreeIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="M2.5 3.5v2.2c0 .8.7 1.5 1.5 1.5h2.5" />
+      <path d="M2.5 8.2v2.2c0 .8.7 1.5 1.5 1.5h2.5" />
+      <path d="M9 3.5h4.5M9 8h4.5M9 12h4.5" />
+    </svg>
+  );
+}
+
+/** A flat list: one column of rows, no hierarchy. */
+export function ListFlatIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="M5 4h8.5M5 8h8.5M5 12h8.5" />
+      <path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01" />
+    </svg>
+  );
+}
+
+/** A split diff: two panes divided by one seam. */
+export function DiffSplitIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <rect x="2" y="3" width="12" height="10" rx="1.5" />
+      <path d="M8 3v10" />
+    </svg>
+  );
+}
+
+/** Two arrows pointing opposite ways: compare one side against the other. */
+export function CompareArrowsIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="M3 5.5h10M10.5 3l2.5 2.5L10.5 8" />
+      <path d="M13 10.5H3M5.5 8 3 10.5 5.5 13" />
+    </svg>
+  );
+}
+
 const HARNESS_GLYPHS = {
   claude: 'M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2m0-9.2-9.2 9.2',
   codex: 'M4.5 5.5 2 8l2.5 2.5m7-5L14 8l-2.5 2.5M9.5 3.5l-3 9',

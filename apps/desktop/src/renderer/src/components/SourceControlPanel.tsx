@@ -20,7 +20,17 @@ import {
   type ConflictRow,
 } from '../sourceControl';
 import type { ConfirmRequest } from '../confirm';
-import type { GitSelection, GitSide } from '../state/gitSnapshot';
+import type { GitFileView, GitSelection, GitSide } from '../state/gitSnapshot';
+import {
+  CompareArrowsIcon,
+  DiffSplitIcon,
+  ListFlatIcon,
+  ListTreeIcon,
+  PlusIcon,
+  SearchIcon,
+  SendIcon,
+  SourceControlIcon,
+} from './Icons';
 import {
   useGitSnapshot,
   useGitSnapshotStore,
@@ -76,6 +86,156 @@ interface SourceControlPanelProps {
   sessions?: Session[];
   /** The tab the user has selected, so a send lands where they are looking. */
   selectedSessionId?: string | null;
+}
+
+/** What the change list controls need; every value comes from the panel's memory. */
+export interface ChangeToolbarProps {
+  filter: string;
+  view: GitFileView;
+  /** `All changes · N`: the count of the rows the filter leaves visible. */
+  total: number;
+  busy: boolean;
+  /** Paths `Stage all` would add; zero disables the control. */
+  stageableCount: number;
+  onFilter: (value: string) => void;
+  /** One button, two modes: it reports the mode it switches to. */
+  onToggleView: () => void;
+  onStageAll: () => void;
+  onSendAll: () => void;
+}
+
+/**
+ * The one row of the change list: the filter on the left, three icon buttons on
+ * the right that never wrap, and the count of what the filter leaves under it.
+ * The workbench actions left this row for the bar under the list.
+ */
+export function ChangeToolbar({
+  filter,
+  view,
+  total,
+  busy,
+  stageableCount,
+  onFilter,
+  onToggleView,
+  onStageAll,
+  onSendAll,
+}: ChangeToolbarProps) {
+  const treeView = view === 'tree';
+  const viewTitle = treeView ? 'Switch to flat file list' : 'Switch to directory tree';
+  return (
+    <>
+      <div className="change-toolbar">
+        <div className="panel-search change-filter-wrap">
+          <SearchIcon size={12} />
+          <input
+            className="change-filter"
+            type="search"
+            value={filter}
+            placeholder="Filter changes"
+            aria-label="Filter changes by name or path"
+            onChange={(event) => onFilter(event.target.value)}
+          />
+        </div>
+        <div className="change-toolbar-actions">
+          <button
+            type="button"
+            className={`icon-btn change-view-toggle ${view}`}
+            aria-pressed={treeView}
+            aria-label={viewTitle}
+            title={viewTitle}
+            onClick={onToggleView}
+          >
+            {treeView ? <ListTreeIcon size={13} /> : <ListFlatIcon size={13} />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn change-stage-all"
+            aria-label="Stage all"
+            disabled={busy || stageableCount === 0}
+            title={
+              stageableCount === 0
+                ? 'Nothing to stage'
+                : 'Stage every unstaged and untracked file (conflicts are left alone)'
+            }
+            onClick={onStageAll}
+          >
+            <PlusIcon size={13} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn change-send-all"
+            aria-label="Send all"
+            disabled={busy}
+            title="Send all open review comments for this task to the active session"
+            onClick={onSendAll}
+          >
+            <SendIcon size={13} />
+          </button>
+        </div>
+      </div>
+      <div className="change-summary-row">
+        <span className="section-label" data-testid="change-count">
+          All changes · {total}
+        </span>
+      </div>
+    </>
+  );
+}
+
+/** The workbench shortcuts under the list; the panel width never changes. */
+export interface SourceControlWorkbenchBarProps {
+  /** A row of the list is selected: `Open diff` opens that file's patch. */
+  hasSelection: boolean;
+  onOpenDiff: () => void;
+  onOpenGraph: () => void;
+  onOpenCompare: () => void;
+}
+
+/**
+ * `Open diff`, `Graph` and `Compare` as three equal quiet buttons above the
+ * commit block: each one opens a center surface instead of widening the panel.
+ */
+export function SourceControlWorkbenchBar({
+  hasSelection,
+  onOpenDiff,
+  onOpenGraph,
+  onOpenCompare,
+}: SourceControlWorkbenchBarProps) {
+  return (
+    <div className="sc-workbench-bar" role="group" aria-label="Workbench">
+      <button
+        type="button"
+        className="sc-nav-btn"
+        title={
+          hasSelection
+            ? 'Open the patch of the selected file'
+            : 'Open the worktree diff of this task'
+        }
+        onClick={onOpenDiff}
+      >
+        <DiffSplitIcon size={12} />
+        <span>Open diff</span>
+      </button>
+      <button
+        type="button"
+        className="sc-nav-btn"
+        title="Open the Git graph of all branches in the center"
+        onClick={onOpenGraph}
+      >
+        <SourceControlIcon size={12} />
+        <span>Graph</span>
+      </button>
+      <button
+        type="button"
+        className="sc-nav-btn"
+        title="Compare two branches or revisions"
+        onClick={onOpenCompare}
+      >
+        <CompareArrowsIcon size={12} />
+        <span>Compare</span>
+      </button>
+    </div>
+  );
 }
 
 /** One action a failed operation offers inline; nothing here runs by itself. */
@@ -681,86 +841,19 @@ export function SourceControlPanel({
         </div>
       ) : null}
 
-      <div className="change-toolbar">
-        <span className="section-label" data-testid="change-count">
-          All changes · {visible.total}
-        </span>
-        <div className="change-toolbar-actions">
-          <input
-            className="change-filter"
-            type="search"
-            value={memory.filter}
-            placeholder="Filter changes"
-            aria-label="Filter changes by name or path"
-            onChange={(event) => {
-              if (!taskId) return;
-              store.updateMemory(taskId, { filter: event.target.value });
-            }}
-          />
-          <div className="view-toggle" role="group" aria-label="Change list layout">
-            <button
-              type="button"
-              className={`mini-btn ${memory.view === 'tree' ? 'selected' : ''}`}
-              aria-pressed={memory.view === 'tree'}
-              title="Group files by directory"
-              onClick={() => taskId && store.updateMemory(taskId, { view: 'tree' })}
-            >
-              Tree
-            </button>
-            <button
-              type="button"
-              className={`mini-btn ${memory.view === 'list' ? 'selected' : ''}`}
-              aria-pressed={memory.view === 'list'}
-              title="Flat file list"
-              onClick={() => taskId && store.updateMemory(taskId, { view: 'list' })}
-            >
-              List
-            </button>
-          </div>
-          <button
-            type="button"
-            className="mini-btn"
-            disabled={busy || stageable.length === 0}
-            title={
-              stageable.length === 0
-                ? 'Nothing to stage'
-                : 'Stage every unstaged and untracked file (conflicts are left alone)'
-            }
-            onClick={() => stage(stageable)}
-          >
-            Stage all
-          </button>
-          <button
-            type="button"
-            className="mini-btn"
-            disabled={busy}
-            title="Send all open review comments for this task to the active session"
-            onClick={sendAll}
-          >
-            Send all
-          </button>
-          <button
-            type="button"
-            className="mini-btn"
-            title={
-              memory.selection === null
-                ? 'Open the worktree diff of this task'
-                : 'Open the patch of the selected file'
-            }
-            onClick={onOpenDiff}
-          >
-            Open diff
-          </button>
-          <button
-            type="button"
-            className="mini-btn"
-            title="Open the Git graph of all branches in the center"
-            onClick={openGraph}
-          >
-            Graph
-          </button>
-        </div>
-      </div>
+      <ChangeToolbar
+        filter={memory.filter}
+        view={memory.view}
+        total={visible.total}
+        busy={busy}
+        stageableCount={stageable.length}
+        onFilter={(value) => taskId && store.updateMemory(taskId, { filter: value })}
+        onToggleView={() =>
+          taskId && store.updateMemory(taskId, { view: memory.view === 'tree' ? 'list' : 'tree' })
+        }
+        onStageAll={() => stage(stageable)}
+        onSendAll={sendAll}
+      />
 
       <div className="change-list-scroll">
         <ChangeList
@@ -780,6 +873,13 @@ export function SourceControlPanel({
           onClearSelection={() => taskId && store.updateMemory(taskId, { selection: null })}
         />
       </div>
+
+      <SourceControlWorkbenchBar
+        hasSelection={memory.selection !== null}
+        onOpenDiff={onOpenDiff}
+        onOpenGraph={openGraph}
+        onOpenCompare={onOpenCompare}
+      />
 
       <CommitBox
         taskId={taskId}

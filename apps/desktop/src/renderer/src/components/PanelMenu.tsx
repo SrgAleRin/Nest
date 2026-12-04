@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronIcon } from './Icons';
+import { MoreHorizontalIcon } from './Icons';
 
 export interface PanelMenuItem {
   id: string;
@@ -14,7 +14,7 @@ export interface PanelMenuItem {
 }
 
 interface PanelMenuProps {
-  /** Accessible name of the trigger; the visible glyph is `⋯`. */
+  /** Accessible name of the trigger; the visible glyph is the `⋯` icon. */
   label: string;
   title?: string;
   items: PanelMenuItem[];
@@ -27,7 +27,7 @@ interface PanelMenuProps {
 }
 
 /**
- * The `⋯` menu of a panel head or of the commit block. Opens on click, closes
+ * The icon menu of a panel head or of the commit block. Opens on click, closes
  * on Escape, on a selection and on a click outside; Escape returns focus to the
  * trigger so the keyboard is never lost.
  */
@@ -102,7 +102,7 @@ export function PanelMenu({
       <button
         ref={triggerRef}
         type="button"
-        className="mini-btn panel-menu-trigger"
+        className="icon-btn panel-menu-trigger"
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -116,8 +116,7 @@ export function PanelMenu({
           }
         }}
       >
-        <span aria-hidden="true">⋯</span>
-        <ChevronIcon size={9} />
+        <MoreHorizontalIcon size={14} />
       </button>
 
       {open ? (

@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import type { GitFile } from '@nest/shared';
 import {
+  buildFileGitDecorations,
   buildFileTree,
+  collectDirectoryPaths,
+  filterFileEntries,
   readCollapsedDirectories,
   writeCollapsedDirectories,
+  type FileGitBadge,
   type TreeDir,
   type TreeNode,
 } from './fileTree';
@@ -65,6 +70,140 @@ describe('buildFileTree', () => {
     expect(tree).toHaveLength(1);
     const src = tree[0] as TreeDir<Entry>;
     expect(src.path).toBe('src/main');
+  });
+});
+
+describe('filterFileEntries', () => {
+  const entries = [entry('src/main/index.ts'), entry('src/renderer/App.tsx'), entry('README.md')];
+
+  it('keeps every entry for an empty or blank query', () => {
+    expect(filterFileEntries(entries, '')).toEqual(entries);
+    expect(filterFileEntries(entries, '   ')).toEqual(entries);
+  });
+
+  it('matches path and file name case-insensitively', () => {
+    expect(filterFileEntries(entries, 'INDEX')).toEqual([entries[0]]);
+    expect(filterFileEntries(entries, 'renderer')).toEqual([entries[1]]);
+    expect(filterFileEntries(entries, 'app.tsx')).toEqual([entries[1]]);
+    expect(filterFileEntries(entries, 'missing')).toEqual([]);
+  });
+
+  it('normalizes backslashes in the path before matching', () => {
+    expect(filterFileEntries([entry('src\\main\\index.ts')], 'src/main')).toHaveLength(1);
+    expect(filterFileEntries([entry('src\\main\\index.ts')], 'MAIN/INDEX')).toHaveLength(1);
+  });
+
+  it('returns a new array so a caller can sort it in place', () => {
+    const filtered = filterFileEntries(entries, '');
+    expect(filtered).not.toBe(entries);
+  });
+});
+
+describe('collectDirectoryPaths', () => {
+  it('collects nested directories in tree order', () => {
+    const tree = buildFileTree(
+      [entry('src/lib/util.ts'), entry('src/index.ts'), entry('docs/api/a.md')],
+      { compact: false },
+    );
+
+    expect(collectDirectoryPaths(tree)).toEqual(['docs', 'docs/api', 'src', 'src/lib']);
+  });
+
+  it('collects a compacted chain as the single path it renders as', () => {
+    const tree = buildFileTree([
+      entry('apps/desktop/src/main/index.ts'),
+      entry('apps/desktop/src/main/ipc.ts'),
+    ]);
+
+    expect(collectDirectoryPaths(tree)).toEqual(['apps/desktop/src/main']);
+  });
+
+  it('returns an empty array for a tree of root files', () => {
+    expect(collectDirectoryPaths(buildFileTree([entry('README.md'), entry('LICENSE')]))).toEqual(
+      [],
+    );
+    expect(collectDirectoryPaths([])).toEqual([]);
+  });
+});
+
+describe('buildFileGitDecorations', () => {
+  const changed = (path: string, overrides: Partial<GitFile> = {}): GitFile => ({
+    path,
+    oldPath: null,
+    copied: false,
+    indexStatus: ' ',
+    worktreeStatus: ' ',
+    conflict: false,
+    staged: false,
+    unstaged: false,
+    untracked: false,
+    additions: null,
+    deletions: null,
+    stagedAdditions: null,
+    stagedDeletions: null,
+    unstagedAdditions: null,
+    unstagedDeletions: null,
+    ...overrides,
+  });
+
+  const badgeOf = (file: GitFile): FileGitBadge | undefined =>
+    buildFileGitDecorations([file]).files.get(file.path);
+
+  it('picks one badge by priority', () => {
+    expect(badgeOf(changed('a.ts', { conflict: true, staged: true }))).toBe('C');
+    expect(badgeOf(changed('b.ts', { untracked: true, unstaged: true }))).toBe('U');
+    expect(badgeOf(changed('c.ts', { indexStatus: 'R', worktreeStatus: 'A', staged: true }))).toBe(
+      'R',
+    );
+    expect(badgeOf(changed('d.ts', { worktreeStatus: 'R' }))).toBe('R');
+    expect(badgeOf(changed('e.ts', { indexStatus: 'A', staged: true }))).toBe('A');
+    expect(badgeOf(changed('f.ts', { worktreeStatus: 'A' }))).toBe('A');
+    expect(badgeOf(changed('g.ts', { indexStatus: 'D', worktreeStatus: 'R' }))).toBe('R');
+    expect(badgeOf(changed('h.ts', { worktreeStatus: 'D' }))).toBe('D');
+    expect(badgeOf(changed('i.ts', { staged: true }))).toBe('M');
+    expect(badgeOf(changed('j.ts', { unstaged: true }))).toBe('M');
+  });
+
+  it('skips entries that carry no change', () => {
+    const decorations = buildFileGitDecorations([changed('clean.ts')]);
+    expect(decorations.files.size).toBe(0);
+    expect(decorations.dirs.size).toBe(0);
+    expect(buildFileGitDecorations([]).files.size).toBe(0);
+  });
+
+  it('marks every ancestor directory of a decorated file', () => {
+    const decorations = buildFileGitDecorations([
+      changed('apps/desktop/src/main/index.ts', { staged: true }),
+    ]);
+
+    expect([...decorations.files]).toEqual([['apps/desktop/src/main/index.ts', 'M']]);
+    expect([...decorations.dirs]).toEqual([
+      'apps',
+      'apps/desktop',
+      'apps/desktop/src',
+      'apps/desktop/src/main',
+    ]);
+  });
+
+  it('skips a clean file when marking directories and normalizes separators', () => {
+    const decorations = buildFileGitDecorations([
+      changed('src\\main\\ipc.ts', { unstaged: true }),
+      changed('docs/clean.md'),
+    ]);
+
+    expect([...decorations.files]).toEqual([['src/main/ipc.ts', 'M']]);
+    expect([...decorations.dirs]).toEqual(['src', 'src/main']);
+  });
+
+  it('covers a compacted tree path with the same ancestor set', () => {
+    const decorations = buildFileGitDecorations([
+      changed('apps/desktop/src/main/index.ts', { staged: true }),
+    ]);
+    const tree = buildFileTree([entry('apps/desktop/src/main/index.ts')]);
+
+    for (const path of collectDirectoryPaths(tree)) {
+      expect(decorations.dirs.has(path)).toBe(true);
+    }
   });
 });
 

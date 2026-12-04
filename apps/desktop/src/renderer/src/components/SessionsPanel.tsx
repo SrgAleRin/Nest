@@ -4,7 +4,9 @@ import { EmptyState } from '@nest/ui';
 import { StopIcon, TerminalIcon } from './Icons';
 import { relativeTime, resumeActionLabel, resumeShortLabel, resumeTone } from '../utils';
 
-interface SessionsPanelProps {
+export type SessionsView = 'history' | 'tabs';
+
+export interface SessionsPanelProps {
   sessions: Session[];
   hasTask: boolean;
   history: ReactNode;
@@ -17,10 +19,28 @@ interface SessionsPanelProps {
   onNewSession: (session: Session) => void;
 }
 
-export function SessionsPanel({
+export interface SessionsPanelViewProps extends SessionsPanelProps {
+  view: SessionsView;
+  onViewChange: (view: SessionsView) => void;
+}
+
+/**
+ * The `Sessions` section: one compact toolbar (the `History | Tabs` segmented
+ * control) over a scrolling body, so the switcher stays put while the cards
+ * move. The view is a controlled prop here, so the markup of both sides can be
+ * checked without a DOM.
+ */
+export function SessionsPanel(props: SessionsPanelProps) {
+  const [view, setView] = useState<SessionsView>('history');
+  return <SessionsPanelView {...props} view={view} onViewChange={setView} />;
+}
+
+export function SessionsPanelView({
   sessions,
   hasTask,
   history,
+  view,
+  onViewChange,
   selectedSessionId,
   unread,
   resumableHarnesses,
@@ -28,8 +48,7 @@ export function SessionsPanel({
   onStop,
   onResume,
   onNewSession,
-}: SessionsPanelProps) {
-  const [view, setView] = useState<'history' | 'tabs'>('history');
+}: SessionsPanelViewProps) {
   if (!hasTask) {
     return (
       <EmptyState title="No workspace selected">
@@ -39,98 +58,113 @@ export function SessionsPanel({
   }
 
   return (
-    <div className="panel-scroll sessions-panel">
-      <div className="session-card-actions" role="group" aria-label="Session view">
-        <button
-          className={`mini-btn ${view === 'history' ? 'primary' : ''}`}
-          aria-pressed={view === 'history'}
-          onClick={() => setView('history')}
-        >
-          Harness history
-        </button>
-        <button
-          className={`mini-btn ${view === 'tabs' ? 'primary' : ''}`}
-          aria-pressed={view === 'tabs'}
-          onClick={() => setView('tabs')}
-        >
-          Terminal tabs ({sessions.length})
-        </button>
+    <div className="sessions-shell">
+      <div className="sessions-toolbar">
+        <div className="segmented-control" role="group" aria-label="Session view">
+          <button
+            type="button"
+            className={`seg-btn ${view === 'history' ? 'active' : ''}`.trim()}
+            aria-pressed={view === 'history'}
+            onClick={() => onViewChange('history')}
+          >
+            Harness history
+          </button>
+          <button
+            type="button"
+            className={`seg-btn ${view === 'tabs' ? 'active' : ''}`.trim()}
+            aria-pressed={view === 'tabs'}
+            onClick={() => onViewChange('tabs')}
+          >
+            Terminal tabs ({sessions.length})
+          </button>
+        </div>
       </div>
-      {view === 'history' ? history : null}
-      {view === 'tabs' && sessions.length === 0 ? (
-        <EmptyState title="No terminal tabs">
-          Start a session with the plus button above the terminal.
-        </EmptyState>
-      ) : null}
-      {view === 'tabs' &&
-        sessions.map((session) => {
-          const live = ['starting', 'running', 'idle'].includes(session.status);
-          return (
-            <div
-              className={`session-card ${session.id === selectedSessionId ? 'selected' : ''}`}
-              key={session.id}
-            >
-              <div className="session-card-head">
-                <span className={`dot dot-${session.status}`} />
-                <TerminalIcon size={14} />
-                <span className="session-card-title">{session.title}</span>
-                {unread[session.id] ? (
-                  <span className="unread-badge" title="Unread session activity">
-                    {unread[session.id]}
-                  </span>
-                ) : null}
-                <span className={`session-status status-${session.status}`}>{session.status}</span>
-              </div>
-              <div className="session-card-meta">
-                <span>{session.harnessId}</span>
-                <span>{session.cwd}</span>
-                <span>updated {relativeTime(session.updatedAt)}</span>
-                {session.exitCode !== null ? <span>exit {session.exitCode}</span> : null}
-                {!live ? (
-                  <span
-                    className={`resume-mode ${resumeTone(session)}`}
-                    title={
-                      session.harnessSessionId
-                        ? `continues ${session.harnessSessionId}${
-                            resumeTone(session) === 'heuristic'
-                              ? ' (unverified: not resumed automatically)'
-                              : ''
-                          }`
-                        : 'continues the latest conversation in this workspace'
-                    }
-                  >
-                    resume {resumeShortLabel(session)}
-                  </span>
-                ) : null}
-                {!live && session.harnessSessionId ? (
-                  <span className="session-harness-id">{session.harnessSessionId.slice(0, 8)}</span>
-                ) : null}
-              </div>
-              <div className="session-card-actions">
-                <button className="mini-btn" onClick={() => onSelect(session.id)}>
-                  Open
-                </button>
-                {live ? (
-                  <button className="mini-btn danger" onClick={() => onStop(session.id)}>
-                    <StopIcon size={13} />
-                    Stop
-                  </button>
-                ) : (
-                  <>
-                    {resumableHarnesses.has(session.harnessId) ? (
-                      <button className="mini-btn primary" onClick={() => onResume(session)}>
-                        {resumeActionLabel(session)}
-                      </button>
+      <div className="sessions-scroll">
+        {view === 'history' ? history : null}
+        {view === 'tabs' && sessions.length === 0 ? (
+          <div className="panel-empty-state">
+            <TerminalIcon size={18} />
+            <strong>No terminal tabs</strong>
+            <span className="panel-empty-hint">
+              Start a session with the plus button above the terminal.
+            </span>
+          </div>
+        ) : null}
+        {view === 'tabs'
+          ? sessions.map((session) => {
+              const live = ['starting', 'running', 'idle'].includes(session.status);
+              return (
+                <div
+                  className={`session-card ${session.id === selectedSessionId ? 'selected' : ''}`}
+                  key={session.id}
+                >
+                  <div className="session-card-head">
+                    <span className={`dot dot-${session.status}`} />
+                    <TerminalIcon size={14} />
+                    <span className="session-card-title">{session.title}</span>
+                    {unread[session.id] ? (
+                      <span className="unread-badge" title="Unread session activity">
+                        {unread[session.id]}
+                      </span>
                     ) : null}
-                    <button className="mini-btn" onClick={() => onNewSession(session)}>
-                      New session
+                    <span className={`session-status status-${session.status}`}>
+                      {session.status}
+                    </span>
+                  </div>
+                  <div className="session-card-meta">
+                    <span>{session.harnessId}</span>
+                    <span>{session.cwd}</span>
+                    <span>updated {relativeTime(session.updatedAt)}</span>
+                    {session.exitCode !== null ? <span>exit {session.exitCode}</span> : null}
+                    {!live ? (
+                      <span
+                        className={`resume-mode ${resumeTone(session)}`}
+                        title={
+                          session.harnessSessionId
+                            ? `continues ${session.harnessSessionId}${
+                                resumeTone(session) === 'heuristic'
+                                  ? ' (unverified: not resumed automatically)'
+                                  : ''
+                              }`
+                            : 'continues the latest conversation in this workspace'
+                        }
+                      >
+                        resume {resumeShortLabel(session)}
+                      </span>
+                    ) : null}
+                    {!live && session.harnessSessionId ? (
+                      <span className="session-harness-id">
+                        {session.harnessSessionId.slice(0, 8)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="session-card-actions">
+                    <button className="mini-btn" onClick={() => onSelect(session.id)}>
+                      Open
                     </button>
-                  </>
-                )}
-              </div>
-            </div>
-          );
-        })}
+                    {live ? (
+                      <button className="mini-btn danger" onClick={() => onStop(session.id)}>
+                        <StopIcon size={13} />
+                        Stop
+                      </button>
+                    ) : (
+                      <>
+                        {resumableHarnesses.has(session.harnessId) ? (
+                          <button className="mini-btn primary" onClick={() => onResume(session)}>
+                            {resumeActionLabel(session)}
+                          </button>
+                        ) : null}
+                        <button className="mini-btn" onClick={() => onNewSession(session)}>
+                          New session
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          : null}
+      </div>
     </div>
   );
 }

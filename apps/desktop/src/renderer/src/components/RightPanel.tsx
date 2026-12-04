@@ -119,6 +119,11 @@ export interface RightPanelProps {
   /** Opens a read-only comparison of two revisions in the center patch. */
   onOpenCompareDiff: (target: CompareDiffTarget) => void;
   onOpenFile: (target: FilePreviewTarget) => void;
+  /**
+   * The file the center workbench shows right now. The `Files` tree highlights
+   * it, so the two panels agree on where the user is.
+   */
+  activeFile?: FilePreviewTarget | null;
   /** Opens the center `Resolve Conflict` tab of one unmerged path. */
   onOpenConflict?: (path: string) => void;
   // Layout: the width and the collapsed state are local UI preferences.
@@ -366,6 +371,7 @@ export function RightPanel(props: RightPanelProps) {
             client={props.client}
             task={props.task}
             refreshKey={props.refreshKey}
+            activeFile={props.activeFile ?? null}
             onOpenFile={props.onOpenFile}
           />
         ) : null}

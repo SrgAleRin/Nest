@@ -185,7 +185,7 @@ export function ChangeList({
               {group.action ? (
                 <button
                   type="button"
-                  className="mini-btn"
+                  className="mini-btn subtle group-action-btn"
                   disabled={busy}
                   title={group.action.title}
                   onClick={() => group.action?.run(group.rows.map((row) => row.path))}
@@ -255,7 +255,7 @@ function ChangeRowView({
   return (
     <div
       className={`git-file tree-row change-row ${selected ? 'selected' : ''}`}
-      style={{ paddingLeft: 6 + depth * 11 }}
+      style={{ paddingLeft: 6 + depth * 14 }}
       data-testid="change-row"
       data-path={row.path}
       data-side={side}

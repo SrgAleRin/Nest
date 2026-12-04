@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { HarnessConversation, HarnessProfile, NestClient } from '@nest/shared';
+import { RefreshIcon, TerminalIcon } from './Icons';
 import { errorMessage, relativeTime } from '../utils';
 
 interface HarnessHistoryProps {
@@ -14,6 +15,24 @@ interface HarnessHistoryProps {
   ) => Promise<void>;
 }
 
+export interface HarnessHistoryViewProps {
+  entries: HarnessConversation[];
+  harnesses: HarnessProfile[];
+  busy: boolean;
+  error: string | null;
+  loading: boolean;
+  onRefresh: () => void;
+  onOpen: (conversation: HarnessConversation, targetHarnessId?: string) => void;
+}
+
+/** One fetch of the saved conversations for a workspace; the refresh button re-runs it. */
+export function loadHarnessHistory(
+  client: NestClient,
+  taskId: string,
+): Promise<HarnessConversation[]> {
+  return client.invoke('sessions.history', { taskId });
+}
+
 export function HarnessHistory({ taskId, client, harnesses, busy, onOpen }: HarnessHistoryProps) {
   const [revision, setRevision] = useState(0);
   const [entries, setEntries] = useState<HarnessConversation[]>([]);
@@ -21,7 +40,7 @@ export function HarnessHistory({ taskId, client, harnesses, busy, onOpen }: Harn
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     let stale = false;
-    void client.invoke('sessions.history', { taskId }).then(
+    void loadHarnessHistory(client, taskId).then(
       (found) => {
         if (stale) return;
         setEntries(found);
@@ -39,19 +58,49 @@ export function HarnessHistory({ taskId, client, harnesses, busy, onOpen }: Harn
   }, [client, taskId, revision]);
 
   return (
+    <HarnessHistoryView
+      entries={entries}
+      harnesses={harnesses}
+      busy={busy}
+      error={error}
+      loading={loading}
+      onRefresh={() => {
+        setLoading(true);
+        setError(null);
+        setRevision((value) => value + 1);
+      }}
+      onOpen={(conversation, target) => void onOpen(taskId, conversation, target)}
+    />
+  );
+}
+
+/**
+ * The saved-conversations list as markup: a quiet sub-header with the refresh
+ * control, then the cards. The loader above owns the fetch; this only draws the
+ * state it is handed, so its markup can be checked without a DOM.
+ */
+export function HarnessHistoryView({
+  entries,
+  harnesses,
+  busy,
+  error,
+  loading,
+  onRefresh,
+  onOpen,
+}: HarnessHistoryViewProps) {
+  return (
     <>
-      <div className="session-card-head">
-        <span className="session-card-title">Saved conversations</span>
+      <div className="sessions-subhead">
+        <span className="section-label">Saved conversations</span>
         <button
-          className="mini-btn"
+          type="button"
+          className="icon-btn"
+          aria-label="Refresh saved conversations"
+          title="Refresh saved conversations"
           disabled={loading}
-          onClick={() => {
-            setLoading(true);
-            setError(null);
-            setRevision((value) => value + 1);
-          }}
+          onClick={onRefresh}
         >
-          Refresh
+          <RefreshIcon size={13} />
         </button>
       </div>
       {loading ? (
@@ -65,7 +114,13 @@ export function HarnessHistory({ taskId, client, harnesses, busy, onOpen }: Harn
         </div>
       ) : null}
       {!loading && !error && entries.length === 0 ? (
-        <div className="session-card-meta">No saved conversations found for this workspace.</div>
+        <div className="panel-empty-state">
+          <TerminalIcon size={18} />
+          <strong>No saved conversations</strong>
+          <span className="panel-empty-hint">
+            Saved conversations for this workspace will appear here.
+          </span>
+        </div>
       ) : null}
       {entries.map((entry) => (
         <ConversationCard
@@ -73,7 +128,7 @@ export function HarnessHistory({ taskId, client, harnesses, busy, onOpen }: Harn
           entry={entry}
           harnesses={harnesses}
           busy={busy || loading}
-          onOpen={(target) => void onOpen(taskId, entry, target)}
+          onOpen={(target) => onOpen(entry, target)}
         />
       ))}
     </>

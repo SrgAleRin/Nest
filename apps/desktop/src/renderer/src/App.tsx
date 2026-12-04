@@ -936,6 +936,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onOpenGraph={openGraph}
           onOpenCompareDiff={openCompareDiff}
           onOpenFile={openFilePreview}
+          activeFile={centerState.active === 'file' ? centerState.fileTarget : null}
           onOpenConflict={openConflict}
           pluginPanels={pluginSnapshot.panels}
           onRunPluginCommand={runPluginCommand}

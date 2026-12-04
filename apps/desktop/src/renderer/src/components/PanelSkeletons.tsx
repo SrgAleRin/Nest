@@ -39,10 +39,22 @@ export function SourceControlSkeleton() {
           <Skeleton width={68} height={10} />
           <Skeleton width={58} height={16} radius={5} />
         </div>
+        <div className="source-control-head-meta">
+          <Skeleton width={88} height={8} />
+          <Skeleton width={44} height={8} />
+        </div>
       </div>
+      {/* The one row of the change list: the filter and two icon buttons. */}
       <div className="change-toolbar">
-        <Skeleton width={70} height={8} />
         <Skeleton width={148} height={18} radius={5} />
+        <div className="change-toolbar-actions">
+          <Skeleton width={20} height={18} radius={4} />
+          <Skeleton width={20} height={18} radius={4} />
+          <Skeleton width={20} height={18} radius={4} />
+        </div>
+      </div>
+      <div className="change-summary-row">
+        <Skeleton width={70} height={8} />
       </div>
       <div className="git-files">
         {GIT_ROW_WIDTHS.map((width, row) => (
@@ -51,6 +63,12 @@ export function SourceControlSkeleton() {
             <Skeleton width={`${width}%`} height={9} />
             <Skeleton width={34} height={14} radius={5} />
           </div>
+        ))}
+      </div>
+      {/* The workbench shortcuts under the list, then the commit block. */}
+      <div className="sc-workbench-bar">
+        {[0, 1, 2].map((button) => (
+          <Skeleton key={button} height={18} radius={5} />
         ))}
       </div>
       <div className="commit-box">
@@ -67,8 +85,15 @@ export function FilesPanelSkeleton() {
   return (
     <div className="files-panel" role="status" aria-label="Loading files">
       <div className="files-head">
-        <Skeleton width={64} height={8} />
-        <Skeleton width={52} height={16} radius={5} />
+        <div className="files-head-search">
+          <Skeleton width={148} height={18} radius={5} />
+          <Skeleton width={20} height={18} radius={4} />
+          <Skeleton width={20} height={18} radius={4} />
+        </div>
+        <div className="files-head-meta">
+          <Skeleton width={92} height={14} radius={5} />
+          <Skeleton width={48} height={8} />
+        </div>
       </div>
       <div className="files-scroll">
         {FILE_ROW_WIDTHS.map((width, row) => (

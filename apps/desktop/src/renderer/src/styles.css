@@ -1256,6 +1256,7 @@ code,
   flex: 0 0 auto;
   height: calc(38px * var(--density));
   border-bottom: 1px solid var(--border);
+  background: var(--surface-sunken);
 }
 
 .right-tabs {
@@ -1279,6 +1280,17 @@ code,
   font-size: calc(12.5px * var(--density));
   white-space: nowrap;
   cursor: pointer;
+}
+
+.right-tab:hover:not(.selected) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface-hover) 60%, transparent);
+}
+
+.right-tab:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--blue) 75%, transparent);
+  outline-offset: -3px;
+  border-radius: 5px;
 }
 
 .right-tab-label {
@@ -1312,6 +1324,11 @@ code,
 .right-tab.selected .right-tab-icon,
 .right-tab.selected .right-tab-count {
   color: var(--text);
+}
+
+.right-tab.selected .right-tab-count {
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+  color: var(--blue);
 }
 
 /*
@@ -1382,6 +1399,87 @@ code,
   box-shadow: -18px 0 40px rgba(0, 0, 0, 0.45);
 }
 
+/* ---------- shared right-panel search and empty state ---------- */
+
+/* One search field for every right-panel list; the border answers focus. */
+.panel-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: calc(26px * var(--density));
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-input);
+  color: var(--dim);
+  transition: border-color 0.12s ease;
+}
+
+.panel-search:focus-within {
+  border-color: var(--blue);
+  color: var(--muted);
+}
+
+.panel-search > svg {
+  flex: 0 0 auto;
+}
+
+/* The field itself is bare: the wrapper above owns the frame. */
+.panel-search-input,
+.panel-search .change-filter {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(12px * var(--density));
+  outline: none;
+}
+
+.panel-search-input::placeholder,
+.panel-search .change-filter::placeholder {
+  color: var(--dim);
+}
+
+/* A panel that has nothing to list yet: dashed frame, quiet copy. */
+.panel-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 18px 8px;
+  padding: 20px 14px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--dim);
+  text-align: center;
+}
+
+.panel-empty-state > svg {
+  color: var(--dim);
+  opacity: 0.75;
+}
+
+.panel-empty-state strong {
+  font-size: calc(12.5px * var(--density));
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.panel-empty-hint {
+  max-width: 240px;
+  font-size: calc(11px * var(--density));
+  line-height: 1.45;
+  color: var(--dim);
+}
+
 /* ---------- source control ---------- */
 
 .source-control,
@@ -1403,8 +1501,9 @@ code,
   flex-direction: column;
   gap: 5px;
   flex: 0 0 auto;
-  padding: 8px 8px 6px;
+  padding: 8px 10px 7px;
   border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-sunken);
 }
 
 .source-control-head-top {
@@ -1412,7 +1511,8 @@ code,
   align-items: center;
   gap: 6px;
   min-width: 0;
-  flex-wrap: wrap;
+  /* The branch keeps the left space; the actions stay on one tight line. */
+  flex-wrap: nowrap;
 }
 
 .main-checkout-badge {
@@ -1422,8 +1522,25 @@ code,
 .source-control-head-actions {
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 4px;
   margin-left: auto;
+}
+
+.source-control-head-actions .sync-action {
+  flex: 0 0 auto;
+  height: calc(26px * var(--density));
+  white-space: nowrap;
+}
+
+/* One quiet line under the branch: main-checkout badge, upstream, counters. */
+.source-control-head-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 4px;
 }
 
 .source-control-note {
@@ -1542,7 +1659,21 @@ code,
 }
 
 .panel-menu-trigger {
-  padding: 4px 8px;
+  flex: 0 0 auto;
+}
+
+/* The commit row frames its menu button so it reads as a button next to
+   `Commit`; everywhere else it stays a bare icon. */
+.commit-actions .panel-menu-trigger {
+  width: 28px;
+  height: 28px;
+  border-color: var(--border);
+  background: var(--surface-input);
+}
+
+.commit-actions .panel-menu-trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 
 .panel-menu-popup {
@@ -1623,19 +1754,19 @@ code,
 .change-toolbar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: nowrap;
+  gap: 5px;
   flex: 0 0 auto;
-  flex-wrap: wrap;
-  padding: 6px 8px;
+  padding: 7px 10px;
   border-bottom: 1px solid var(--border-soft);
 }
 
 .change-toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  margin-left: auto;
+  flex-wrap: nowrap;
+  gap: 2px;
+  flex: 0 0 auto;
 }
 
 .change-filter {
@@ -1656,6 +1787,22 @@ code,
 .view-toggle {
   display: inline-flex;
   gap: 2px;
+}
+
+/* The list/tree toggle reports the current mode; the pressed state is tinted. */
+.change-view-toggle[aria-pressed='true'] {
+  color: var(--text);
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--blue) 30%, transparent);
+}
+
+/* The count of what the filter leaves, on its own quiet row. */
+.change-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  padding: 5px 10px 2px;
 }
 
 /* Only the change list scrolls; the head and the commit block stay pinned. */
@@ -1692,9 +1839,11 @@ code,
   color: var(--dim);
 }
 
-.change-row {
+.git-file.change-row {
   gap: 4px;
-  padding-right: 2px;
+  min-height: calc(25px * var(--density));
+  padding: 2px 2px 2px 6px;
+  font: calc(12.5px * var(--density)) var(--sans);
   min-width: 0;
 }
 
@@ -1744,14 +1893,29 @@ code,
   white-space: nowrap;
 }
 
+/* The same words twice on one line read as a bug: keep the scope in the DOM
+   for tests but out of sight while `commit-reason` already says it. */
+.commit-scope.duplicate {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .commit-scope.muted,
 .commit-reason {
   color: var(--dim);
 }
 
 .commit-reason {
-  font-size: calc(11.5px * var(--density));
-  align-self: center;
+  margin-left: auto;
+  font-size: calc(11px * var(--density));
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .commit-amend-flag {
@@ -2022,9 +2186,19 @@ code,
   flex-direction: column;
   gap: 6px;
   flex: 0 0 auto;
-  padding: 8px;
+  padding: 8px 10px 10px;
   border-top: 1px solid var(--border);
-  background: var(--panel);
+  background: var(--surface-sunken);
+}
+
+/* One quiet line between the message and the buttons: what is staged on the
+   left, why the commit is off on the right. */
+.commit-box .commit-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 16px;
 }
 
 .commit-message,
@@ -2060,7 +2234,13 @@ code,
 
 .commit-actions {
   display: flex;
+  align-items: center;
   gap: 6px;
+}
+
+.commit-submit {
+  flex: 1;
+  justify-content: center;
 }
 
 /* ---------- git tree, history, branches and compare ---------- */
@@ -2085,6 +2265,72 @@ code,
   color: var(--text);
 }
 
+/* A section's bulk action reads as text until the row is used. */
+.mini-btn.subtle,
+.group-action-btn {
+  min-height: 22px;
+  padding: 2px 7px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--dim);
+  font-size: calc(11px * var(--density));
+}
+
+.mini-btn.subtle:hover:not(:disabled),
+.group-action-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border);
+  background: var(--surface-hover);
+}
+
+/* The three workbench shortcuts under the change list, one quiet bar. */
+.sc-workbench-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--surface-sunken);
+}
+
+.sc-nav-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: calc(26px * var(--density));
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--border-soft);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(11.5px * var(--density));
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.sc-nav-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.sc-nav-btn > svg {
+  flex: 0 0 auto;
+  color: var(--dim);
+}
+
+.sc-nav-btn:hover > svg {
+  color: var(--muted);
+}
+
 .git-file-actions {
   display: flex;
   align-items: center;
@@ -2105,7 +2351,8 @@ code,
 .file-tree {
   display: flex;
   flex-direction: column;
-  margin: 6px 0 12px;
+  gap: 1px;
+  margin: 2px 0 8px;
 }
 
 .git-files > .file-tree {
@@ -2118,27 +2365,60 @@ code,
   gap: 7px;
 }
 
+/* The indent guide: one hairline per open level, brighter under the cursor. */
+.tree-children {
+  position: relative;
+}
+
+.tree-children::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 4px;
+  left: calc(10px + var(--tree-depth, 0) * 14px);
+  width: 1px;
+  background: var(--border-soft);
+  pointer-events: none;
+}
+
+.tree-group:hover > .tree-children::before {
+  background: var(--border);
+}
+
 .tree-dir {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 3px 6px;
+  min-height: calc(25px * var(--density));
+  padding: 2px 6px;
   border: 0;
   border-radius: 5px;
   background: none;
-  color: var(--muted);
-  font: calc(10.5px * var(--density)) var(--mono);
+  color: var(--text);
+  font: 500 calc(12.5px * var(--density)) var(--sans);
   text-align: left;
   cursor: pointer;
 }
 
 .tree-dir:hover {
-  background: var(--panel-2);
-  color: var(--text);
+  background: var(--surface-hover);
 }
 
-.tree-dir > svg,
+/* A folder icon reads as a folder: warm, still inside the theme palette. */
+.tree-dir > svg {
+  flex: 0 0 auto;
+  color: color-mix(in srgb, var(--amber) 72%, var(--muted));
+}
+
+.tree-git-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: var(--amber);
+}
+
 .tree-file-icon {
   flex: 0 0 auto;
   color: var(--muted);
@@ -2203,7 +2483,7 @@ code,
 
 .branch-switcher {
   position: relative;
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -2212,18 +2492,32 @@ code,
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 4px 7px;
-  border: 0;
-  border-radius: 5px;
+  min-width: 0;
+  height: calc(26px * var(--density));
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   background: none;
   color: var(--text);
-  font: calc(12px * var(--density)) var(--mono);
+  font: 500 calc(12px * var(--density)) var(--mono);
   text-align: left;
   cursor: pointer;
 }
 
 .branch-button:hover {
-  background: var(--panel-2);
+  background: var(--surface-hover);
+  border-color: var(--border);
+}
+
+.branch-button > svg:first-child {
+  flex: 0 0 auto;
+  color: var(--blue);
+}
+
+.branch-button > svg:last-child {
+  flex: 0 0 auto;
+  color: var(--dim);
+  margin-left: auto;
 }
 
 .branch-menu {
@@ -2613,9 +2907,45 @@ code,
 
 .files-head {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-sunken);
+}
+
+/* `FilePreviewPanel` reuses `.files-head` for its own title row: path, size,
+   action. It has no search field, so it keeps the flat one-line shape. */
+.files-head:not(:has(.files-head-search)) {
+  flex-direction: row;
   align-items: center;
   gap: 8px;
   padding: 10px 10px 6px;
+  border-bottom: 0;
+  background: none;
+}
+
+.files-head-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.files-head-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.files-count {
+  flex: 0 0 auto;
+  color: var(--dim);
+  font: calc(11px * var(--density)) var(--mono);
+  white-space: nowrap;
 }
 
 .files-head .section-label {
@@ -2630,7 +2960,7 @@ code,
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 0 6px 10px;
+  padding: 4px 6px 10px;
 }
 
 .files-note {
@@ -2640,22 +2970,82 @@ code,
 }
 
 .files-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 4px 8px;
+  min-height: calc(24px * var(--density));
+  padding: 2px 8px;
   border: 0;
   border-radius: 5px;
   background: none;
-  color: var(--text);
-  font: calc(12px * var(--density)) var(--mono);
+  color: color-mix(in srgb, var(--text) 88%, var(--muted));
+  font: calc(12.5px * var(--density)) var(--sans);
   text-align: left;
   cursor: pointer;
 }
 
 .files-row:hover {
-  background: var(--panel-2);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.files-row.active {
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+  color: var(--text);
+}
+
+/* The row that opened the preview keeps a quiet accent edge. */
+.files-row.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--blue);
+}
+
+/* Git state colours the name, so a scan of the tree finds what changed. */
+.files-row.git-mod .files-name {
+  color: color-mix(in srgb, var(--amber) 75%, var(--text));
+}
+
+.files-row.git-add .files-name {
+  color: color-mix(in srgb, var(--green) 78%, var(--text));
+}
+
+.files-row.git-del .files-name {
+  color: color-mix(in srgb, var(--red) 78%, var(--text));
+  text-decoration: line-through;
+}
+
+.files-row.git-conflict .files-name {
+  color: var(--red);
+}
+
+.files-git-badge {
+  flex: 0 0 auto;
+  font: 600 calc(10.5px * var(--density)) var(--mono);
+  padding: 0 2px;
+}
+
+.files-git-badge.git-mod {
+  color: var(--amber);
+}
+
+.files-git-badge.git-add {
+  color: var(--green);
+}
+
+.files-git-badge.git-del {
+  color: var(--red);
+}
+
+.files-git-badge.git-conflict {
+  color: var(--red);
 }
 
 .files-name {
@@ -3248,6 +3638,83 @@ code,
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* The `History | Tabs` switcher stays put; only the body under it scrolls. */
+.sessions-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sessions-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-sunken);
+}
+
+.segmented-control {
+  display: inline-flex;
+  flex: 1;
+  min-width: 0;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-input);
+}
+
+.seg-btn {
+  flex: 1;
+  min-width: 0;
+  height: calc(24px * var(--density));
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(11.5px * var(--density));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.seg-btn:hover:not(.active) {
+  color: var(--text);
+}
+
+.seg-btn.active {
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-weight: 500;
+}
+
+.sessions-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sessions-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px;
 }
 
 .session-card {
@@ -4599,13 +5066,14 @@ code,
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 170px;
-  padding: 4px 8px;
+  max-width: 210px;
+  height: calc(23px * var(--density));
+  padding: 0 7px;
   border: 1px solid var(--border);
   border-radius: 5px;
   background: var(--surface-elevated);
   color: var(--muted);
-  font: calc(11.5px * var(--density)) var(--mono);
+  font: calc(11px * var(--density)) var(--mono);
   cursor: pointer;
 }
 
@@ -4623,7 +5091,10 @@ code,
 .revision-menu {
   position: absolute;
   top: calc(100% + 4px);
-  right: 0;
+  /* The picker sits on the left edge of `.files-head-meta`, so the popup opens
+     leftwards to stay inside the panel. */
+  left: 0;
+  right: auto;
   z-index: 25;
   width: 300px;
   max-height: 360px;

@@ -1,9 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { GitBranch, GitBranches, NestClient, Task, WorkspaceFiles } from '@nest/shared';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  GitBranch,
+  GitBranches,
+  NestClient,
+  Task,
+  WorkspaceFile,
+  WorkspaceFiles,
+} from '@nest/shared';
 import { EmptyState, ErrorState } from '@nest/ui';
 import { FileTree } from './FileTree';
 import { FilesPanelSkeleton } from './PanelSkeletons';
-import { ChevronIcon, TreeFileIcon } from './Icons';
+import {
+  BranchIcon,
+  ChevronIcon,
+  CollapseAllIcon,
+  RefreshIcon,
+  SearchIcon,
+  TreeFileIcon,
+} from './Icons';
+import {
+  buildFileGitDecorations,
+  filterFileEntries,
+  type FileGitBadge,
+  type FileGitDecorations,
+} from '../fileTree';
 import { panelPhase } from '../panelState';
 import type { FilePreviewTarget } from '../state/centerTabs';
 import { filesViewActions, useInspectedRef } from '../state/filesView';
@@ -15,6 +35,77 @@ interface FilesPanelProps {
   task: Task | null;
   refreshKey: number;
   onOpenFile: (target: FilePreviewTarget) => void;
+  /** The file open in the center workbench, highlighted in the tree. */
+  activeFile?: FilePreviewTarget | null;
+}
+
+/** The tint class of a badge: one colour family per kind of change. */
+export type FilesBadgeTone = 'mod' | 'add' | 'del' | 'conflict';
+
+export function filesBadgeTone(badge: FileGitBadge): FilesBadgeTone {
+  switch (badge) {
+    case 'C':
+      return 'conflict';
+    case 'U':
+    case 'A':
+      return 'add';
+    case 'D':
+      return 'del';
+    case 'R':
+    case 'M':
+      return 'mod';
+  }
+}
+
+/** The badge letter spelled out for assistive technology. */
+export function filesBadgeLabel(badge: FileGitBadge): string {
+  switch (badge) {
+    case 'C':
+      return 'Conflicted';
+    case 'U':
+      return 'Untracked';
+    case 'A':
+      return 'Added';
+    case 'D':
+      return 'Deleted';
+    case 'R':
+      return 'Renamed';
+    case 'M':
+      return 'Modified';
+  }
+}
+
+/**
+ * The quiet count under the filter: the plain total, or `12 / 174` while the
+ * filter hides most rows, so a narrow result is never mistaken for an empty
+ * workspace.
+ */
+export function filesCountLabel(count: number, visible: number, filtered: boolean): string {
+  if (filtered) return `${visible} / ${count}`;
+  return `${count} ${count === 1 ? 'file' : 'files'}`;
+}
+
+export interface FilesPanelViewProps {
+  files: readonly WorkspaceFile[];
+  /** Total files of the listing, or `null` while it is unknown. */
+  count: number | null;
+  loading: boolean;
+  error?: string | null;
+  filter: string;
+  onFilterChange: (value: string) => void;
+  onRefresh: () => void;
+  onCollapseAll: () => void;
+  inspectedRef: string | null;
+  branches: GitBranches | null;
+  branchesLoading: boolean;
+  onPickRef: (ref: string | null) => void;
+  /** Git status of the working tree; `null` for a read-only revision. */
+  decorations: FileGitDecorations | null;
+  activeFile?: FilePreviewTarget | null;
+  storageKey: string;
+  collapseAllNonce?: number;
+  truncated?: boolean;
+  onOpenFile: (target: FilePreviewTarget) => void;
 }
 
 /**
@@ -24,7 +115,13 @@ interface FilesPanelProps {
  * inspected revision lives in `filesView`, which the center `Browse files`
  * action writes to, so a handoff between the two panels needs no prop.
  */
-export function FilesPanel({ client, task, refreshKey, onOpenFile }: FilesPanelProps) {
+export function FilesPanel({
+  client,
+  task,
+  refreshKey,
+  onOpenFile,
+  activeFile = null,
+}: FilesPanelProps) {
   const taskId = task?.id ?? null;
   const store = useGitSnapshotStore();
   const snapshot = useGitSnapshot(taskId);
@@ -45,6 +142,8 @@ export function FilesPanel({ client, task, refreshKey, onOpenFile }: FilesPanelP
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const loadVersion = useRef(0);
+  const [filter, setFilter] = useState('');
+  const [collapseAllNonce, setCollapseAllNonce] = useState(0);
 
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
@@ -85,8 +184,96 @@ export function FilesPanel({ client, task, refreshKey, onOpenFile }: FilesPanelP
     [taskId],
   );
 
+  // A revision is read-only, so its tree carries no status of the working tree.
+  const statusFiles = snapshot?.status.data?.files;
+  const decorations = useMemo(
+    () => (inspectedRef === null ? buildFileGitDecorations(statusFiles ?? []) : null),
+    [inspectedRef, statusFiles],
+  );
+
+  const filteredFiles = useMemo(
+    () => (list ? filterFileEntries(list.files, filter) : []),
+    [filter, list],
+  );
+
+  const onRefresh = useCallback(() => void load(), [load]);
+  const onCollapseAll = useCallback(() => setCollapseAllNonce((nonce) => nonce + 1), []);
+
+  if (!task) {
+    return (
+      <EmptyState title="No workspace selected">Select a task to browse its files.</EmptyState>
+    );
+  }
+
+  const storageKey = `nest.files.collapsed:${JSON.stringify([task.id, inspectedRef])}`;
+  const shared: Omit<FilesPanelViewProps, 'files' | 'count' | 'truncated'> = {
+    loading,
+    filter,
+    onFilterChange: setFilter,
+    onRefresh,
+    onCollapseAll,
+    inspectedRef,
+    branches,
+    branchesLoading,
+    onPickRef: pickRef,
+    decorations,
+    activeFile,
+    storageKey,
+    collapseAllNonce,
+    onOpenFile,
+  };
+
+  if (phase === 'error') {
+    return <FilesPanelView {...shared} files={[]} count={null} error={error} />;
+  }
+
+  if (phase !== 'ready' || !list) {
+    return <FilesPanelSkeleton />;
+  }
+
+  return (
+    <FilesPanelView
+      {...shared}
+      files={filteredFiles}
+      count={list.files.length}
+      truncated={list.truncated}
+    />
+  );
+}
+
+/**
+ * The panel as markup: the two-row head over the scrolling tree. It holds no
+ * state, so every row of it can be checked without a DOM; `files` is already
+ * filtered by the wrapper.
+ */
+export function FilesPanelView({
+  files,
+  count,
+  loading,
+  error = null,
+  filter,
+  onFilterChange,
+  onRefresh,
+  onCollapseAll,
+  inspectedRef,
+  branches,
+  branchesLoading,
+  onPickRef,
+  decorations,
+  activeFile = null,
+  storageKey,
+  collapseAllNonce = 0,
+  truncated = false,
+  onOpenFile,
+}: FilesPanelViewProps) {
+  const filtered = filter.trim().length > 0;
+  const canCollapse = files.some((file) => file.path.replace(/\\/g, '/').includes('/'));
+  const countLabel = count === null ? null : filesCountLabel(count, files.length, filtered);
+  // A revision is read-only, so its tree never carries working-tree status.
+  const decorationsShown = inspectedRef === null ? decorations : null;
+
   const readonlyBanner =
-    inspectedRef && task ? (
+    inspectedRef !== null ? (
       <div className="files-readonly" data-testid="files-readonly" role="status">
         <span className="files-readonly-label">
           Viewing <code>{inspectedRef}</code> (read-only)
@@ -95,119 +282,137 @@ export function FilesPanel({ client, task, refreshKey, onOpenFile }: FilesPanelP
           type="button"
           className="mini-btn"
           title="Show the working tree again"
-          onClick={() => pickRef(null)}
+          onClick={() => onPickRef(null)}
         >
           × Working tree
         </button>
       </div>
     ) : null;
 
-  if (!task) {
-    return (
-      <EmptyState title="No workspace selected">Select a task to browse its files.</EmptyState>
-    );
-  }
-
-  if (phase === 'error') {
-    return (
-      <div className="files-panel">
-        <FilesHead
-          count={null}
-          loading={loading}
-          onRefresh={() => void load()}
-          inspectedRef={inspectedRef}
-          branches={branches}
-          branchesLoading={branchesLoading}
-          onPickRef={pickRef}
-        />
-        {readonlyBanner}
-        <ErrorState title="Files unavailable" onRetry={() => void load()}>
-          {error}
-        </ErrorState>
+  const emptyState =
+    files.length === 0 && filtered ? (
+      <div className="panel-empty-state">
+        <strong>No files match “{filter.trim()}”</strong>
+        <span className="panel-empty-hint">
+          Try a shorter fragment of the path, or clear the filter.
+        </span>
       </div>
-    );
-  }
-
-  if (phase !== 'ready' || !list) {
-    return <FilesPanelSkeleton />;
-  }
-
-  const treeKey = `nest.files.collapsed:${JSON.stringify([task.id, inspectedRef])}`;
+    ) : files.length === 0 ? (
+      <div className="panel-empty">No files</div>
+    ) : null;
 
   return (
     <div className="files-panel">
-      <FilesHead
-        count={list.files.length}
-        loading={loading}
-        onRefresh={() => void load()}
-        inspectedRef={inspectedRef}
-        branches={branches}
-        branchesLoading={branchesLoading}
-        onPickRef={pickRef}
-      />
+      <div className="files-head">
+        <div className="files-head-search">
+          <div className="panel-search">
+            <SearchIcon size={12} />
+            <input
+              className="panel-search-input"
+              type="search"
+              value={filter}
+              placeholder={count !== null ? `Filter files… (${count})` : 'Filter files…'}
+              aria-label="Filter files"
+              onChange={(event) => onFilterChange(event.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Collapse all folders"
+            aria-label="Collapse all folders"
+            disabled={!canCollapse}
+            onClick={onCollapseAll}
+          >
+            <CollapseAllIcon size={13} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Refresh files"
+            aria-label="Refresh files"
+            disabled={loading}
+            onClick={onRefresh}
+          >
+            <RefreshIcon size={13} />
+          </button>
+        </div>
+        <div className="files-head-meta">
+          <RevisionPicker
+            value={inspectedRef}
+            branches={branches}
+            loading={branchesLoading}
+            onSelect={onPickRef}
+          />
+          {countLabel !== null ? (
+            <span className="files-count" data-testid="files-count">
+              {countLabel}
+            </span>
+          ) : null}
+        </div>
+      </div>
       {readonlyBanner}
 
-      {list.truncated ? (
-        <div className="files-note">Only the first {list.files.length} files are listed.</div>
-      ) : null}
+      {error !== null ? (
+        <ErrorState title="Files unavailable" onRetry={onRefresh}>
+          {error}
+        </ErrorState>
+      ) : (
+        <>
+          {truncated ? (
+            <div className="files-note">
+              Only the first {count ?? files.length} files are listed.
+            </div>
+          ) : null}
 
-      <div className="files-scroll">
-        {list.files.length === 0 ? (
-          <div className="panel-empty">No files</div>
-        ) : (
-          <FileTree
-            key={treeKey}
-            storageKey={treeKey}
-            entries={list.files}
-            emptyLabel="No files"
-            renderFile={(file, depth) => (
-              <button
-                type="button"
-                className="files-row"
-                style={{ paddingLeft: 6 + depth * 11 }}
-                title={file.path}
-                onClick={() => onOpenFile({ path: file.path, ref: inspectedRef })}
-              >
-                <TreeFileIcon path={file.path} />
-                <span className="files-name">{basename(file.path)}</span>
-              </button>
+          <div className="files-scroll">
+            {emptyState ?? (
+              <FileTree
+                key={storageKey}
+                storageKey={storageKey}
+                entries={files}
+                emptyLabel="No files"
+                forceExpand={filtered}
+                collapseAllNonce={collapseAllNonce}
+                {...(decorationsShown ? { dirtyDirs: decorationsShown.dirs } : {})}
+                renderFile={(file, depth) => {
+                  const path = file.path.replace(/\\/g, '/');
+                  const badge: FileGitBadge | undefined = decorationsShown?.files.get(path);
+                  const tone = badge ? filesBadgeTone(badge) : null;
+                  const isActive =
+                    activeFile !== null &&
+                    activeFile !== undefined &&
+                    activeFile.path === file.path &&
+                    (activeFile.ref ?? null) === (inspectedRef ?? null);
+                  return (
+                    <button
+                      type="button"
+                      className={`files-row${isActive ? ' active' : ''}${
+                        tone ? ` git-${tone}` : ''
+                      }`}
+                      style={{ paddingLeft: 8 + depth * 14 }}
+                      title={file.path}
+                      aria-current={isActive ? 'true' : undefined}
+                      onClick={() => onOpenFile({ path: file.path, ref: inspectedRef })}
+                    >
+                      <TreeFileIcon path={file.path} />
+                      <span className="files-name">{basename(file.path)}</span>
+                      {badge && tone ? (
+                        <span
+                          className={`files-git-badge git-${tone}`}
+                          aria-label={filesBadgeLabel(badge)}
+                        >
+                          {badge}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                }}
+              />
             )}
-          />
-        )}
-      </div>
-    </div>
-  );
-}
-
-function FilesHead({
-  count,
-  loading,
-  onRefresh,
-  inspectedRef,
-  branches,
-  branchesLoading,
-  onPickRef,
-}: {
-  count: number | null;
-  loading: boolean;
-  onRefresh: () => void;
-  inspectedRef: string | null;
-  branches: GitBranches | null;
-  branchesLoading: boolean;
-  onPickRef: (ref: string | null) => void;
-}) {
-  return (
-    <div className="files-head">
-      <span className="section-label">Files{count !== null ? ` · ${count}` : ''}</span>
-      <RevisionPicker
-        value={inspectedRef}
-        branches={branches}
-        loading={branchesLoading}
-        onSelect={onPickRef}
-      />
-      <button className="mini-btn" onClick={onRefresh} disabled={loading}>
-        {loading ? 'Loading…' : 'Refresh'}
-      </button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -273,6 +478,7 @@ function RevisionPicker({
           setOpen((previous) => !previous);
         }}
       >
+        <BranchIcon size={11} />
         <span className="revision-label">{value ?? 'Working tree'}</span>
         <ChevronIcon size={10} />
       </button>
