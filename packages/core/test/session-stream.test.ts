@@ -213,6 +213,26 @@ function chunksOf(events: DataEvent[]): SessionDataChunk[] {
 }
 
 describe('session output stream', () => {
+  it('reports live agent notifications without reporting shell bells or normal output', async () => {
+    const fixture = createFixture();
+    const agent = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'shell' });
+    const attentionEvents = () =>
+      fixture.events.filter((event) => event.type === 'session:attention');
+
+    fixture.ptys[1]!.emit('\x07');
+    fixture.ptys[0]!.emit('Output\x1b]0;Window title');
+    fixture.ptys[0]!.emit('\x07\x1b]9;4;1;50\x07\x1b]777;not');
+    fixture.ptys[0]!.emit('ify;Approval;Continue?\x1b');
+    expect(attentionEvents()).toEqual([]);
+    fixture.ptys[0]!.emit('\\');
+    fixture.ptys[0]!.emit('\x1b]9;Turn complete\x07');
+    fixture.ptys[0]!.emit('\x07');
+    expect(attentionEvents()).toEqual(
+      Array.from({ length: 3 }, () => ({ type: 'session:attention', sessionId: agent.id })),
+    );
+  });
+
   it('joins history and live output exactly once, in order, after reload and remount', async () => {
     const fixture = createFixture();
     const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });

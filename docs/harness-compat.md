@@ -6,6 +6,11 @@ what each CLI supports.
 
 ## Statuses
 
+The sidebar does not infer questions from terminal output or silence. A background agent session
+becomes unread when its CLI sends a live terminal bell (`BEL`) or a terminal notification
+(`OSC 9` or `OSC 777;notify`). The exact events depend on the harness and its notification
+settings. A CLI that does not emit these signals may still be waiting for input without a badge.
+
 - **tested** — the author ran it manually and the scenario works.
 - **supported** — the profile exists and a basic PTY launch should work; no manual test has been done.
 - **generic** — launched as an arbitrary command, without an adapter.

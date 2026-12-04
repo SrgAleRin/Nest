@@ -44,7 +44,7 @@ const write = (text) => process.stdout.write(text);
 
 write('\x1b[36mFakeHarness\x1b[0m ready. ');
 write(`session ${sessionId} (${resumeMode})\r\n`);
-write('Commands: help, echo <text>, exit\r\n');
+write('Commands: help, echo <text>, notify, exit\r\n');
 write('\x1b[32m>\x1b[0m ');
 
 function latestSessionId(dir, directory) {
@@ -77,7 +77,9 @@ function handleLine(line) {
     process.exit(0);
   }
   if (trimmed === 'help') {
-    write('help | echo <text> | exit\r\n');
+    write('help | echo <text> | notify | exit\r\n');
+  } else if (trimmed === 'notify') {
+    write('Continue? [y/n]\r\n\x1b]9;Waiting for input\x07');
   } else if (trimmed.startsWith('echo ')) {
     write(`${trimmed.slice(5)}\r\n`);
   } else {

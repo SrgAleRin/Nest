@@ -103,7 +103,7 @@ export function SessionTabStrip({
           <span className={`dot dot-${session.status}`} />
           <span className="terminal-tab-title">{session.title}</span>
           {unread[session.id] ? (
-            <span className="unread-badge" title="Finished while you were away">
+            <span className="unread-badge" title="Unread session activity">
               {unread[session.id]}
             </span>
           ) : null}

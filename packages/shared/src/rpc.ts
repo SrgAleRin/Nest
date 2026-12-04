@@ -756,6 +756,7 @@ export type NestEvent =
       end: number;
     }
   | { type: 'session:status'; session: Session }
+  | { type: 'session:attention'; sessionId: string }
   | { type: 'project:updated'; project: Project }
   | { type: 'task:updated'; task: Task }
   | {
