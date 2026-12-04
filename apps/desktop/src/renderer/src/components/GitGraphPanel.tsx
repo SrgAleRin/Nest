@@ -311,6 +311,8 @@ export function GitGraphPanel({
   const requestSeq = useRef(0);
   /** What the list already holds: `Load older commits` pages from its length. */
   const commitsRef = useRef<GitCommit[]>([]);
+  /** A paging click a refresh overtook; it runs again once the page settles. */
+  const [appendQueued, setAppendQueued] = useState(false);
   /** The anchor the next rendered page restores; `top` starts at row zero. */
   const pendingScrollRef = useRef<ResolvedScroll | null>(null);
   const scrollAnchorRef = useRef<GraphScrollAnchor | null>(null);
@@ -359,7 +361,13 @@ export function GitGraphPanel({
       setError(null);
       try {
         const next: GitLog = await client.invoke('git.log', { taskId, ...params });
-        if (seq !== requestSeq.current) return;
+        if (seq !== requestSeq.current) {
+          // A reset of the same list (a watcher refresh) overtook this append.
+          // Dropping it would leave `Load older commits` on screen as a button
+          // that does nothing, so the click is replayed once that reset lands.
+          if (!reset) setAppendQueued(true);
+          return;
+        }
         // An append merges into what the list already holds; the ref is the
         // list itself, so paging never depends on the rendered page state.
         const merged = mergeLogPage(
@@ -392,6 +400,19 @@ export function GitGraphPanel({
     },
     [cacheKey, center.graphRef, center.graphScope, client, refreshKey, search, taskId],
   );
+
+  // Replays an append that a reset overtook: the next page arrives late, but it
+  // arrives. Nothing is queued when the list has no older rows left.
+  useEffect(() => {
+    if (!appendQueued) return;
+    if (!page?.hasMore) {
+      setAppendQueued(false);
+      return;
+    }
+    if (loading) return;
+    setAppendQueued(false);
+    void loadPage(false);
+  }, [appendQueued, loadPage, loading, page]);
 
   // A new scope, ref, search or task reads a page; a page already in memory is
   // adopted instead of fetched again. A git mutation (`refreshKey`) reloads the
