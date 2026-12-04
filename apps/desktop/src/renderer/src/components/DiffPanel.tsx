@@ -40,6 +40,7 @@ import {
 } from './Icons';
 import { ConfirmAction } from './ConfirmAction';
 import { CodeMirrorDiffEditor } from './CodeMirrorDiffEditor';
+import { UnavailableDiffDrafts } from './UnavailableDiffDrafts';
 import type { CodeMirrorDiffChunksInfo, CodeMirrorDiffHandle } from './CodeMirrorDiffEditor';
 import { DiffPanelSkeleton } from './PanelSkeletons';
 import { panelPhase } from '../panelState';
@@ -609,6 +610,10 @@ function WorkingDiffPanel({
     () => buildRows(shownDiff, placedComments, composer, targetPath !== null, inPlaceKeyOf),
     [shownDiff, placedComments, composer, targetPath, inPlaceKeyOf],
   );
+  const editableDraftPaths = useMemo(() => {
+    if (targetPath !== null) return new Set(inPlacePath === null ? [] : [inPlacePath]);
+    return new Set(rows.flatMap((row) => (row.kind === 'file-editor' ? [row.file.path] : [])));
+  }, [inPlacePath, rows, targetPath]);
 
   /** Notes that are real but not on this patch, grouped by why. */
   const outsideGroups = useMemo(() => groupOutsideComments(placedComments), [placedComments]);
@@ -1289,6 +1294,16 @@ function WorkingDiffPanel({
         }
       />
 
+      {request !== null && editableMode !== null && loadedRequest === request ? (
+        <UnavailableDiffDrafts
+          client={client}
+          taskId={request.taskId}
+          mode={editableMode}
+          targetPath={targetPath}
+          editablePaths={editableDraftPaths}
+          onNotify={onNotify}
+        />
+      ) : null}
       <OutsidePatchNotes
         comments={placedComments}
         groups={outsideGroups}

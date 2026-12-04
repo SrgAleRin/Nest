@@ -18,6 +18,8 @@ import type {
   GitCommitDetail,
   GitCommitDiff,
   GitCommitSummary,
+  CommitFileChange,
+  CommitFileStat,
   GitCompare,
   GitCompareDiff,
   GitDiff,
@@ -565,6 +567,47 @@ export class GitService {
     ]);
 
     return { commit, files: toCommitFiles(parseRawDiff(raw.stdout), parseNumstat(numstat.stdout)) };
+  }
+
+  /** Fast path for a commit whose metadata is already in the graph. */
+  async commitFiles(taskId: string, hash: string): Promise<CommitFileChange[]> {
+    return parseRawDiff(await this.readCommitTreeDiff(taskId, hash, '--raw'));
+  }
+
+  async commitStats(taskId: string, hash: string): Promise<CommitFileStat[]> {
+    const stats = parseNumstat(await this.readCommitTreeDiff(taskId, hash, '--numstat'));
+    return Array.from(stats, ([path, counts]) => ({ path, ...counts }));
+  }
+
+  private async readCommitTreeDiff(
+    taskId: string,
+    hash: string,
+    format: '--raw' | '--numstat',
+  ): Promise<string> {
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(hash)) {
+      throw new NestError('invalid_ref', 'Expected a full commit hash.');
+    }
+    const { stdout } = await git(
+      this.tasks.get(taskId).workspacePath,
+      [
+        'log',
+        '-1',
+        '-m',
+        '--first-parent',
+        '--root',
+        '--format=',
+        '--no-notes',
+        '--no-show-signature',
+        '--no-ext-diff',
+        format,
+        '-z',
+        '-M',
+        `${hash}^{commit}`,
+        '--',
+      ],
+      { timeout: LOG_TIMEOUT_MS },
+    );
+    return stdout;
   }
 
   /**

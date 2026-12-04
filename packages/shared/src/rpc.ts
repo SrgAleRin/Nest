@@ -18,6 +18,8 @@ import {
   UpdateStatusSchema,
 } from './schemas.js';
 import {
+  CommitFileChangeSchema,
+  CommitFileStatSchema,
   DiffHunkSchema,
   DiffModeSchema,
   GitBranchesSchema,
@@ -284,6 +286,14 @@ export const rpcMethods = {
   'git.commitSummary': {
     params: z.object({ taskId: id, hash: z.string().min(1).max(250) }),
     result: GitCommitSummarySchema,
+  },
+  'git.commitFiles': {
+    params: z.object({ taskId: id, hash: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i) }),
+    result: z.array(CommitFileChangeSchema),
+  },
+  'git.commitStats': {
+    params: z.object({ taskId: id, hash: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i) }),
+    result: z.array(CommitFileStatSchema),
   },
   'git.commitDiff': {
     params: z.object({

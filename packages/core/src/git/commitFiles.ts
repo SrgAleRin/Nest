@@ -1,13 +1,5 @@
-import type { CommitFileSummary, DiffFileStatus } from '@nest/shared';
+import type { CommitFileChange, CommitFileSummary, DiffFileStatus } from '@nest/shared';
 import type { Numstat } from './numstat.js';
-
-/** One record of `git diff --raw -z`: status, both paths and both modes. */
-export interface RawDiffEntry {
-  path: string;
-  oldPath: string | null;
-  status: DiffFileStatus;
-  modeChanged: boolean;
-}
 
 /** The absent side of an added or deleted file reports this mode. */
 const NULL_MODE = '000000';
@@ -35,9 +27,9 @@ function mapStatus(letter: string): DiffFileStatus {
  * or copy carries the source path before the destination path. The mode pair is
  * the only place a chmod shows up, so it decides `modeChanged`.
  */
-export function parseRawDiff(raw: string): RawDiffEntry[] {
+export function parseRawDiff(raw: string): CommitFileChange[] {
   const tokens = raw.split('\u0000');
-  const entries: RawDiffEntry[] = [];
+  const entries: CommitFileChange[] = [];
 
   for (let index = 0; index < tokens.length; index += 1) {
     const header = tokens[index];
@@ -83,7 +75,7 @@ export function parseRawDiff(raw: string): RawDiffEntry[] {
  * counts (`-` in numstat), which is exactly the `binary` flag of the summary.
  */
 export function toCommitFiles(
-  entries: readonly RawDiffEntry[],
+  entries: readonly CommitFileChange[],
   stats: Numstat,
 ): CommitFileSummary[] {
   return entries.map((entry) => {

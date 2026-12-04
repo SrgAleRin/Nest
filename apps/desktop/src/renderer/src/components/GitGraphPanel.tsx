@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type {
   GitBranch,
   GitBranches,
   GitCommit,
-  GitCommitSummary,
   GitDropPreview,
   GitLog,
   HarnessProfile,
@@ -17,6 +24,7 @@ import { EmptyState, ErrorState } from '@nest/ui';
 import { AskAgentDialog } from './AskAgentDialog';
 import { BranchIcon, GlobeIcon, RefreshIcon, SearchIcon, TagIcon } from './Icons';
 import { CommitDetailView } from './CommitDetail';
+import { useCommitInspector } from './useCommitInspector';
 import { ConfirmAction } from './ConfirmAction';
 import { SequenceBanner, useSequenceOperation } from './SequenceBanner';
 import { useAskAgent } from './useAskAgent';
@@ -272,6 +280,7 @@ export function GitGraphPanel({
 
   const memory = useSyncExternalStore(graphMemory.subscribe, () => graphMemory.getMemory(taskId));
   const search = memory.search;
+  const logSearch = search.trim();
   /** The workspace status decides which checkout actions are safe to offer. */
   const status = snapshot?.status.data ?? null;
   /** The multi-selection lives in the workbench, one value per task. */
@@ -282,8 +291,6 @@ export function GitGraphPanel({
   const [error, setError] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
   const [refQuery, setRefQuery] = useState('');
-  const [detail, setDetail] = useState<GitCommitSummary | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
   /** Where a row was right-clicked: the menu is drawn at that point. */
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   /**
@@ -312,16 +319,19 @@ export function GitGraphPanel({
   /** What the list already holds: `Load older commits` pages from its length. */
   const commitsRef = useRef<GitCommit[]>([]);
   /** A paging click a refresh overtook; it runs again once the page settles. */
-  const [appendQueued, setAppendQueued] = useState(false);
+  const [appendQueued, setAppendQueued] = useState<object | null>(null);
   /** The anchor the next rendered page restores; `top` starts at row zero. */
   const pendingScrollRef = useRef<ResolvedScroll | null>(null);
   const scrollAnchorRef = useRef<GraphScrollAnchor | null>(null);
   const scrollFrameRef = useRef(0);
 
   const cacheKey = useMemo(
-    () => graphMemoryKey(center.graphScope, center.graphRef, search),
-    [center.graphRef, center.graphScope, search],
+    () => graphMemoryKey(center.graphScope, center.graphRef, logSearch),
+    [center.graphRef, center.graphScope, logSearch],
   );
+  // A visit to a query is distinct from a later visit to the same cached page.
+  const query = useMemo(() => ({ cacheKey, taskId }), [cacheKey, taskId]);
+  const activeQuery = useRef(query);
 
   const updateSearch = useCallback(
     (value: string) => {
@@ -342,7 +352,7 @@ export function GitGraphPanel({
 
   const loadPage = useCallback(
     async (reset: boolean, options: { preserveWindow?: boolean } = {}) => {
-      if (!taskId) return;
+      if (!taskId || activeQuery.current !== query) return;
       const seq = (requestSeq.current += 1);
       const preserveWindow = reset && options.preserveWindow === true;
       const cachedPage = graphMemory.getMemory(taskId).pages[cacheKey] ?? null;
@@ -353,7 +363,7 @@ export function GitGraphPanel({
       const params = graphLogParams(
         center.graphScope,
         center.graphRef,
-        search,
+        logSearch,
         reset ? 0 : previous.length,
         limit,
       );
@@ -365,7 +375,7 @@ export function GitGraphPanel({
           // A reset of the same list (a watcher refresh) overtook this append.
           // Dropping it would leave `Load older commits` on screen as a button
           // that does nothing, so the click is replayed once that reset lands.
-          if (!reset) setAppendQueued(true);
+          if (!reset && query === activeQuery.current) setAppendQueued(query);
           return;
         }
         // An append merges into what the list already holds; the ref is the
@@ -398,26 +408,30 @@ export function GitGraphPanel({
         if (seq === requestSeq.current) setLoading(false);
       }
     },
-    [cacheKey, center.graphRef, center.graphScope, client, refreshKey, search, taskId],
+    [cacheKey, center.graphRef, center.graphScope, client, logSearch, query, refreshKey, taskId],
   );
 
   // Replays an append that a reset overtook: the next page arrives late, but it
   // arrives. Nothing is queued when the list has no older rows left.
   useEffect(() => {
-    if (!appendQueued) return;
-    if (!page?.hasMore) {
-      setAppendQueued(false);
+    if (appendQueued === null) return;
+    if (appendQueued !== query) {
+      setAppendQueued(null);
       return;
     }
     if (loading) return;
-    setAppendQueued(false);
-    void loadPage(false);
-  }, [appendQueued, loadPage, loading, page]);
+    setAppendQueued(null);
+    if (page?.hasMore) void loadPage(false);
+  }, [appendQueued, loadPage, loading, page, query]);
 
   // A new scope, ref, search or task reads a page; a page already in memory is
   // adopted instead of fetched again. A git mutation (`refreshKey`) reloads the
   // same window, so the loaded rows and the scroll anchor survive it.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (activeQuery.current !== query) {
+      activeQuery.current = query;
+      requestSeq.current += 1;
+    }
     if (!taskId) return;
     const cachedPage = graphMemory.getMemory(taskId).pages[cacheKey] ?? null;
     const cached =
@@ -439,7 +453,7 @@ export function GitGraphPanel({
       setPage(null);
     }
     void loadPage(true, { preserveWindow });
-  }, [cacheKey, loadPage, refreshKey, taskId]);
+  }, [cacheKey, loadPage, query, refreshKey, taskId]);
 
   // The scroll anchor is applied once the new rows are in the DOM. Rows have a
   // fixed height, so the offset is exact without waiting for measurement.
@@ -485,37 +499,12 @@ export function GitGraphPanel({
     });
   }, [taskId]);
 
-  // The selected commit is part of the workbench state, so its detail loads on
-  // demand and a task switch drops it instead of showing another repository's.
-  // A multi-selection has no single commit to inspect: the summary replaces it.
   const selectedHash = selection.activeHash;
   const singleSelected = selection.selectedHashes.length === 1;
-  const selectedDetail = detail?.commit.hash === selectedHash ? detail : null;
-  useEffect(() => {
-    if (!taskId || selectedHash === null || !singleSelected) {
-      setDetail(null);
-      setDetailLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setDetailLoading(true);
-    void client
-      .invoke('git.commitSummary', { taskId, hash: selectedHash })
-      .then((next) => {
-        if (!cancelled) setDetail(next);
-      })
-      .catch((detailError) => {
-        if (cancelled) return;
-        setDetail(null);
-        onNotify('error', errorMessage(detailError));
-      })
-      .finally(() => {
-        if (!cancelled) setDetailLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, onNotify, selectedHash, singleSelected, taskId]);
+  const selectedCommit = singleSelected
+    ? page?.commits.find((commit) => commit.hash === selectedHash)
+    : undefined;
+  const inspector = useCommitInspector(client, taskId, selectedCommit?.hash ?? null);
 
   useEffect(() => {
     if (pickerNonce === 0) return;
@@ -724,7 +713,13 @@ export function GitGraphPanel({
       const contexts: AskCommitContext[] = commits.map((commit) =>
         askCommitContext(
           commit,
-          detail !== null && detail.commit.hash === commit.hash ? detail.files : [],
+          selectedCommit?.hash === commit.hash
+            ? (inspector.files ?? []).map((file) => ({
+                ...file,
+                additions: inspector.stats?.get(file.path)?.additions ?? null,
+                deletions: inspector.stats?.get(file.path)?.deletions ?? null,
+              }))
+            : [],
         ),
       );
       if (contexts.length === 0) return;
@@ -1353,17 +1348,21 @@ export function GitGraphPanel({
           </div>
         ) : singleSelected ? (
           <div className="graph-detail" data-testid="graph-commit-detail">
-            {selectedDetail ? (
+            {selectedCommit ? (
               <CommitDetailView
+                key={selectedCommit.hash}
                 client={client}
-                detail={selectedDetail}
+                detail={{ commit: selectedCommit, files: inspector.files ?? [] }}
+                fileStats={inspector.stats}
+                filesPending={inspector.files === undefined}
+                filesError={inspector.error}
                 backLabel="Back to the graph"
                 onBack={() => actions.onSelection(clearSelection())}
                 onBrowseFiles={(ref) => actions.onBrowseFiles(ref)}
                 onOpenRef={(ref) => actions.onOpenRef(refName(ref))}
                 onOpenFile={(file) =>
                   actions.onOpenCommitDiff(
-                    selectedDetail.commit.hash,
+                    selectedCommit.hash,
                     file.path,
                     file.oldPath ?? null,
                     selectedForNavigation(selection, visibleHashes),
@@ -1371,7 +1370,7 @@ export function GitGraphPanel({
                 }
                 onOpenCommitDiff={() =>
                   actions.onOpenCommitDiff(
-                    selectedDetail.commit.hash,
+                    selectedCommit.hash,
                     null,
                     null,
                     selectedForNavigation(selection, visibleHashes),
@@ -1420,7 +1419,7 @@ export function GitGraphPanel({
               />
             ) : (
               <div className="panel-empty">
-                {detailLoading ? 'Loading commit\u2026' : 'Commit details unavailable'}
+                {loading ? 'Loading commit\u2026' : 'Commit details unavailable'}
               </div>
             )}
           </div>

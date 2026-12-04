@@ -1,6 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
-import type { CommitFileSummary, DiffFile, DiffHunk, GitCommit, NestClient } from '@nest/shared';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode, RefObject } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import type {
+  CommitFileChange,
+  CommitFileStat,
+  DiffFile,
+  DiffHunk,
+  GitCommit,
+  NestClient,
+} from '@nest/shared';
 import { FileTree } from './FileTree';
 import { FileTextIcon, TreeFileIcon } from './Icons';
 import { highlightHunk, tokenStyle, type HunkHighlight } from '../highlight';
@@ -10,7 +18,10 @@ import { absoluteTime, diffStatusLetter, diffStatusTone, errorMessage, shortHash
 const MAX_PATCH_LINES = 2000;
 
 /** A summary row has no patch; the History view still passes full `DiffFile`s. */
-export type CommitDetailFile = CommitFileSummary | DiffFile;
+export type CommitDetailFile = CommitFileChange | DiffFile;
+
+const INSPECTOR_ROW_HEIGHT = 28;
+const VIRTUALIZE_INSPECTOR_AT = 60;
 
 export interface CommitDetailData {
   commit: GitCommit;
@@ -20,6 +31,9 @@ export interface CommitDetailData {
 interface CommitDetailProps {
   client: NestClient;
   detail: CommitDetailData;
+  fileStats?: ReadonlyMap<string, CommitFileStat> | undefined;
+  filesPending?: boolean;
+  filesError?: { kind: 'files' | 'stats'; text: string } | undefined;
   onBack?: () => void;
   /** Label of the way back; the graph and the history view name their own. */
   backLabel?: string;
@@ -40,6 +54,9 @@ interface CommitDetailProps {
 export function CommitDetailView({
   client,
   detail,
+  fileStats,
+  filesPending = false,
+  filesError,
   onBack,
   backLabel = 'History',
   onBrowseFiles,
@@ -53,16 +70,20 @@ export function CommitDetailView({
   const { commit, files } = detail;
   const inspector = onOpenFile !== undefined;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const overviewRef = useRef<HTMLElement>(null);
+  const fileHeadRef = useRef<HTMLDivElement>(null);
 
   const totals = useMemo(() => {
     let additions = 0;
     let deletions = 0;
     for (const file of files) {
-      additions += file.additions ?? 0;
-      deletions += file.deletions ?? 0;
+      const stat = 'additions' in file ? file : fileStats?.get(file.path);
+      additions += stat?.additions ?? 0;
+      deletions += stat?.deletions ?? 0;
     }
     return { additions, deletions };
-  }, [files]);
+  }, [fileStats, files]);
 
   const toggle = (path: string): void => {
     setExpanded((previous) => {
@@ -84,8 +105,8 @@ export function CommitDetailView({
 
   if (inspector) {
     return (
-      <div className="panel-scroll commit-detail graph-inspector">
-        <section className="graph-inspector-overview">
+      <div className="panel-scroll commit-detail graph-inspector" ref={scrollRef}>
+        <section className="graph-inspector-overview" ref={overviewRef}>
           <div className="graph-inspector-heading">
             <h3 className="commit-detail-subject">{commit.subject || '(no message)'}</h3>
             {actionsMenu}
@@ -155,42 +176,46 @@ export function CommitDetailView({
           ) : null}
         </section>
         <section className="graph-inspector-files" aria-label="Changed files">
-          <div className="graph-inspector-files-head">
-            <h4>
-              Files <span>{files.length}</span>
-            </h4>
-            <span className="commit-detail-stat">
-              <em>+{totals.additions}</em> <del>-{totals.deletions}</del>
-            </span>
+          <div className="graph-inspector-files-head" ref={fileHeadRef}>
+            <h4>Files {!filesPending ? <span>{files.length}</span> : null}</h4>
+            {fileStats !== undefined && files.length > 0 ? (
+              <span className="commit-detail-stat">
+                <em>+{totals.additions}</em> <del>-{totals.deletions}</del>
+              </span>
+            ) : null}
           </div>
-          {files.length === 0 ? (
+          {filesError ? (
+            <div className="panel-empty" role="status" title={filesError.text}>
+              {filesError.kind === 'files'
+                ? 'Changed files unavailable'
+                : 'Line counts unavailable'}
+            </div>
+          ) : filesPending ? (
+            <div className="panel-empty" role="status">
+              Loading changed files...
+            </div>
+          ) : files.length === 0 ? (
             <div className="panel-empty">No file changes in this commit</div>
           ) : null}
-          {files.map((file) => {
-            const slash = file.path.lastIndexOf('/');
-            return (
-              <button
+          {files.length > VIRTUALIZE_INSPECTOR_AT ? (
+            <VirtualInspectorFiles
+              files={files}
+              stats={fileStats}
+              scrollRef={scrollRef}
+              overviewRef={overviewRef}
+              headRef={fileHeadRef}
+              onOpen={onOpenFile}
+            />
+          ) : (
+            files.map((file) => (
+              <InspectorFileRow
                 key={file.path}
-                type="button"
-                className="git-file graph-inspector-file"
-                data-testid="commit-file-row"
-                title={file.oldPath ? `${file.oldPath} \u2192 ${file.path}` : file.path}
-                onClick={() => onOpenFile(file)}
-              >
-                <TreeFileIcon path={file.path} />
-                <span className="graph-file-name">{file.path.slice(slash + 1)}</span>
-                {slash >= 0 ? (
-                  <span className="graph-file-dir">{file.path.slice(0, slash)}</span>
-                ) : null}
-                <span className="git-stat">
-                  <em>+{file.additions ?? 0}</em> <del>-{file.deletions ?? 0}</del>
-                </span>
-                <span className={`git-letter ${diffStatusTone(file.status)}`}>
-                  {diffStatusLetter(file.status)}
-                </span>
-              </button>
-            );
-          })}
+                file={file}
+                stat={fileStats?.get(file.path)}
+                onOpen={onOpenFile}
+              />
+            ))
+          )}
         </section>
         <div className="graph-inspector-footer">
           {onBrowseFiles ? (
@@ -284,6 +309,106 @@ export function CommitDetailView({
   );
 }
 
+function VirtualInspectorFiles({
+  files,
+  stats,
+  scrollRef,
+  overviewRef,
+  headRef,
+  onOpen,
+}: {
+  files: readonly CommitDetailFile[];
+  stats: ReadonlyMap<string, CommitFileStat> | undefined;
+  scrollRef: RefObject<HTMLDivElement | null>;
+  overviewRef: RefObject<HTMLElement | null>;
+  headRef: RefObject<HTMLDivElement | null>;
+  onOpen: (file: CommitDetailFile) => void;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    const list = listRef.current;
+    if (!scroll || !list) return;
+    const measure = () =>
+      setScrollMargin(
+        list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop,
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroll);
+    if (list.parentElement) observer.observe(list.parentElement);
+    if (overviewRef.current) observer.observe(overviewRef.current);
+    if (headRef.current) observer.observe(headRef.current);
+    return () => observer.disconnect();
+  }, [scrollRef, overviewRef, headRef]);
+  const virtualizer = useVirtualizer({
+    count: files.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => files[index]?.path ?? index,
+    estimateSize: () => INSPECTOR_ROW_HEIGHT,
+    scrollMargin,
+    overscan: 8,
+  });
+  return (
+    <div ref={listRef} style={{ position: 'relative', height: virtualizer.getTotalSize() }}>
+      {virtualizer.getVirtualItems().map((item) => {
+        const file = files[item.index];
+        if (!file) return null;
+        return (
+          <div
+            key={item.key}
+            style={{
+              position: 'absolute',
+              insetInline: 0,
+              top: item.start - scrollMargin,
+              height: item.size,
+            }}
+          >
+            <InspectorFileRow file={file} stat={stats?.get(file.path)} onOpen={onOpen} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function InspectorFileRow({
+  file,
+  stat,
+  onOpen,
+}: {
+  file: CommitDetailFile;
+  stat: CommitFileStat | undefined;
+  onOpen: (file: CommitDetailFile) => void;
+}) {
+  const slash = file.path.lastIndexOf('/');
+  return (
+    <button
+      type="button"
+      className="git-file graph-inspector-file"
+      data-testid="commit-file-row"
+      style={{ height: INSPECTOR_ROW_HEIGHT }}
+      title={file.oldPath ? `${file.oldPath} \u2192 ${file.path}` : file.path}
+      onClick={() => onOpen(file)}
+    >
+      <TreeFileIcon path={file.path} />
+      <span className="graph-file-name">{file.path.slice(slash + 1)}</span>
+      {slash >= 0 ? <span className="graph-file-dir">{file.path.slice(0, slash)}</span> : null}
+      <span className="git-stat">
+        {stat && stat.additions !== null && stat.deletions !== null ? (
+          <>
+            <em>+{stat.additions}</em> <del>-{stat.deletions}</del>
+          </>
+        ) : null}
+      </span>
+      <span className={`git-letter ${diffStatusTone(file.status)}`}>
+        {diffStatusLetter(file.status)}
+      </span>
+    </button>
+  );
+}
+
 function CommitFileRow({
   file,
   depth,
@@ -314,7 +439,8 @@ function CommitFileRow({
         <span className="git-path">{name}</span>
         {file.oldPath ? <span className="commit-old-path">← {file.oldPath}</span> : null}
         <span className="git-stat">
-          <em>+{file.additions ?? 0}</em> <del>-{file.deletions ?? 0}</del>
+          <em>+{'additions' in file ? (file.additions ?? 0) : 0}</em>{' '}
+          <del>-{'deletions' in file ? (file.deletions ?? 0) : 0}</del>
         </span>
       </button>
       {expanded && hasPatch(file) ? <PatchView file={file} /> : null}

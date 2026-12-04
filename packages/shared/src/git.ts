@@ -271,18 +271,27 @@ export type GitCommitDetail = z.infer<typeof GitCommitDetailSchema>;
  * One changed file of a commit, read without its patch text: the graph's
  * inspector lists files and asks for a single patch only when one is opened.
  */
-export const CommitFileSummarySchema = z.object({
+export const CommitFileChangeSchema = z.object({
   path: z.string(),
   /** Source path of a rename or copy; null for every other kind of change. */
   oldPath: z.string().nullable(),
   status: DiffFileStatusSchema,
+  modeChanged: z.boolean(),
+});
+export type CommitFileChange = z.infer<typeof CommitFileChangeSchema>;
+
+export const CommitFileStatSchema = z.object({
+  path: z.string(),
   /** Lines added/deleted; null for binary files. */
   additions: z.number().int().nonnegative().nullable(),
   deletions: z.number().int().nonnegative().nullable(),
+});
+export type CommitFileStat = z.infer<typeof CommitFileStatSchema>;
+
+export const CommitFileSummarySchema = CommitFileChangeSchema.extend({
+  ...CommitFileStatSchema.omit({ path: true }).shape,
   /** Git reported a binary diff; such a file has no textual hunks. */
   binary: z.boolean(),
-  /** Only the file mode changed (chmod), so there are no textual hunks. */
-  modeChanged: z.boolean(),
 });
 export type CommitFileSummary = z.infer<typeof CommitFileSummarySchema>;
 

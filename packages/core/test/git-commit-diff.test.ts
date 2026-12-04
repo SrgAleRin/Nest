@@ -152,6 +152,38 @@ describe('git commit summary', () => {
   });
 });
 
+describe('git commit inspector', () => {
+  it.each([
+    ['root', () => rootHash],
+    ['merge', () => mergeHash],
+    ['rename and binary', () => renameHash],
+  ])('reads the same paths and counts independently for a %s commit', async (_name, getHash) => {
+    const hash = getHash();
+    const [summary, files, stats] = await Promise.all([
+      core!.git.commitSummary(taskId, hash),
+      core!.git.commitFiles(taskId, hash),
+      core!.git.commitStats(taskId, hash),
+    ]);
+    expect(files).toEqual(
+      summary.files.map(({ path, oldPath, status, modeChanged }) => ({
+        path,
+        oldPath,
+        status,
+        modeChanged,
+      })),
+    );
+    expect(stats).toEqual(
+      summary.files.map(({ path, additions, deletions }) => ({ path, additions, deletions })),
+    );
+  });
+
+  it('rejects missing commits instead of reporting an empty change list', async () => {
+    await expect(core!.git.commitFiles(taskId, '0'.repeat(40))).rejects.toMatchObject({
+      code: 'git_failed',
+    });
+  });
+});
+
 describe('git commit diff', () => {
   it('loads the patch of a root commit', async () => {
     const diff = await core!.git.commitDiff(taskId, rootHash);

@@ -241,6 +241,27 @@ export function taskHasDirtyDraft(state: DiffDraftsMap, taskId: string): boolean
   return Object.entries(state).some(([key, entry]) => key.startsWith(prefix) && entry.dirty);
 }
 
+export function unavailableDiffDrafts(
+  state: DiffDraftsMap,
+  taskId: string,
+  mode: DiffEditMode,
+  targetPath: string | null,
+  editablePaths: ReadonlySet<string>,
+): { path: string; text: string }[] {
+  const prefix = `${taskPrefix(taskId)}${mode}\u0000`;
+  const entries =
+    targetPath === null
+      ? Object.entries(state)
+      : ([
+          [diffDraftKey(taskId, targetPath, mode), state[diffDraftKey(taskId, targetPath, mode)]],
+        ] as const);
+  return entries.flatMap(([key, entry]) => {
+    if (!entry?.dirty || !key.startsWith(prefix)) return [];
+    const path = key.slice(prefix.length);
+    return editablePaths.has(path) ? [] : [{ path, text: entry.draftText }];
+  });
+}
+
 /**
  * Every dirty draft of `taskId` moved back to the disk text. The map is the
  * argument and the result, and an unchanged map is returned as it is when

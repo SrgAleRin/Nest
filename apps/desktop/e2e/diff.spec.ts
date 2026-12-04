@@ -304,4 +304,19 @@ test('virtualizes a large diff, keeps comments working and highlights syntax', a
   await expect(page.locator('.diff-cm-status')).toHaveText('Saved');
   expect(readFileSync(sparsePath, 'utf8')).toContain('// second edit (draft)');
   expect(readFileSync(sparsePath, 'utf8')).not.toContain('// edited on disk externally');
+
+  await page.locator('.diff-cm-editor .cm-content').press('Control+End');
+  await page.keyboard.type('\n// recover staged draft');
+  await expect(page.locator('.diff-cm-status')).toHaveText('Unsaved changes');
+  git(['add', '--', 'z-sparse.ts'], repoPath);
+  const recovery = page.getByRole('region', { name: 'Unsaved drafts' });
+  await recovery.getByText('Unsaved draft: z-sparse.ts').click();
+  await expect(recovery.getByRole('textbox', { name: 'Draft for z-sparse.ts' })).toHaveValue(
+    /recover staged draft/,
+  );
+  await recovery.getByRole('button', { name: 'Copy draft' }).click();
+  expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toContain(
+    'recover staged draft',
+  );
+  expect(readFileSync(sparsePath, 'utf8')).not.toContain('recover staged draft');
 });

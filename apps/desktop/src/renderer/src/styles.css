@@ -6302,6 +6302,7 @@ code,
 }
 
 .git-file.graph-inspector-file {
+  width: 100%;
   padding: 4px 14px;
   text-align: left;
 }

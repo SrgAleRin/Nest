@@ -183,6 +183,8 @@ export function registerIpc(context: IpcContext): void {
     'git.commitDetail': async ({ taskId, hash }) => core.git.commitDetail(taskId, hash),
 
     'git.commitSummary': async ({ taskId, hash }) => core.git.commitSummary(taskId, hash),
+    'git.commitFiles': ({ taskId, hash }) => core.git.commitFiles(taskId, hash),
+    'git.commitStats': ({ taskId, hash }) => core.git.commitStats(taskId, hash),
 
     'git.commitDiff': ({ taskId, hash, path, oldPath }) =>
       core.git.commitDiff(taskId, hash, { path, oldPath }),

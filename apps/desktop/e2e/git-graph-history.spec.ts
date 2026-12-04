@@ -87,6 +87,11 @@ test.beforeAll(() => {
   );
   mergeHash = git(['rev-parse', 'HEAD'], repoPath);
 
+  for (let index = 0; index < 100; index += 1) {
+    write(`bulk-${String(index).padStart(2, '0')}.txt`, 'bulk change\n');
+  }
+  commitAll('feat: bulk file list');
+
   // Empty commits are enough to exceed the 300-row page: nothing on disk
   // changes, and the root, the merge and the rename fall into the older page.
   for (let index = 0; index < EMPTY_COMMITS; index += 1) {
@@ -135,6 +140,10 @@ test('reads a historical diff and keeps the graph state', async () => {
   await expect(centerTab(page, 'graph')).toHaveAttribute('aria-selected', 'true');
   await page.locator('[data-testid="graph-scope-all"]').click();
   await expect(page.locator('.graph-commit').first()).toBeVisible({ timeout: 30_000 });
+  const filter = page.getByRole('textbox', { name: 'Filter commits' });
+  await filter.fill('feat: feature file');
+  await expect(page.locator('.graph-commit')).toHaveCount(1);
+  await filter.fill('');
 
   const graphList = page.getByTestId('graph-list');
   const columnHead = graphList.locator('.graph-column-head');
@@ -160,10 +169,74 @@ test('reads a historical diff and keeps the graph state', async () => {
   // rest and disappears once the whole history is loaded.
   const older = page.locator('[data-testid="graph-load-older"]');
   await expect(older).toBeVisible();
+  await app.evaluate(({ ipcMain }) => {
+    type Handler = (
+      event: Electron.IpcMainInvokeEvent,
+      method: string,
+      params: { skip?: number },
+    ) => unknown;
+    const handlers = (ipcMain as typeof ipcMain & { _invokeHandlers: Map<string, Handler> })
+      ._invokeHandlers;
+    const original = handlers.get('nest:rpc')!;
+    let started = false;
+    let release = () => {};
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let finish = () => {};
+    const done = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    Object.assign(globalThis, {
+      testGraphAppend: {
+        started: () => started,
+        release: () => {
+          release();
+          return done;
+        },
+      },
+    });
+    ipcMain.removeHandler('nest:rpc');
+    ipcMain.handle('nest:rpc', async (event, method: string, params: { skip?: number }) => {
+      if (method === 'git.log' && params.skip && !started) {
+        started = true;
+        await hold;
+        try {
+          return await original(event, method, params);
+        } finally {
+          finish();
+        }
+      }
+      return original(event, method, params);
+    });
+  });
+  await older.click();
+  await expect
+    .poll(() =>
+      app!.evaluate(() =>
+        (
+          globalThis as typeof globalThis & { testGraphAppend: { started(): boolean } }
+        ).testGraphAppend.started(),
+      ),
+    )
+    .toBe(true);
+  await filter.fill('feat: feature file');
+  await expect(page.locator('.graph-commit')).toHaveCount(1);
+  await app.evaluate(() =>
+    (
+      globalThis as typeof globalThis & { testGraphAppend: { release(): Promise<void> } }
+    ).testGraphAppend.release(),
+  );
+  // A renderer-to-main round trip waits for the released reply to be delivered.
+  await page.evaluate(() => window.nest.invoke('git.log', { taskId: 'unused', limit: 1 }));
+  await expect(page.locator('.graph-commit')).toHaveCount(1);
+  await expect(page.locator('.graph-commit .graph-subject')).toHaveText('feat: feature file');
+  await filter.fill('');
+  await expect(older).toBeVisible();
   await older.click();
   await expect(older).toHaveCount(0, { timeout: 30_000 });
 
-  // `Refresh` reloads the window the reader already has: 306 rows in one go,
+  // `Refresh` reloads the window the reader already has in one go,
   // not just another 300-row page, so `Load older commits` stays gone.
   await page.locator('.graph-panel').getByRole('button', { name: 'Refresh' }).click();
   await expect(page.locator('.graph-commit').first()).toBeVisible({ timeout: 30_000 });
@@ -268,6 +341,21 @@ test('reads a historical diff and keeps the graph state', async () => {
   await expect(inspector.locator('.commit-detail-subject')).toHaveText('merge: feature into main');
   await expect(inspector.locator('.commit-detail .git-file')).toHaveCount(1);
   await expect(inspector.locator('.commit-detail .git-file')).toContainText('feature.txt');
+
+  await search.fill('feat: bulk file list');
+  await page
+    .locator('.graph-commit .graph-subject')
+    .filter({ hasText: 'feat: bulk file list' })
+    .click();
+  await expect(inspector.getByRole('heading', { name: 'Files 100' })).toBeVisible();
+  const fileRows = inspector.getByTestId('commit-file-row');
+  await expect(fileRows.filter({ hasText: 'bulk-00.txt' })).toBeVisible();
+  expect(await fileRows.count()).toBeLessThan(100);
+  await inspector.locator('.graph-inspector').evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(fileRows.filter({ hasText: 'bulk-99.txt' })).toBeInViewport();
+  await expect(fileRows.filter({ hasText: 'bulk-00.txt' })).toHaveCount(0);
 
   // A large patch opens in the same read-only view: the 1200-line file is
   // virtualized and its first hunk is drawn.

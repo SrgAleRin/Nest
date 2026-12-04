@@ -6,6 +6,7 @@ import {
   diffDraftKey,
   resetTaskDrafts,
   taskHasDirtyDraft,
+  unavailableDiffDrafts,
   type DiffDraftsStore,
 } from './diffDrafts';
 
@@ -51,6 +52,23 @@ describe('diffDraftKey', () => {
     expect(diffDraftKey(TASK, PATH, MODE)).not.toBe(diffDraftKey(OTHER_TASK, PATH, MODE));
     expect(diffDraftKey(TASK, PATH, MODE)).not.toBe(diffDraftKey(TASK, OTHER_PATH, MODE));
   });
+});
+
+it('recovers dirty files missing from the current diff without mixing tasks or modes', () => {
+  const store = loaded();
+  store.applyLoaded(TASK, OTHER_PATH, MODE, snapshot());
+  store.applyLoaded(OTHER_TASK, OTHER_PATH, MODE, snapshot());
+  store.applyLoaded(TASK, OTHER_PATH, 'base', snapshot());
+  store.setDraftText(TASK, PATH, MODE, 'my draft');
+  store.setDraftText(OTHER_TASK, OTHER_PATH, MODE, 'other task draft');
+  store.setDraftText(TASK, OTHER_PATH, 'base', 'other mode draft');
+
+  const state = store.getSnapshot();
+  const missing = [{ path: PATH, text: 'my draft' }];
+  expect(unavailableDiffDrafts(state, TASK, MODE, null, new Set())).toEqual(missing);
+  expect(unavailableDiffDrafts(state, TASK, MODE, PATH, new Set())).toEqual(missing);
+  expect(unavailableDiffDrafts(state, TASK, MODE, OTHER_PATH, new Set())).toEqual([]);
+  expect(unavailableDiffDrafts(state, TASK, MODE, null, new Set([PATH]))).toEqual([]);
 });
 
 describe('loading', () => {

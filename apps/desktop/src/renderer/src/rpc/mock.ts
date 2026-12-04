@@ -1718,6 +1718,19 @@ export function createMockClient(): NestClient {
           })),
         };
       }
+      case 'git.commitFiles':
+        return diff.files.map(({ path, oldPath, status, modeChanged }) => ({
+          path,
+          oldPath,
+          status,
+          modeChanged: modeChanged === true,
+        }));
+      case 'git.commitStats':
+        return diff.files.map(({ path, binary, additions, deletions }) => ({
+          path,
+          additions: binary ? null : additions,
+          deletions: binary ? null : deletions,
+        }));
       case 'git.commitDiff': {
         const hash = String(params.hash);
         const commit = commits.find((candidate) => candidate.hash === hash) ?? commits[0]!;
