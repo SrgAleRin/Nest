@@ -2928,34 +2928,6 @@ code,
   pointer-events: none;
 }
 
-.diff-inline-editor-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: end;
-  gap: 4px 8px;
-  padding: 3px 0;
-  font: calc(11px * var(--density)) var(--sans);
-  white-space: normal;
-}
-
-.diff-inline-editor textarea {
-  display: block;
-  width: 100%;
-  padding: 0 3px;
-  resize: none;
-  border: 1px solid var(--blue);
-  border-radius: 4px;
-  background: var(--panel);
-  color: var(--text);
-  font: inherit;
-}
-
-.diff-inline-editor [role='alert'] {
-  color: var(--red);
-  white-space: normal;
-}
-
 .diff-path {
   flex: 1;
   min-width: 0;
@@ -3019,7 +2991,7 @@ code,
 .diff-line-reviewable {
   grid-template-columns:
     [comment-left] 20px 6ch 2ch minmax(0, 1fr)
-    [comment-right] 20px [edit] 22px [discard] 24px;
+    [comment-right] 20px [discard] 24px;
 }
 
 .diff-line-reviewable .diff-num {
@@ -3101,7 +3073,6 @@ code,
   grid-column: comment-right;
 }
 
-.diff-edit-btn,
 .diff-discard-btn {
   display: grid;
   place-items: center;
@@ -3116,32 +3087,16 @@ code,
   cursor: pointer;
 }
 
-.diff-edit-btn {
-  grid-column: edit;
-}
-
 .diff-discard-btn {
   grid-column: discard;
 }
 
-.diff-context .diff-edit-btn {
-  opacity: 0;
-}
-
-.diff-context:hover .diff-edit-btn,
-.diff-context .diff-edit-btn:focus-visible {
-  opacity: 1;
-}
-
-.diff-edit-btn:hover:not(:disabled),
-.diff-edit-btn:focus-visible,
 .diff-discard-btn:hover:not(:disabled),
 .diff-discard-btn:focus-visible {
   background: var(--panel);
   color: var(--text);
 }
 
-.diff-edit-btn:disabled,
 .diff-discard-btn:disabled {
   opacity: 0.45;
   cursor: default;

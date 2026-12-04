@@ -131,6 +131,8 @@ export const DiffFileSchema = z.object({
   binary: z.boolean().optional(),
   /** True when only the file mode changed (chmod), so there are no textual hunks. */
   modeChanged: z.boolean().optional(),
+  /** Total lines on disk when a single working file was read for the overview. */
+  worktreeLineCount: z.number().int().nonnegative().optional(),
 });
 export type DiffFile = z.infer<typeof DiffFileSchema>;
 

@@ -45,9 +45,10 @@ import { LOG_FORMAT, parseLog } from '../git/log.js';
 import { parseNameStatus, toCompareFiles } from '../git/compare.js';
 import { parseRawDiff, toCommitFiles } from '../git/commitFiles.js';
 import { buildChangePatch, buildUntrackedDiff, parseUnifiedDiff } from '../git/diff.js';
-import { readDiffEditFile, saveDiffEditFile } from '../git/diff-edit.js';
+import { readDiffEditFile, readOriginalDiffEditText, saveDiffEditFile } from '../git/diff-edit.js';
 import { parseNumstat, sumNumstat, type NumstatSides } from '../git/numstat.js';
 import { assertRef } from '../git/refs.js';
+import { sidesFor } from '../git/sides.js';
 import { parseStatus } from '../git/status.js';
 import { readConflict, saveConflict, stageConflict, detectOperation } from '../git/conflicts.js';
 import { analyzeDrop, recoveryRefName, restoreCommand, runDropRebase } from '../git/drop.js';
@@ -234,6 +235,25 @@ export class GitService {
     }
     const args = ['diff', ...DIFF_ARGS, `--unified=${request.path ? FILE_DIFF_CONTEXT : 3}`];
 
+    async function workingResult(files: DiffFile[], baseRef: string | null): Promise<GitDiff> {
+      const file = files.find(
+        (entry) =>
+          entry.path === request.path &&
+          !entry.staged &&
+          !entry.binary &&
+          entry.status !== 'deleted',
+      );
+      if (file) {
+        const snapshot = await readDiffEditFile(cwd, file.path).catch(() => null);
+        if (snapshot) {
+          const { text } = snapshot;
+          file.worktreeLineCount =
+            text === '' ? 0 : text.split('\n').length - Number(text.endsWith('\n'));
+        }
+      }
+      return { descriptor: descriptorFor(mode, baseRef), files: sortDiffFiles(files) };
+    }
+
     switch (mode) {
       case 'staged':
         return {
@@ -245,13 +265,13 @@ export class GitService {
         const baseRef = await this.resolveDiffBase(cwd, task);
         const files = await this.readDiff(cwd, [...args, baseRef, ...pathspec], false);
         await appendUntracked(cwd, files, request.path);
-        return { descriptor: descriptorFor('base', baseRef), files: sortDiffFiles(files) };
+        return workingResult(files, baseRef);
       }
 
       case 'unstaged': {
         const files = await this.readDiff(cwd, [...args, ...pathspec], false);
         await appendUntracked(cwd, files, request.path);
-        return { descriptor: descriptorFor('unstaged', null), files: sortDiffFiles(files) };
+        return workingResult(files, null);
       }
 
       case 'both': {
@@ -261,7 +281,7 @@ export class GitService {
         ]);
         const files = [...unstaged, ...staged];
         await appendUntracked(cwd, files, request.path);
-        return { descriptor: descriptorFor('both', null), files: sortDiffFiles(files) };
+        return workingResult(files, null);
       }
     }
   }
@@ -1258,25 +1278,37 @@ export class GitService {
     taskId: string,
     filePath: string,
     mode: DiffEditMode,
+    oldPath?: string | null,
   ): Promise<DiffEditSnapshot> {
-    const cwd = this.tasks.get(taskId).workspacePath;
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
     const relative = assertRevisionPath(filePath);
+    const normalizedOldPath = oldPath ? assertRevisionPath(oldPath) : null;
+    if (normalizedOldPath) assertInsideWorkspace(cwd, normalizedOldPath);
     await this.assertDiffEditable(taskId, cwd, relative, mode);
+    const baseRef = mode === 'base' ? await this.resolveDiffBase(cwd, task) : null;
+    // Editable modes compare the worktree against the index or a base ref,
+    // never against itself.
+    const old = sidesFor({ mode, baseRef, staged: false }).old;
+    if (old.kind === 'worktree') {
+      throw new NestError('diff_edit_unavailable', 'The worktree is not a diff baseline.');
+    }
     const { text, fileHash } = await readDiffEditFile(cwd, relative);
-    return { text, fileHash };
+    const originalText = await readOriginalDiffEditText(cwd, relative, old, normalizedOldPath);
+    return { text, originalText, fileHash };
   }
 
   async saveDiffEdit(
     taskId: string,
     edit: { path: string; mode: DiffEditMode; expectedHash: string; text: string },
-  ): Promise<null> {
+  ): Promise<{ fileHash: string }> {
     const cwd = this.tasks.get(taskId).workspacePath;
     const relative = assertRevisionPath(edit.path);
     return this.mutations.run(cwd, async () => {
       await this.assertDiffEditable(taskId, cwd, relative, edit.mode);
-      await saveDiffEditFile(cwd, relative, edit.expectedHash, edit.text);
+      const saved = await saveDiffEditFile(cwd, relative, edit.expectedHash, edit.text);
       this.emit({ type: 'git:changed', taskId });
-      return null;
+      return saved;
     });
   }
 

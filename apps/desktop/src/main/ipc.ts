@@ -209,7 +209,8 @@ export function registerIpc(context: IpcContext): void {
 
     'git.discard': async ({ taskId, paths, side }) => core.git.discard(taskId, paths, side),
     'git.discardChange': ({ taskId, ...change }) => core.git.discardChange(taskId, change),
-    'git.readDiffEdit': ({ taskId, path, mode }) => core.git.readDiffEdit(taskId, path, mode),
+    'git.readDiffEdit': ({ taskId, path, mode, oldPath }) =>
+      core.git.readDiffEdit(taskId, path, mode, oldPath),
     'git.saveDiffEdit': ({ taskId, ...edit }) => core.git.saveDiffEdit(taskId, edit),
 
     'git.operationStatus': async ({ taskId }) => core.git.operationStatus(taskId),

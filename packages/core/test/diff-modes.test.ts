@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,6 +30,13 @@ function read(name: string, root = workspace): string {
   return readFileSync(path.join(root, name), 'utf8');
 }
 
+/** Ten-line fixture committed on `main`, so a one-line edit keeps the rename. */
+function baselineText(fifth = '5'): string {
+  return `${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    .map((n) => `baseline ${n === 5 ? fifth : n}`)
+    .join('\n')}\n`;
+}
+
 function fileByPath(diff: GitDiff, filePath: string, staged?: boolean): DiffFile | undefined {
   return diff.files.find(
     (file) => file.path === filePath && (staged === undefined || file.staged === staged),
@@ -52,6 +60,8 @@ beforeAll(async () => {
   git(['config', 'user.email', 'nest@example.com'], repoPath);
   write('one\ntwo\nthree\n', 'base.txt', repoPath);
   write('line1\nline2\n', 'partial.txt', repoPath);
+  // Long enough for git to keep the rename when one line changes.
+  write(baselineText(), 'baseline.txt', repoPath);
   const context = Array.from({ length: 200 }, (_, index) => `line ${index + 1}`);
   write(`${context.join('\n')}\n`, 'context.txt', repoPath);
   git(['add', '.'], repoPath);
@@ -229,10 +239,31 @@ describe('diff modes', () => {
     write('\uFEFFworking\r\n', name);
     const opened = await service.readDiffEdit(worktreeId, name, 'unstaged');
     expect(opened.text).toBe('working\n');
+    // The baseline is the index blob, normalized the same way as the draft.
+    expect(opened.originalText).toBe('staged\n');
 
     const edit = { path: name, mode: 'unstaged' as const, expectedHash: opened.fileHash };
-    await service.saveDiffEdit(worktreeId, { ...edit, text: 'edited\nagain\n' });
+    const saved = await service.saveDiffEdit(worktreeId, { ...edit, text: 'edited\nagain\n' });
     expect(read(name)).toBe('\uFEFFedited\r\nagain\r\n');
+    // The returned hash describes the bytes now on disk.
+    expect(saved.fileHash).toBe(
+      createHash('sha256')
+        .update(readFileSync(path.join(workspace, name)))
+        .digest('hex'),
+    );
+    // A second save can use that hash without reading the file again.
+    const resaved = await service.saveDiffEdit(worktreeId, {
+      ...edit,
+      expectedHash: saved.fileHash,
+      text: 'edited\nagain\nthird\n',
+    });
+    expect(read(name)).toBe('\uFEFFedited\r\nagain\r\nthird\r\n');
+    expect(resaved.fileHash).toBe(
+      createHash('sha256')
+        .update(readFileSync(path.join(workspace, name)))
+        .digest('hex'),
+    );
+    expect(saved.fileHash).not.toBe(resaved.fileHash);
     expect(await service.diff(worktreeId, { path: name, mode: 'staged' })).toMatchObject({
       files: [{ hunks: [{ lines: [{ text: expect.stringContaining('staged') }] }] }],
     });
@@ -246,6 +277,47 @@ describe('diff modes', () => {
     await expect(service.readDiffEdit(worktreeId, '../outside.txt', 'both')).rejects.toMatchObject({
       code: 'invalid_path',
     });
+    // A rename source is a path too, so it is validated like one.
+    await expect(
+      service.readDiffEdit(worktreeId, name, 'both', '../outside.txt'),
+    ).rejects.toMatchObject({ code: 'invalid_path' });
+  });
+
+  it('reads the index as the baseline in both and unstaged modes', async () => {
+    const service = core!.git;
+    const both = await service.readDiffEdit(worktreeId, 'partial.txt', 'both');
+    expect(both.text).toBe('line1\nline2\nline3\nline4\n');
+    expect(both.originalText).toBe('line1\nline2\nline3\n');
+
+    const unstaged = await service.readDiffEdit(worktreeId, 'partial.txt', 'unstaged');
+    expect(unstaged.originalText).toBe('line1\nline2\nline3\n');
+    expect(unstaged.text).toBe(both.text);
+  });
+
+  it('reads an empty baseline for an untracked file', async () => {
+    write('brand new\n', 'fresh.txt');
+
+    const opened = await core!.git.readDiffEdit(worktreeId, 'fresh.txt', 'unstaged');
+    expect(opened.text).toBe('brand new\n');
+    expect(opened.originalText).toBe('');
+  });
+
+  it('reads the task base ref as the baseline in base mode', async () => {
+    write(baselineText('FIVE'), 'baseline.txt');
+
+    const opened = await core!.git.readDiffEdit(worktreeId, 'baseline.txt', 'base');
+    expect(opened.text).toBe(baselineText('FIVE'));
+    expect(opened.originalText).toBe(baselineText());
+  });
+
+  it('reads the rename source as the baseline when oldPath is given', async () => {
+    git(['mv', 'baseline.txt', 'renamed.txt'], workspace);
+    write(baselineText('FIVE'), 'renamed.txt');
+
+    const opened = await core!.git.readDiffEdit(worktreeId, 'renamed.txt', 'base', 'baseline.txt');
+    expect(opened.text).toBe(baselineText('FIVE'));
+    // The baseline comes from the source path, which still holds `baseline 5`.
+    expect(opened.originalText).toBe(baselineText());
   });
 });
 

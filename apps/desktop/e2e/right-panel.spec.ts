@@ -267,17 +267,12 @@ test('opens the patch in the center while the list stays, and switches files in 
     // not the staged `LINE03` line.
     await expect(page.locator('.center .diff-file-head .diff-path')).toHaveCount(1);
     await expect(page.locator('.center .diff-file-head .diff-path')).toHaveText('mixed.txt');
-    await expect(
-      page.locator('.center .diff-line.diff-add .diff-text', { hasText: 'LINE35' }),
-    ).toHaveCount(1);
-    // The expanded view draws the whole file, so the staged line is here as
-    // context; what must not be here is the staged change itself.
-    await expect(
-      page.locator('.center .diff-line.diff-add .diff-text', { hasText: 'LINE03' }),
-    ).toHaveCount(0);
-    await expect(
-      page.locator('.center .diff-line.diff-context .diff-text', { hasText: 'LINE03' }),
-    ).toHaveCount(1);
+    await expect(page.locator('.center .cm-changedLine', { hasText: 'LINE35' })).toHaveCount(1);
+    // The expanded view draws the whole file with unchanged lines collapsed:
+    // expanding them shows the staged line as context, never as a changed line.
+    await expect(page.locator('.center .cm-changedLine', { hasText: 'LINE03' })).toHaveCount(0);
+    await page.locator('.center .cm-collapsedLines').first().click();
+    await expect(page.locator('.center .cm-line', { hasText: 'LINE03' })).toHaveCount(1);
     // The patch never widens the column: that was the old `Open diff` behaviour.
     const width = await panelWidth(page);
     expect(width).toBeLessThan(600);

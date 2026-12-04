@@ -378,7 +378,13 @@ export const rpcMethods = {
     result: z.null(),
   },
   'git.readDiffEdit': {
-    params: z.object({ taskId: id, path: z.string().min(1).max(4096), mode: DiffEditModeSchema }),
+    params: z.object({
+      taskId: id,
+      path: z.string().min(1).max(4096),
+      mode: DiffEditModeSchema,
+      /** Source path of a rename; the baseline is read from there. */
+      oldPath: z.string().min(1).max(4096).nullable().optional(),
+    }),
     result: DiffEditSnapshotSchema,
   },
   'git.saveDiffEdit': {
@@ -389,7 +395,7 @@ export const rpcMethods = {
       expectedHash: DiffEditSnapshotSchema.shape.fileHash,
       text: z.string().max(MAX_DIFF_EDIT_BYTES),
     }),
-    result: z.null(),
+    result: z.object({ fileHash: DiffEditSnapshotSchema.shape.fileHash }),
   },
 
   'git.operationStatus': { params: z.object({ taskId: id }), result: GitOperationStateSchema },

@@ -32,6 +32,7 @@ they stay in the language they were written in.
 | [extensions-plan.md](extensions-plan.md) | proposed implementation of plugin packages, themes and the plugin API |
 | [merge-conflicts-plan.md](merge-conflicts-plan.md) | Source Control conflict resolution and agent delegation |
 | [git-graph-plan.md](git-graph-plan.md) | commit diffs, graph navigation, history actions and agent requests |
+| [diff-editor-plan.md](diff-editor-plan.md) | in-place diff editing on `@codemirror/merge` without a separate editor panel |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.

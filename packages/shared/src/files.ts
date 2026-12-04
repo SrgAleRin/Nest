@@ -6,7 +6,10 @@ export const MAX_DIFF_EDIT_BYTES = 512 * 1024;
 export const DiffEditModeSchema = z.enum(['both', 'unstaged', 'base']);
 export type DiffEditMode = z.infer<typeof DiffEditModeSchema>;
 export const DiffEditSnapshotSchema = z.object({
+  /** Working file content, normalized to `\n` with any BOM stripped. */
   text: z.string().max(MAX_DIFF_EDIT_BYTES),
+  /** Baseline side of the diff (index or base ref), with the same normalization. */
+  originalText: z.string(),
   fileHash: z.string().regex(/^[a-f0-9]{64}$/),
 });
 export type DiffEditSnapshot = z.infer<typeof DiffEditSnapshotSchema>;

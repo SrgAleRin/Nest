@@ -1,0 +1,753 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { ReactNode, RefObject } from 'react';
+import { Annotation, Compartment, EditorState } from '@codemirror/state';
+import type { Extension } from '@codemirror/state';
+import {
+  EditorView,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+} from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { closeSearchPanel, search, searchKeymap, searchPanelOpen } from '@codemirror/search';
+import { getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView } from '@codemirror/merge';
+import type { CommentView, DiffEditMode, NestClient } from '@nest/shared';
+import { Button } from '@nest/ui';
+import { diffDrafts } from '../state/diffDrafts';
+import { buildChunkOverviewMarks, chunkNavigationState } from '../diffEditor/chunks';
+import type { DiffOverviewMark } from '../diffEditor/chunks';
+import { createDiffCommentsExtension } from '../diffEditor/commentsExtension';
+import type {
+  DiffCommentComposerState,
+  DiffCommentsCallbacks,
+} from '../diffEditor/commentsExtension';
+import { loadDiffLanguage } from '../diffEditor/languages';
+import { diffEditorTheme, diffHighlightStyle } from '../diffEditor/theme';
+import { errorCode, errorMessage, shortPath } from '../utils';
+
+/**
+ * The in-place diff editor: one `EditorView` over the working file, with the
+ * baseline side drawn as deleted chunks by `@codemirror/merge`.
+ *
+ * The component owns no file state of its own. Everything the user types goes
+ * to `diffDrafts` on the next transaction, and everything drawn comes back from
+ * there, so the panel can unmount the editor on a tab switch, the watcher can
+ * re-read the file in the background, and the draft survives both. The view
+ * itself is created once per `(taskId, path, mode)` and kept across re-reads:
+ * rebuilding it would throw away undo history and the cursor while the user is
+ * editing.
+ */
+
+/** What the overview strip and the change buttons need, recomputed per update. */
+export interface CodeMirrorDiffChunksInfo {
+  hasPrevious: boolean;
+  hasNext: boolean;
+  marks: DiffOverviewMark[];
+  chunkCount: number;
+}
+
+/** Escape hatch for the toolbar, the overview strip and the panel around it. */
+export interface CodeMirrorDiffHandle {
+  /** Moves the cursor to the chunk before it; `false` when there is none. */
+  previousChange(): boolean;
+  /** Moves the cursor to the chunk after it; `false` when there is none. */
+  nextChange(): boolean;
+  /** Scrolls the first visible line of `lineNumber` into view. */
+  scrollToLine(lineNumber: number): void;
+  /** `Ctrl+S`: writes the draft, honouring `expectedHash`. */
+  save(): Promise<void>;
+  focus(): void;
+}
+
+/** Codes the panel answers with a read-only view instead of an error banner. */
+const UNSUPPORTED_CODES = new Set([
+  'diff_edit_too_large',
+  'diff_edit_unsupported',
+  'diff_edit_conflict',
+  'diff_edit_unavailable',
+]);
+
+/** Marks a transaction the editor itself dispatched to follow the store. */
+const syncAnnotation = Annotation.define<boolean>();
+
+/** Read-only adds nothing to the bar: the editor cannot produce a draft anyway. */
+function readOnlyExtension(readOnly: boolean): Extension[] {
+  return [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
+}
+
+/** What the comment widgets call before the panel has passed its own handlers. */
+const NO_COMMENT_CALLBACKS: DiffCommentsCallbacks = {
+  activeSessionTitle: null,
+  busy: false,
+  canComment: false,
+  onOpenComposer: () => {},
+  onSubmitComposer: () => {},
+  onCancelComposer: () => {},
+  onSend: () => {},
+  onResolve: () => {},
+  onSaveEdit: () => {},
+  onDelete: () => {},
+};
+
+/** The handler set of this render, with the two values the editor owns itself. */
+function commentCallbacksOf(
+  callbacks: Omit<DiffCommentsCallbacks, 'canComment'> | undefined,
+  canComment: boolean,
+): DiffCommentsCallbacks {
+  return {
+    activeSessionTitle: callbacks?.activeSessionTitle ?? null,
+    busy: callbacks?.busy ?? false,
+    canComment,
+    onOpenComposer: callbacks?.onOpenComposer ?? NO_COMMENT_CALLBACKS.onOpenComposer,
+    onSubmitComposer: callbacks?.onSubmitComposer ?? NO_COMMENT_CALLBACKS.onSubmitComposer,
+    onCancelComposer: callbacks?.onCancelComposer ?? NO_COMMENT_CALLBACKS.onCancelComposer,
+    onSend: callbacks?.onSend ?? NO_COMMENT_CALLBACKS.onSend,
+    onResolve: callbacks?.onResolve ?? NO_COMMENT_CALLBACKS.onResolve,
+    onSaveEdit: callbacks?.onSaveEdit ?? NO_COMMENT_CALLBACKS.onSaveEdit,
+    onDelete: callbacks?.onDelete ?? NO_COMMENT_CALLBACKS.onDelete,
+  };
+}
+
+/**
+ * `Undo` next to a changed chunk, no `Accept`.
+ *
+ * The working file *is* side B, so accepting would mean writing side B into
+ * side B: the only useful direction is reverting the change in the buffer, and
+ * `Ctrl+Z` still takes it back.
+ */
+function renderMergeControls(
+  type: 'reject' | 'accept',
+  action: (event: MouseEvent) => void,
+): HTMLElement {
+  if (type === 'accept') {
+    const hidden = document.createElement('span');
+    hidden.hidden = true;
+    return hidden;
+  }
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'cm-merge-revert';
+  button.title = 'Undo this change in the editor';
+  button.textContent = 'Undo';
+  button.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+    action(event);
+  });
+  return button;
+}
+
+/** The merge extension, rebuilt whenever the baseline or the mode changes. */
+function buildMergeExtension(
+  original: string,
+  collapseUnchanged: boolean,
+  readOnly: boolean,
+): Extension[] {
+  return unifiedMergeView({
+    original,
+    highlightChanges: true,
+    gutter: true,
+    syntaxHighlightDeletions: true,
+    collapseUnchanged: collapseUnchanged ? { margin: 4, minSize: 6 } : undefined,
+    mergeControls: readOnly ? false : renderMergeControls,
+  });
+}
+
+/** Puts the first change at the top of the view and the cursor on it. */
+function scrollToFirstChunk(view: EditorView): boolean {
+  const first = getChunks(view.state)?.chunks[0];
+  if (first === undefined) return false;
+  // The selection lands on the change, so `chunkNavigationState` reports the
+  // cursor standing on it: with a single change both buttons stay disabled
+  // instead of `Next change` offering a jump to the line the cursor is on.
+  view.dispatch({
+    selection: { anchor: first.fromB },
+    effects: EditorView.scrollIntoView(first.fromB, { y: 'start', yMargin: 40 }),
+  });
+  return true;
+}
+
+export interface CodeMirrorDiffEditorProps {
+  client: NestClient;
+  taskId: string;
+  path: string;
+  oldPath?: string | null;
+  mode: DiffEditMode;
+  /** Bumped by the watcher and every git operation; re-reads the file. */
+  refreshKey: number;
+  readOnly?: boolean;
+  wordWrap?: boolean;
+  collapseUnchanged?: boolean;
+  /**
+   * One section of a list of files: sizes itself to its content, leaves the
+   * path to the file header above it and keeps its scroll position instead of
+   * jumping to the first change, so mounting it does not move the list.
+   */
+  embedded?: boolean;
+  /** Draws the path in the bar; defaults to `!embedded`. */
+  showPath?: boolean;
+  extraExtensions?: readonly Extension[];
+  editorHandleRef?: RefObject<CodeMirrorDiffHandle | null>;
+  /** Saved notes of this file, inline ones and stale ones alike. */
+  comments?: readonly CommentView[];
+  /** The draft note the panel is writing, when it belongs to this file. */
+  composer?: DiffCommentComposerState | null;
+  /**
+   * Everything a note does. Without it the editor draws no `+` gutter and no
+   * threads, which is what a read-only mount wants.
+   */
+  commentCallbacks?: Omit<DiffCommentsCallbacks, 'canComment'>;
+  /** Notes whose anchored text is gone, drawn above the editor by the panel. */
+  renderStaleComments?: (stale: readonly CommentView[]) => ReactNode;
+  onSaved?: () => void;
+  /** The file cannot be edited in place: the panel falls back to a plain diff. */
+  onUnsupported?: (code: string | null, message: string) => void;
+  onChunksChange?: (info: CodeMirrorDiffChunksInfo) => void;
+}
+
+export function CodeMirrorDiffEditor({
+  client,
+  taskId,
+  path,
+  oldPath = null,
+  mode,
+  refreshKey,
+  readOnly = false,
+  wordWrap = false,
+  collapseUnchanged = true,
+  embedded = false,
+  showPath = !embedded,
+  extraExtensions,
+  editorHandleRef,
+  comments,
+  composer = null,
+  commentCallbacks,
+  renderStaleComments,
+  onSaved,
+  onUnsupported,
+  onChunksChange,
+}: CodeMirrorDiffEditorProps) {
+  const entry = useSyncExternalStore(diffDrafts.subscribe, () =>
+    diffDrafts.getEntry(taskId, path, mode),
+  );
+  const mounted = entry.fileHash !== null;
+
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const keepEditingRef = useRef<HTMLButtonElement | null>(null);
+  /** The first change is scrolled into view once per opened file. */
+  const initialScrolledRef = useRef(embedded);
+  /** The baseline and the options the current merge extension was built from. */
+  const originalRef = useRef('');
+  const mergeOptionsRef = useRef({ collapseUnchanged, readOnly });
+  /** What the view was built with, so a reconfiguration only runs on a change. */
+  const appliedRef = useRef<{ readOnly: boolean; wordWrap: boolean; extra: readonly Extension[] }>({
+    readOnly,
+    wordWrap,
+    extra: [],
+  });
+  const [discard, setDiscard] = useState(false);
+
+  const saveRef = useRef<(overwrite: boolean) => Promise<void>>(async () => {});
+  const chunksListenerRef = useRef(onChunksChange);
+  const savedListenerRef = useRef(onSaved);
+  const unsupportedRef = useRef(onUnsupported);
+  /** Line numbers of a note must match the disk, so a dirty file has no `+`. */
+  const canComment = !entry.dirty && !readOnly;
+  /**
+   * The widgets of the comment extension read their handlers from here, so a
+   * re-render of the panel never rebuilds the DOM of a thread the user is
+   * reading. Replaced by the effect below on every render.
+   */
+  const commentCallbacksRef = useRef<DiffCommentsCallbacks>(NO_COMMENT_CALLBACKS);
+
+  useEffect(() => {
+    commentCallbacksRef.current = commentCallbacksOf(commentCallbacks, canComment);
+  });
+
+  useEffect(() => {
+    chunksListenerRef.current = onChunksChange;
+    savedListenerRef.current = onSaved;
+    unsupportedRef.current = onUnsupported;
+  });
+
+  // Compartments keep undo history, selection and scroll position while the
+  // baseline, the mode, the wrapping or the panel's extensions change.
+  const langCompartment = useMemo(() => new Compartment(), []);
+  const mergeCompartment = useMemo(() => new Compartment(), []);
+  const readOnlyCompartment = useMemo(() => new Compartment(), []);
+  const wrapCompartment = useMemo(() => new Compartment(), []);
+  const extraCompartment = useMemo(() => new Compartment(), []);
+
+  // Notes of this file, split once: the editor draws the inline ones as block
+  // widgets, the panel draws the stale ones above the body.
+  const inlineComments = useMemo(
+    () => (comments ?? []).filter((comment) => comment.placement.kind === 'inline'),
+    [comments],
+  );
+  const staleComments = useMemo(
+    () => (comments ?? []).filter((comment) => comment.placement.kind === 'stale'),
+    [comments],
+  );
+  const commentsEnabled = commentCallbacks !== undefined;
+  const commentSessionTitle = commentCallbacks?.activeSessionTitle ?? null;
+  const commentBusy = commentCallbacks?.busy ?? false;
+
+  /**
+   * The comment surface, rebuilt when the notes, the draft or a flag its
+   * widgets compare themselves with changes. The compartment below then
+   * reconfigures the mounted view: the document, the cursor and the undo
+   * history stay where they are.
+   */
+  const commentExtension = useMemo<Extension | null>(() => {
+    if (!commentsEnabled) return null;
+    return createDiffCommentsExtension({
+      comments: inlineComments,
+      composer,
+      callbacksRef: commentCallbacksRef,
+    });
+  }, [commentsEnabled, inlineComments, composer, canComment, commentBusy, commentSessionTitle]);
+
+  /** The panel's extensions plus the comment surface, as one list. */
+  const extra = useMemo<readonly Extension[]>(() => {
+    const list: Extension[] = extraExtensions === undefined ? [] : [...extraExtensions];
+    if (commentExtension !== null) list.push(commentExtension);
+    return list;
+  }, [extraExtensions, commentExtension]);
+
+  /**
+   * Publishes the change map up and scrolls to the first change of a new file.
+   * Stable, because the update listener of the view closes over it for its
+   * whole life and the view outlives every render.
+   */
+  const publishChunks = useCallback((view: EditorView) => {
+    if (!initialScrolledRef.current) {
+      // Raised before the dispatch: the scroll re-enters this function through
+      // the update listener, and an unraised flag would restart it forever.
+      initialScrolledRef.current = true;
+      if (!scrollToFirstChunk(view)) initialScrolledRef.current = false;
+    }
+    // Reads the state after the scroll, so the emitted navigation already
+    // reflects the selection that landed on the first chunk.
+    const chunks = getChunks(view.state)?.chunks ?? [];
+    const navigation = chunkNavigationState(chunks, view.state.selection.main.head);
+    chunksListenerRef.current?.({
+      hasPrevious: navigation.hasPrevious,
+      hasNext: navigation.hasNext,
+      marks: buildChunkOverviewMarks(chunks, view.state.doc),
+      chunkCount: chunks.length,
+    });
+  }, []);
+
+  const save = useCallback(
+    async (overwrite = false): Promise<void> => {
+      const current = diffDrafts.getEntry(taskId, path, mode);
+      if (current.fileHash === null || current.saving) return;
+      if (!current.dirty && !overwrite) return;
+
+      // An overwrite was asked for because the file moved: writing needs the
+      // hash of the newer read, or the write loses the same race again.
+      const expectedHash =
+        overwrite && current.pendingSnapshot !== null
+          ? current.pendingSnapshot.fileHash
+          : current.fileHash;
+      const text = current.draftText;
+      diffDrafts.beginSave(taskId, path, mode);
+      try {
+        const result = await client.invoke('git.saveDiffEdit', {
+          taskId,
+          path,
+          mode,
+          expectedHash,
+          text,
+        });
+        diffDrafts.applySaved(taskId, path, mode, text, result.fileHash);
+        savedListenerRef.current?.();
+      } catch (error) {
+        const stale = errorCode(error) === 'diff_edit_stale';
+        diffDrafts.applySaveError(taskId, path, mode, errorMessage(error), stale);
+        if (!stale) return;
+        // Park the fresh read on the draft: the banner then offers both
+        // `Reload from disk` and `Overwrite file` against the moved file.
+        void client
+          .invoke('git.readDiffEdit', { taskId, path, mode, ...(oldPath ? { oldPath } : {}) })
+          .then(
+            (snapshot) => diffDrafts.applyLoaded(taskId, path, mode, snapshot),
+            () => undefined,
+          );
+      }
+    },
+    [client, taskId, path, oldPath, mode],
+  );
+
+  useEffect(() => {
+    saveRef.current = save;
+  }, [save]);
+
+  const handle = useMemo<CodeMirrorDiffHandle>(
+    () => ({
+      previousChange() {
+        const view = viewRef.current;
+        return view === null ? false : goToPreviousChunk(view);
+      },
+      nextChange() {
+        const view = viewRef.current;
+        return view === null ? false : goToNextChunk(view);
+      },
+      scrollToLine(lineNumber) {
+        const view = viewRef.current;
+        if (view === null) return;
+        const line = view.state.doc.line(
+          Math.min(Math.max(1, Math.round(lineNumber)), view.state.doc.lines),
+        );
+        view.dispatch({
+          selection: { anchor: line.from },
+          effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 40 }),
+        });
+      },
+      save: () => saveRef.current(false),
+      focus() {
+        viewRef.current?.focus();
+      },
+    }),
+    [],
+  );
+
+  useEffect(() => {
+    if (editorHandleRef === undefined) return;
+    editorHandleRef.current = handle;
+    return () => {
+      if (editorHandleRef.current === handle) editorHandleRef.current = null;
+    };
+  }, [editorHandleRef, handle]);
+
+  /**
+   * The read. A clean entry is re-read silently on every watcher tick; a dirty
+   * one is re-read too, and `loadedDiffDraft` decides whether that only
+   * refreshes the baseline or raises the conflict banner.
+   */
+  useEffect(() => {
+    let active = true;
+    if (diffDrafts.getEntry(taskId, path, mode).fileHash === null) {
+      diffDrafts.beginLoad(taskId, path, mode);
+    }
+    void client
+      .invoke('git.readDiffEdit', { taskId, path, mode, ...(oldPath ? { oldPath } : {}) })
+      .then(
+        (snapshot) => {
+          if (active) diffDrafts.applyLoaded(taskId, path, mode, snapshot);
+        },
+        (error: unknown) => {
+          if (!active) return;
+          const message = errorMessage(error);
+          if (diffDrafts.getEntry(taskId, path, mode).fileHash === null) {
+            const code = errorCode(error);
+            if (UNSUPPORTED_CODES.has(code)) {
+              const handler = unsupportedRef.current;
+              if (handler !== undefined) {
+                handler(code, message);
+                return;
+              }
+            }
+          }
+          diffDrafts.applyLoadError(taskId, path, mode, message);
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [client, taskId, path, oldPath, mode, refreshKey]);
+
+  // The view itself: created once the file is known, destroyed with the editor
+  // or when another file, task or mode takes its place.
+  useEffect(() => {
+    if (!mounted) return;
+    const host = hostRef.current;
+    if (host === null) return;
+
+    initialScrolledRef.current = embedded;
+    const initial = diffDrafts.getEntry(taskId, path, mode);
+    originalRef.current = initial.originalText;
+    mergeOptionsRef.current = { collapseUnchanged, readOnly };
+    appliedRef.current = { readOnly, wordWrap, extra };
+
+    const state = EditorState.create({
+      doc: initial.draftText,
+      extensions: [
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        highlightActiveLine(),
+        history(),
+        drawSelection(),
+        search({ top: true }),
+        diffEditorTheme,
+        diffHighlightStyle,
+        langCompartment.of([]),
+        mergeCompartment.of(buildMergeExtension(initial.originalText, collapseUnchanged, readOnly)),
+        readOnlyCompartment.of(readOnlyExtension(readOnly)),
+        wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
+        extraCompartment.of([...extra]),
+        keymap.of([
+          {
+            key: 'Mod-s',
+            preventDefault: true,
+            run: () => {
+              void saveRef.current(false);
+              return true;
+            },
+          },
+          ...defaultKeymap,
+          ...historyKeymap,
+          ...searchKeymap,
+          indentWithTab,
+        ]),
+        EditorView.updateListener.of((update) => {
+          const ownSync = update.transactions.some(
+            (tr) => tr.docChanged && tr.annotation(syncAnnotation) === true,
+          );
+          if (update.docChanged && !ownSync) {
+            diffDrafts.setDraftText(taskId, path, mode, update.state.doc.toString());
+          }
+          const changed =
+            update.docChanged ||
+            update.selectionSet ||
+            update.transactions.some((tr) => tr.effects.length > 0);
+          if (changed) publishChunks(update.view);
+        }),
+        EditorView.domEventHandlers({
+          // `CenterPane` closes the Diff tab on a document-level Escape, and the
+          // editor has to win the key first: the search panel closes, the tab
+          // does not. Both the default and the propagation are stopped because
+          // the panel listens on `document` and checks `defaultPrevented`.
+          keydown: (event, view) => {
+            if (event.key !== 'Escape') return false;
+            if (searchPanelOpen(view.state)) closeSearchPanel(view);
+            event.preventDefault();
+            event.stopPropagation();
+            return true;
+          },
+        }),
+      ],
+    });
+
+    const view = new EditorView({ state, parent: host });
+    viewRef.current = view;
+
+    // `CenterPane` closes the Diff tab from a bubble-phase listener on
+    // `document`. CodeMirror's own handlers (the search panel among them) run
+    // on the way up, so a listener on the host sees the key after they had
+    // their chance and stops it before it can reach the document.
+    const onHostKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    host.addEventListener('keydown', onHostKeyDown);
+
+    let active = true;
+    void loadDiffLanguage(path).then((language) => {
+      if (!active || language === null) return;
+      view.dispatch({ effects: langCompartment.reconfigure(language) });
+    });
+
+    publishChunks(view);
+
+    return () => {
+      active = false;
+      host.removeEventListener('keydown', onHostKeyDown);
+      view.destroy();
+      viewRef.current = null;
+    };
+  }, [
+    mounted,
+    taskId,
+    path,
+    mode,
+    embedded,
+    langCompartment,
+    mergeCompartment,
+    readOnlyCompartment,
+    wrapCompartment,
+    extraCompartment,
+    publishChunks,
+  ]);
+
+  // The draft is the truth: a reload, a discard or another panel's write moves
+  // the document too. The annotation keeps the round trip from writing it back.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view === null) return;
+    if (view.state.doc.toString() === entry.draftText) return;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: entry.draftText },
+      annotations: syncAnnotation.of(true),
+    });
+  }, [entry.draftText]);
+
+  // The baseline moved (the index or the base ref changed): only the deleted
+  // side of the diff is rebuilt, the user's text, its undo history and the
+  // cursor stay. `collapseUnchanged` and `readOnly` live in the same extension,
+  // so they ride along.
+  useEffect(() => {
+    const options = mergeOptionsRef.current;
+    if (
+      originalRef.current === entry.originalText &&
+      options.collapseUnchanged === collapseUnchanged &&
+      options.readOnly === readOnly
+    ) {
+      return;
+    }
+    originalRef.current = entry.originalText;
+    mergeOptionsRef.current = { collapseUnchanged, readOnly };
+    const view = viewRef.current;
+    if (view === null) return;
+    view.dispatch({
+      effects: mergeCompartment.reconfigure(
+        buildMergeExtension(entry.originalText, collapseUnchanged, readOnly),
+      ),
+    });
+  }, [entry.originalText, collapseUnchanged, readOnly, mergeCompartment]);
+
+  useEffect(() => {
+    if (appliedRef.current.readOnly === readOnly) return;
+    appliedRef.current = { ...appliedRef.current, readOnly };
+    const view = viewRef.current;
+    if (view === null) return;
+    view.dispatch({ effects: readOnlyCompartment.reconfigure(readOnlyExtension(readOnly)) });
+  }, [readOnly, readOnlyCompartment]);
+
+  useEffect(() => {
+    if (appliedRef.current.wordWrap === wordWrap) return;
+    appliedRef.current = { ...appliedRef.current, wordWrap };
+    const view = viewRef.current;
+    if (view === null) return;
+    view.dispatch({
+      effects: wrapCompartment.reconfigure(wordWrap ? EditorView.lineWrapping : []),
+    });
+  }, [wordWrap, wrapCompartment]);
+
+  useEffect(() => {
+    if (appliedRef.current.extra === extra) return;
+    appliedRef.current = { ...appliedRef.current, extra };
+    const view = viewRef.current;
+    if (view === null) return;
+    view.dispatch({ effects: extraCompartment.reconfigure([...extra]) });
+  }, [extra, extraCompartment]);
+
+  useEffect(() => {
+    if (discard) keepEditingRef.current?.focus();
+  }, [discard]);
+
+  const dirty = entry.dirty;
+  const saving = entry.saving;
+  const status = saving ? 'Saving...' : dirty ? 'Unsaved changes' : 'Saved';
+  const conflict = entry.externalChange || entry.saveConflict;
+
+  return (
+    <div
+      className={`diff-cm-editor${embedded ? ' diff-cm-editor-embedded' : ''}`}
+      onKeyDown={(event) => {
+        // The inline `Discard unsaved changes?` prompt owns Escape while it is
+        // up, exactly like the old line editor: cancel the prompt, keep the
+        // draft, and never let the key reach the document listener that closes
+        // the Diff tab.
+        if (!discard || event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        setDiscard(false);
+        viewRef.current?.focus();
+      }}
+    >
+      <div className="diff-cm-bar">
+        {showPath ? (
+          <span className="diff-cm-path" title={path}>
+            {shortPath(path)}
+          </span>
+        ) : null}
+        <span role="status" className="diff-cm-status">
+          {mounted ? status : entry.error === null ? '' : 'Not editable'}
+        </span>
+        <div className="diff-cm-actions">
+          {discard ? (
+            <>
+              <span role="status">Discard unsaved changes?</span>
+              <button
+                ref={keepEditingRef}
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setDiscard(false)}
+              >
+                Keep editing
+              </button>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => {
+                  setDiscard(false);
+                  diffDrafts.discardDraft(taskId, path, mode);
+                }}
+              >
+                Discard draft
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!dirty || saving}
+                onClick={() => setDiscard(true)}
+              >
+                Discard
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!dirty || saving}
+                title="Save file (Ctrl+S)"
+                onClick={() => void save(false)}
+              >
+                Save
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+      {conflict ? (
+        <div role="alert" className="diff-cm-banner">
+          <span>The file changed on disk while you had unsaved edits.</span>
+          <span className="diff-cm-actions">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => diffDrafts.acceptExternalReload(taskId, path, mode)}
+            >
+              Reload from disk
+            </Button>
+            <Button size="sm" variant="danger" onClick={() => void save(true)}>
+              Overwrite file
+            </Button>
+          </span>
+        </div>
+      ) : entry.error !== null && mounted ? (
+        <div role="alert" className="diff-cm-banner">
+          {entry.error}
+        </div>
+      ) : null}
+      {staleComments.length > 0 && renderStaleComments !== undefined ? (
+        <div className="diff-cm-stale">
+          <div className="diff-cm-stale-head">Outdated notes</div>
+          {renderStaleComments(staleComments)}
+        </div>
+      ) : null}
+      {mounted ? (
+        <div className="diff-cm-host" ref={hostRef} />
+      ) : (
+        <p role={entry.error === null ? 'status' : 'alert'} className="diff-cm-empty">
+          {entry.error === null ? 'Loading file...' : entry.error}
+        </p>
+      )}
+    </div>
+  );
+}

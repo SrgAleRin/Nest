@@ -17,6 +17,7 @@ import { TerminalPane } from './TerminalPane';
 import { CenterToolTabs, NewTabControl, SessionTabStrip } from './TerminalTabs';
 import { useGitTaskMemory } from '../state/GitSnapshotProvider';
 import { conflictDrafts } from '../state/conflictDrafts';
+import { diffDrafts } from '../state/diffDrafts';
 import type {
   CenterSurface,
   CenterTabId,
@@ -93,30 +94,63 @@ export function CenterPane(props: CenterPaneProps) {
   const onCloseTab = props.onCloseTab;
   const conflictPath = conflictTarget?.path ?? null;
   const conflictDraft = useConflictDraft(taskId ?? '', conflictPath ?? '');
-  /** Closing the conflict editor while its draft is unsaved asks first. */
-  const [discardDraft, setDiscardDraft] = useState<ConfirmRequest | null>(null);
+  /**
+   * Closing a tab that holds unsaved text asks first, and the confirmation
+   * owns the answer until it is given: `conflict` for the merged file, `diff`
+   * for the in-place editor's drafts of the whole task.
+   */
+  const [discardDraft, setDiscardDraft] = useState<{
+    tab: 'conflict' | 'diff';
+    request: ConfirmRequest;
+  } | null>(null);
 
   const closeTab = (tab: CenterTabId): void => {
     if (tab === 'conflict' && conflictDraft.dirty) {
       setDiscardDraft({
-        title: `Discard the unsaved result of ${conflictPath ? basename(conflictPath) : 'this conflict'}?`,
-        body: [
-          'The editor holds changes that were never saved to the file.',
-          'Closing the tab drops them and reads the conflict from disk again.',
-        ],
-        acceptLabel: 'Discard and close',
-        destructive: true,
+        tab: 'conflict',
+        request: {
+          title: `Discard the unsaved result of ${conflictPath ? basename(conflictPath) : 'this conflict'}?`,
+          body: [
+            'The editor holds changes that were never saved to the file.',
+            'Closing the tab drops them and reads the conflict from disk again.',
+          ],
+          acceptLabel: 'Discard and close',
+          destructive: true,
+        },
+      });
+      return;
+    }
+    // The diff drafts live outside the panel, so a tab that looks clean can
+    // still hold text the user typed and never saved.
+    if (tab === 'diff' && taskId !== null && diffDrafts.hasDirtyForTask(taskId)) {
+      setDiscardDraft({
+        tab: 'diff',
+        request: {
+          title: 'Discard unsaved diff edits?',
+          body: [
+            'The diff editor holds changes that were never saved to disk.',
+            'Closing the tab drops the unsaved drafts.',
+          ],
+          acceptLabel: 'Discard and close',
+          destructive: true,
+        },
       });
       return;
     }
     onCloseTab(tab);
   };
 
-  /** The user agreed: the draft goes, so reopening the tab reads the file. */
+  /** The user agreed: the drafts go, so reopening the tab reads the files. */
   const discardAndClose = (): void => {
-    if (taskId !== null && conflictPath !== null) conflictDrafts.forget(taskId, conflictPath);
+    const pending = discardDraft;
     setDiscardDraft(null);
-    onCloseTab('conflict');
+    if (pending === null) return;
+    if (pending.tab === 'conflict') {
+      if (taskId !== null && conflictPath !== null) conflictDrafts.forget(taskId, conflictPath);
+    } else if (taskId !== null) {
+      diffDrafts.discardDirtyForTask(taskId);
+    }
+    onCloseTab(pending.tab);
   };
 
   // Escape closes the active tool tab. A panel that owns the key first (the
@@ -289,7 +323,7 @@ export function CenterPane(props: CenterPaneProps) {
 
       {discardDraft !== null ? (
         <ConfirmAction
-          request={discardDraft}
+          request={discardDraft.request}
           onAccept={discardAndClose}
           onCancel={() => setDiscardDraft(null)}
         />

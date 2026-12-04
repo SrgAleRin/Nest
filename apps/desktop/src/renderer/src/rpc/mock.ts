@@ -218,6 +218,14 @@ export function createMockClient(): NestClient {
       'const listeners = new Map<string, Set<Listener>>();\n\nexport function onSessionData(sessionId: string, listener: Listener) {\n  const set = listeners.get(sessionId) ?? new Set();\n  set.add(listener);\n  listeners.set(sessionId, set);\n}\n',
   };
 
+  /**
+   * Baseline side of the fixture diff. The preview has no index, so the one
+   * modified fixture file reuses its own content and a new file starts empty.
+   */
+  const mockBaselineText: Record<string, string> = {
+    'src/App.tsx': mockFileContent['src/App.tsx'] ?? '',
+  };
+
   const harnesses: HarnessProfile[] = [
     {
       id: 'claude',
@@ -580,6 +588,10 @@ export function createMockClient(): NestClient {
     }
     return `mock-${hash.toString(16).padStart(8, '0')}`;
   };
+
+  /** Deterministic 64-hex stand-in for the sha256 of a diff edit snapshot. */
+  const mockDigest = (value: string): string =>
+    Array.from({ length: 8 }, (_, index) => mockHash(`${index}:${value}`).slice(5)).join('');
 
   const conflictSnapshot = (taskId: string, path: string): ConflictSnapshot => {
     const file = conflictFiles.get(path);
@@ -1856,6 +1868,21 @@ export function createMockClient(): NestClient {
         emit({ type: 'git:changed', taskId: String(params.taskId) });
         return status;
       }
+      case 'git.readDiffEdit': {
+        const path = String(params.path ?? '');
+        const text = mockFileContent[path] ?? `// ${path}\n`;
+        // The mock has no index, so the baseline is the fixture file the diff
+        // hunk was taken from.
+        return {
+          text,
+          originalText: mockBaselineText[path] ?? '',
+          fileHash: mockDigest(text),
+        };
+      }
+      case 'git.saveDiffEdit':
+        // Nothing is written in the preview; the hash only has to be stable and
+        // match the sha256 shape the real client returns.
+        return { fileHash: mockDigest(String(params.text ?? '')) };
       case 'git.operationStatus':
         return {
           operation,
