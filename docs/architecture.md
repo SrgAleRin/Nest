@@ -4,22 +4,22 @@
 
 ## 0. Decisions
 
-| # | Decision | Consequence |
-|---|---|---|
-| ADR-001 | **Electron**, not Tauri | a proven `node-pty` + `xterm` stack on Windows; Tauri 2 stays a future experiment, not the MVP |
-| ADR-002 | **Windows-first** | Windows 11 is the primary target for CI and manual tests; macOS is secondary; Linux is best effort |
-| ADR-003 | **The main checkout is the project's singleton workspace** | you can work without a worktree; one per project, never deleted, sessions and git stay available |
-| ADR-004 | **No daemon in the MVP** | closing the window hides Nest in the tray and PTYs keep running; a full quit ends the PTYs and live sessions resume automatically through harness resume; scrollback is preserved |
-| ADR-005 | **MVP harness profiles** | [CC], Codex, [DSH], OpenCode, pi, GitHub Copilot CLI, ZCode, Qwen Code, the built-in terminal, custom |
-| ADR-006 | **Diff comments are in the MVP** | stored in SQLite, anchored to task/file/line, sent to the active PTY session |
-| ADR-007 | **No PR providers in the MVP** | commit/push only; GitHub/GitLab PRs and checks come later |
-| ADR-008 | **Remote/SSH/mobile is a long box** | `HostAdapter` stays thin and local; remote is not designed |
-| ADR-009 | **No spike** | Orca confirmed Electron + PTY + worktrees; we start with Phase 1 right away |
-| ADR-010 | **SQLite through `node:sqlite`** | built into Node 24 inside Electron 45: no native rebuild, WAL, synchronous API; moving to `better-sqlite3` later stays behind the thin `Db` interface |
-| ADR-011 | **One change context per task** (implemented) | `Source Control`, the list and the diff share the state of the selected workspace; git and the existing IPC stay the source of data, see §7.2.2 |
-| ADR-012 | **Card-based left workspace panel** (implemented) | instead of a session tree and a separate `Activity` block the sidebar is built from task cards following the Orca model: aggregated status, `Agent Activity` smart sorting, grouping/filters in `localStorage` and archive/pin/stage in SQLite, see §6.5.1 and the [plan](left-panel-plan.md) |
-| ADR-013 | **Extensions: data themes, sandboxed plugins** (implemented) | a theme pack carries colour values only and falls back to the built-in theme when it is missing; plugin code runs in its own hidden window on its own session partition, contributes declarative UI only, gets explicit capabilities with consent and per-plugin storage, see the [plan](extensions-plan.md) |
-| ADR-014 | **Composite project folders** (implemented) | a project stays exactly one Git repository; a folder the user picked once is stored as a `project_roots` row and the sidebar tree derives its members from the registered project paths, so a grouping owns no project, task or file and removing it changes nothing on disk, see the [plan](composite-projects-plan.md) |
+| #       | Decision                                                     | Consequence                                                                                                                                                                                                                                                                                                              |
+| ------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| ADR-001 | **Electron**, not Tauri                                      | a proven `node-pty` + `xterm` stack on Windows; Tauri 2 stays a future experiment, not the MVP                                                                                                                                                                                                                           |
+| ADR-002 | **Windows-first**                                            | Windows 11 is the primary target for CI and manual tests; macOS is secondary; Linux is best effort                                                                                                                                                                                                                       |
+| ADR-003 | **The main checkout is the project's singleton workspace**   | you can work without a worktree; one per project, never deleted, sessions and git stay available                                                                                                                                                                                                                         |
+| ADR-004 | **No daemon in the MVP**                                     | closing the window hides Nest in the tray and PTYs keep running; a full quit ends the PTYs and live sessions resume automatically through harness resume; scrollback is preserved                                                                                                                                        |
+| ADR-005 | **MVP harness profiles**                                     | [CC], Codex, [DSH], OpenCode, pi, GitHub Copilot CLI, ZCode, Qwen Code, the built-in terminal, custom                                                                                                                                                                                                                    |
+| ADR-006 | **Diff comments are in the MVP**                             | stored in SQLite, anchored to task/file/line, sent to the active PTY session                                                                                                                                                                                                                                             |
+| ADR-007 | **No PR providers in the MVP**                               | commit/push only; GitHub/GitLab PRs and checks come later                                                                                                                                                                                                                                                                |
+| ADR-008 | **Remote/SSH/mobile is a long box**                          | `HostAdapter` stays thin and local; remote is not designed                                                                                                                                                                                                                                                               |
+| ADR-009 | **No spike**                                                 | Orca confirmed Electron + PTY + worktrees; we start with Phase 1 right away                                                                                                                                                                                                                                              |
+| ADR-010 | **SQLite through `node:sqlite`**                             | built into Node 24 inside Electron 45: no native rebuild, WAL, synchronous API; moving to `better-sqlite3` later stays behind the thin `Db` interface                                                                                                                                                                    |
+| ADR-011 | **One change context per task** (implemented)                | `Source Control`, the list and the diff share the state of the selected workspace; git and the existing IPC stay the source of data, see §7.2.2                                                                                                                                                                          |
+| ADR-012 | **Card-based left workspace panel** (implemented)            | instead of a session tree and a separate `Activity` block the sidebar is built from task cards following the Orca model: aggregated status, `Agent Activity` smart sorting, grouping/filters in `localStorage` and archive/pin/stage in SQLite, see §6.5.1 and the [plan](left-panel-plan.md)                            |
+| ADR-013 | **Extensions: data themes, sandboxed plugins** (implemented) | a theme pack carries colour values only and falls back to the built-in theme when it is missing; plugin code runs in its own hidden window on its own session partition, contributes declarative UI only, gets explicit capabilities with consent and per-plugin storage, see the [plan](extensions-plan.md)             |
+| ADR-014 | **Composite project folders** (implemented)                  | a project stays exactly one Git repository; a folder the user picked once is stored as a `project_roots` row and the sidebar tree derives its members from the registered project paths, so a grouping owns no project, task or file and removing it changes nothing on disk, see the [plan](composite-projects-plan.md) |
 
 Tauri note: if an installer under 30 MB, a mobile client or a minimal runtime is needed later, we do a
 separate spike on Tauri 2 + `portable-pty` + `xterm`. It is not a one-button migration: the Node core
@@ -28,26 +28,26 @@ and on numbers, not by default.
 
 ## 1. TL;DR
 
-| Layer | Choice |
-|---|---|
-| Desktop shell | Electron 45 |
-| UI | React 19 + TypeScript + Vite (`electron-vite`) |
-| Styles | Tailwind CSS 4 + design tokens and own primitives in `packages/ui` |
-| State | React state in the foundation; Zustand + TanStack Query when the need appears |
-| Terminal | `@xterm/xterm` + `@xterm/addon-fit` + `@xterm/addon-search` |
-| PTY | `node-pty` (ConPTY on Windows) |
-| DB | SQLite through `node:sqlite` (Node 24 in Electron 45), WAL |
-| Git | the system `git` through `node:child_process` |
-| Watcher | `@parcel/watcher` on the workspace and the project git directory; 350 ms debounce, a `git:changed` event per task |
-| Diff | `git diff` + our own parser; `both`/`unstaged`/`staged`/`base` modes, every response carries the comparison descriptor; virtualized viewer and Shiki highlighting (JS engine, grammars on demand) |
-| Review comments | SQLite + inline threads in the diff; sending into the active PTY session |
-| PR | not in the MVP; GitHub/GitLab and checks later |
-| Validation | `zod` on the IPC boundary |
-| Build | `electron-builder` (NSIS / dmg / AppImage) |
-| Tests | Vitest + Playwright |
-| Platforms | Windows-first; macOS secondary; Linux best effort |
-| Task kinds | `worktree` (default) + `checkout` (the singleton main checkout) |
-| Sessions | no daemon in the MVP: closing the window hides the app in the tray and the PTYs live on; a full quit ends the PTYs and live sessions resume through `--continue`/`resume` |
+| Layer           | Choice                                                                                                                                                                                            |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Desktop shell   | Electron 45                                                                                                                                                                                       |
+| UI              | React 19 + TypeScript + Vite (`electron-vite`)                                                                                                                                                    |
+| Styles          | Tailwind CSS 4 + design tokens and own primitives in `packages/ui`                                                                                                                                |
+| State           | React state in the foundation; Zustand + TanStack Query when the need appears                                                                                                                     |
+| Terminal        | `@xterm/xterm` + `@xterm/addon-fit` + `@xterm/addon-search`                                                                                                                                       |
+| PTY             | `node-pty` (ConPTY on Windows)                                                                                                                                                                    |
+| DB              | SQLite through `node:sqlite` (Node 24 in Electron 45), WAL                                                                                                                                        |
+| Git             | the system `git` through `node:child_process`                                                                                                                                                     |
+| Watcher         | `@parcel/watcher` on the workspace and the project git directory; 350 ms debounce, a `git:changed` event per task                                                                                 |
+| Diff            | `git diff` + our own parser; `both`/`unstaged`/`staged`/`base` modes, every response carries the comparison descriptor; virtualized viewer and Shiki highlighting (JS engine, grammars on demand) |
+| Review comments | SQLite + inline threads in the diff; sending into the active PTY session                                                                                                                          |
+| PR              | not in the MVP; GitHub/GitLab and checks later                                                                                                                                                    |
+| Validation      | `zod` on the IPC boundary                                                                                                                                                                         |
+| Build           | `electron-builder` (NSIS / dmg / AppImage)                                                                                                                                                        |
+| Tests           | Vitest + Playwright                                                                                                                                                                               |
+| Platforms       | Windows-first; macOS secondary; Linux best effort                                                                                                                                                 |
+| Task kinds      | `worktree` (default) + `checkout` (the singleton main checkout)                                                                                                                                   |
+| Sessions        | no daemon in the MVP: closing the window hides the app in the tray and the PTYs live on; a full quit ends the PTYs and live sessions resume through `--continue`/`resume`                         |
 
 A pnpm monorepo. The core (`packages/core`) is plain Node code that lives in the main process today
 and can later be moved into a separate daemon without rewriting the UI.
@@ -127,20 +127,21 @@ Why not a separate daemon right away:
 
 Plain Node, no Electron imports.
 
-| Module | Responsibility |
-|---|---|
-| `db` | SQLite connection, migrations, prepared statements |
-| `projects` | repository registration, base ref, settings |
-| `tasks` | worktree + main checkout, statuses, archive |
-| `git` | status, diff, stage, commit, push, worktree list; the project root for a checkout |
-| `comments` | review comments: CRUD, anchor task/file/line, sending into a session |
-| `sessions` | PTY launch, lifecycle, statuses, scrollback; no daemon in the MVP |
-| `settings` | application settings: disabled harness profiles, custom command, theme selection |
-| `extensions` | extension packages: validation, install/enable/remove, theme resolution, consent |
-| `plugins` | per-plugin storage and settings, scoped to the extension id |
-| `harness` | profile registry, installed detection, resume |
-| `hosts` | `HostAdapter`; only `LocalHost` today |
-| `rpc` | method registration, validation, errors |
+| Module       | Responsibility                                                                                            |
+| ------------ | --------------------------------------------------------------------------------------------------------- |
+| `db`         | SQLite connection, migrations, prepared statements                                                        |
+| `projects`   | repository registration, base ref, settings                                                               |
+| `tasks`      | worktree + main checkout, statuses, archive                                                               |
+| `git`        | status, diff, stage, commit, push, worktree list; the project root for a checkout                         |
+| `comments`   | review comments: CRUD, anchor task/file/line, sending into a session                                      |
+| `sessions`   | PTY launch, lifecycle, statuses, scrollback; no daemon in the MVP                                         |
+| `settings`   | application settings: disabled harness profiles, custom command, theme selection                          |
+| `extensions` | extension packages: validation, install/enable/remove, theme resolution, consent                          |
+| `plugins`    | per-plugin storage and settings, scoped to the extension id                                               |
+| `usage`      | provider quotas for the status bar: Codex rate limits and rollout totals, reseller billing, Copilot quota |
+| `harness`    | profile registry, installed detection, resume                                                             |
+| `hosts`      | `HostAdapter`; only `LocalHost` today                                                                     |
+| `rpc`        | method registration, validation, errors                                                                   |
 
 `watcher` lives in `apps/desktop/src/main`: `@parcel/watcher` is a native module and the main bundle
 keeps dependencies external, so `packages/core` stays plain Node code without native requires.
@@ -242,70 +243,201 @@ export const CommentSchema = z.object({
 });
 
 export const rpcContract = {
-  'projects.list':    { input: z.void(), output: z.array(ProjectSchema) },
-  'projects.add':     { input: z.object({ path: z.string() }), output: z.object({ project: ProjectSchema, checkout: TaskSchema }) },
-  'projects.update':  { input: z.object({ projectId: z.string(), name: z.string().optional(), setupScript: z.string().nullable().optional(), defaultBaseRef: z.string().nullable().optional(), hidden: z.boolean().optional() }), output: ProjectSchema },
+  'projects.list': { input: z.void(), output: z.array(ProjectSchema) },
+  'projects.add': {
+    input: z.object({ path: z.string() }),
+    output: z.object({ project: ProjectSchema, checkout: TaskSchema }),
+  },
+  'projects.update': {
+    input: z.object({
+      projectId: z.string(),
+      name: z.string().optional(),
+      setupScript: z.string().nullable().optional(),
+      defaultBaseRef: z.string().nullable().optional(),
+      hidden: z.boolean().optional(),
+    }),
+    output: ProjectSchema,
+  },
   'projects.reorder': { input: z.object({ projectIds: z.array(z.string()) }), output: z.void() },
-  'projects.remove':  { input: z.object({ projectId: z.string() }), output: z.void() },
-  'projects.discover': { input: z.object({ path: z.string() }), output: ProjectDiscoveryResultSchema },
-  'projects.import':  { input: z.object({ rootPath: z.string(), paths: z.array(z.string()), saveRoot: z.boolean().optional() }), output: ProjectImportResultSchema },
+  'projects.remove': { input: z.object({ projectId: z.string() }), output: z.void() },
+  'projects.discover': {
+    input: z.object({ path: z.string() }),
+    output: ProjectDiscoveryResultSchema,
+  },
+  'projects.import': {
+    input: z.object({
+      rootPath: z.string(),
+      paths: z.array(z.string()),
+      saveRoot: z.boolean().optional(),
+    }),
+    output: ProjectImportResultSchema,
+  },
   'projects.listRoots': { input: z.void(), output: z.array(ProjectRootSchema) },
   'projects.removeRoot': { input: z.object({ rootId: z.string() }), output: z.void() },
 
-  'tasks.list':    { input: z.object({ projectId: z.string().optional(), includeArchived: z.boolean().optional() }), output: z.array(TaskSchema) },
-  'tasks.create':  { input: z.object({
-    projectId: z.string(),
-    title: z.string().min(1),
-    baseRef: z.string().optional(),
-    setupScript: z.string().nullable().optional(),
-    operationId: z.string(),
-  }), output: TaskSchema },
-  'tasks.update':  { input: z.object({ taskId: z.string(), title: z.string().optional(), workflowStatus: z.enum(['todo', 'in_progress', 'in_review', 'done']).optional(), pinned: z.boolean().optional(), notes: z.string().nullable().optional(), unread: z.boolean().optional(), sortOrder: z.number().optional() }), output: TaskSchema },
+  'tasks.list': {
+    input: z.object({ projectId: z.string().optional(), includeArchived: z.boolean().optional() }),
+    output: z.array(TaskSchema),
+  },
+  'tasks.create': {
+    input: z.object({
+      projectId: z.string(),
+      title: z.string().min(1),
+      baseRef: z.string().optional(),
+      setupScript: z.string().nullable().optional(),
+      operationId: z.string(),
+    }),
+    output: TaskSchema,
+  },
+  'tasks.update': {
+    input: z.object({
+      taskId: z.string(),
+      title: z.string().optional(),
+      workflowStatus: z.enum(['todo', 'in_progress', 'in_review', 'done']).optional(),
+      pinned: z.boolean().optional(),
+      notes: z.string().nullable().optional(),
+      unread: z.boolean().optional(),
+      sortOrder: z.number().optional(),
+    }),
+    output: TaskSchema,
+  },
   'tasks.archive': { input: z.object({ taskId: z.string() }), output: TaskSchema },
   'tasks.restore': { input: z.object({ taskId: z.string() }), output: TaskSchema },
   'tasks.reorder': { input: z.object({ taskIds: z.array(z.string()) }), output: z.void() },
-  'tasks.remove':  { input: z.object({ taskId: z.string(), force: z.boolean().optional(), deleteBranch: z.boolean().optional() }), output: z.void() },
+  'tasks.remove': {
+    input: z.object({
+      taskId: z.string(),
+      force: z.boolean().optional(),
+      deleteBranch: z.boolean().optional(),
+    }),
+    output: z.void(),
+  },
   'tasks.openCheckout': { input: z.object({ projectId: z.string() }), output: TaskSchema },
 
-  'sessions.start':  { input: z.object({ taskId: z.string(), harnessId: z.string(), cols: z.number(), rows: z.number() }), output: SessionSchema },
-  'sessions.write':  { input: z.object({ id: z.string(), data: z.string() }), output: z.void() },
-  'sessions.resize': { input: z.object({ id: z.string(), cols: z.number(), rows: z.number() }), output: z.void() },
-  'sessions.stop':   { input: z.object({ id: z.string(), force: z.boolean().optional() }), output: z.void() },
-  'sessions.list':   { input: z.object({ taskId: z.string().optional() }), output: z.array(SessionSchema) },
+  'sessions.start': {
+    input: z.object({
+      taskId: z.string(),
+      harnessId: z.string(),
+      cols: z.number(),
+      rows: z.number(),
+    }),
+    output: SessionSchema,
+  },
+  'sessions.write': { input: z.object({ id: z.string(), data: z.string() }), output: z.void() },
+  'sessions.resize': {
+    input: z.object({ id: z.string(), cols: z.number(), rows: z.number() }),
+    output: z.void(),
+  },
+  'sessions.stop': {
+    input: z.object({ id: z.string(), force: z.boolean().optional() }),
+    output: z.void(),
+  },
+  'sessions.list': {
+    input: z.object({ taskId: z.string().optional() }),
+    output: z.array(SessionSchema),
+  },
 
   'git.status': { input: z.object({ taskId: z.string() }), output: GitStatusSchema },
-  'git.diff':   { input: z.object({ taskId: z.string(), path: z.string().optional(), mode: DiffModeSchema.optional() }), output: GitDiffSchema /* files + descriptor */ },
-  'git.stage':  { input: z.object({ taskId: z.string(), paths: z.array(z.string()) }), output: GitStatusSchema },
-  'git.unstage':{ input: z.object({ taskId: z.string(), paths: z.array(z.string()) }), output: GitStatusSchema },
-  'git.commit': { input: z.object({ taskId: z.string(), message: z.string().min(1), stageAll: z.boolean().optional(), amend: z.boolean().optional() }), output: z.object({ hash: z.string(), summary: z.string() }) },
-  'git.push':   { input: z.object({ taskId: z.string(), force: z.boolean().optional(), publish: z.boolean().optional() }), output: z.object({ output: z.string() }) },
-  'git.log':    { input: z.object({ taskId: z.string(), ref: z.string().optional(), limit: z.number().int().optional(), skip: z.number().int().optional() }), output: GitLogSchema },
-  'git.commitDetail': { input: z.object({ taskId: z.string(), hash: z.string() }), output: GitCommitDetailSchema },
+  'git.diff': {
+    input: z.object({
+      taskId: z.string(),
+      path: z.string().optional(),
+      mode: DiffModeSchema.optional(),
+    }),
+    output: GitDiffSchema /* files + descriptor */,
+  },
+  'git.stage': {
+    input: z.object({ taskId: z.string(), paths: z.array(z.string()) }),
+    output: GitStatusSchema,
+  },
+  'git.unstage': {
+    input: z.object({ taskId: z.string(), paths: z.array(z.string()) }),
+    output: GitStatusSchema,
+  },
+  'git.commit': {
+    input: z.object({
+      taskId: z.string(),
+      message: z.string().min(1),
+      stageAll: z.boolean().optional(),
+      amend: z.boolean().optional(),
+    }),
+    output: z.object({ hash: z.string(), summary: z.string() }),
+  },
+  'git.push': {
+    input: z.object({
+      taskId: z.string(),
+      force: z.boolean().optional(),
+      publish: z.boolean().optional(),
+    }),
+    output: z.object({ output: z.string() }),
+  },
+  'git.log': {
+    input: z.object({
+      taskId: z.string(),
+      ref: z.string().optional(),
+      limit: z.number().int().optional(),
+      skip: z.number().int().optional(),
+    }),
+    output: GitLogSchema,
+  },
+  'git.commitDetail': {
+    input: z.object({ taskId: z.string(), hash: z.string() }),
+    output: GitCommitDetailSchema,
+  },
   'git.branches': { input: z.object({ taskId: z.string() }), output: GitBranchesSchema },
-  'git.compare': { input: z.object({ taskId: z.string(), base: z.string(), head: z.string().optional() }), output: GitCompareSchema },
-  'git.fetch':  { input: z.object({ taskId: z.string() }), output: z.object({ output: z.string() }) },
-  'git.pull':   { input: z.object({ taskId: z.string() }), output: z.object({ output: z.string() }) },
-  'git.checkout': { input: z.object({ taskId: z.string(), branch: z.string(), create: z.boolean().optional(), from: z.string().optional() }), output: GitStatusSchema },
-  'git.discard': { input: z.object({ taskId: z.string(), paths: z.array(z.string()) }), output: GitStatusSchema },
+  'git.compare': {
+    input: z.object({ taskId: z.string(), base: z.string(), head: z.string().optional() }),
+    output: GitCompareSchema,
+  },
+  'git.fetch': {
+    input: z.object({ taskId: z.string() }),
+    output: z.object({ output: z.string() }),
+  },
+  'git.pull': { input: z.object({ taskId: z.string() }), output: z.object({ output: z.string() }) },
+  'git.checkout': {
+    input: z.object({
+      taskId: z.string(),
+      branch: z.string(),
+      create: z.boolean().optional(),
+      from: z.string().optional(),
+    }),
+    output: GitStatusSchema,
+  },
+  'git.discard': {
+    input: z.object({ taskId: z.string(), paths: z.array(z.string()) }),
+    output: GitStatusSchema,
+  },
 
-  'comments.list':   { input: z.object({ taskId: z.string(), path: z.string().optional() }), output: z.array(CommentSchema) },
-  'comments.create': { input: z.object({
-    taskId: z.string(),
-    path: z.string(),
-    side: z.enum(['old', 'new']),
-    line: z.number().int().positive(),
-    body: z.string().min(1),
-  }), output: CommentSchema },
-  'comments.update': { input: z.object({
-    id: z.string(),
-    body: z.string().min(1).optional(),
-    status: z.enum(['open', 'sent', 'resolved']).optional(),
-  }), output: CommentSchema },
+  'comments.list': {
+    input: z.object({ taskId: z.string(), path: z.string().optional() }),
+    output: z.array(CommentSchema),
+  },
+  'comments.create': {
+    input: z.object({
+      taskId: z.string(),
+      path: z.string(),
+      side: z.enum(['old', 'new']),
+      line: z.number().int().positive(),
+      body: z.string().min(1),
+    }),
+    output: CommentSchema,
+  },
+  'comments.update': {
+    input: z.object({
+      id: z.string(),
+      body: z.string().min(1).optional(),
+      status: z.enum(['open', 'sent', 'resolved']).optional(),
+    }),
+    output: CommentSchema,
+  },
   'comments.delete': { input: z.object({ id: z.string() }), output: z.void() },
-  'comments.send':   { input: z.object({
-    ids: z.array(z.string()).min(1),
-    sessionId: z.string().optional(),
-  }), output: z.object({ sent: z.number(), sessionId: z.string() }) },
+  'comments.send': {
+    input: z.object({
+      ids: z.array(z.string()).min(1),
+      sessionId: z.string().optional(),
+    }),
+    output: z.object({ sent: z.number(), sessionId: z.string() }),
+  },
 };
 ```
 
@@ -318,7 +450,6 @@ Application settings (the actual methods):
 'notifications.show':  { input: z.object({ title: z.string(), body: z.string(), sessionId: z.string().optional(), urgent: z.boolean().optional() }), output: z.object({ shown: z.boolean() }) },
 'notifications.badge': { input: z.object({ count: z.number().int() }), output: z.void() },
 ```
-
 
 Main → renderer events:
 
@@ -656,11 +787,10 @@ The other global shortcuts are described in `renderer/src/shortcuts.ts` by one p
 - `Ctrl+`` — return the caret to the active terminal.
 
 `Ctrl+Tab`, `Ctrl+Shift+B` and `Ctrl+`` are not taken by the shell, so the xterm handler always returns
-`false` for them.
-`Ctrl+N` (history-next), `Ctrl+B` (backward-char / tmux prefix) and `Ctrl+W` (kill-word) stay with the
+`false`for them.`Ctrl+N`(history-next),`Ctrl+B`(backward-char / tmux prefix) and`Ctrl+W`(kill-word) stay with the
 PTY while focus is inside the terminal: the global listener receives them only when focus is outside
 xterm, otherwise bash loses its bindings.
-While any modal is open (palette, Settings, new task), every shortcut except `Ctrl+Shift+P` is ignored.
+While any modal is open (palette, Settings, new task), every shortcut except`Ctrl+Shift+P` is ignored.
 
 ### 6.10 Loading, empty states and errors
 
@@ -689,10 +819,10 @@ kill them. Skeletons respect `prefers-reduced-motion`.
 
 ### 7.0 Two kinds of workspace
 
-| kind | path | branch | setup | delete |
-|---|---|---|---|---|
-| `worktree` | `~/Nest/worktrees/<project>-<id8>/<task>` | `nest/<slug>` | yes | yes, with a dirty check |
-| `checkout` | the project root | the current branch | no | no, only together with the project |
+| kind       | path                                      | branch             | setup | delete                             |
+| ---------- | ----------------------------------------- | ------------------ | ----- | ---------------------------------- |
+| `worktree` | `~/Nest/worktrees/<project>-<id8>/<task>` | `nest/<slug>`      | yes   | yes, with a dirty check            |
+| `checkout` | the project root                          | the current branch | no    | no, only together with the project |
 
 `checkout` is a singleton: one per project. It is created automatically when a project is added and does
 not take part in `git worktree add/remove`. All git operations for it run in the project root.
@@ -754,35 +884,35 @@ Rollback:
 
 ### 7.2 Commands
 
-| Action | Command |
-|---|---|
-| repo root | `git rev-parse --show-toplevel` |
-| common dir | `git rev-parse --git-common-dir` |
-| current branch | `git rev-parse --abbrev-ref HEAD` (for the main checkout) |
-| base ref | `git symbolic-ref refs/remotes/origin/HEAD` → fallback `origin/main` |
-| status | `git status --porcelain=v1 --branch -z --untracked-files=all` |
-| numstat | per side: `git diff --numstat -z -M --cached` (staged) and `git diff --numstat -z -M` (unstaged) → `stagedAdditions`/`unstagedAdditions`; `0` for untracked, `null` for binary |
-| diff (unstaged) | `git diff --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <path>` |
-| staged diff | `git diff --cached --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <path>` |
-| diff `both` | both calls above, merged per file: a partially staged file appears twice with its own side (`staged`, `unstaged`) |
-| diff `base` | `git diff <base_ref>` where `base_ref` is the ref recorded at task creation (`tasks.base_ref`), otherwise the compare base; the working side includes the index |
-| untracked | read the file and show it as added; binary ones as a placeholder, Nest counts the lines itself (1 MB and the first 200 files limit) |
-| stage | `git add -A -- <path>` |
-| unstage | `git restore --staged -- <path>`; for rename/copy both paths are passed (the source only for rename) |
-| discard | `git restore --source=HEAD --staged --worktree -- <path>`; with `side: unstaged` on a partially staged file — `git restore --worktree -- <path>` (the index is kept); both paths for a rename, only the new one for a copy; untracked — `git clean -f -- <path>` |
-| commit | `git commit -m <message>`; with `amend` — `git commit --amend -m <message>` |
-| push | without an upstream — `git push -u <remote> <branch>`; with its own upstream — `git push`; force — `--force-with-lease` after a confirmation; a foreign upstream — `upstream_mismatch`, publishing only with `publish` |
-| log | `git log --max-count=<n+1> --skip=<m> --format=<NUL fields>`; `scope` → `--topo-order --branches --remotes --tags` (`all`), without `--remotes` (`branches`), `HEAD` (`head`) or a checked `<ref>`; `search` → filtering of the parsed page (subject/body/author/email/hash prefix, a 2000-commit scan window); limit 300; no HEAD — an empty page |
-| commit detail | `git log -1 --format=<meta>` + `git diff <parent> <hash>` (the root one — `git show`, a merge — the first parent) |
-| branches | `git for-each-ref --format=... refs/heads refs/remotes` (the format contains `%(worktreepath)`) + `git symbolic-ref --short -q HEAD`, `git remote -v` |
-| files by revision | `git ls-tree -r -z --name-only <ref> --`, the size — `git cat-file -s <ref>:<path>`, the content — `git show <ref>:<path>` |
-| cross-branch diff | `git merge-base <base> <head>` (otherwise `<base>`) + `git diff --no-color -M --unified=3 <from> <head> [-- <path>]` |
-| compare | `git rev-list --left-right --count <base>...<head>`, `git merge-base`, `git log <base>..<head>`, numstat/name-status from the merge base |
-| fetch | `git fetch --prune` (60 s, without remotes — `no_remotes`) |
-| pull | `git pull --ff-only` (120 s, non-ff — `pull_not_fast_forward`) |
-| checkout | `git switch <branch>`; remote — `git switch --track <remote>`; new — `git switch -c <name> [<from>]` |
-| delete worktree | `git worktree remove <path>`; `--force` only after a dirty-file confirmation |
-| list worktrees | `git worktree list --porcelain` |
+| Action            | Command                                                                                                                                                                                                                                                                                                                                            |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| repo root         | `git rev-parse --show-toplevel`                                                                                                                                                                                                                                                                                                                    |
+| common dir        | `git rev-parse --git-common-dir`                                                                                                                                                                                                                                                                                                                   |
+| current branch    | `git rev-parse --abbrev-ref HEAD` (for the main checkout)                                                                                                                                                                                                                                                                                          |
+| base ref          | `git symbolic-ref refs/remotes/origin/HEAD` → fallback `origin/main`                                                                                                                                                                                                                                                                               |
+| status            | `git status --porcelain=v1 --branch -z --untracked-files=all`                                                                                                                                                                                                                                                                                      |
+| numstat           | per side: `git diff --numstat -z -M --cached` (staged) and `git diff --numstat -z -M` (unstaged) → `stagedAdditions`/`unstagedAdditions`; `0` for untracked, `null` for binary                                                                                                                                                                     |
+| diff (unstaged)   | `git diff --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <path>`                                                                                                                                                                                                                                                                     |
+| staged diff       | `git diff --cached --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <path>`                                                                                                                                                                                                                                                            |
+| diff `both`       | both calls above, merged per file: a partially staged file appears twice with its own side (`staged`, `unstaged`)                                                                                                                                                                                                                                  |
+| diff `base`       | `git diff <base_ref>` where `base_ref` is the ref recorded at task creation (`tasks.base_ref`), otherwise the compare base; the working side includes the index                                                                                                                                                                                    |
+| untracked         | read the file and show it as added; binary ones as a placeholder, Nest counts the lines itself (1 MB and the first 200 files limit)                                                                                                                                                                                                                |
+| stage             | `git add -A -- <path>`                                                                                                                                                                                                                                                                                                                             |
+| unstage           | `git restore --staged -- <path>`; for rename/copy both paths are passed (the source only for rename)                                                                                                                                                                                                                                               |
+| discard           | `git restore --source=HEAD --staged --worktree -- <path>`; with `side: unstaged` on a partially staged file — `git restore --worktree -- <path>` (the index is kept); both paths for a rename, only the new one for a copy; untracked — `git clean -f -- <path>`                                                                                   |
+| commit            | `git commit -m <message>`; with `amend` — `git commit --amend -m <message>`                                                                                                                                                                                                                                                                        |
+| push              | without an upstream — `git push -u <remote> <branch>`; with its own upstream — `git push`; force — `--force-with-lease` after a confirmation; a foreign upstream — `upstream_mismatch`, publishing only with `publish`                                                                                                                             |
+| log               | `git log --max-count=<n+1> --skip=<m> --format=<NUL fields>`; `scope` → `--topo-order --branches --remotes --tags` (`all`), without `--remotes` (`branches`), `HEAD` (`head`) or a checked `<ref>`; `search` → filtering of the parsed page (subject/body/author/email/hash prefix, a 2000-commit scan window); limit 300; no HEAD — an empty page |
+| commit detail     | `git log -1 --format=<meta>` + `git diff <parent> <hash>` (the root one — `git show`, a merge — the first parent)                                                                                                                                                                                                                                  |
+| branches          | `git for-each-ref --format=... refs/heads refs/remotes` (the format contains `%(worktreepath)`) + `git symbolic-ref --short -q HEAD`, `git remote -v`                                                                                                                                                                                              |
+| files by revision | `git ls-tree -r -z --name-only <ref> --`, the size — `git cat-file -s <ref>:<path>`, the content — `git show <ref>:<path>`                                                                                                                                                                                                                         |
+| cross-branch diff | `git merge-base <base> <head>` (otherwise `<base>`) + `git diff --no-color -M --unified=3 <from> <head> [-- <path>]`                                                                                                                                                                                                                               |
+| compare           | `git rev-list --left-right --count <base>...<head>`, `git merge-base`, `git log <base>..<head>`, numstat/name-status from the merge base                                                                                                                                                                                                           |
+| fetch             | `git fetch --prune` (60 s, without remotes — `no_remotes`)                                                                                                                                                                                                                                                                                         |
+| pull              | `git pull --ff-only` (120 s, non-ff — `pull_not_fast_forward`)                                                                                                                                                                                                                                                                                     |
+| checkout          | `git switch <branch>`; remote — `git switch --track <remote>`; new — `git switch -c <name> [<from>]`                                                                                                                                                                                                                                               |
+| delete worktree   | `git worktree remove <path>`; `--force` only after a dirty-file confirmation                                                                                                                                                                                                                                                                       |
+| list worktrees    | `git worktree list --porcelain`                                                                                                                                                                                                                                                                                                                    |
 
 Every command goes through `node:child_process.execFile` with an argument array, `windowsHide: true`, a
 timeout and `maxBuffer`. Long ones (`fetch`, `status` on a huge repo, `diff`) must move to a worker
@@ -818,7 +948,7 @@ and deleting a task also drops that state (`forgetTaskCenter`), just like the gi
   (`widen` was removed); in a narrow window (`drawer`) a centre tool closes the drawer, because the
   overlay covers the centre.
 - **A file is not the whole patch.** A click on a row sets `selection = { path, mode }`; `Show all
-  files` in the target bar resets the selection without closing the tab. `Open diff` and the palette
+files` in the target bar resets the selection without closing the tab. `Open diff` and the palette
   command mean the whole task patch and clear the remembered selection, so "the whole diff" is always
   the same regardless of what was opened before.
 
@@ -1115,18 +1245,18 @@ export interface HarnessProfile {
 
 Built-in:
 
-| id | command | resume |
-|---|---|---|
-| `claude` | `claude` | `--resume <id>` / `--continue` |
-| `codex` | `codex` | `resume <id>` / `resume --last` |
-| `dsh` | `dsh` | not wired |
-| `opencode` | `opencode` | `--session <id>` / `--continue` |
-| `pi` | `pi` | `--session-id <id>` / `--continue` |
-| `copilot` | `copilot` | `--resume <id>` / `--continue` |
-| `zcode` | `zcode` | `--resume <id>` / `--continue` |
-| `qwen` | `qwen` | `--resume <id>` / `--continue` |
-| `shell` | `$NEST_SHELL`, `pwsh` / `powershell.exe` / `cmd.exe` or `$SHELL` / `bash` | no |
-| `fake` | `node scripts/fake-harness.mjs` | `--session-id <id>` / `--continue` |
+| id         | command                                                                   | resume                             |
+| ---------- | ------------------------------------------------------------------------- | ---------------------------------- |
+| `claude`   | `claude`                                                                  | `--resume <id>` / `--continue`     |
+| `codex`    | `codex`                                                                   | `resume <id>` / `resume --last`    |
+| `dsh`      | `dsh`                                                                     | not wired                          |
+| `opencode` | `opencode`                                                                | `--session <id>` / `--continue`    |
+| `pi`       | `pi`                                                                      | `--session-id <id>` / `--continue` |
+| `copilot`  | `copilot`                                                                 | `--resume <id>` / `--continue`     |
+| `zcode`    | `zcode`                                                                   | `--resume <id>` / `--continue`     |
+| `qwen`     | `qwen`                                                                    | `--resume <id>` / `--continue`     |
+| `shell`    | `$NEST_SHELL`, `pwsh` / `powershell.exe` / `cmd.exe` or `$SHELL` / `bash` | no                                 |
+| `fake`     | `node scripts/fake-harness.mjs`                                           | `--session-id <id>` / `--continue` |
 
 `fake` is hidden from the regular lists and appears only when `NEST_FAKE_SESSION_DIR` is set (that is
 what e2e does) or `NEST_ENABLE_FAKE_HARNESS=1`; through `get()` it stays available to saved sessions and
@@ -1224,14 +1354,14 @@ For Codex — `notify`. For the rest — generic idle.
 
 ### 9.1 Paths
 
-| What | Where |
-|---|---|
-| DB | `app.getPath('userData')/nest.db` |
-| Worktrees | `worktreeRoot` from settings, `~/Nest/worktrees` by default (`NEST_WORKTREES_ROOT` overrides the default path); `/<project>-<id8>/<task-slug>`, the suffix being the first 8 hex digits of the project id. A new root applies to new tasks, old paths are not migrated, an unusable directory gives `worktree_root_unusable` |
-| Main checkout | the path of the project itself (no copy) |
-| Session logs | `userData/sessions/<session-id>.log` |
-| Snapshots | `userData/sessions/<session-id>.snapshot` |
-| Settings | the `settings` table in the database |
+| What          | Where                                                                                                                                                                                                                                                                                                                        |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DB            | `app.getPath('userData')/nest.db`                                                                                                                                                                                                                                                                                            |
+| Worktrees     | `worktreeRoot` from settings, `~/Nest/worktrees` by default (`NEST_WORKTREES_ROOT` overrides the default path); `/<project>-<id8>/<task-slug>`, the suffix being the first 8 hex digits of the project id. A new root applies to new tasks, old paths are not migrated, an unusable directory gives `worktree_root_unusable` |
+| Main checkout | the path of the project itself (no copy)                                                                                                                                                                                                                                                                                     |
+| Session logs  | `userData/sessions/<session-id>.log`                                                                                                                                                                                                                                                                                         |
+| Snapshots     | `userData/sessions/<session-id>.snapshot`                                                                                                                                                                                                                                                                                    |
+| Settings      | the `settings` table in the database                                                                                                                                                                                                                                                                                         |
 
 ### 9.2 Schema
 
@@ -1583,13 +1713,13 @@ would have to be rewritten in Rust or run as a sidecar.
 
 ## 16. Alternatives considered
 
-| Option | Pros | Cons | Decision |
-|---|---|---|---|
-| Electron + React | mature PTY/xterm, TS, development speed | size, memory | **chosen** |
-| Tauri 2 + Rust | small binary, memory | more Rust code, PTY/git edge cases | future experiment, a separate spike; not the MVP |
-| Web + local server | remote out of the box | file/PTY access, desktop integration | long box, remote is not planned |
-| VS Code extension | cheap UI | someone else's layout limits | no |
-| Forking Orca | a fast start | we inherit the complexity we want to remove | no |
+| Option             | Pros                                    | Cons                                        | Decision                                         |
+| ------------------ | --------------------------------------- | ------------------------------------------- | ------------------------------------------------ |
+| Electron + React   | mature PTY/xterm, TS, development speed | size, memory                                | **chosen**                                       |
+| Tauri 2 + Rust     | small binary, memory                    | more Rust code, PTY/git edge cases          | future experiment, a separate spike; not the MVP |
+| Web + local server | remote out of the box                   | file/PTY access, desktop integration        | long box, remote is not planned                  |
+| VS Code extension  | cheap UI                                | someone else's layout limits                | no                                               |
+| Forking Orca       | a fast start                            | we inherit the complexity we want to remove | no                                               |
 
 ## 17. The main risk
 
