@@ -63,6 +63,7 @@ import {
   PluginSlotSnapshotSchema,
   type PluginSlotSnapshot,
 } from './plugins.js';
+import { UsageSnapshotSchema } from './usage.js';
 
 export const AppInfoSchema = z.object({
   version: z.string(),
@@ -727,6 +728,11 @@ export const rpcMethods = {
   'updates.status': { params: empty, result: UpdateStatusSchema },
   'updates.check': { params: empty, result: UpdateStatusSchema },
   'updates.install': { params: empty, result: z.void() },
+
+  'usage.get': {
+    params: z.object({ force: z.boolean().optional() }),
+    result: UsageSnapshotSchema,
+  },
 
   'notifications.show': {
     params: z.object({

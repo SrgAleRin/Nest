@@ -245,6 +245,15 @@ export function ChevronIcon({ size = 14 }: IconProps) {
   );
 }
 
+/** A caret that points down: the menu it opens hangs below its button. */
+export function ChevronDownIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="m4 6 4 4 4-4" />
+    </svg>
+  );
+}
+
 export function SourceControlIcon({ size = 14 }: IconProps) {
   return (
     <svg {...svgProps(size)}>

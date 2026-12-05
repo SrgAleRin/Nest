@@ -10,3 +10,4 @@ export * from './rpc.js';
 export * from './update.js';
 export * from './util.js';
 export * from './terminalStream.js';
+export * from './usage.js';

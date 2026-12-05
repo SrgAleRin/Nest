@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
+  HarnessConversation,
   HarnessProfile,
   NestClient,
   Session,
@@ -15,6 +16,7 @@ import { FilePreviewPanel } from './FilePreviewPanel';
 import { GitGraphPanel, type GraphActions } from './GitGraphPanel';
 import { TerminalPane } from './TerminalPane';
 import { CenterToolTabs, NewTabControl, SessionTabStrip } from './TerminalTabs';
+import { SearchIcon } from './Icons';
 import { useGitTaskMemory } from '../state/GitSnapshotProvider';
 import { conflictDrafts } from '../state/conflictDrafts';
 import { diffDrafts } from '../state/diffDrafts';
@@ -76,6 +78,16 @@ export interface CenterPaneProps {
   onBackToGraph?: () => void;
   /** File-to-file navigation inside a historical commit diff. */
   onOpenHistoryDiff?: (target: HistoryDiffTarget) => void;
+  /**
+   * The start screen reopens a saved conversation. Optional: the app wires it
+   * once the session slice is in place, and the screen simply omits the list
+   * until then.
+   */
+  onOpenConversation?: (taskId: string, conversation: HarnessConversation) => void;
+  /** `Open Diff` of the start screen: the patch of the task takes the center. */
+  onOpenDiff?: () => void;
+  /** `Git Graph` of the start screen. */
+  onOpenGraph?: () => void;
   /** Everything the graph may ask for: scope, ref, commit, compare, browse, task. */
   graph: GraphActions;
 }
@@ -103,6 +115,12 @@ export function CenterPane(props: CenterPaneProps) {
     tab: 'conflict' | 'diff';
     request: ConfirmRequest;
   } | null>(null);
+  /**
+   * Bumped by the `Find in terminal` button of the strip. `TerminalPane` hands
+   * it to the active view, which opens its find bar exactly like `Ctrl+F` does:
+   * the search state lives in xterm, not in the strip.
+   */
+  const [findNonce, setFindNonce] = useState(0);
 
   const closeTab = (tab: CenterTabId): void => {
     if (tab === 'conflict' && conflictDraft.dirty) {
@@ -177,37 +195,56 @@ export function CenterPane(props: CenterPaneProps) {
   return (
     <section className="center">
       <div className="terminal-tabs">
-        <SessionTabStrip
-          sessions={props.sessions}
-          selectedSessionId={props.selectedSessionId}
-          unread={props.unread}
-          onSelect={selectSession}
-          onClose={props.onCloseSession}
-        />
-
-        <div className="terminal-actions">
-          <NewTabControl
-            harnesses={props.harnesses}
-            busy={props.busy}
-            disabled={!task}
-            defaultId={props.newSessionDefault}
-            onStart={props.onStart}
-            onOpenSettings={props.onOpenSettings}
+        <div className="terminal-tabs-primary">
+          <SessionTabStrip
+            sessions={props.sessions}
+            selectedSessionId={props.selectedSessionId}
+            unread={props.unread}
+            terminalActive={surface === 'terminal'}
+            onSelect={selectSession}
+            onClose={props.onCloseSession}
           />
+
+          {/* The plus control follows the last tab instead of the far edge, so
+              it stays next to what it adds even when one tab is open. */}
+          <div className="terminal-actions">
+            <NewTabControl
+              harnesses={props.harnesses}
+              busy={props.busy}
+              disabled={!task}
+              defaultId={props.newSessionDefault}
+              onStart={props.onStart}
+              onOpenSettings={props.onOpenSettings}
+            />
+          </div>
         </div>
 
-        <CenterToolTabs
-          open={{
-            diff: center.diffOpen,
-            graph: center.graphOpen,
-            file: fileTarget !== null,
-            conflict: conflictTarget !== null,
-          }}
-          active={surface}
-          conflictPath={conflictPath}
-          onSelect={props.onActivateSurface}
-          onClose={closeTab}
-        />
+        <div className="terminal-tabs-right">
+          {surface === 'terminal' && props.selectedSessionId ? (
+            <button
+              type="button"
+              className="center-strip-btn"
+              title="Find in terminal (Ctrl+F)"
+              aria-label="Find in terminal"
+              onClick={() => setFindNonce((value) => value + 1)}
+            >
+              <SearchIcon size={12} />
+            </button>
+          ) : null}
+
+          <CenterToolTabs
+            open={{
+              diff: center.diffOpen,
+              graph: center.graphOpen,
+              file: fileTarget !== null,
+              conflict: conflictTarget !== null,
+            }}
+            active={surface}
+            conflictPath={conflictPath}
+            onSelect={props.onActivateSurface}
+            onClose={closeTab}
+          />
+        </div>
       </div>
 
       <div className="center-layers">
@@ -224,6 +261,7 @@ export function CenterPane(props: CenterPaneProps) {
             terminalTheme={props.terminalTheme}
             busy={props.busy}
             visible={surface === 'terminal'}
+            findNonce={findNonce}
             onStart={props.onStart}
             newSessionDefault={props.newSessionDefault}
             onResume={props.onResume}
@@ -233,6 +271,9 @@ export function CenterPane(props: CenterPaneProps) {
             onOpenPalette={props.onOpenPalette}
             onOpenSettings={props.onOpenSettings}
             onAddProject={props.onAddProject}
+            onOpenConversation={props.onOpenConversation}
+            onOpenDiff={props.onOpenDiff}
+            onOpenGraph={props.onOpenGraph}
           />
         </div>
 

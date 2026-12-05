@@ -11,6 +11,7 @@ import { NewTaskDialog } from './components/NewTaskDialog';
 import { LEFT_PANEL_RAIL_WIDTH, useLeftPanelLayout } from './leftPanelLayout';
 import { RightPanel, pluginTabOf, type RightTab } from './components/RightPanel';
 import { SettingsDialog } from './components/SettingsDialog';
+import { StatusBar } from './components/StatusBar';
 import { Sidebar } from './components/Sidebar';
 import { DeleteTaskDialog } from './components/sidebar/DeleteTaskDialog';
 import { ImportProjectsDialog } from './components/sidebar/ImportProjectsDialog';
@@ -20,6 +21,7 @@ import { applyAppearance, useAppBootstrap } from './hooks/useAppBootstrap';
 import { usePaletteCommands } from './hooks/usePaletteCommands';
 import { useSessionLifecycle } from './hooks/useSessionLifecycle';
 import { useTaskLifecycle } from './hooks/useTaskLifecycle';
+import { useUsage } from './hooks/useUsage';
 import { createClient } from './rpc/client';
 import { branchLabel, branchSnapshot, type BranchSnapshot } from './state/branch';
 import {
@@ -45,7 +47,7 @@ import {
 } from './rightPanelLayout';
 import { changedPathCount } from './sourceControl';
 import { resolveShortcut } from './shortcuts';
-import { errorMessage, shortPath, upsert } from './utils';
+import { errorMessage, upsert } from './utils';
 
 interface Toast {
   id: number;
@@ -132,6 +134,14 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     refreshAll,
     refreshHarnesses,
   } = useAppBootstrap(client, notify);
+
+  // Provider quotas are decoration on the bottom bar: read them once the shell
+  // is usable, never as part of the first paint.
+  const {
+    usage,
+    loading: usageLoading,
+    refresh: refreshUsage,
+  } = useUsage(client, { enabled: !loading && !loadError });
 
   // The xterm palette follows the terminal settings and, when linked, the
   // chrome theme. One answer for every terminal, computed from the same
@@ -902,6 +912,9 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           }}
           onBackToGraph={backToGraph}
           onOpenHistoryDiff={openHistoryDiff}
+          onOpenConversation={(taskId, conversation) => void openConversation(taskId, conversation)}
+          onOpenDiff={openWholeDiff}
+          onOpenGraph={() => openGraph()}
           graph={graphActions}
         />
 
@@ -943,83 +956,27 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         />
       </main>
 
-      <footer className="statusbar">
-        <span className="status-item">
-          <span className="status-key">branch</span>
-          {currentBranch ?? '—'}
-        </span>
-        <span className="status-item">
-          <span className="status-key">workspace</span>
-          {selectedTask ? shortPath(selectedTask.workspacePath, 60) : '—'}
-        </span>
-        <span className="status-item">
-          <span className="status-key">sessions</span>
-          {selectedSessions.length}
-        </span>
-        {pluginSnapshot.statusBarItems.map((item) => {
-          const dot = (
-            <span
-              className={`status-plugin-dot tone-${item.tone ?? 'neutral'}`}
-              aria-hidden="true"
-            />
-          );
-          // An item with a command is a button; one without is plain text.
-          if (!item.command) {
-            return (
-              <span
-                key={item.fullId}
-                className="status-plugin-item"
-                title={item.tooltip ?? item.text}
-              >
-                {dot}
-                {item.text}
-              </span>
-            );
-          }
-          const command = item.command;
-          return (
-            <button
-              key={item.fullId}
-              type="button"
-              className="status-plugin-item"
-              title={item.tooltip ?? item.text}
-              onClick={() => void runPluginCommand(item.extensionId, command)}
-            >
-              {dot}
-              {item.text}
-            </button>
-          );
-        })}
-        <span className="status-spacer" />
-        {updateStatus?.state === 'downloaded' ? (
-          <span className="status-item">
-            <button
-              className="status-update"
-              onClick={() => setSettingsOpen(true)}
-              title={updateStatus.message ?? 'Update ready'}
-            >
-              Update {updateStatus.availableVersion ?? ''} ready
-            </button>
-          </span>
-        ) : null}
-        {updateStatus?.state === 'error' ? (
-          <span className="status-item">
-            <button
-              className="status-update error"
-              onClick={() => setSettingsOpen(true)}
-              title={updateStatus.message ?? 'Update check failed'}
-            >
-              Update check failed
-            </button>
-          </span>
-        ) : null}
-        {info ? (
-          <span className="status-item muted">
-            Electron {info.electron} ·{' '}
-            {info.profile ? `profile ${info.profile}` : 'default profile'} · v{info.version}
-          </span>
-        ) : null}
-      </footer>
+      <StatusBar
+        currentBranch={currentBranch}
+        task={selectedTask}
+        sessions={selectedSessions}
+        info={info}
+        updateStatus={updateStatus}
+        pluginItems={pluginSnapshot.statusBarItems}
+        usage={usage}
+        usageLoading={usageLoading}
+        onRefreshUsage={refreshUsage}
+        onOpenGraph={() => openGraph()}
+        onOpenSessions={() => {
+          setRightTab('sessions');
+          rightLayout.openPanel();
+        }}
+        onRevealWorkspace={() => {
+          if (selectedTask) revealTask(selectedTask);
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onRunPluginCommand={(extensionId, command) => void runPluginCommand(extensionId, command)}
+      />
 
       {newTaskProject ? (
         <NewTaskDialog

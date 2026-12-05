@@ -6,6 +6,7 @@ import { Terminal } from '@xterm/xterm';
 import {
   BUILTIN_TERMINAL_THEMES,
   TerminalReplay,
+  type HarnessConversation,
   type HarnessProfile,
   type NestClient,
   type Session,
@@ -14,10 +15,18 @@ import {
   type ThemeTerminalPalette,
 } from '@nest/shared';
 import { Button, EmptyState } from '@nest/ui';
-import { HarnessIcon, TerminalIcon } from './Icons';
+import { BranchIcon, DiffSplitIcon, HarnessIcon, TerminalIcon } from './Icons';
 import { onSessionData } from '../state/terminalBus';
 import { replayTerminal } from '../state/chunkReplay';
-import { errorMessage, resumeActionLabel, resumeShortLabel, resumeTone } from '../utils';
+import { loadHarnessHistory } from './HarnessHistory';
+import {
+  errorMessage,
+  relativeTime,
+  resumeActionLabel,
+  resumeShortLabel,
+  resumeTone,
+  shortPath,
+} from '../utils';
 
 const SEARCH_DECORATIONS = {
   matchBackground: '#2a3a55',
@@ -33,6 +42,23 @@ const SEARCH_DECORATIONS = {
  * are disposed and replayed from scrollback when the tab is selected again.
  */
 const MOUNT_LIMIT = 16;
+
+/**
+ * Whether a bumped find nonce opens the bar of this view. Starting a search is
+ * a one-shot event: only the view that is really on screen reacts, and a nonce
+ * that was already consumed never reopens a bar the user closed — switching
+ * tabs or coming back from `Diff` flips `active` and `visible` without meaning
+ * "find" again.
+ */
+export function consumeFindRequest(state: {
+  nonce: number;
+  /** The nonce this view acted on last time its effect ran. */
+  lastNonce: number;
+  active: boolean;
+  visible: boolean;
+}): boolean {
+  return state.nonce !== state.lastNonce && state.active && state.visible;
+}
 
 interface TerminalPaneProps {
   client: NestClient;
@@ -59,6 +85,11 @@ interface TerminalPaneProps {
    * visible one re-fits when it comes back.
    */
   visible: boolean;
+  /**
+   * Bumped by the `Find in terminal` button of the strip. The active view opens
+   * its find bar on a change, the same bar `Ctrl+F` opens.
+   */
+  findNonce?: number;
   onStart: (harnessId: string) => void;
   /** Harness started by the plus button without opening the picker, or `ask`. */
   newSessionDefault: string;
@@ -69,6 +100,12 @@ interface TerminalPaneProps {
   onOpenPalette: () => void;
   onOpenSettings: () => void;
   onAddProject: () => void;
+  /** The start screen reopens a saved conversation; omitted when unwired. */
+  onOpenConversation?: (taskId: string, conversation: HarnessConversation) => void;
+  /** `Open Diff` of the start screen. */
+  onOpenDiff?: () => void;
+  /** `Git Graph` of the start screen. */
+  onOpenGraph?: () => void;
 }
 
 export function TerminalPane(props: TerminalPaneProps) {
@@ -120,11 +157,17 @@ export function TerminalPane(props: TerminalPaneProps) {
 
       {task && sessions.length === 0 ? (
         <StartScreen
+          client={props.client}
+          task={task}
           harnesses={props.harnesses}
           busy={props.busy}
           allDisabled={props.allHarnessesDisabled}
+          newSessionDefault={props.newSessionDefault}
           onStart={props.onStart}
           onOpenSettings={props.onOpenSettings}
+          onOpenConversation={props.onOpenConversation}
+          onOpenDiff={props.onOpenDiff}
+          onOpenGraph={props.onOpenGraph}
         />
       ) : null}
 
@@ -137,6 +180,7 @@ export function TerminalPane(props: TerminalPaneProps) {
           terminalTheme={terminalTheme}
           active={session.id === activeSession?.id}
           visible={visible}
+          findNonce={props.findNonce ?? 0}
           canResume={props.resumableHarnesses.has(session.harnessId)}
           onResume={props.onResume}
           onNewSession={props.onNewSession}
@@ -148,43 +192,160 @@ export function TerminalPane(props: TerminalPaneProps) {
   );
 }
 
-function StartScreen({
-  harnesses,
-  busy,
-  allDisabled,
-  onStart,
-  onOpenSettings,
-}: {
+/**
+ * One quiet line under a start card. A known profile gets a short curated
+ * subtitle, a custom command shows its command verbatim, and anything else
+ * keeps its description unless that description only repeats the label.
+ */
+const HARNESS_SUBTITLES: Record<string, string> = {
+  claude: 'Anthropic agent',
+  codex: 'OpenAI agent',
+  copilot: 'GitHub Copilot agent',
+  dsh: 'DeepSeek agent',
+  fake: 'Deterministic test harness',
+  opencode: 'Open-source agent',
+  pi: 'pi coding agent',
+  qwen: 'Qwen agent',
+  shell: 'Plain shell in this workspace',
+  zcode: 'Z.ai agent',
+};
+
+const normalizeLabel = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+export function harnessSubtitle(harness: HarnessProfile): string {
+  if (harness.id === 'custom') return harness.description.trim() || 'Custom command';
+  const known = HARNESS_SUBTITLES[harness.id];
+  if (known) return known;
+  const description = harness.description.trim().replace(/\s+CLI$/i, '');
+  if (!description || normalizeLabel(description) === normalizeLabel(harness.label)) {
+    return harness.id === 'shell' ? 'Plain shell' : 'CLI agent';
+  }
+  return description;
+}
+
+/** How many saved conversations the start screen lists. */
+const RECENT_LIMIT = 4;
+
+/**
+ * The saved conversations of the workspace, newest first. It is a start-screen
+ * nicety only: a failure leaves the list empty and never blocks the cards.
+ */
+function useRecentConversations(
+  client: NestClient,
+  taskId: string,
+  enabled: boolean,
+): HarnessConversation[] {
+  const [entries, setEntries] = useState<HarnessConversation[]>([]);
+  useEffect(() => {
+    if (!enabled) return;
+    let stale = false;
+    void loadHarnessHistory(client, taskId).then(
+      (found) => {
+        if (!stale) setEntries(found);
+      },
+      () => {
+        // A missing history is not an error the user has to see first.
+      },
+    );
+    return () => {
+      stale = true;
+    };
+  }, [client, taskId, enabled]);
+  return entries;
+}
+
+export interface StartScreenProps {
+  client: NestClient;
+  task: Task;
   harnesses: HarnessProfile[];
   busy: boolean;
   allDisabled: boolean;
+  newSessionDefault: string;
   onStart: (harnessId: string) => void;
   onOpenSettings: () => void;
-}) {
-  const available = harnesses
-    .filter((harness) => harness.available)
-    .sort((left, right) => {
-      if (left.id === 'shell') return -1;
-      if (right.id === 'shell') return 1;
-      return 0;
-    });
+  onOpenConversation?: (taskId: string, conversation: HarnessConversation) => void;
+  onOpenDiff?: () => void;
+  onOpenGraph?: () => void;
+}
+
+/**
+ * What the center shows before the first session of a task: where the user is,
+ * one card per agent, the plain shell and the two git shortcuts, and the saved
+ * conversations that can be picked up again.
+ */
+export function StartScreen({
+  client,
+  task,
+  harnesses,
+  busy,
+  allDisabled,
+  newSessionDefault,
+  onStart,
+  onOpenSettings,
+  onOpenConversation,
+  onOpenDiff,
+  onOpenGraph,
+}: StartScreenProps) {
+  const available = harnesses.filter((harness) => harness.available);
+  const shell = available.find((harness) => harness.id === 'shell') ?? null;
+  const agents = available.filter((harness) => harness.id !== 'shell');
+  const history = useRecentConversations(client, task.id, onOpenConversation !== undefined);
+  const recent = [...history]
+    .sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? ''))
+    .slice(0, RECENT_LIMIT);
+
+  const card = (harness: HarnessProfile, className: string) => (
+    <button
+      key={harness.id}
+      type="button"
+      className={className}
+      disabled={busy}
+      title={harness.description}
+      onClick={() => onStart(harness.id)}
+    >
+      <span className="start-card-head">
+        <span className="start-card-icon">
+          <HarnessIcon id={harness.id} size={14} />
+        </span>
+        <span className="start-card-label">{harness.label}</span>
+        {harness.id === newSessionDefault ? (
+          <span className="start-card-badge">Default</span>
+        ) : null}
+      </span>
+      <em className="start-card-sub">{harnessSubtitle(harness)}</em>
+    </button>
+  );
+
   return (
     <div className="start-screen">
-      <div className="start-icon">
-        <TerminalIcon size={22} />
-      </div>
-      <h2>Start an agent or a terminal</h2>
-      <p>
-        A session runs inside this task workspace and dies with the app. Scrollback and metadata are
-        stored locally. Use the plus button above to open more tabs at any time.
-      </p>
-      <div className="start-grid">
+      <div className="start-inner">
+        <header className="start-header">
+          <div className="start-head-row">
+            <span className="start-icon">
+              <TerminalIcon size={14} />
+            </span>
+            <h2>{task.kind === 'checkout' ? 'Main checkout' : task.title}</h2>
+          </div>
+          <div className="start-head-meta">
+            {task.branch ? (
+              <span className="start-branch" title={`Branch ${task.branch}`}>
+                <BranchIcon size={10} />
+                <code>{task.branch}</code>
+              </span>
+            ) : null}
+            <span className="start-workspace" title={task.workspacePath}>
+              {shortPath(task.workspacePath, 56)}
+            </span>
+          </div>
+          <p className="start-subtitle">Launch an agent or shell in this workspace.</p>
+        </header>
+
         {available.length === 0 ? (
           <div className="start-hint">
             {allDisabled ? (
               <>
                 Every harness profile is disabled. Turn one on in{' '}
-                <button className="link-btn" onClick={onOpenSettings}>
+                <button type="button" className="link-btn" onClick={onOpenSettings}>
                   Settings
                 </button>
                 .
@@ -197,18 +358,60 @@ function StartScreen({
             )}
           </div>
         ) : null}
-        {available.map((harness) => (
-          <button
-            key={harness.id}
-            className="start-card"
-            disabled={busy}
-            onClick={() => onStart(harness.id)}
-          >
-            <HarnessIcon id={harness.id} size={14} />
-            <span>{harness.label}</span>
-            <em>{harness.description}</em>
-          </button>
-        ))}
+
+        {agents.length > 0 ? (
+          <section className="start-section">
+            <span className="section-label">Agents</span>
+            <div className="start-grid">{agents.map((item) => card(item, 'start-card'))}</div>
+          </section>
+        ) : null}
+
+        {shell !== null || onOpenDiff || onOpenGraph ? (
+          <section className="start-section">
+            <span className="section-label">Workspace</span>
+            <div className="start-quick-row">
+              {shell ? card(shell, 'start-card start-card-shell') : null}
+              {onOpenDiff ? (
+                <button type="button" className="start-quick" onClick={onOpenDiff}>
+                  <DiffSplitIcon size={12} />
+                  <span>Open Diff</span>
+                </button>
+              ) : null}
+              {onOpenGraph ? (
+                <button type="button" className="start-quick" onClick={onOpenGraph}>
+                  <BranchIcon size={12} />
+                  <span>Git Graph</span>
+                </button>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
+
+        {onOpenConversation && recent.length > 0 ? (
+          <section className="start-section">
+            <span className="section-label">Recent conversations</span>
+            <div className="start-recent">
+              {recent.map((conversation) => (
+                <button
+                  key={`${conversation.harnessId}:${conversation.id}`}
+                  type="button"
+                  className="start-recent-row"
+                  disabled={busy}
+                  title={conversation.title}
+                  onClick={() => onOpenConversation(task.id, conversation)}
+                >
+                  <HarnessIcon id={conversation.harnessId} size={12} />
+                  <span className="start-recent-title">{conversation.title}</span>
+                  {conversation.updatedAt ? (
+                    <span className="start-recent-time">
+                      {relativeTime(conversation.updatedAt)}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null}
       </div>
     </div>
   );
@@ -221,6 +424,7 @@ function TerminalView({
   terminalTheme,
   active,
   visible,
+  findNonce = 0,
   canResume,
   onError,
   onResume,
@@ -236,6 +440,8 @@ function TerminalView({
   active: boolean;
   /** The terminal surface is the one on screen; a hidden layer never fits. */
   visible: boolean;
+  /** Bumped by the strip's Find button; opens the find bar of the active view. */
+  findNonce?: number;
   canResume: boolean;
   onError: (message: string) => void;
   onResume: (session: Session) => void;
@@ -335,6 +541,13 @@ function TerminalView({
   findOpenRef.current = findOpen;
   const queryRef = useRef(query);
   queryRef.current = query;
+  /**
+   * The nonce this view has already acted on. Opening the bar is an event, not
+   * a state: a nonce that simply stays set must not reopen a bar the user
+   * closed, and switching tabs or coming back from `Diff` flips `active` and
+   * `visible` without meaning "find" again.
+   */
+  const lastFindNonceRef = useRef(findNonce);
 
   const runFind = (direction: 'next' | 'prev', value = queryRef.current): void => {
     const search = searchRef.current;
@@ -368,6 +581,20 @@ function TerminalView({
     if (queryRef.current.trim()) runFind('next');
     // Only react to opening the bar; typing is handled by the input itself.
   }, [findOpen]);
+
+  // The strip's Find button bumps the nonce. Only the view the user is looking
+  // at reacts, so a hidden terminal never takes the focus away, and a nonce
+  // that was already consumed never reopens the bar on its own.
+  useEffect(() => {
+    const open = consumeFindRequest({
+      nonce: findNonce,
+      lastNonce: lastFindNonceRef.current,
+      active,
+      visible,
+    });
+    lastFindNonceRef.current = findNonce;
+    if (open) setFindOpen(true);
+  }, [findNonce, active, visible]);
 
   useEffect(() => {
     const host = hostRef.current;

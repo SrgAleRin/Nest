@@ -1,0 +1,424 @@
+/*
+ * Status bar chrome. The base `.statusbar` box (height, font, border) lives in
+ * `styles.css` with the other layout tokens; everything here is the interactive
+ * layer on top of it: buttons inside the bar, the usage pills, and the popover
+ * that hangs above the bar.
+ */
+
+/* Left half: branch, worktree path, session counts. `overflow: hidden` on the
+ * bar means a long path truncates instead of pushing the right half away. */
+.statusbar .status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: calc(18px * var(--density));
+  padding: 0 5px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.statusbar .status-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.statusbar .status-btn:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 1px;
+}
+
+/* No workspace selected: the same shape, without the affordance of a click. */
+.statusbar .status-btn.is-static {
+  cursor: default;
+}
+
+.statusbar .status-btn.is-static:hover {
+  background: none;
+  color: var(--muted);
+}
+
+.status-btn svg {
+  flex: 0 0 auto;
+  opacity: 0.85;
+}
+
+.status-btn-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-path {
+  max-width: calc(420px * var(--density));
+}
+
+.status-hint {
+  margin-left: 2px;
+  color: var(--dim);
+}
+
+.status-session-dot {
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--dim);
+}
+
+.status-session-dot.tone-ok,
+.status-usage-dot.tone-ok {
+  background: var(--green);
+}
+
+.status-session-dot.tone-warn,
+.status-usage-dot.tone-warn {
+  background: var(--amber);
+}
+
+.status-session-dot.tone-critical,
+.status-usage-dot.tone-critical {
+  background: var(--red);
+}
+
+.status-session-dot.tone-neutral,
+.status-usage-dot.tone-neutral {
+  background: var(--dim);
+}
+
+/* Right half: usage pills, plugin items, update banner, version. */
+.status-usage-group {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--density));
+}
+
+.status-plugins {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--density));
+  min-width: 0;
+}
+
+.status-usage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: calc(18px * var(--density));
+  padding: 0 calc(7px * var(--density));
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  color: var(--muted);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.status-usage-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.status-usage-pill:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 1px;
+}
+
+.status-usage-pill[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--status-tone, var(--blue)) 55%, transparent);
+  background: color-mix(in srgb, var(--status-tone, var(--blue)) 14%, transparent);
+}
+
+.status-usage-pill.tone-ok,
+.status-usage-card.tone-ok {
+  --status-tone: var(--green);
+}
+
+.status-usage-pill.tone-warn,
+.status-usage-card.tone-warn {
+  --status-tone: var(--amber);
+}
+
+.status-usage-pill.tone-critical,
+.status-usage-card.tone-critical {
+  --status-tone: var(--red);
+}
+
+.status-usage-pill.tone-neutral,
+.status-usage-card.tone-neutral {
+  --status-tone: var(--dim);
+}
+
+.status-usage-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.status-usage-value {
+  color: var(--status-tone, var(--muted));
+  font-variant-numeric: tabular-nums;
+}
+
+.status-usage-track {
+  display: block;
+  width: calc(26px * var(--density));
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 75%, transparent);
+  overflow: hidden;
+}
+
+.status-usage-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--status-tone, var(--blue));
+}
+
+/* The version is the quietest thing on the bar; only the profile, when it is
+ * not the default one, is allowed a box of its own. */
+.status-version {
+  gap: calc(6px * var(--density));
+}
+
+.status-profile {
+  padding: 0 calc(5px * var(--density));
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--dim);
+}
+
+.status-version-btn {
+  padding: 0 calc(4px * var(--density));
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  cursor: pointer;
+}
+
+.status-version-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.status-version-btn:focus-visible {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 1px;
+}
+
+/* ---------- usage popover ---------- */
+
+/*
+ * Fixed, not absolute: the bar itself clips its content (`overflow: hidden`) so
+ * a long path truncates, and an absolutely positioned child inside it would be
+ * clipped too. The offset is the bar height, so the panel always sits one gap
+ * above the bottom edge whatever the density.
+ */
+.status-usage-popover {
+  position: fixed;
+  right: calc(10px * var(--density));
+  bottom: calc(var(--statusbar-h) + calc(6px * var(--density)));
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  width: calc(340px * var(--density));
+  max-height: min(60vh, calc(460px * var(--density)));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-elevated);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+  white-space: normal;
+}
+
+.status-usage-head {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--density));
+  padding: calc(7px * var(--density)) calc(9px * var(--density));
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.status-usage-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-usage-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(20px * var(--density));
+  height: calc(20px * var(--density));
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.status-usage-icon-btn:hover:not(:disabled) {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.status-usage-icon-btn:disabled {
+  color: var(--dim);
+  cursor: default;
+}
+
+.status-usage-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--density));
+  padding: calc(8px * var(--density));
+  overflow-y: auto;
+}
+
+.status-usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--density));
+  padding: calc(7px * var(--density)) calc(9px * var(--density));
+  border: 1px solid var(--border-soft);
+  border-left: 2px solid var(--status-tone, var(--border));
+  border-radius: 8px;
+  background: var(--surface-sunken);
+}
+
+.status-usage-card-head {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--density));
+  min-width: 0;
+}
+
+.status-usage-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--dim);
+}
+
+.status-usage-card-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.status-usage-badge {
+  padding: 0 calc(5px * var(--density));
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: calc(9.5px * var(--density));
+}
+
+.status-usage-account {
+  margin-left: auto;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-usage-window {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: calc(2px * var(--density)) calc(8px * var(--density));
+  align-items: center;
+}
+
+.status-usage-window-label {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-usage-window-value {
+  grid-column: 2;
+  grid-row: 1;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.status-usage-meter {
+  grid-column: 1;
+  grid-row: 2;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 75%, transparent);
+  overflow: hidden;
+}
+
+.status-usage-meter.is-full {
+  grid-column: 1 / -1;
+}
+
+.status-usage-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--dim);
+}
+
+.status-usage-meter-fill.tone-ok {
+  background: var(--green);
+}
+
+.status-usage-meter-fill.tone-warn {
+  background: var(--amber);
+}
+
+.status-usage-meter-fill.tone-critical {
+  background: var(--red);
+}
+
+.status-usage-window-reset {
+  grid-column: 2;
+  grid-row: 2;
+  color: var(--dim);
+  font-size: calc(9.5px * var(--density));
+  text-align: right;
+  white-space: nowrap;
+}
+
+.status-usage-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(10px * var(--density));
+  font-variant-numeric: tabular-nums;
+}
+
+.status-usage-note {
+  margin: 0;
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
+}
+
+.status-usage-foot {
+  padding: calc(6px * var(--density)) calc(9px * var(--density));
+  border-top: 1px solid var(--border-soft);
+  color: var(--dim);
+  font-size: calc(9.5px * var(--density));
+  text-align: right;
+}

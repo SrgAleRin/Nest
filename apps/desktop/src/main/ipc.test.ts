@@ -12,7 +12,9 @@ import type {
   ProjectImportResult,
   ProjectRoot,
   Task,
+  UsageSnapshot,
 } from '@nest/shared';
+import { UsageSnapshotSchema } from '@nest/shared';
 import type { Core } from '@nest/core';
 import type { PluginRuntimeManager } from './pluginHost';
 import type { UpdateService } from './updates';
@@ -101,6 +103,9 @@ const projects = {
 
 /** Watcher reconciliation the router asks for after a mutation. */
 const tasksChanged = vi.fn();
+
+/** The usage monitor; the router only forwards to it. */
+const usage = { getSnapshot: vi.fn() };
 
 /** The sandbox runtime; the router only forwards to it. */
 const plugins = {
@@ -204,13 +209,14 @@ beforeEach(() => {
   projects.listRoots.mockReset();
   projects.removeRoot.mockReset();
   tasksChanged.mockReset();
+  usage.getSnapshot.mockReset();
   plugins.sync.mockReset();
   plugins.snapshot.mockReset();
   plugins.runCommand.mockReset();
   plugins.notifySettingsChanged.mockReset();
   window = { webContents, isDestroyed: () => false };
   registerIpc({
-    core: { extensions, pluginStore, projects } as unknown as Core,
+    core: { extensions, pluginStore, projects, usage } as unknown as Core,
     info: () => info,
     updates: {} as UpdateService,
     getWindow: () => window as never,
@@ -311,6 +317,56 @@ describe('nest:rpc link policy', () => {
       ok: false,
       error: { code: 'method_not_found' },
     });
+  });
+});
+
+describe('nest:rpc usage', () => {
+  const snapshot: UsageSnapshot = {
+    fetchedAt: '2025-01-01T00:00:00.000Z',
+    providers: [
+      {
+        provider: 'codex',
+        label: 'Codex',
+        status: 'ok',
+        tone: 'ok',
+        mode: 'official',
+        plan: 'Plus',
+        account: null,
+        summaryText: '74%',
+        primaryPercent: 74,
+        windows: [
+          {
+            id: 'primary',
+            label: '5h window',
+            percentRemaining: 74,
+            used: null,
+            remaining: null,
+            limit: null,
+            unit: 'percent',
+            resetsAt: '2025-01-01T05:00:00.000Z',
+            unlimited: false,
+          },
+        ],
+        todayTokens: null,
+        lastContextWindow: null,
+        resetsAt: '2025-01-01T05:00:00.000Z',
+        fetchedAt: '2025-01-01T00:00:00.000Z',
+        error: null,
+      },
+    ],
+  };
+
+  it('forwards a forced refresh and returns the snapshot', async () => {
+    usage.getSnapshot.mockResolvedValue(snapshot);
+
+    await expect(router()(event(windowFrame), 'usage.get', { force: true })).resolves.toEqual({
+      ok: true,
+      data: snapshot,
+    });
+
+    expect(usage.getSnapshot).toHaveBeenCalledTimes(1);
+    expect(usage.getSnapshot).toHaveBeenCalledWith({ force: true });
+    expect(UsageSnapshotSchema.safeParse(snapshot).success).toBe(true);
   });
 });
 

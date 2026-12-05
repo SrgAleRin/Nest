@@ -74,8 +74,7 @@ export function BootSkeleton() {
           <div className="terminal-tabs">
             <Skeleton width={92} height={16} radius={5} />
             <Skeleton width={104} height={16} radius={5} />
-            <span className="boot-spacer" />
-            <Skeleton width={112} height={22} radius={6} />
+            <Skeleton width={42} height={22} radius={6} />
           </div>
           <div className="boot-terminal">
             <div className="boot-start">

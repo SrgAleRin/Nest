@@ -1,0 +1,183 @@
+import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { HarnessProfile, Session } from '@nest/shared';
+import { NewTabControl, SessionTabStrip, sessionTabLabels } from './TerminalTabs';
+
+/**
+ * The header strip as markup. The e2e specs match `.terminal-tab`,
+ * `.terminal-tab-close`, `.terminal-new-main` and `.terminal-new-caret`, and
+ * two of them read `selected` off `aria-selected`: this file pins that contract
+ * plus the rule that a hidden terminal is only `remembered`.
+ */
+
+const noop = (): void => undefined;
+
+function session(patch: Partial<Session> & { id: string; title: string }): Session {
+  return {
+    taskId: 'task-a',
+    harnessId: 'fake',
+    status: 'running',
+    cwd: 'D:/nest/task-a',
+    exitCode: null,
+    harnessSessionId: null,
+    resumeMode: 'latest',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...patch,
+  };
+}
+
+/** The class list of the tab that carries a session id. */
+function tabClass(html: string, sessionId: string): string {
+  const match = new RegExp(`data-session-id="${sessionId}"[^>]*class="([^"]*)"`).exec(html);
+  return match?.[1] ?? '';
+}
+
+function renderStrip(
+  sessions: Session[],
+  selectedSessionId: string | null,
+  terminalActive?: boolean,
+): string {
+  return renderToStaticMarkup(
+    <SessionTabStrip
+      sessions={sessions}
+      selectedSessionId={selectedSessionId}
+      unread={{}}
+      terminalActive={terminalActive}
+      onSelect={noop}
+      onClose={noop}
+    />,
+  );
+}
+
+describe('sessionTabLabels', () => {
+  it('keeps unique titles as they are', () => {
+    const sessions = [session({ id: 'a', title: 'Terminal' }), session({ id: 'b', title: 'pi' })];
+    expect(sessionTabLabels(sessions)).toEqual(['Terminal', 'pi']);
+  });
+
+  it('numbers a repeated title from the second session on', () => {
+    const sessions = [
+      session({ id: 'a', title: 'Terminal' }),
+      session({ id: 'b', title: 'Terminal' }),
+      session({ id: 'c', title: 'pi' }),
+      session({ id: 'd', title: 'Terminal' }),
+    ];
+    expect(sessionTabLabels(sessions)).toEqual(['Terminal', 'Terminal #2', 'pi', 'Terminal #3']);
+  });
+
+  it('numbers duplicates of a harness title too', () => {
+    const sessions = [
+      session({ id: 'a', title: 'Fake harness' }),
+      session({ id: 'b', title: 'Fake harness' }),
+    ];
+    // The base title stays intact on every tab: e2e matches on it.
+    expect(sessionTabLabels(sessions)).toEqual(['Fake harness', 'Fake harness #2']);
+  });
+});
+
+describe('SessionTabStrip', () => {
+  it('marks the selected tab only while the terminal surface is on screen', () => {
+    const sessions = [session({ id: 'session-a', title: 'Terminal' })];
+    const shown = renderStrip(sessions, 'session-a', true);
+    expect(tabClass(shown, 'session-a')).toBe('terminal-tab selected');
+    expect(shown).toContain('aria-selected="true"');
+  });
+
+  it('marks a hidden terminal as remembered, never selected', () => {
+    const sessions = [session({ id: 'session-a', title: 'Terminal' })];
+    const hidden = renderStrip(sessions, 'session-a', false);
+    expect(tabClass(hidden, 'session-a')).toBe('terminal-tab remembered');
+    expect(hidden).not.toContain('terminal-tab selected');
+    expect(hidden).toContain('aria-selected="false"');
+  });
+
+  it('leaves every other tab unselected', () => {
+    const sessions = [
+      session({ id: 'session-a', title: 'Terminal' }),
+      session({ id: 'session-b', title: 'pi' }),
+    ];
+    const html = renderStrip(sessions, 'session-b', true);
+    expect(tabClass(html, 'session-a')).toBe('terminal-tab');
+    expect(tabClass(html, 'session-b')).toBe('terminal-tab selected');
+  });
+
+  it('says nothing when the task has no session yet', () => {
+    const html = renderStrip([], null, true);
+    expect(html).not.toContain('no sessions');
+    expect(html).not.toContain('terminal-tab-list');
+    expect(html).toBe('');
+  });
+
+  it('shows a harness mark and a numbered duplicate', () => {
+    const sessions = [
+      session({ id: 'session-a', title: 'Terminal' }),
+      session({ id: 'session-b', title: 'Terminal' }),
+    ];
+    const html = renderStrip(sessions, 'session-a', true);
+    expect(html).toContain('terminal-tab-harness');
+    expect(html).toContain('terminal-tab-dupe');
+    expect(html).toContain('#2');
+    // The first tab keeps its plain title, so the base text stays matchable.
+    expect(html).toContain('>Terminal<');
+  });
+
+  it('offers the shortcut of a tab in its tooltip', () => {
+    const sessions = [
+      session({ id: 'session-a', title: 'Terminal' }),
+      session({ id: 'session-b', title: 'pi', harnessId: 'pi' }),
+    ];
+    const html = renderStrip(sessions, null, true);
+    expect(html).toContain('title="fake · running · Ctrl+1"');
+    expect(html).toContain('title="pi · running · Ctrl+2"');
+  });
+});
+
+describe('NewTabControl', () => {
+  const render = (): string =>
+    renderToStaticMarkup(
+      <NewTabControl
+        harnesses={[]}
+        busy={false}
+        disabled={false}
+        defaultId="ask"
+        onStart={noop}
+        onOpenSettings={noop}
+      />,
+    );
+
+  it('offers a plus button and a caret that points down', () => {
+    const html = render();
+    expect(html).toContain('class="terminal-new-main"');
+    expect(html).toContain('class="terminal-new-caret"');
+    // A caret that opens a menu below points down, not sideways.
+    expect(html).toContain('d="m4 6 4 4 4-4"');
+    expect(html).not.toContain('d="m6 4 4 4-4 4"');
+  });
+
+  it('names the dropdown, not a right arrow, in the plus tooltip', () => {
+    const harness: HarnessProfile = {
+      id: 'fake',
+      label: 'Fake harness',
+      description: 'Built-in deterministic harness',
+      command: 'node',
+      args: [],
+      resumeArgs: [],
+      available: true,
+      source: 'builtin',
+    };
+    const html = renderToStaticMarkup(
+      <NewTabControl
+        harnesses={[harness]}
+        busy={false}
+        disabled={false}
+        defaultId="fake"
+        onStart={noop}
+        onOpenSettings={noop}
+      />,
+    );
+
+    expect(html).toContain('New Fake harness (dropdown for other profiles)');
+    expect(html).not.toContain('right arrow');
+  });
+});

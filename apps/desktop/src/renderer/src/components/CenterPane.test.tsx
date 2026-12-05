@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { NestClient, Task } from '@nest/shared';
+import type { HarnessProfile, NestClient, Session, Task } from '@nest/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
 import { CenterPane, centerLayerClass, type CenterPaneProps } from './CenterPane';
+import { consumeFindRequest, harnessSubtitle } from './TerminalPane';
 import {
   EMPTY_CENTER_STATE,
   openConflict,
@@ -51,7 +52,11 @@ const task: Task = {
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
 
-function render(center: CenterPaneProps['center'], currentTask: Task | null = null): string {
+function render(
+  center: CenterPaneProps['center'],
+  currentTask: Task | null = null,
+  overrides: Partial<CenterPaneProps> = {},
+): string {
   const props: CenterPaneProps = {
     client,
     task: currentTask,
@@ -91,8 +96,62 @@ function render(center: CenterPaneProps['center'], currentTask: Task | null = nu
       onBrowseFiles: () => undefined,
       onNewTaskFromRef: () => undefined,
     },
+    ...overrides,
   };
   return renderToStaticMarkup(<CenterPane {...props} />);
+}
+
+const session: Session = {
+  id: 'session-a',
+  taskId: 'task-a',
+  harnessId: 'fake',
+  title: 'Fake harness',
+  status: 'running',
+  cwd: 'D:/nest/task-a',
+  exitCode: null,
+  harnessSessionId: null,
+  resumeMode: 'latest',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
+const fakeHarness: HarnessProfile = {
+  id: 'fake',
+  label: 'Fake harness',
+  description: 'Built-in deterministic harness for development and e2e',
+  command: 'node',
+  args: ['fake.mjs'],
+  resumeArgs: ['--continue'],
+  available: true,
+  source: 'builtin',
+};
+
+const shellHarness: HarnessProfile = {
+  id: 'shell',
+  label: 'Terminal',
+  description: 'Plain shell in the task workspace',
+  command: 'bash',
+  args: [],
+  resumeArgs: [],
+  available: true,
+  source: 'builtin',
+};
+
+const customHarness: HarnessProfile = {
+  id: 'custom',
+  label: 'Custom command',
+  description: 'my-agent --fast',
+  command: 'my-agent',
+  args: ['--fast'],
+  resumeArgs: [],
+  available: true,
+  source: 'custom',
+};
+
+/** The class list of an element identified by one attribute, in render order. */
+function classAfter(html: string, marker: string): string {
+  const match = new RegExp(`${marker}[^>]*class="([^"]*)"`).exec(html);
+  return match?.[1] ?? '';
 }
 
 /** The class list of one layer, without parsing the whole document. */
@@ -190,5 +249,174 @@ describe('center layers', () => {
     const both = render(openGraph(openWorkingDiff(EMPTY_CENTER_STATE)), task);
     expect(both).toContain('data-testid="center-diff-tab"');
     expect(both).toContain('data-testid="center-graph-tab"');
+  });
+});
+
+describe('center strip', () => {
+  /**
+   * The plus control follows the tabs instead of the far edge: with one tab it
+   * must sit next to it, and the tool tabs stay at the right end of the strip.
+   */
+  it('keeps the plus control after the tabs and before the tool tabs', () => {
+    const html = render(openWorkingDiff(EMPTY_CENTER_STATE), task, {
+      sessions: [session],
+      selectedSessionId: session.id,
+    });
+    const primary = html.indexOf('class="terminal-tabs-primary"');
+    const list = html.indexOf('class="terminal-tab-list"');
+    const actions = html.indexOf('class="terminal-actions"');
+    const right = html.indexOf('class="terminal-tabs-right"');
+    const tools = html.indexOf('class="center-tool-tabs"');
+
+    expect(primary).toBeGreaterThan(-1);
+    expect(list).toBeGreaterThan(primary);
+    expect(actions).toBeGreaterThan(list);
+    expect(right).toBeGreaterThan(actions);
+    expect(tools).toBeGreaterThan(right);
+  });
+
+  it('starts the strip with the plus control when the task has no session', () => {
+    const html = render(EMPTY_CENTER_STATE, task);
+    const primary = html.indexOf('class="terminal-tabs-primary"');
+    const actions = html.indexOf('class="terminal-actions"');
+
+    expect(actions).toBeGreaterThan(primary);
+    expect(html).not.toContain('no sessions');
+    expect(html).not.toContain('terminal-tab-list');
+  });
+
+  /**
+   * Two selected tabs in one strip read as a bug: under `Diff` the tool tab owns
+   * the center, and the terminal the user returns to is only remembered.
+   */
+  it('does not select the session tab while a tool tab owns the center', () => {
+    const diff = render(openWorkingDiff(EMPTY_CENTER_STATE), task, {
+      sessions: [session],
+      selectedSessionId: session.id,
+    });
+    expect(classAfter(diff, `data-session-id="${session.id}"`)).toBe('terminal-tab remembered');
+    expect(classAfter(diff, 'data-testid="center-diff-tab"')).toBe('center-tool-tab selected');
+
+    const terminal = render(EMPTY_CENTER_STATE, task, {
+      sessions: [session],
+      selectedSessionId: session.id,
+    });
+    expect(classAfter(terminal, `data-session-id="${session.id}"`)).toBe('terminal-tab selected');
+    expect(classAfter(terminal, 'data-testid="center-diff-tab"')).toBe('');
+  });
+
+  it('offers the terminal find action only while the terminals are on screen', () => {
+    const terminal = render(EMPTY_CENTER_STATE, task, {
+      sessions: [session],
+      selectedSessionId: session.id,
+    });
+    expect(terminal).toContain('class="center-strip-btn"');
+    expect(terminal).toContain('Find in terminal (Ctrl+F)');
+
+    const diff = render(openWorkingDiff(EMPTY_CENTER_STATE), task, {
+      sessions: [session],
+      selectedSessionId: session.id,
+    });
+    expect(diff).not.toContain('class="center-strip-btn"');
+  });
+});
+
+describe('start screen', () => {
+  it('names the workspace, the branch and the two sections', () => {
+    const html = render(EMPTY_CENTER_STATE, task, {
+      harnesses: [fakeHarness, shellHarness],
+      newSessionDefault: 'fake',
+    });
+
+    expect(html).toContain('class="start-screen"');
+    expect(html).toContain('>task a<');
+    expect(html).toContain('nest/task-a');
+    expect(html).toContain('D:/nest/task-a');
+    expect(html).toContain('Launch an agent or shell in this workspace.');
+    // The old warning about sessions dying with the app is gone.
+    expect(html).not.toContain('dies with the app');
+    expect(html).toContain('>Agents<');
+    expect(html).toContain('class="start-grid"');
+    expect(html).toContain('Fake harness');
+    // The default profile is labelled once, on its own card.
+    expect(html).toContain('>Default<');
+    // The shell keeps the card shape, so every `.start-card` selector still fits.
+    expect(html).toContain('class="start-card start-card-shell"');
+    expect(html).toContain('>Terminal<');
+  });
+
+  it('titles a checkout as the main checkout and hides an unset default', () => {
+    const checkout: Task = { ...task, kind: 'checkout', title: 'demo-repo' };
+    const html = render(EMPTY_CENTER_STATE, checkout, {
+      harnesses: [fakeHarness],
+      newSessionDefault: 'ask',
+    });
+
+    expect(html).toContain('>Main checkout<');
+    expect(html).not.toContain('>Default<');
+    expect(html).not.toContain('start-card-shell');
+  });
+
+  it('shows the git shortcuts only when the app wired them', () => {
+    const wired = render(EMPTY_CENTER_STATE, task, {
+      harnesses: [shellHarness],
+      onOpenDiff: () => undefined,
+      onOpenGraph: () => undefined,
+    });
+    expect(wired).toContain('Open Diff');
+    expect(wired).toContain('Git Graph');
+
+    const bare = render(EMPTY_CENTER_STATE, task, { harnesses: [shellHarness] });
+    expect(bare).not.toContain('Open Diff');
+    expect(bare).not.toContain('Git Graph');
+  });
+
+  it('keeps the empty-harness hint', () => {
+    expect(render(EMPTY_CENTER_STATE, task, { allHarnessesDisabled: true })).toContain(
+      'Every harness profile is disabled.',
+    );
+    expect(render(EMPTY_CENTER_STATE, task)).toContain('No harness commands found on PATH.');
+  });
+
+  it('gives each card a subtitle that never repeats the label', () => {
+    expect(harnessSubtitle(fakeHarness)).toBe('Deterministic test harness');
+    expect(harnessSubtitle(shellHarness)).toBe('Plain shell in this workspace');
+    // Every built-in agent is curated, `pi` included.
+    expect(
+      harnessSubtitle({
+        ...fakeHarness,
+        id: 'pi',
+        label: 'pi',
+        description: 'pi coding agent CLI',
+      }),
+    ).toBe('pi coding agent');
+    // A custom profile shows the command it runs, verbatim.
+    expect(harnessSubtitle(customHarness)).toBe('my-agent --fast');
+  });
+});
+
+/**
+ * The strip's Find button bumps a nonce. Consuming it is a one-shot event: a
+ * nonce that merely stays set must never reopen the bar after the user closed
+ * it, and a view that is not on screen must not react at all.
+ */
+describe('terminal find request', () => {
+  it('opens on a fresh bump while the view is on screen', () => {
+    expect(consumeFindRequest({ nonce: 1, lastNonce: 0, active: true, visible: true })).toBe(true);
+  });
+
+  it('stays closed once the nonce was consumed', () => {
+    // Clicking Find, closing the bar, then switching tab or leaving `Diff`
+    // re-runs the effect with the same nonce: the bar must stay shut.
+    expect(consumeFindRequest({ nonce: 1, lastNonce: 1, active: true, visible: true })).toBe(false);
+  });
+
+  it('ignores a bump addressed to a hidden or inactive view', () => {
+    expect(consumeFindRequest({ nonce: 2, lastNonce: 1, active: true, visible: false })).toBe(
+      false,
+    );
+    expect(consumeFindRequest({ nonce: 2, lastNonce: 1, active: false, visible: true })).toBe(
+      false,
+    );
   });
 });

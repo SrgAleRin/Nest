@@ -13,6 +13,7 @@ import { ProjectService } from './services/projects.js';
 import { SessionService, type SessionServiceOptions } from './services/sessions.js';
 import { SettingsService } from './services/settings.js';
 import { TaskService } from './services/tasks.js';
+import { UsageService, type UsageServiceOptions } from './services/usage.js';
 
 export interface CoreOptions {
   dbPath: string;
@@ -25,6 +26,8 @@ export interface CoreOptions {
   customCommand?: string;
   /** Test seams: PTY factory and crash-snapshot tuning. */
   sessions?: SessionServiceOptions;
+  /** Test seams for the usage monitor: cache TTL, clock, fetch and exec. */
+  usage?: UsageServiceOptions;
   onEvent?: (event: NestEvent) => void;
 }
 
@@ -39,6 +42,7 @@ export interface Core {
   settings: SettingsService;
   extensions: ExtensionService;
   pluginStore: PluginStoreService;
+  usage: UsageService;
   harnesses: HarnessRegistry;
   close(): void;
 }
@@ -85,6 +89,7 @@ export function createCore(options: CoreOptions): Core {
     onEvent: emit,
   });
   const pluginStore = new PluginStoreService(db);
+  const usage = new UsageService(options.usage);
 
   tasks.onBeforeRemove((task) =>
     sessions.stopTasksAndWait([task.id], { subject: 'task' }),
@@ -112,8 +117,10 @@ export function createCore(options: CoreOptions): Core {
     settings,
     extensions,
     pluginStore,
+    usage,
     harnesses,
     close: () => {
+      usage.close();
       sessions.shutdownAll();
       db.close();
     },
@@ -128,6 +135,7 @@ export { DEFAULT_SETTINGS, SettingsService, resolveWorktreesRoot } from './servi
 export { ExtensionService, capabilitiesHash, validatePackageDirectory } from './services/extensions.js';
 export type { ExtensionServiceOptions, ValidatedPackage } from './services/extensions.js';
 export { PluginStoreService } from './services/pluginStore.js';
+export { UsageService, type UsageServiceOptions } from './services/usage.js';
 export { parseUnifiedDiff, buildUntrackedDiff } from './git/diff.js';
 export { gitDir } from './git/exec.js';
 export { detectOperation } from './git/conflicts.js';

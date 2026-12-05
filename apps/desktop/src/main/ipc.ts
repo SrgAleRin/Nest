@@ -431,6 +431,8 @@ export function registerIpc(context: IpcContext): void {
     'updates.check': () => context.updates.check(),
     'updates.install': () => context.updates.install(),
 
+    'usage.get': ({ force }) => core.usage.getSnapshot({ force }),
+
     'notifications.show': (input) => ({ shown: context.showNotification?.(input) ?? false }),
 
     'notifications.badge': ({ count }) => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { UsageSnapshotSchema } from '@nest/shared';
 import { createMockClient } from './mock';
 
 /**
@@ -94,5 +95,24 @@ describe('mock composite projects', () => {
     expect(projects.some((project) => project.path === 'D:\\dev\\suite\\platform')).toBe(true);
     const tasks = await client.invoke('tasks.list', {});
     expect(tasks.some((task) => task.projectId === imported.added[0]?.project.id)).toBe(true);
+  });
+});
+
+/**
+ * The usage pills of the preview read the same `usage.get` result as the app,
+ * so the mock has to answer with a snapshot both providers and the zod contract
+ * accept; a browser tab can never reach the real quotas.
+ */
+describe('mock usage', () => {
+  it('returns a schema-valid snapshot with both providers', async () => {
+    const client = createMockClient();
+
+    const usage = await client.invoke('usage.get', {});
+
+    const parsed = UsageSnapshotSchema.safeParse(usage);
+    expect(parsed.success).toBe(true);
+    expect(usage.providers.map((provider) => provider.provider)).toEqual(['codex', 'copilot']);
+    expect(usage.providers.every((provider) => provider.status === 'ok')).toBe(true);
+    expect(await client.invoke('usage.get', { force: true })).toEqual(usage);
   });
 });

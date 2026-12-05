@@ -48,6 +48,7 @@ import type {
   Task,
   TerminalPreferences,
   UpdateStatus,
+  UsageSnapshot,
 } from '@nest/shared';
 
 const now = '2026-11-20T10:00:00.000Z';
@@ -407,6 +408,106 @@ export function createMockClient(): NestClient {
       : 'Update checks are turned off in Settings.',
     checkedAt: null,
   });
+
+  /**
+   * A fixed reading: the browser preview has no credentials, so the numbers are
+   * invented but shaped exactly like a real one, one provider per source.
+   */
+  const usageSnapshot = (): UsageSnapshot => {
+    const fetchedAt = now;
+    return {
+      fetchedAt,
+      providers: [
+        {
+          provider: 'codex',
+          label: 'Codex',
+          status: 'ok',
+          tone: 'ok',
+          mode: 'official',
+          plan: 'Plus',
+          account: null,
+          summaryText: '74%',
+          primaryPercent: 74,
+          windows: [
+            {
+              id: 'primary',
+              label: '5h window',
+              percentRemaining: 74,
+              used: null,
+              remaining: null,
+              limit: null,
+              unit: 'percent',
+              resetsAt: '2026-11-20T13:20:00.000Z',
+              unlimited: false,
+            },
+            {
+              id: 'secondary',
+              label: 'Weekly',
+              percentRemaining: 41,
+              used: null,
+              remaining: null,
+              limit: null,
+              unit: 'percent',
+              resetsAt: '2026-11-24T00:00:00.000Z',
+              unlimited: false,
+            },
+          ],
+          todayTokens: {
+            inputTokens: 182_400,
+            cachedInputTokens: 96_000,
+            outputTokens: 41_200,
+            reasoningTokens: 12_800,
+            totalTokens: 223_600,
+            sessions: 3,
+          },
+          lastContextWindow: { usedTokens: 96_400, maxTokens: 200_000 },
+          resetsAt: '2026-11-20T13:20:00.000Z',
+          fetchedAt,
+          error: null,
+        },
+        {
+          provider: 'copilot',
+          label: 'Copilot',
+          status: 'ok',
+          tone: 'warn',
+          mode: 'official',
+          plan: 'individual',
+          account: 'octocat',
+          summaryText: '142 / 300',
+          primaryPercent: 47,
+          windows: [
+            {
+              id: 'premium',
+              label: 'Premium',
+              percentRemaining: 47,
+              used: 158,
+              remaining: 142,
+              limit: 300,
+              unit: 'requests',
+              resetsAt: '2026-12-01T00:00:00.000Z',
+              unlimited: false,
+            },
+            {
+              id: 'chat',
+              label: 'Chat',
+              percentRemaining: 80,
+              used: 20,
+              remaining: 80,
+              limit: 100,
+              unit: 'requests',
+              resetsAt: '2026-12-01T00:00:00.000Z',
+              unlimited: false,
+            },
+          ],
+          todayTokens: null,
+          lastContextWindow: null,
+          resetsAt: '2026-12-01T00:00:00.000Z',
+          fetchedAt,
+          error: null,
+        },
+      ],
+    };
+  };
 
   const profiles = (includeDisabled: boolean): HarnessProfile[] => {
     const all: HarnessProfile[] = settings.customCommand
@@ -1127,6 +1228,8 @@ export function createMockClient(): NestClient {
         return updateStatus();
       case 'updates.install':
         throw new Error('No downloaded update is ready to install');
+      case 'usage.get':
+        return usageSnapshot();
       case 'notifications.show':
         return { shown: false };
       case 'notifications.badge':

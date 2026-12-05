@@ -1,20 +1,53 @@
 import { useEffect, useRef, useState } from 'react';
 import type { HarnessProfile, Session } from '@nest/shared';
-import { ChevronIcon, CloseIcon, HarnessIcon, PlusIcon } from './Icons';
+import { ChevronDownIcon, CloseIcon, HarnessIcon, PlusIcon } from './Icons';
 import { hasOverflow, revealTab, scrollTabsBy } from '../tabScroll';
 import type { CenterSurface, CenterTabId } from '../state/centerTabs';
 import { basename } from '../utils';
 
 /**
- * The one header strip of the center: the session tabs and the plus control on
- * the left, the tool tabs of the workbench on the right. It is a separate
- * component because neither half belongs to the terminals: the strip survives
- * a surface switch while the xterm layer only hides.
+ * The label of every tab. A second session with the same title gets a quiet
+ * `#2` suffix so two `Terminal` tabs are told apart; the first keeps its plain
+ * title, and the base title never changes (the e2e specs match on it).
+ */
+export function sessionTabLabels(sessions: readonly Session[]): string[] {
+  const seen = new Map<string, number>();
+  return sessions.map((session) => {
+    const count = (seen.get(session.title) ?? 0) + 1;
+    seen.set(session.title, count);
+    return count === 1 ? session.title : `${session.title} #${count}`;
+  });
+}
+
+/** `Terminal #2` -> `['Terminal', '#2']`; a unique title has an empty suffix. */
+function splitTabLabel(label: string): [string, string] {
+  const match = /^(.*) (#\d+)$/.exec(label);
+  if (!match) return [label, ''];
+  return [match[1] ?? label, match[2] ?? ''];
+}
+
+/** The tooltip of one tab: profile, status and the shortcut that reaches it. */
+function sessionTabTitle(session: Session, index: number): string {
+  const shortcut = index < 9 ? ` · Ctrl+${index + 1}` : '';
+  return `${session.harnessId} · ${session.status}${shortcut}`;
+}
+
+/**
+ * The session tabs of the center: the selected one, the status dots and the
+ * close buttons. The strip is a separate component because it belongs to the
+ * workbench rather than to the terminals: it survives a surface switch while
+ * the xterm layer only hides.
  */
 export interface SessionTabStripProps {
   sessions: Session[];
   selectedSessionId: string | null;
   unread: Record<string, number>;
+  /**
+   * The terminal surface is on screen. A session tab under `Diff` or `Graph` is
+   * only `remembered`, never `selected`: the tool tab is what the eye should
+   * read as active, while `Ctrl+\`` still knows which terminal it returns to.
+   */
+  terminalActive?: boolean;
   onSelect: (sessionId: string) => void;
   onClose: (session: Session) => void;
 }
@@ -23,10 +56,12 @@ export function SessionTabStrip({
   sessions,
   selectedSessionId,
   unread,
+  terminalActive = true,
   onSelect,
   onClose,
 }: SessionTabStripProps) {
   const tabListRef = useRef<HTMLDivElement>(null);
+  const labels = sessionTabLabels(sessions);
 
   // The strip hides its scrollbar, so a tab that overflows on the right (a
   // freshly opened one especially) would stay half cut off and its close
@@ -56,6 +91,10 @@ export function SessionTabStrip({
     if (scrollLeft !== list.scrollLeft) list.scrollLeft = scrollLeft;
   }, [selectedSessionId, sessions]);
 
+  // With no session at all the strip shows nothing: the `+ ▾` control then
+  // starts the strip, and an empty box would only add a gap in front of it.
+  if (sessions.length === 0) return null;
+
   return (
     <div
       className="terminal-tab-list"
@@ -77,52 +116,71 @@ export function SessionTabStrip({
         event.preventDefault();
       }}
     >
-      {sessions.map((session) => (
-        <div
-          key={session.id}
-          role="tab"
-          aria-selected={session.id === selectedSessionId}
-          tabIndex={0}
-          data-session-id={session.id}
-          className={`terminal-tab ${session.id === selectedSessionId ? 'selected' : ''}`}
-          onClick={() => onSelect(session.id)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              onSelect(session.id);
-            }
-          }}
-          onAuxClick={(event) => {
-            if (event.button === 1) {
-              event.preventDefault();
-              onClose(session);
-            }
-          }}
-          title={`${session.harnessId} · ${session.status}`}
-        >
-          <span className={`dot dot-${session.status}`} />
-          <span className="terminal-tab-title">{session.title}</span>
-          {unread[session.id] ? (
-            <span className="unread-badge" title="Unread session activity">
-              {unread[session.id]}
-            </span>
-          ) : null}
-          {session.status === 'failed' ? <span className="tab-exit">!</span> : null}
-          <button
-            type="button"
-            className="terminal-tab-close"
-            aria-label={`Close ${session.title}`}
-            title="Close tab (stops the session)"
-            onClick={(event) => {
-              event.stopPropagation();
-              onClose(session);
+      {sessions.map((session, index) => {
+        const label = labels[index] ?? session.title;
+        const [base, dupe] = splitTabLabel(label);
+        const current = session.id === selectedSessionId;
+        const selected = current && terminalActive;
+        const remembered = current && !terminalActive;
+        return (
+          <div
+            key={session.id}
+            role="tab"
+            aria-selected={selected}
+            tabIndex={0}
+            data-session-id={session.id}
+            className={`terminal-tab${selected ? ' selected' : ''}${
+              remembered ? ' remembered' : ''
+            }`}
+            onClick={() => onSelect(session.id)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onSelect(session.id);
+              }
             }}
+            onAuxClick={(event) => {
+              if (event.button === 1) {
+                event.preventDefault();
+                onClose(session);
+              }
+            }}
+            title={sessionTabTitle(session, index)}
           >
-            <CloseIcon size={10} />
-          </button>
-        </div>
-      ))}
-      {sessions.length === 0 ? <span className="terminal-tab-muted">no sessions</span> : null}
+            <span className={`dot dot-${session.status}`} />
+            <span className="terminal-tab-harness">
+              <HarnessIcon id={session.harnessId} size={12} />
+            </span>
+            <span className="terminal-tab-title">
+              {base}
+              {dupe ? (
+                <>
+                  {' '}
+                  <span className="terminal-tab-dupe">{dupe}</span>
+                </>
+              ) : null}
+            </span>
+            {unread[session.id] ? (
+              <span className="unread-badge" title="Unread session activity">
+                {unread[session.id]}
+              </span>
+            ) : null}
+            {session.status === 'failed' ? <span className="tab-exit">!</span> : null}
+            <button
+              type="button"
+              className="terminal-tab-close"
+              aria-label={`Close ${session.title}`}
+              title="Close tab (stops the session)"
+              onClick={(event) => {
+                event.stopPropagation();
+                onClose(session);
+              }}
+            >
+              <CloseIcon size={10} />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -206,9 +264,7 @@ export function NewTabControl({
         disabled={disabled || busy}
         onClick={startDefault}
         title={
-          defaultHarness
-            ? `New ${defaultHarness.label} (right arrow for other profiles)`
-            : 'New tab'
+          defaultHarness ? `New ${defaultHarness.label} (dropdown for other profiles)` : 'New tab'
         }
         aria-label="New tab"
       >
@@ -223,7 +279,7 @@ export function NewTabControl({
         aria-label="Choose what to open"
         aria-expanded={open}
       >
-        <ChevronIcon size={10} />
+        <ChevronDownIcon size={10} />
       </button>
 
       {open ? (

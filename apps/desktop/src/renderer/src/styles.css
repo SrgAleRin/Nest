@@ -719,15 +719,30 @@ code,
   padding: 0 calc(8px * var(--density));
   border-bottom: 1px solid var(--border);
   background: var(--panel);
+  /* The `+ ▾` menu hangs below the caret near the left edge, so the strip and
+     its halves must never clip a popover. */
+  overflow: visible;
+}
+
+/* The session tabs and the plus control: one group that grows to the right. */
+.terminal-tabs-primary {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: calc(6px * var(--density));
+  overflow: visible;
 }
 
 .terminal-tab-list {
-  flex: 1;
+  /* Few tabs: the list is as wide as its tabs, so `+ ▾` sits right after the
+     last one. Many: it shrinks and scrolls, and the plus stays reachable. */
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   gap: 2px;
   /* The strip scrolls sideways instead of squeezing tabs, and the scrollbar is
-     hidden: `TerminalPane` reveals the selected tab and turns the wheel into a
+     hidden: `TerminalTabs` reveals the selected tab and turns the wheel into a
      horizontal scroll. */
   overflow-x: auto;
   overflow-y: hidden;
@@ -742,9 +757,10 @@ code,
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--density));
-  padding: calc(5px * var(--density)) calc(6px * var(--density)) calc(5px * var(--density))
-    calc(9px * var(--density));
+  gap: calc(5px * var(--density));
+  max-width: 220px;
+  padding: calc(4px * var(--density)) calc(6px * var(--density)) calc(4px * var(--density))
+    calc(8px * var(--density));
   border: 1px solid transparent;
   border-radius: 6px;
   background: none;
@@ -755,10 +771,36 @@ code,
   user-select: none;
 }
 
-.terminal-tab.selected {
-  background: var(--panel);
-  border-color: var(--border);
+.terminal-tab:hover:not(.selected) {
+  background: color-mix(in srgb, var(--surface-hover) 70%, transparent);
   color: var(--text);
+}
+
+/* The active tab is the one the center shows: it takes the surface of the
+   terminal area and a crisp accent, not just a slightly lighter grey. */
+.terminal-tab.selected {
+  background: var(--bg);
+  border-color: var(--border);
+  box-shadow: inset 0 -2px 0 var(--blue);
+  color: var(--text);
+}
+
+/* A tool tab owns the center right now: the remembered terminal is outlined,
+   never filled, so the strip never reads as two selected tabs. */
+.terminal-tab.remembered {
+  border-color: var(--border-soft);
+  color: var(--muted);
+}
+
+.terminal-tab-harness {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  color: var(--dim);
+}
+
+.terminal-tab.selected .terminal-tab-harness {
+  color: var(--blue);
 }
 
 .terminal-tab-title {
@@ -767,22 +809,34 @@ code,
   text-overflow: ellipsis;
 }
 
+/* The `#2` of a duplicate title: quiet, so the base title still reads first. */
+.terminal-tab-dupe {
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+}
+
 .terminal-tab-close {
-  display: none;
+  display: grid;
   place-items: center;
   width: 17px;
   height: 17px;
+  flex: 0 0 auto;
   padding: 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
   color: var(--dim);
   cursor: pointer;
+  /* The slot is reserved at all times: fading in never shifts the neighbours. */
+  opacity: 0;
+  transition: opacity 90ms ease;
 }
 
 .terminal-tab:hover .terminal-tab-close,
-.terminal-tab.selected .terminal-tab-close {
-  display: grid;
+.terminal-tab.selected .terminal-tab-close,
+.terminal-tab:focus-visible .terminal-tab-close,
+.terminal-tab-close:focus-visible {
+  opacity: 1;
 }
 
 .terminal-tab-close:hover {
@@ -795,11 +849,31 @@ code,
   font-size: calc(10px * var(--density));
 }
 
-.terminal-tab-muted {
-  font-size: calc(11px * var(--density));
-  color: var(--dim);
-  padding: 0 6px;
-  align-self: center;
+/* The right end of the strip: the terminal action, then the tool tabs. */
+.terminal-tabs-right {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: calc(4px * var(--density));
+}
+
+.center-strip-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.center-strip-btn:hover {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .terminal-actions {
@@ -833,6 +907,7 @@ code,
   padding: 0;
   border-left: 0;
   border-radius: 0 6px 6px 0;
+  color: var(--dim);
 }
 
 .terminal-new-main:hover:not(:disabled),
@@ -851,7 +926,10 @@ code,
 .new-tab-menu {
   position: absolute;
   top: calc(100% + 6px);
-  right: 0;
+  /* The control sits at the left end of the strip, so the menu opens rightwards
+     from it: `right: 0` would hang it off the pane when there are no tabs. */
+  left: 0;
+  right: auto;
   z-index: 30;
   width: 290px;
   max-height: min(70vh, 460px);
@@ -1067,48 +1145,120 @@ code,
   opacity: 0.75;
 }
 
+/* ---------- start screen ---------- */
+
 .start-screen {
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   display: flex;
-  flex-direction: column;
-  align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 24px;
+  /* Centred while the content fits, top-aligned once it scrolls. */
+  align-items: safe center;
+  overflow-y: auto;
+  padding: calc(26px * var(--density)) 24px;
   color: var(--muted);
 }
 
+.start-inner {
+  width: min(680px, 100%);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(16px * var(--density));
+}
+
+.start-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: calc(14px * var(--density));
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.start-head-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .start-icon {
-  width: 44px;
-  height: 44px;
   display: grid;
   place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 7px;
   background: var(--panel);
   color: var(--blue);
 }
 
 .start-screen h2 {
-  margin: 4px 0 0;
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
   font-size: calc(15px * var(--density));
   font-weight: 600;
   color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.start-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  max-width: 50%;
+  padding: 1px 6px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  color: var(--muted);
+}
+
+.start-branch code {
+  overflow: hidden;
+  font: calc(10px * var(--density)) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-workspace {
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--dim);
+  font: calc(10px * var(--density)) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .start-screen p {
-  max-width: 470px;
-  margin: 0 0 8px;
+  margin: 0;
   font-size: calc(11.5px * var(--density));
-  line-height: 1.6;
-  text-align: center;
+  line-height: 1.55;
+}
+
+.start-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
 }
 
 .start-grid {
-  width: min(620px, 100%);
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 8px;
+  /* Fixed-ish card widths: a short last row keeps the same size as the rest. */
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: calc(8px * var(--density));
 }
 
 .start-card {
@@ -1116,10 +1266,11 @@ code,
   flex-direction: column;
   align-items: flex-start;
   gap: 3px;
-  padding: 9px 11px;
-  background: var(--panel);
+  min-width: 0;
+  padding: calc(9px * var(--density)) calc(11px * var(--density));
   border: 1px solid var(--border);
   border-radius: 8px;
+  background: var(--panel);
   color: var(--text);
   text-align: left;
   cursor: pointer;
@@ -1130,24 +1281,138 @@ code,
   background: var(--surface-hover);
 }
 
-.start-card svg {
+.start-card:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.start-card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+}
+
+.start-card-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
   color: var(--green);
 }
 
-.start-card span {
+.start-card-label {
+  overflow: hidden;
   font-size: calc(12px * var(--density));
   font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.start-card em {
-  font-style: normal;
-  font-size: calc(10px * var(--density));
+.start-card-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--blue) 45%, transparent);
+  border-radius: 999px;
+  color: var(--blue);
+  font-size: calc(9px * var(--density));
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.start-card-sub {
+  max-width: 100%;
+  overflow: hidden;
   color: var(--dim);
+  font-size: calc(10px * var(--density));
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: calc(8px * var(--density));
+}
+
+/* The plain shell is the primary action of the row and keeps the card shape. */
+.start-card-shell {
+  flex: 1 1 175px;
+  max-width: 260px;
+}
+
+.start-quick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: calc(8px * var(--density)) calc(11px * var(--density));
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+  cursor: pointer;
+}
+
+.start-quick:hover {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.start-recent {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.start-recent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: calc(6px * var(--density)) 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.start-recent-row:hover:not(:disabled) {
+  border-color: var(--border-soft);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.start-recent-row svg {
+  flex: 0 0 auto;
+  color: var(--green);
+}
+
+.start-recent-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(11.5px * var(--density));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-recent-time {
+  flex: 0 0 auto;
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
 }
 
 .start-hint {
-  grid-column: 1 / -1;
-  padding: 8px;
+  padding: 10px;
   border: 1px dashed var(--border);
   border-radius: 8px;
   color: var(--amber);
@@ -4587,20 +4852,8 @@ code,
   text-overflow: ellipsis;
 }
 
-.status-key {
-  margin-right: 5px;
-  color: var(--dim);
-  font-size: calc(10px * var(--density));
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
 .status-spacer {
   flex: 1;
-}
-
-.status-item.muted {
-  color: var(--dim);
 }
 
 .status-update {
@@ -4689,10 +4942,6 @@ code,
   align-items: center;
   gap: 7px;
   padding-left: 4px;
-}
-
-.boot-spacer {
-  flex: 1;
 }
 
 .boot-terminal {
@@ -5201,9 +5450,16 @@ code,
   user-select: none;
 }
 
+.center-tool-tab:hover:not(.selected) {
+  background: color-mix(in srgb, var(--surface-hover) 70%, transparent);
+  color: var(--text);
+}
+
+/* A tool tab owns the center: same language as the selected session tab. */
 .center-tool-tab.selected {
-  background: var(--panel);
+  background: var(--bg);
   border-color: var(--border);
+  box-shadow: inset 0 -2px 0 var(--blue);
   color: var(--text);
 }
 
