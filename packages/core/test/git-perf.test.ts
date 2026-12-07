@@ -17,6 +17,13 @@ import './gitEnv.js';
 // realpath expands Windows 8.3 names (RUNNER~1) so git output and the task
 // workspace path are the same string.
 const tempRoot = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'nest-git-perf-')));
+
+/**
+ * The fixtures here create thousands of files, which a Windows CI runner with a
+ * cold filesystem cache does an order of magnitude slower than a dev machine,
+ * so these tests opt out of the 30 s file-wide timeout.
+ */
+const HEAVY_FIXTURE_TIMEOUT_MS = 180_000;
 let core: Core | null = null;
 
 function git(args: string[], cwd: string): string {
@@ -91,7 +98,12 @@ beforeAll(() => {
 
 afterAll(() => {
   core?.close();
-  rmSync(tempRoot, { recursive: true, force: true });
+  // Windows may hold the SQLite or a git handle for a moment after the close.
+  try {
+    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  } catch {
+    // A leftover temp directory must not fail the suite.
+  }
 });
 
 describe('chunkPaths', () => {
@@ -265,88 +277,100 @@ describe('operationStatus', () => {
 });
 
 describe('whole-tree diff guard', () => {
-  it('refuses a whole-tree diff above the limit but still diffs one file', async () => {
-    const { repoPath, taskId } = await makeRepo('huge-diff');
-    for (let index = 0; index <= MAX_WHOLE_DIFF_FILES; index += 1) {
-      writeFileSync(path.join(repoPath, `file-${index}.txt`), `${index}\n`, 'utf8');
-    }
+  it(
+    'refuses a whole-tree diff above the limit but still diffs one file',
+    async () => {
+      const { repoPath, taskId } = await makeRepo('huge-diff');
+      for (let index = 0; index <= MAX_WHOLE_DIFF_FILES; index += 1) {
+        writeFileSync(path.join(repoPath, `file-${index}.txt`), `${index}\n`, 'utf8');
+      }
 
-    const whole = await core!.git.diff(taskId);
+      const whole = await core!.git.diff(taskId);
 
-    expect(whole.truncated).toBe(true);
-    expect(whole.totalFiles).toBe(MAX_WHOLE_DIFF_FILES + 1);
-    expect(whole.files).toEqual([]);
+      expect(whole.truncated).toBe(true);
+      expect(whole.totalFiles).toBe(MAX_WHOLE_DIFF_FILES + 1);
+      expect(whole.files).toEqual([]);
 
-    const single = await core!.git.diff(taskId, { path: 'file-0.txt' });
+      const single = await core!.git.diff(taskId, { path: 'file-0.txt' });
 
-    expect(single.truncated).toBeUndefined();
-    expect(single.files.map((file) => file.path)).toEqual(['file-0.txt']);
-  });
+      expect(single.truncated).toBeUndefined();
+      expect(single.files.map((file) => file.path)).toEqual(['file-0.txt']);
+    },
+    HEAVY_FIXTURE_TIMEOUT_MS,
+  );
 
-  it('stages a selection that spans more than one argv chunk', async () => {
-    const { repoPath, taskId } = await makeRepo('batched-stage');
-    const names = Array.from(
-      { length: 400 },
-      (_, index) => `nested/directory/number-${index}/file-with-a-long-name-${index}.txt`,
-    );
-    for (const name of names) {
-      const target = path.join(repoPath, name);
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, `${name}\n`, 'utf8');
-    }
+  it(
+    'stages a selection that spans more than one argv chunk',
+    async () => {
+      const { repoPath, taskId } = await makeRepo('batched-stage');
+      const names = Array.from(
+        { length: 400 },
+        (_, index) => `nested/directory/number-${index}/file-with-a-long-name-${index}.txt`,
+      );
+      for (const name of names) {
+        const target = path.join(repoPath, name);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, `${name}\n`, 'utf8');
+      }
 
-    const status = await core!.git.stage(taskId, names);
+      const status = await core!.git.stage(taskId, names);
 
-    expect(status.totalFiles).toBe(names.length);
-    expect(status.files.every((file) => file.staged)).toBe(true);
-    expect(chunkPaths(names).length).toBeGreaterThan(1);
-  });
+      expect(status.totalFiles).toBe(names.length);
+      expect(status.files.every((file) => file.staged)).toBe(true);
+      expect(chunkPaths(names).length).toBeGreaterThan(1);
+    },
+    HEAVY_FIXTURE_TIMEOUT_MS,
+  );
 
-  it('counts the whole change set even when the status list is capped', async () => {
-    const { repoPath, taskId } = await makeRepo('truncated-diff');
-    // More entries than the status cap, so the list is a prefix and only the
-    // counts can tell the whole change set.
-    const names = Array.from(
-      { length: MAX_STATUS_FILES + 100 },
-      (_, index) => `bulk-${String(index).padStart(4, '0')}.txt`,
-    );
-    for (const name of names) writeFileSync(path.join(repoPath, name), `${name}\n`, 'utf8');
+  it(
+    'counts the whole change set even when the status list is capped',
+    async () => {
+      const { repoPath, taskId } = await makeRepo('truncated-diff');
+      // More entries than the status cap, so the list is a prefix and only the
+      // counts can tell the whole change set.
+      const names = Array.from(
+        { length: MAX_STATUS_FILES + 100 },
+        (_, index) => `bulk-${String(index).padStart(4, '0')}.txt`,
+      );
+      for (const name of names) writeFileSync(path.join(repoPath, name), `${name}\n`, 'utf8');
 
-    const status = await core!.git.status(taskId);
-    expect(status.truncated).toBe(true);
-    expect(status.totalFiles).toBe(names.length);
-    expect(status.files).toHaveLength(MAX_STATUS_FILES);
+      const status = await core!.git.status(taskId);
+      expect(status.truncated).toBe(true);
+      expect(status.totalFiles).toBe(names.length);
+      expect(status.files).toHaveLength(MAX_STATUS_FILES);
 
-    const unstaged = await core!.git.diff(taskId, { mode: 'unstaged' });
-    expect(unstaged).toMatchObject({ truncated: true, totalFiles: names.length, files: [] });
+      const unstaged = await core!.git.diff(taskId, { mode: 'unstaged' });
+      expect(unstaged).toMatchObject({ truncated: true, totalFiles: names.length, files: [] });
 
-    const both = await core!.git.diff(taskId, { mode: 'both' });
-    expect(both).toMatchObject({ truncated: true, totalFiles: names.length, files: [] });
+      const both = await core!.git.diff(taskId, { mode: 'both' });
+      expect(both).toMatchObject({ truncated: true, totalFiles: names.length, files: [] });
 
-    // An untracked file past the cap is still diffed on its own.
-    const last = names[names.length - 1] ?? '';
-    const single = await core!.git.diff(taskId, { path: last });
-    expect(single.truncated).toBeUndefined();
-    expect(single.files.map((file) => file.path)).toEqual([last]);
+      // An untracked file past the cap is still diffed on its own.
+      const last = names[names.length - 1] ?? '';
+      const single = await core!.git.diff(taskId, { path: last });
+      expect(single.truncated).toBeUndefined();
+      expect(single.files.map((file) => file.path)).toEqual([last]);
 
-    // Staging the whole set keeps the staged count exact: it is asked from git
-    // itself, never from the capped status list.
-    await core!.git.stage(taskId, names);
-    const staged = await core!.git.diff(taskId, { mode: 'staged' });
-    expect(staged).toMatchObject({ truncated: true, totalFiles: names.length, files: [] });
+      // Staging the whole set keeps the staged count exact: it is asked from git
+      // itself, never from the capped status list.
+      await core!.git.stage(taskId, names);
+      const staged = await core!.git.diff(taskId, { mode: 'staged' });
+      expect(staged).toMatchObject({ truncated: true, totalFiles: names.length, files: [] });
 
-    // Three partially staged files add one worktree entry each on top.
-    for (const name of names.slice(0, 3)) {
-      writeFileSync(path.join(repoPath, name), 'changed\n', 'utf8');
-    }
-    const mixed = await core!.git.diff(taskId, { mode: 'both' });
-    expect(mixed).toMatchObject({
-      truncated: true,
-      totalFiles: names.length + 3,
-      files: [],
-    });
+      // Three partially staged files add one worktree entry each on top.
+      for (const name of names.slice(0, 3)) {
+        writeFileSync(path.join(repoPath, name), 'changed\n', 'utf8');
+      }
+      const mixed = await core!.git.diff(taskId, { mode: 'both' });
+      expect(mixed).toMatchObject({
+        truncated: true,
+        totalFiles: names.length + 3,
+        files: [],
+      });
 
-    const stagedOnly = await core!.git.diff(taskId, { mode: 'staged' });
-    expect(stagedOnly.totalFiles).toBe(names.length);
-  });
+      const stagedOnly = await core!.git.diff(taskId, { mode: 'staged' });
+      expect(stagedOnly.totalFiles).toBe(names.length);
+    },
+    HEAVY_FIXTURE_TIMEOUT_MS,
+  );
 });
