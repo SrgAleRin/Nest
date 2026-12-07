@@ -11,8 +11,10 @@ import {
   ChevronIcon,
   FileTextIcon,
   GitMergeIcon,
+  HarnessIcon,
   MoreHorizontalIcon,
 } from '../Icons';
+import { sessionTabLabels } from '../TerminalTabs';
 import { TaskNotesPopover } from './TaskNotesPopover';
 import { WorkflowStatusIcon, WorkspaceStatusSlot } from './WorkspaceStatusSlot';
 
@@ -99,6 +101,19 @@ export function hasWorktreeMeta(items: {
   return items.branch || items.git || items.merged || items.agent || items.notes;
 }
 
+/**
+ * Whether the row under the branch line has anything to draw. The branch owns a
+ * full-width row of its own, so the meta row is decided without it.
+ */
+export function hasWorktreeSecondaryMeta(items: {
+  git: boolean;
+  merged: boolean;
+  agent: boolean;
+  notes: boolean;
+}): boolean {
+  return items.git || items.merged || items.agent || items.notes;
+}
+
 /** The branch a checkout card leads with: the fetched one, else the task's. */
 export function checkoutDisplayBranch(
   task: Pick<Task, 'branch'>,
@@ -156,6 +171,14 @@ export interface WorkspaceCardProps {
   startFailure?: StartFailure;
   gitStatus?: GitStatus | null;
   selectedSessionId: string | null;
+  /** Session id → unread output count, for the rows of the expanded session list. */
+  unread?: Record<string, number>;
+  /**
+   * The live session list is open. The sidebar owns the flag because a card is
+   * virtualized away and back, and the row estimate has to know about it.
+   */
+  sessionsExpanded?: boolean;
+  onToggleSessionsExpanded?: (taskId: string) => void;
   renaming: boolean;
   editingNotes: boolean;
   /** Part of a multi-selection, so the row reads as one of several chosen. */
@@ -243,9 +266,11 @@ function RenameInput({ task, onCommit, onCancel }: RenameInputProps) {
 
 /**
  * One workspace row: runtime status, title, attention badges, the facts the
- * view asks for, and the inline editors for rename and notes. A checkout is a
- * single compact root row; a worktree adds a meta row. Purely presentational:
- * every mutation leaves through a prop.
+ * view asks for, and the inline editors for rename and notes. A worktree card
+ * puts the branch on a full-width line of its own and the remaining facts under
+ * it; a checkout card leads with its branch and, in the detailed layout, keeps
+ * git facts and agent activity on a second row. Purely presentational: every
+ * mutation leaves through a prop.
  */
 export function WorkspaceCard({
   item,
@@ -260,6 +285,9 @@ export function WorkspaceCard({
   startFailure,
   gitStatus,
   selectedSessionId,
+  unread = {},
+  sessionsExpanded,
+  onToggleSessionsExpanded,
   renaming,
   editingNotes,
   multiSelected = false,
@@ -285,8 +313,15 @@ export function WorkspaceCard({
   const { task, project, summary } = item;
   const isCheckout = task.kind === 'checkout';
   const [workflowPickerOpen, setWorkflowPickerOpen] = useState(false);
-  const [liveSessionsOpen, setLiveSessionsOpen] = useState(false);
+  /** Fallback for a standalone card; the sidebar passes the lifted flag instead. */
+  const [localSessionsOpen, setLocalSessionsOpen] = useState(false);
+  const liveSessionsOpen = sessionsExpanded ?? localSessionsOpen;
   const workflowRef = useRef<HTMLSpanElement | null>(null);
+
+  const toggleLiveSessions = (): void => {
+    if (onToggleSessionsExpanded) onToggleSessionsExpanded(task.id);
+    else setLocalSessionsOpen((open) => !open);
+  };
 
   useEffect(() => {
     if (!workflowPickerOpen) return;
@@ -410,25 +445,52 @@ export function WorkspaceCard({
   const showNotes = Boolean(shownProperties.notes && task.notes);
 
   const agentStatus = formatAgentStatus(summary.agentLabel, summary.agentState);
+  const hasManySessions = summary.liveSessions.length > 1;
+  /* The multi-session indicator is one control: the label and the chevron open
+     the list of harnesses running on this workspace. */
   const agentPill =
     shownProperties.agentActivity && agentStatus ? (
-      <span className="ws-agents" title={agentStatus}>
-        <span className="ws-agents-label">{agentStatus}</span>
-        {summary.liveSessions.length > 1 ? (
+      hasManySessions ? (
+        <span className="ws-agents" title={agentStatus}>
           <button
             type="button"
-            className="ws-agents-toggle"
+            className="ws-agents-trigger"
             aria-label="Toggle live sessions"
             aria-expanded={liveSessionsOpen}
             onClick={(event) => {
               event.stopPropagation();
-              setLiveSessionsOpen((open) => !open);
+              toggleLiveSessions();
             }}
           >
-            <ChevronIcon size={13} />
+            <span className="ws-agents-label">{agentStatus}</span>
+            <ChevronIcon size={12} />
           </button>
-        ) : null}
-      </span>
+        </span>
+      ) : (
+        <span className="ws-agents" title={agentStatus}>
+          <span className="ws-agents-label">{agentStatus}</span>
+        </span>
+      )
+    ) : null;
+
+  /* A compact card hides the meta row, yet the running harnesses stay one click
+     away: the count and the chevron sit in the badge cluster of row 1. */
+  const compactSessionsToggle =
+    compact && shownProperties.agentActivity && hasManySessions ? (
+      <button
+        type="button"
+        className="ws-agents-trigger ws-agents-trigger-compact"
+        title={agentStatus ?? `${summary.liveSessions.length} sessions`}
+        aria-label="Toggle live sessions"
+        aria-expanded={liveSessionsOpen}
+        onClick={(event) => {
+          event.stopPropagation();
+          toggleLiveSessions();
+        }}
+      >
+        <span className="ws-agents-label">{summary.liveSessions.length}</span>
+        <ChevronIcon size={12} />
+      </button>
     ) : null;
 
   /* The workflow clock is opt-in: by default it appears nowhere on a card. */
@@ -492,6 +554,15 @@ export function WorkspaceCard({
     agent: agentPill !== null,
     notes: showNotes,
   });
+  /* The row under the branch line: everything but the branch itself. */
+  const hasSecondaryMeta = hasWorktreeSecondaryMeta({
+    git: hasGitFacts,
+    merged: showMerged,
+    agent: agentPill !== null,
+    notes: showNotes,
+  });
+
+  const liveSessionLabels = sessionTabLabels(summary.liveSessions);
 
   const cardActions = (
     <div className="ws-card-actions">
@@ -561,24 +632,35 @@ export function WorkspaceCard({
       {...dragProps}
     >
       {isCheckout ? (
-        <div className="ws-card-top">
-          {statusSlot}
-          <div className="ws-card-title">
-            {projectPrefix}
-            {titleNode}
-            <span className="ws-checkout-tag">checkout</span>
+        <>
+          <div className="ws-card-top">
+            {statusSlot}
+            <div className="ws-card-title">
+              {projectPrefix}
+              {titleNode}
+              <span className="ws-checkout-tag">checkout</span>
+            </div>
+            {/* A compact checkout stays one row, yet keeps its git facts and
+                the toggle that opens its running harnesses. */}
+            {compact ? gitFacts : null}
+            {compact ? (compactSessionsToggle ?? agentPill) : null}
+            {hasBadges ? (
+              <div className="ws-card-badges">
+                {unreadBadge}
+                {setupBadge}
+                {retryBadge}
+              </div>
+            ) : null}
+            {cardActions}
           </div>
-          {gitFacts}
-          {agentPill}
-          {hasBadges ? (
-            <div className="ws-card-badges">
-              {unreadBadge}
-              {setupBadge}
-              {retryBadge}
+
+          {!compact && (hasGitFacts || agentPill !== null) ? (
+            <div className="ws-card-meta">
+              {gitFacts}
+              {agentPill}
             </div>
           ) : null}
-          {cardActions}
-        </div>
+        </>
       ) : (
         <>
           <div className="ws-card-top">
@@ -587,11 +669,12 @@ export function WorkspaceCard({
               {projectPrefix}
               {titleNode}
             </div>
-            {hasBadges ? (
+            {hasBadges || compactSessionsToggle !== null ? (
               <div className="ws-card-badges">
                 {unreadBadge}
                 {setupBadge}
                 {retryBadge}
+                {compactSessionsToggle}
                 {workflowChip}
                 {summary.relativeTime ? (
                   <span className="ws-time">{summary.relativeTime}</span>
@@ -602,60 +685,78 @@ export function WorkspaceCard({
           </div>
 
           {!compact && hasMeta ? (
-            <div className="ws-card-meta">
+            <>
               {showBranchMeta ? (
-                <span className="ws-branch" title={task.branch}>
-                  <BranchIcon size={10} />
-                  <span>{task.branch}</span>
-                </span>
+                <div className="ws-card-branch-row">
+                  <span className="ws-branch" title={task.branch}>
+                    <BranchIcon size={10} />
+                    <span>{task.branch}</span>
+                  </span>
+                </div>
               ) : null}
 
-              {gitFacts}
+              {hasSecondaryMeta ? (
+                <div className="ws-card-meta">
+                  {gitFacts}
 
-              {showMerged ? (
-                <span className="ws-merged-chip" title="Merged into the base branch">
-                  <GitMergeIcon size={10} />
-                  <span>merged</span>
-                </span>
+                  {showMerged ? (
+                    <span className="ws-merged-chip" title="Merged into the base branch">
+                      <GitMergeIcon size={10} />
+                      <span>merged</span>
+                    </span>
+                  ) : null}
+
+                  {agentPill}
+
+                  {showNotes && task.notes ? (
+                    <button
+                      type="button"
+                      className="ws-notes-chip"
+                      title={task.notes}
+                      aria-label="Edit notes"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onEditNotes(task.id);
+                      }}
+                    >
+                      <FileTextIcon size={12} />
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
-
-              {agentPill}
-
-              {showNotes && task.notes ? (
-                <button
-                  type="button"
-                  className="ws-notes-chip"
-                  title={task.notes}
-                  aria-label="Edit notes"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onEditNotes(task.id);
-                  }}
-                >
-                  <FileTextIcon size={12} />
-                </button>
-              ) : null}
-            </div>
+            </>
           ) : null}
         </>
       )}
 
       {liveSessionsOpen && summary.liveSessions.length > 1 ? (
         <div className="ws-live-sessions">
-          {summary.liveSessions.map((session) => (
-            <button
-              key={session.id}
-              type="button"
-              className={`ws-live-session ${session.id === selectedSessionId ? 'selected' : ''}`.trim()}
-              title={session.harnessId}
-              onClick={(event) => {
-                event.stopPropagation();
-                onSelectSession(session);
-              }}
-            >
-              <span className="ws-live-session-title">{session.title}</span>
-            </button>
-          ))}
+          {summary.liveSessions.map((session, index) => {
+            const unreadCount = unread[session.id] ?? 0;
+            return (
+              <button
+                key={session.id}
+                type="button"
+                className={`ws-live-session ${session.id === selectedSessionId ? 'selected' : ''}`.trim()}
+                title={`${session.harnessId} · ${session.status}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSelectSession(session);
+                }}
+              >
+                <span className={`dot dot-${session.status}`} />
+                <HarnessIcon id={session.harnessId} size={12} />
+                <span className="ws-live-session-title">
+                  {liveSessionLabels[index] ?? session.title}
+                </span>
+                {unreadCount > 0 ? (
+                  <span className="unread-badge ws-live-session-unread">{unreadCount}</span>
+                ) : (
+                  <span className="ws-live-session-status">{session.status}</span>
+                )}
+              </button>
+            );
+          })}
         </div>
       ) : null}
 

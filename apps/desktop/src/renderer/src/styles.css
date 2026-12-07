@@ -8047,7 +8047,7 @@ code,
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  max-width: 55%;
+  max-width: 100%;
   overflow: hidden;
   font-family: var(--mono);
   text-overflow: ellipsis;
@@ -8077,7 +8077,9 @@ code,
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  max-width: 50%;
+  /* The branch has its own row now, so the agent pill may use the whole width
+     of the meta row: `3 sessions · running` keeps its chevron on screen. */
+  max-width: 100%;
   overflow: hidden;
   color: var(--muted);
   white-space: nowrap;
@@ -8088,21 +8090,40 @@ code,
   text-overflow: ellipsis;
 }
 
-.ws-agents-toggle {
+.ws-agents-trigger {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 3px;
   border: 0;
+  border-radius: 3px;
   background: none;
-  color: var(--dim);
+  color: inherit;
+  font: inherit;
   cursor: pointer;
 }
 
-.ws-agents-toggle:hover {
+.ws-agents-trigger:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--text);
+}
+
+.ws-agents-trigger svg {
+  flex: 0 0 auto;
+  transition: transform 0.12s ease;
+}
+
+/* The chevron points right; expanded, it points down at the open list. */
+.ws-agents-trigger[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.ws-agents-trigger-compact {
+  padding: 0 2px;
+  color: var(--muted);
+  font: calc(10.5px * var(--density)) var(--mono);
 }
 
 .ws-live-sessions {
@@ -8142,6 +8163,18 @@ code,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ws-live-session-status {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--dim);
+  font: calc(10px * var(--density)) var(--mono);
+}
+
+.ws-live-session-unread {
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .ws-notes-chip {
@@ -9748,10 +9781,27 @@ button.status-plugin-item:hover {
   font-size: calc(10.5px * var(--density));
 }
 
+/* The branch owns a dedicated full-width line, so a long name is not squeezed
+   by the git facts and the agent pill that now sit on the row underneath. */
+.ws-card-branch-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-top: 2px;
+  padding-left: 18px;
+  color: var(--dim);
+  font-size: calc(10.5px * var(--density));
+}
+
+.ws-card-branch-row .ws-branch {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
 .ws-branch {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 52%;
+  max-width: 100%;
 }
 
 .ws-branch > span {

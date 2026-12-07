@@ -136,7 +136,9 @@ export interface SidebarProps {
 const ROW_HEIGHT_HEADER = 26;
 const ROW_HEIGHT_PENDING = 30;
 const ROW_HEIGHT_CARD_COMPACT = 32;
-const ROW_HEIGHT_CARD_DETAILED = 58;
+const ROW_HEIGHT_CARD_DETAILED = 66;
+/** One row of the expanded live session list: its padding plus a 12px icon. */
+const ROW_HEIGHT_LIVE_SESSION = 26;
 
 /** Background git reads wait for the panel to settle, never for the first paint. */
 const GIT_BATCH_DELAY_MS = 250;
@@ -168,14 +170,22 @@ function browserStorage(): SidebarStorage | null {
   }
 }
 
-function rowHeight(row: SidebarRow | undefined, layout: SidebarCardLayout): number {
+function rowHeight(
+  row: SidebarRow | undefined,
+  layout: SidebarCardLayout,
+  expandedSessionTasks: ReadonlySet<string>,
+): number {
   if (!row) return ROW_HEIGHT_CARD_COMPACT;
   if (row.kind === 'pending-task') return ROW_HEIGHT_PENDING;
   if (row.kind === 'inactive-toggle') return ROW_HEIGHT_HEADER;
   if (row.kind !== 'workspace-card') return ROW_HEIGHT_HEADER;
-  // The main checkout is always one compact row, whatever the layout says.
-  if (row.item.task.kind === 'checkout') return ROW_HEIGHT_CARD_COMPACT;
-  return layout === 'compact' ? ROW_HEIGHT_CARD_COMPACT : ROW_HEIGHT_CARD_DETAILED;
+  const { item } = row;
+  // A detailed card spends a row on the branch and, unless every other fact is
+  // hidden, one more on the meta; a compact card is a single row.
+  const base = layout === 'compact' ? ROW_HEIGHT_CARD_COMPACT : ROW_HEIGHT_CARD_DETAILED;
+  const sessions = expandedSessionTasks.has(item.task.id) ? item.summary.liveSessions.length : 0;
+  if (sessions < 2) return base;
+  return base + sessions * ROW_HEIGHT_LIVE_SESSION;
 }
 
 /** Failed sessions come first: they are the ones a user has to answer. */
@@ -299,6 +309,14 @@ export function Sidebar(props: SidebarProps) {
   const [multiSelection, setMultiSelection] = useState<MultiSelectionState>(EMPTY_MULTI_SELECTION);
   /** The compact attention bar only lists its sessions once the user asks. */
   const [attentionExpanded, setAttentionExpanded] = useState(false);
+  /**
+   * Workspaces whose running harnesses are listed inline. The flag lives here
+   * rather than in the card: a virtualized card unmounts when it scrolls away,
+   * and the row estimate has to grow with the list.
+   */
+  const [expandedSessionTasks, setExpandedSessionTasks] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -401,10 +419,25 @@ export function Sidebar(props: SidebarProps) {
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (index) => rowHeight(rows[index], view.cardLayout),
+    estimateSize: (index) => rowHeight(rows[index], view.cardLayout, expandedSessionTasks),
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 10,
   });
+
+  // A toggle changes the estimate of one row: drop the measured sizes so the
+  // list re-lays out from the new estimate, then measure the real rows again.
+  useEffect(() => {
+    virtualizer.measure();
+  }, [expandedSessionTasks, virtualizer]);
+
+  const toggleSessionsExpanded = useCallback((taskId: string) => {
+    setExpandedSessionTasks((previous) => {
+      const next = new Set(previous);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  }, []);
 
   const updateView = useCallback(
     (updater: (previous: SidebarViewState) => SidebarViewState) => setView(updater),
@@ -1012,6 +1045,9 @@ export function Sidebar(props: SidebarProps) {
           startFailure={startFailures[task.id]}
           gitStatus={gitState[task.id]?.status.data ?? null}
           selectedSessionId={selectedSessionId}
+          unread={unread}
+          sessionsExpanded={expandedSessionTasks.has(task.id)}
+          onToggleSessionsExpanded={toggleSessionsExpanded}
           renaming={renamingTaskId === task.id}
           editingNotes={editingNotesTaskId === task.id}
           multiSelected={effectiveMultiSelection.ids.includes(task.id)}

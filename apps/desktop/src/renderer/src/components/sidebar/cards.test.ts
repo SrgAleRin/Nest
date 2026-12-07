@@ -6,6 +6,7 @@ import {
   formatGitBadge,
   hasCardBadges,
   hasWorktreeMeta,
+  hasWorktreeSecondaryMeta,
   nextWorkflowStatus,
   reorderIds,
   shouldShowBranchMeta,
@@ -19,6 +20,7 @@ export {
   formatGitBadge,
   hasCardBadges,
   hasWorktreeMeta,
+  hasWorktreeSecondaryMeta,
   nextWorkflowStatus,
   reorderIds,
   shouldShowBranchMeta,
@@ -212,6 +214,31 @@ describe('hasWorktreeMeta', () => {
     expect(hasWorktreeMeta({ ...empty, merged: true })).toBe(true);
     expect(hasWorktreeMeta({ ...empty, agent: true })).toBe(true);
     expect(hasWorktreeMeta({ ...empty, notes: true })).toBe(true);
+  });
+});
+
+describe('hasWorktreeSecondaryMeta', () => {
+  const empty = { branch: false, git: false, merged: false, agent: false, notes: false };
+
+  it('is false when every item under the branch line is absent', () => {
+    expect(hasWorktreeSecondaryMeta(empty)).toBe(false);
+  });
+
+  it('ignores the branch, which owns its own row', () => {
+    const withBranch = { ...empty, branch: true };
+    expect(hasWorktreeMeta(withBranch)).toBe(true);
+    // The secondary helper takes no `branch` input at all: a branch alone draws
+    // the full-width branch row and nothing under it.
+    expect(
+      hasWorktreeSecondaryMeta({ git: false, merged: false, agent: false, notes: false }),
+    ).toBe(false);
+  });
+
+  it('is true when any single item is present', () => {
+    expect(hasWorktreeSecondaryMeta({ ...empty, git: true })).toBe(true);
+    expect(hasWorktreeSecondaryMeta({ ...empty, merged: true })).toBe(true);
+    expect(hasWorktreeSecondaryMeta({ ...empty, agent: true })).toBe(true);
+    expect(hasWorktreeSecondaryMeta({ ...empty, notes: true })).toBe(true);
   });
 });
 
