@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { ChangeToolbarProps, SourceControlWorkbenchBarProps } from './SourceControlPanel';
-import { ChangeToolbar, SourceControlWorkbenchBar } from './SourceControlPanel';
+import type {
+  ChangeToolbarProps,
+  SourceControlWorkbenchBarProps,
+  StatusLimitsNoticeProps,
+} from './SourceControlPanel';
+import { ChangeToolbar, SourceControlWorkbenchBar, StatusLimitsNotice } from './SourceControlPanel';
 import type { GitFileView } from '../state/gitSnapshot';
 
 /**
@@ -63,6 +67,8 @@ interface ToolbarOptions {
   filter?: string;
   view?: GitFileView;
   total?: number;
+  totalFiles?: number;
+  truncated?: boolean;
   busy?: boolean;
   stageableCount?: number;
 }
@@ -83,6 +89,8 @@ function toolbarTree(patch: ToolbarOptions = {}): {
     filter: patch.filter ?? '',
     view: patch.view ?? 'tree',
     total: patch.total ?? 3,
+    totalFiles: patch.totalFiles,
+    truncated: patch.truncated ?? false,
     busy: patch.busy ?? false,
     stageableCount: patch.stageableCount ?? 2,
     onFilter,
@@ -101,6 +109,17 @@ function toolbarTree(patch: ToolbarOptions = {}): {
     onStageAll,
     onSendAll,
   };
+}
+
+/** The quiet line under the count, rendered on its own like the toolbar. */
+function noticeMarkup(patch: Partial<StatusLimitsNoticeProps> = {}): string {
+  const props: StatusLimitsNoticeProps = {
+    totalFiles: patch.totalFiles,
+    loadedFiles: patch.loadedFiles ?? 0,
+    truncated: patch.truncated ?? false,
+    countsOmitted: patch.countsOmitted ?? false,
+  };
+  return markup(StatusLimitsNotice(props));
 }
 
 function barTree(hasSelection = false): {
@@ -178,6 +197,77 @@ describe('change toolbar', () => {
     expect(ready.onSendAll).toHaveBeenCalledTimes(1);
 
     expect(toolbarTree({ busy: true }).html).toMatch(/aria-label="Send all"[^>]*disabled=""/);
+  });
+
+  it('names the whole change set of a truncated status while the filter is empty', () => {
+    const all = toolbarTree({ total: 2_000, totalFiles: 61_000, truncated: true });
+    expect(all.html).toContain('All changes · 61000');
+    expect(all.html).not.toContain('All changes · 2000');
+  });
+
+  it('counts the loaded rows a filter matches, never the capped whole set', () => {
+    // Only the loaded rows can match: the rest were never read, so the count is
+    // how many of them the filter leaves, not the 61000 of the status.
+    const filtered = toolbarTree({
+      filter: 'src/',
+      total: 200,
+      totalFiles: 61_000,
+      truncated: true,
+    });
+    expect(filtered.html).toContain('All changes · 200');
+    expect(filtered.html).not.toContain('61000');
+    // A blank filter that is only whitespace still counts the whole set.
+    expect(
+      toolbarTree({ filter: '   ', total: 2_000, totalFiles: 61_000, truncated: true }).html,
+    ).toContain('All changes · 61000');
+  });
+
+  it('keeps the plain count of a complete status', () => {
+    const html = toolbarTree({ total: 3, totalFiles: 3, truncated: false }).html;
+    expect(html).toContain('All changes · 3');
+  });
+});
+
+describe('status limits notice', () => {
+  it('renders nothing for a status that holds every file and every count', () => {
+    expect(noticeMarkup({ loadedFiles: 12, totalFiles: 12 })).toBe('');
+  });
+
+  it('names the loaded rows against the whole change set when the list is capped', () => {
+    const html = noticeMarkup({
+      loadedFiles: 2_000,
+      totalFiles: 61_000,
+      truncated: true,
+    });
+    expect(html).toContain('data-testid="status-truncated-note"');
+    expect(html).toContain('class="files-note"');
+    expect(html).toContain('Showing first 2000 of 61000 changed files.');
+    expect(html).not.toContain('Line counts are omitted');
+  });
+
+  it('adds the omitted line counts to the same line', () => {
+    const html = noticeMarkup({
+      loadedFiles: 2_000,
+      totalFiles: 61_000,
+      truncated: true,
+      countsOmitted: true,
+    });
+    expect(html).toContain(
+      'Showing first 2000 of 61000 changed files. Line counts are omitted for large change sets.',
+    );
+  });
+
+  it('states the omitted counts of an untruncated but large change set', () => {
+    const html = noticeMarkup({ loadedFiles: 800, totalFiles: 800, countsOmitted: true });
+    expect(html).toContain('data-testid="status-counts-omitted-note"');
+    expect(html).toContain('Line counts are omitted for large change sets (800 changed files).');
+    expect(html).not.toContain('status-truncated-note');
+  });
+
+  it('falls back to the loaded rows when the status carries no total', () => {
+    expect(noticeMarkup({ loadedFiles: 700, truncated: true })).toContain(
+      'Showing first 700 of 700 changed files.',
+    );
   });
 });
 

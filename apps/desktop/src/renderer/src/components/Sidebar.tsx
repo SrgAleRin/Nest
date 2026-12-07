@@ -309,7 +309,9 @@ export function Sidebar(props: SidebarProps) {
   const handledRenameNonce = useRef(0);
 
   const gitStore = useGitSnapshotStore();
-  const gitState = useSyncExternalStore(gitStore.subscribe, gitStore.getState);
+  // Snapshots only: a keystroke in a commit box or in the change filter writes
+  // memory, and the sidebar must not re-render for it.
+  const gitState = useSyncExternalStore(gitStore.subscribeSnapshot, gitStore.getState);
 
   const plan = useMemo(
     () =>

@@ -297,4 +297,28 @@ describe('files panel view', () => {
     expect(failed).toContain('git status failed');
     expect(failed).not.toContain('class="files-scroll"');
   });
+
+  it('draws only the visible rows of a tree with thousands of files', () => {
+    // The wrapper owns the scroll element, so the tree can virtualize. Without
+    // it (as in a plain server render) the same listing stays a full DOM tree.
+    const files = Array.from({ length: 5000 }, (_, index) =>
+      file(`src/module-${index % 50}/file-${index}.ts`),
+    );
+
+    const virtualized = renderToStaticMarkup(
+      <FilesPanelView
+        {...viewProps({ files, count: files.length, scrollRef: { current: null } })}
+      />,
+    );
+    expect(virtualized).toContain('class="files-scroll"');
+    expect(virtualized).toContain('class="file-tree"');
+    expect(virtualized).not.toContain('files-row');
+    expect(virtualized).not.toContain('class="tree-dir"');
+
+    const plain = renderToStaticMarkup(
+      <FilesPanelView {...viewProps({ files, count: files.length })} />,
+    );
+    expect(plain.match(/class="files-row/g)?.length).toBe(5000);
+    expect(virtualized.length).toBeLessThan(plain.length / 10);
+  });
 });

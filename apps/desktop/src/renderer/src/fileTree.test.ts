@@ -5,7 +5,10 @@ import {
   buildFileTree,
   collectDirectoryPaths,
   filterFileEntries,
+  flattenFileTree,
   readCollapsedDirectories,
+  virtualListHeight,
+  virtualRowTop,
   writeCollapsedDirectories,
   type FileGitBadge,
   type TreeDir,
@@ -96,6 +99,110 @@ describe('filterFileEntries', () => {
   it('returns a new array so a caller can sort it in place', () => {
     const filtered = filterFileEntries(entries, '');
     expect(filtered).not.toBe(entries);
+  });
+});
+
+describe('flattenFileTree', () => {
+  const tree = () =>
+    buildFileTree(
+      [
+        entry('src/lib/util.ts'),
+        entry('src/lib/deep/inner.ts'),
+        entry('src/index.ts'),
+        entry('README.md'),
+      ],
+      { compact: false },
+    );
+
+  it('walks an expanded tree depth-first with the depth of every row', () => {
+    const rows = flattenFileTree(tree(), new Set());
+
+    expect(rows.map((row) => `${row.kind}:${row.node.path}@${row.depth}`)).toEqual([
+      'dir:src@0',
+      'dir:src/lib@1',
+      'dir:src/lib/deep@2',
+      'file:src/lib/deep/inner.ts@3',
+      'file:src/lib/util.ts@2',
+      'file:src/index.ts@1',
+      'file:README.md@0',
+    ]);
+    expect(rows.filter((row) => row.kind === 'dir').map((row) => row.open)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it('keeps a collapsed directory as one closed row and hides its children', () => {
+    const rows = flattenFileTree(tree(), new Set(['src/lib']));
+
+    expect(rows.map((row) => row.node.path)).toEqual([
+      'src',
+      'src/lib',
+      'src/index.ts',
+      'README.md',
+    ]);
+    const lib = rows[1];
+    expect(lib).toMatchObject({ kind: 'dir', open: false, depth: 1 });
+    // A collapsed row still reports the files below it, for the summary.
+    expect(lib?.kind === 'dir' ? lib.node.fileCount : null).toBe(2);
+  });
+
+  it('hides the grandchildren of a collapsed ancestor too', () => {
+    const rows = flattenFileTree(tree(), new Set(['src']));
+    expect(rows.map((row) => row.node.path)).toEqual(['src', 'README.md']);
+    expect(rows[0]).toMatchObject({ kind: 'dir', open: false });
+  });
+
+  it('ignores the collapsed set while the filter forces every directory open', () => {
+    const collapsed = new Set(['src', 'src/lib']);
+    expect(flattenFileTree(tree(), collapsed, true)).toEqual(flattenFileTree(tree(), new Set()));
+  });
+
+  it('gives every row its own key', () => {
+    const rows = flattenFileTree(tree(), new Set());
+    expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+    expect(rows[0]?.key).toBe('dir:src');
+    expect(rows.at(-1)?.key).toBe('file:README.md');
+  });
+
+  it('returns no rows for an empty tree', () => {
+    expect(flattenFileTree([], new Set())).toEqual([]);
+  });
+
+  it('builds and flattens a large tree without falling over', () => {
+    const entries = Array.from({ length: 5000 }, (_, index) =>
+      entry(`src/module-${index % 100}/file-${index}.ts`),
+    );
+    const started = Date.now();
+    const rows = flattenFileTree(buildFileTree(entries), new Set());
+    const elapsed = Date.now() - started;
+
+    expect(rows.filter((row) => row.kind === 'file')).toHaveLength(5000);
+    expect(rows.filter((row) => row.kind === 'dir')).toHaveLength(101);
+    // A wide margin: this is a guard against a quadratic regression, not a
+    // benchmark. The old per-call collator and the recursive flattening were
+    // both well inside it.
+    expect(elapsed).toBeLessThan(2000);
+  });
+});
+
+describe('virtual list geometry', () => {
+  it('keeps the box as tall as the rows it holds, without the scroll margin', () => {
+    // 500 rows of 26px, sitting 4000px down a long scroll box. The virtualizer
+    // reports 13000 for the rows themselves: `getTotalSize()` already leaves
+    // the margin out, so the box must be 13000 and never 13000 - 4000, which
+    // would clip the last 4000px of the list.
+    expect(virtualListHeight(500 * 26)).toBe(13000);
+    expect(virtualListHeight(0)).toBe(0);
+  });
+
+  it('places the first row at the top of the box, whatever the margin', () => {
+    // The virtualizer starts its items at `scrollMargin`; the box starts at the
+    // list, so the offset is taken back out of every row.
+    expect(virtualRowTop(4000, 4000)).toBe(0);
+    expect(virtualRowTop(4026, 4000)).toBe(26);
+    expect(virtualRowTop(0, 0)).toBe(0);
   });
 });
 
@@ -205,6 +312,52 @@ describe('buildFileGitDecorations', () => {
       expect(decorations.dirs.has(path)).toBe(true);
     }
   });
+
+  it('reuses the ancestors a previous path already marked', () => {
+    const decorations = buildFileGitDecorations([
+      changed('apps/desktop/src/main/index.ts', { staged: true }),
+      changed('apps/desktop/src/main/ipc.ts', { staged: true }),
+      changed('apps/desktop/src/renderer/App.tsx', { unstaged: true }),
+      changed('apps/web/index.ts', { staged: true }),
+      changed('docs/readme.md', { staged: true }),
+    ]);
+
+    // Every ancestor of every path, once each, still in tree order.
+    expect([...decorations.dirs]).toEqual([
+      'apps',
+      'apps/desktop',
+      'apps/desktop/src',
+      'apps/desktop/src/main',
+      'apps/desktop/src/renderer',
+      'apps/web',
+      'docs',
+    ]);
+  });
+
+  it('marks no directory for a path at the root', () => {
+    const decorations = buildFileGitDecorations([changed('README.md', { staged: true })]);
+    expect(decorations.files.size).toBe(1);
+    expect(decorations.dirs.size).toBe(0);
+  });
+
+  it('handles a deeply nested path and thousands of files in one directory', () => {
+    const deep = 'a/b/c/d/e/f/g/h/i/j/k.ts';
+    const many = Array.from({ length: 2000 }, (_, index) => `bulk/file-${index}.ts`);
+    const decorations = buildFileGitDecorations([
+      changed(deep, { staged: true }),
+      ...many.map((path) => changed(path, { unstaged: true })),
+    ]);
+
+    expect(decorations.files.size).toBe(2001);
+    expect(decorations.dirs.size).toBe(11);
+    expect(decorations.dirs.has('a/b/c/d/e/f/g/h/i/j')).toBe(true);
+    expect(decorations.dirs.has('bulk')).toBe(true);
+    // No ancestor of a deeper directory is ever missing.
+    for (const dir of decorations.dirs) {
+      const slash = dir.lastIndexOf('/');
+      if (slash > 0) expect(decorations.dirs.has(dir.slice(0, slash))).toBe(true);
+    }
+  });
 });
 
 describe('collapsed directories', () => {
@@ -234,5 +387,40 @@ describe('collapsed directories', () => {
     };
     expect(readCollapsedDirectories(key, unavailable).size).toBe(0);
     expect(() => writeCollapsedDirectories(key, new Set(['src']), unavailable)).not.toThrow();
+  });
+
+  it('skips persistence for a collapse that is too large to be worth writing', () => {
+    const data = new Map<string, string>();
+    const getStorage = () => ({
+      getItem: (name: string) => data.get(name) ?? null,
+      setItem: (name: string, value: string) => data.set(name, value),
+      removeItem: (name: string) => data.delete(name),
+    });
+    const huge = new Set(Array.from({ length: 2000 }, (_, index) => `dir-${index}`));
+
+    expect(() => writeCollapsedDirectories(key, huge, getStorage)).not.toThrow();
+    expect(data.has(key)).toBe(false);
+
+    // The tree still persists a set it can afford, so a manual collapse works.
+    writeCollapsedDirectories(key, new Set(['src']), getStorage);
+    expect([...readCollapsedDirectories(key, getStorage)]).toEqual(['src']);
+  });
+
+  it('drops an older saved set instead of leaving a stale collapse behind', () => {
+    const data = new Map<string, string>();
+    const getStorage = () => ({
+      getItem: (name: string) => data.get(name) ?? null,
+      setItem: (name: string, value: string) => data.set(name, value),
+      removeItem: (name: string) => data.delete(name),
+    });
+    writeCollapsedDirectories(key, new Set(['src', 'docs/api']), getStorage);
+    expect(data.has(key)).toBe(true);
+
+    // `Collapse all` on a huge tree: the old two-path entry no longer matches
+    // what is collapsed on screen, so restoring it would be wrong.
+    const huge = new Set(Array.from({ length: 501 }, (_, index) => `dir-${index}`));
+    writeCollapsedDirectories(key, huge, getStorage);
+    expect(data.has(key)).toBe(false);
+    expect(readCollapsedDirectories(key, getStorage).size).toBe(0);
   });
 });

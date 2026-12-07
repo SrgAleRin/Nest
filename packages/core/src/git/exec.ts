@@ -21,6 +21,13 @@ export interface GitOptions {
    * environment, and the drop has to see one no profile can override.
    */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Pass `--no-optional-locks` before the subcommand. A read-only command then
+   * never takes the index lock or refreshes the index, so a background poll in
+   * a huge repository cannot race a concurrent mutation. Mutating commands must
+   * never set this.
+   */
+  noOptionalLocks?: boolean;
 }
 
 /** Every git failure becomes a NestError with the command and its stderr. */
@@ -46,8 +53,9 @@ export async function git(
   options: GitOptions = {},
 ): Promise<GitResult> {
   assertWorkspace(cwd);
+  const fullArgs = options.noOptionalLocks ? ['--no-optional-locks', ...args] : args;
   try {
-    const process = execFileAsync('git', args, {
+    const process = execFileAsync('git', fullArgs, {
       cwd,
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
@@ -63,8 +71,21 @@ export async function git(
     const { stdout, stderr } = await process;
     return { stdout, stderr };
   } catch (error) {
-    throw toGitError(args, error);
+    throw toGitError(fullArgs, error);
   }
+}
+
+/**
+ * A read-only git command. `--no-optional-locks` keeps it from taking the index
+ * lock or refreshing the index, which matters when a status poll runs next to a
+ * mutation in a repository with tens of thousands of files.
+ */
+export async function gitRead(
+  cwd: string,
+  args: string[],
+  options: GitOptions = {},
+): Promise<GitResult> {
+  return git(cwd, args, { ...options, noOptionalLocks: true });
 }
 
 /**
@@ -81,8 +102,9 @@ export async function gitBuffer(
   options: GitOptions = {},
 ): Promise<Buffer> {
   assertWorkspace(cwd);
+  const fullArgs = options.noOptionalLocks ? ['--no-optional-locks', ...args] : args;
   try {
-    const result = (await execFileAsync('git', args, {
+    const result = (await execFileAsync('git', fullArgs, {
       cwd,
       encoding: 'buffer',
       maxBuffer: 64 * 1024 * 1024,
@@ -91,7 +113,7 @@ export async function gitBuffer(
     })) as unknown as { stdout: Buffer };
     return result.stdout;
   } catch (error) {
-    throw toGitError(args, error);
+    throw toGitError(fullArgs, error);
   }
 }
 
@@ -117,4 +139,13 @@ export async function gitOrNull(
   } catch {
     return null;
   }
+}
+
+/** {@link gitOrNull} for a read-only command that must not take the index lock. */
+export async function gitReadOrNull(
+  cwd: string,
+  args: string[],
+  options: GitOptions = {},
+): Promise<string | null> {
+  return gitOrNull(cwd, args, { ...options, noOptionalLocks: true });
 }

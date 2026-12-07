@@ -1,19 +1,40 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
 } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   buildFileTree,
   collectDirectoryPaths,
+  flattenFileTree,
   readCollapsedDirectories,
+  virtualListHeight,
+  virtualRowTop,
   writeCollapsedDirectories,
+  type FlatTreeRow,
+  type TreeDir,
   type TreeNode,
 } from '../fileTree';
 import { ChevronIcon, FolderIcon, FolderOpenIcon } from './Icons';
+
+/**
+ * Above this many visible rows the tree draws only the rows on screen. A small
+ * tree keeps the plain nested DOM: it is cheap, it keeps the indent guides and
+ * it is the structure every server-rendered test already pins.
+ */
+const VIRTUALIZE_AT = 100;
+/** Estimated height of one virtualized row; the rows measure themselves. */
+const ROW_HEIGHT = 26;
+/** Rows drawn outside the viewport, so a fast scroll does not show a gap. */
+const OVERSCAN = 8;
+/** Shared empty list, so a small tree never allocates flat rows it cannot use. */
+const NO_FLAT_ROWS: readonly FlatTreeRow<never>[] = [];
 
 interface FileTreeProps<T extends { path: string }> {
   entries: readonly T[];
@@ -31,6 +52,15 @@ interface FileTreeProps<T extends { path: string }> {
   collapseAllNonce?: number;
   /** Directories holding a changed file, dotted in the tree's rollup. */
   dirtyDirs?: ReadonlySet<string>;
+  /**
+   * The scrolling element the tree lives in. Without it the tree cannot know
+   * which rows are on screen, so it stays a plain tree.
+   */
+  scrollRef?: RefObject<HTMLElement | null>;
+  /** Entries above which the tree is virtualized. */
+  virtualizeAt?: number;
+  /** Estimated height of one virtualized row, in pixels. */
+  rowHeight?: number;
 }
 
 /**
@@ -46,12 +76,23 @@ export function FileTree<T extends { path: string }>({
   forceExpand = false,
   collapseAllNonce = 0,
   dirtyDirs,
+  scrollRef,
+  virtualizeAt = VIRTUALIZE_AT,
+  rowHeight = ROW_HEIGHT,
 }: FileTreeProps<T>) {
   const [collapsed, setCollapsed] = useState(() => readCollapsedDirectories(storageKey));
   const tree = useMemo(() => buildFileTree(entries), [entries]);
   // Seeded with the nonce the tree mounted with, so a remount (a task or ref
   // switch) never collapses by itself; only a later bump does.
   const seenNonce = useRef(collapseAllNonce);
+
+  // A tree can only add rows, so the entry count decides on its own whether the
+  // flattening (and the virtualizer) is worth it at all.
+  const virtualized = scrollRef !== undefined && entries.length > virtualizeAt;
+  const flatRows = useMemo<readonly FlatTreeRow<T>[]>(
+    () => (virtualized ? flattenFileTree(tree, collapsed, forceExpand) : NO_FLAT_ROWS),
+    [collapsed, forceExpand, tree, virtualized],
+  );
 
   useEffect(() => {
     if (collapseAllNonce === seenNonce.current) return;
@@ -89,28 +130,13 @@ export function FileTree<T extends { path: string }>({
       const open = forceExpand || !collapsed.has(node.path);
       return (
         <div key={`dir:${node.path}`} className="tree-group">
-          <button
-            type="button"
-            className="tree-dir"
-            style={{ paddingLeft: 4 + depth * 14 }}
-            onClick={() => toggle(node.path)}
-            title={node.path}
-            aria-expanded={open}
-          >
-            <span className={`tree-caret ${open ? 'open' : ''}`}>
-              <ChevronIcon size={9} />
-            </span>
-            {open ? <FolderOpenIcon size={13} /> : <FolderIcon size={13} />}
-            <span className="tree-name">{node.name}</span>
-            {dirtyDirs?.has(node.path) ? (
-              <span
-                className="tree-git-dot"
-                aria-hidden="true"
-                title="Contains uncommitted changes"
-              />
-            ) : null}
-            <span className="tree-count">{node.fileCount}</span>
-          </button>
+          <TreeDirRow
+            node={node}
+            depth={depth}
+            open={open}
+            dirty={dirtyDirs?.has(node.path) ?? false}
+            onToggle={() => toggle(node.path)}
+          />
           {open ? (
             <div className="tree-children" style={{ '--tree-depth': depth } as CSSProperties}>
               {renderNodes(node.children, depth + 1)}
@@ -120,5 +146,199 @@ export function FileTree<T extends { path: string }>({
       );
     });
 
+  if (virtualized && scrollRef) {
+    return (
+      <div className="file-tree">
+        <VirtualTreeRows
+          rows={flatRows}
+          scrollRef={scrollRef}
+          rowHeight={rowHeight}
+          dirtyDirs={dirtyDirs}
+          renderFile={renderFile}
+          onToggle={toggle}
+        />
+      </div>
+    );
+  }
+
   return <div className="file-tree">{renderNodes(tree, 0)}</div>;
+}
+
+/** One directory row; the nested and the virtualized tree draw the same markup. */
+function TreeDirRow<T>({
+  node,
+  depth,
+  open,
+  dirty,
+  onToggle,
+}: {
+  node: TreeDir<T>;
+  depth: number;
+  open: boolean;
+  dirty: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="tree-dir"
+      style={{ paddingLeft: 4 + depth * 14 }}
+      onClick={onToggle}
+      title={node.path}
+      aria-expanded={open}
+    >
+      <span className={`tree-caret ${open ? 'open' : ''}`}>
+        <ChevronIcon size={9} />
+      </span>
+      {open ? <FolderOpenIcon size={13} /> : <FolderIcon size={13} />}
+      <span className="tree-name">{node.name}</span>
+      {dirty ? (
+        <span className="tree-git-dot" aria-hidden="true" title="Contains uncommitted changes" />
+      ) : null}
+      <span className="tree-count">{node.fileCount}</span>
+    </button>
+  );
+}
+
+/**
+ * The distance from the top of the scroll box to the top of a virtualized
+ * list, re-measured whenever anything above the list changes height.
+ *
+ * `@tanstack/react-virtual` needs it because its item starts are offsets in the
+ * scroll box, while the rows are positioned inside a box that starts at the
+ * list. Observing the scroll box alone is not enough: a section above the list
+ * can grow or shrink (a collapse, a stage, a filter) without the box changing
+ * size, and the list would then keep a stale offset and paint its rows in the
+ * wrong place. The content root covers that case, because its height is the
+ * height of everything above the list plus the list itself. `revision` is any
+ * value that changes when the list's own content does.
+ */
+export function useVirtualScrollMargin(
+  scrollRef: RefObject<HTMLElement | null>,
+  listRef: RefObject<HTMLElement | null>,
+  revision: number,
+  scrollElement?: HTMLElement | null,
+): number {
+  const [scrollMargin, setScrollMargin] = useState(0);
+
+  useLayoutEffect(() => {
+    const scroll = scrollElement ?? scrollRef.current;
+    const list = listRef.current;
+    if (!scroll || !list) return;
+    const measure = () =>
+      setScrollMargin(
+        list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop,
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroll);
+    if (list.parentElement) observer.observe(list.parentElement);
+    // The content root: every section above this list lives inside it, so its
+    // height changes whenever they do.
+    const content = scroll.firstElementChild;
+    if (content && content !== list) observer.observe(content);
+    return () => observer.disconnect();
+  }, [listRef, revision, scrollElement, scrollRef]);
+
+  return scrollMargin;
+}
+
+/**
+ * Resolves `scrollRef.current` into state after commit. When a parent switches
+ * from a loading skeleton straight into the scroll box + virtualized child in
+ * the same commit, `scrollRef.current` is still null during render and even
+ * inside the child's own `useLayoutEffect` (children's layout effects run
+ * before React populates the parent's ref in some cases — or `useVirtualizer`'s
+ * internal `useLayoutEffect` runs before the parent ref is attached). Holding
+ * the element in state triggers one re-render once the ref is mounted so
+ * `useVirtualizer` attaches its scroll/resize observers reliably.
+ */
+export function useScrollElement(scrollRef: RefObject<HTMLElement | null>): HTMLElement | null {
+  const [element, setElement] = useState<HTMLElement | null>(() => scrollRef.current);
+
+  useEffect(() => {
+    const current = scrollRef.current;
+    if (current !== element) setElement(current);
+  });
+
+  useLayoutEffect(() => {
+    const current = scrollRef.current;
+    if (current !== element) setElement(current);
+  });
+
+  return element;
+}
+
+/**
+ * The tree as a flat list of absolutely placed rows, so a repository with
+ * thousands of files keeps a DOM of a few dozen nodes.
+ */
+function VirtualTreeRows<T extends { path: string }>({
+  rows,
+  scrollRef,
+  rowHeight,
+  dirtyDirs,
+  renderFile,
+  onToggle,
+}: {
+  rows: readonly FlatTreeRow<T>[];
+  scrollRef: RefObject<HTMLElement | null>;
+  rowHeight: number;
+  dirtyDirs: ReadonlySet<string> | undefined;
+  renderFile: (entry: T, depth: number) => ReactNode;
+  onToggle: (path: string) => void;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const scrollElement = useScrollElement(scrollRef);
+  const scrollMargin = useVirtualScrollMargin(scrollRef, listRef, rows.length, scrollElement);
+
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollElement,
+    getItemKey: (index) => rows[index]?.key ?? index,
+    estimateSize: () => rowHeight,
+    scrollMargin,
+    overscan: OVERSCAN,
+  });
+
+  return (
+    <div
+      ref={listRef}
+      // The box is exactly the total: the virtualizer already leaves the
+      // scroll margin out of it, and every row is placed relative to the box.
+      style={{ position: 'relative', height: virtualListHeight(virtualizer.getTotalSize()) }}
+    >
+      {virtualizer.getVirtualItems().map((item) => {
+        const row = rows[item.index];
+        if (!row) return null;
+        return (
+          <div
+            key={item.key}
+            // The row measures itself: the UI density setting scales the real
+            // height, so the estimate only has to be close enough for the first
+            // frame.
+            data-index={item.index}
+            ref={virtualizer.measureElement}
+            style={{
+              position: 'absolute',
+              insetInline: 0,
+              top: virtualRowTop(item.start, scrollMargin),
+            }}
+          >
+            {row.kind === 'dir' ? (
+              <TreeDirRow
+                node={row.node}
+                depth={row.depth}
+                open={row.open}
+                dirty={dirtyDirs?.has(row.node.path) ?? false}
+                onToggle={() => onToggle(row.node.path)}
+              />
+            ) : (
+              <div className="tree-file">{renderFile(row.node.entry, row.depth)}</div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 }

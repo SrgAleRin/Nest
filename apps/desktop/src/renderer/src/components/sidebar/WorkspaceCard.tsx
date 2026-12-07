@@ -1,10 +1,10 @@
 import type { GitStatus, HarnessProfile, Session, Task, TaskWorkflowStatus } from '@nest/shared';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent as ReactDragEvent } from 'react';
 import type { StartFailure } from '../../newTask';
 import { WORKFLOW_STATUS_LABELS, type TaskAgentState, type WorkspaceItem } from '../../sidebarPlan';
 import type { SidebarShownProperties } from '../../sidebarView';
-import { changedPathCount } from '../../sourceControl';
+import { statusChangedCount } from '../../sourceControl';
 import {
   BranchIcon,
   CheckIcon,
@@ -24,12 +24,14 @@ export interface GitBadge {
 
 /**
  * Compact git facts of a card: unique changed paths plus the upstream distance.
- * A task without a fetched status simply has no chip.
+ * A task without a fetched status simply has no chip. The count comes from the
+ * exact `totalFiles` of the status, so a capped file list still badges the whole
+ * change set.
  */
 export function formatGitBadge(status: GitStatus | null | undefined): GitBadge | null {
   if (!status) return null;
   return {
-    files: changedPathCount(status.files),
+    files: statusChangedCount(status),
     ahead: status.ahead,
     behind: status.behind,
   };
@@ -332,7 +334,12 @@ export function WorkspaceCard({
     : {};
 
   const checkoutBranch = isCheckout ? checkoutDisplayBranch(task, gitStatus) : task.branch;
-  const gitBadge = shownProperties.gitChanges ? formatGitBadge(gitStatus) : null;
+  // Counting the changed paths reads every file of the status, so it runs only
+  // when the status itself changes, not on every card render.
+  const gitBadge = useMemo(
+    () => (shownProperties.gitChanges ? formatGitBadge(gitStatus) : null),
+    [shownProperties.gitChanges, gitStatus],
+  );
   const hasGitFacts =
     gitBadge !== null && (gitBadge.files > 0 || gitBadge.ahead > 0 || gitBadge.behind > 0);
 

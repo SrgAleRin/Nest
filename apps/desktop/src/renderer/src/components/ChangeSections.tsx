@@ -1,4 +1,5 @@
-import { useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { memo, useRef, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import type {
   ChangeRow,
   ChangeSections as ChangeSectionsModel,
@@ -8,10 +9,21 @@ import type {
 import { canDiscardRow, rowTone } from '../sourceControl';
 import type { GitFileView, GitSelection } from '../state/gitSnapshot';
 import { basename } from '../utils';
-import { FileTree } from './FileTree';
+import { virtualListHeight, virtualRowTop } from '../fileTree';
+import { FileTree, useScrollElement, useVirtualScrollMargin } from './FileTree';
 import { CheckIcon, PlusIcon, TrashIcon, TreeFileIcon } from './Icons';
 
 type AnyRow = ChangeRow | ConflictRow;
+
+/**
+ * Above this many rows of one section the flat list draws only the rows on
+ * screen. A short section keeps the plain DOM every server-rendered test pins.
+ */
+const VIRTUALIZE_ROWS_AT = 100;
+/** Estimated height of one change row; the rows measure themselves. */
+const CHANGE_ROW_HEIGHT = 26;
+/** Rows drawn outside the viewport, so a fast scroll does not show a gap. */
+const OVERSCAN = 10;
 
 interface ChangeSectionsProps {
   sections: ChangeSectionsModel;
@@ -32,6 +44,8 @@ interface ChangeSectionsProps {
   onUnstage: (paths: string[]) => void;
   onDiscard: (row: AnyRow) => void;
   onClearSelection: () => void;
+  /** The scrolling element around the list; a long section virtualizes in it. */
+  scrollRef?: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -55,6 +69,7 @@ export function ChangeList({
   onUnstage,
   onDiscard,
   onClearSelection,
+  scrollRef,
 }: ChangeSectionsProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -202,7 +217,14 @@ export function ChangeList({
               <FileTree<AnyRow>
                 entries={group.rows}
                 emptyLabel="No files"
+                {...(scrollRef ? { scrollRef } : {})}
                 renderFile={(row, depth) => renderRow(row, depth)}
+              />
+            ) : scrollRef && group.rows.length > VIRTUALIZE_ROWS_AT ? (
+              <VirtualizedChangeGroup
+                rows={group.rows}
+                scrollRef={scrollRef}
+                renderRow={renderRow}
               />
             ) : (
               <div className="git-files">{group.rows.map((row) => renderRow(row, 0))}</div>
@@ -213,7 +235,77 @@ export function ChangeList({
   );
 }
 
-function ChangeRowView({
+/**
+ * A long section as a flat list of absolutely placed rows. The scroll margin
+ * hook keeps the list anchored when a section above it changes height.
+ */
+function VirtualizedChangeGroup({
+  rows,
+  scrollRef,
+  renderRow,
+}: {
+  rows: readonly AnyRow[];
+  scrollRef: RefObject<HTMLElement | null>;
+  renderRow: (row: AnyRow, depth: number) => ReactNode;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const scrollElement = useScrollElement(scrollRef);
+  const scrollMargin = useVirtualScrollMargin(scrollRef, listRef, rows.length, scrollElement);
+
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollElement,
+    getItemKey: (index) => {
+      const row = rows[index];
+      if (!row) return index;
+      return `${row.path}:${'side' in row ? row.side : 'conflict'}`;
+    },
+    estimateSize: () => CHANGE_ROW_HEIGHT,
+    scrollMargin,
+    overscan: OVERSCAN,
+  });
+
+  return (
+    <div
+      className="git-files"
+      ref={listRef}
+      // The box is exactly the total: the virtualizer already leaves the
+      // scroll margin out of it, and every row is placed relative to the box.
+      style={{
+        position: 'relative',
+        height: virtualListHeight(virtualizer.getTotalSize()),
+      }}
+    >
+      {virtualizer.getVirtualItems().map((item) => {
+        const row = rows[item.index];
+        if (!row) return null;
+        return (
+          <div
+            key={item.key}
+            // The row measures itself: the UI density setting scales the real
+            // height, so the estimate only has to be close enough for the first
+            // frame.
+            data-index={item.index}
+            ref={virtualizer.measureElement}
+            style={{
+              position: 'absolute',
+              insetInline: 0,
+              top: virtualRowTop(item.start, scrollMargin),
+            }}
+          >
+            {renderRow(row, 0)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * One row of a section. Memoized so a re-render of the list (a new selection, a
+ * busy flag) only repaints the rows whose own props changed.
+ */
+const ChangeRowView = memo(function ChangeRowView({
   row,
   depth,
   view,
@@ -312,4 +404,4 @@ function ChangeRowView({
       </span>
     </div>
   );
-}
+});

@@ -68,6 +68,7 @@ import {
   fileSideBadge,
   fileStageAction,
   type SideCounts,
+  truncatedDiffMessage,
 } from '../diffMode';
 import {
   batchSendSummary,
@@ -1290,7 +1291,9 @@ function WorkingDiffPanel({
     <div className="diff-panel">
       <DiffHead
         descriptor={diff.descriptor}
-        count={targetMissing ? null : diff.files.length}
+        count={
+          targetMissing ? null : diff.truncated ? (diff.totalFiles ?? null) : diff.files.length
+        }
         mode={mode}
         counts={counts}
         target={target}
@@ -1462,9 +1465,15 @@ function WorkingDiffPanel({
                   </div>
                 </div>
               ) : diff?.files.length === 0 ? (
-                <div className="panel-empty">
-                  {emptyDiffMessage(mode, counts, diff.descriptor.baseRef)}
-                </div>
+                diff.truncated ? (
+                  <div className="panel-empty" data-testid="diff-truncated" role="status">
+                    {truncatedDiffMessage(diff.totalFiles ?? 0)}
+                  </div>
+                ) : (
+                  <div className="panel-empty">
+                    {emptyDiffMessage(mode, counts, diff.descriptor.baseRef)}
+                  </div>
+                )
               ) : null}
 
               <div className="diff-rows" style={{ height: virtualizer.getTotalSize() }}>

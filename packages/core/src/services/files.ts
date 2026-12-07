@@ -3,7 +3,7 @@ import { open, type FileHandle } from 'node:fs/promises';
 import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
 import type { FileBlameRange, FileContent, WorkspaceFile, WorkspaceFiles } from '@nest/shared';
 import { NestError } from '../errors.js';
-import { git, gitOrNull } from '../git/exec.js';
+import { gitRead, gitReadOrNull } from '../git/exec.js';
 import { assertRef } from '../git/refs.js';
 import { resolveInsideWorkspace } from '../paths.js';
 import type { TaskService } from './tasks.js';
@@ -14,6 +14,11 @@ const LIST_TIMEOUT_MS = 20_000;
 /** The preview is read-only, so a cap keeps a stray huge file from stalling the UI. */
 const MAX_PREVIEW_BYTES = 512 * 1024;
 const BINARY_CHECK_BYTES = 8000;
+/**
+ * One collator for the file list: a huge workspace sorts tens of thousands of
+ * paths, and `localeCompare` would build a collator on every comparison.
+ */
+const PATH_COLLATOR = new Intl.Collator(undefined, { numeric: false });
 
 export class FilesService {
   constructor(private readonly tasks: TaskService) {}
@@ -29,10 +34,10 @@ export class FilesService {
     // is checked out elsewhere (or not at all) can be browsed without a checkout.
     const revision = ref ? await assertRevision(task.workspacePath, ref) : null;
     const { stdout } = revision
-      ? await git(task.workspacePath, ['ls-tree', '-r', '-z', '--name-only', revision, '--'], {
+      ? await gitRead(task.workspacePath, ['ls-tree', '-r', '-z', '--name-only', revision, '--'], {
           timeout: LIST_TIMEOUT_MS,
         })
-      : await git(
+      : await gitRead(
           task.workspacePath,
           ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
           { timeout: LIST_TIMEOUT_MS },
@@ -43,7 +48,7 @@ export class FilesService {
       if (!raw) continue;
       files.push({ path: raw.replace(/\\/g, '/') });
     }
-    files.sort((a, b) => a.path.localeCompare(b.path));
+    files.sort((a, b) => PATH_COLLATOR.compare(a.path, b.path));
 
     const truncated = files.length > MAX_FILES;
     return { files: truncated ? files.slice(0, MAX_FILES) : files, truncated };
@@ -108,12 +113,12 @@ export class FilesService {
     if (!ref) await resolveInsideWorkspace(workspacePath, relative);
 
     // Files absent from HEAD (including staged additions) have no attribution yet.
-    const type = await gitOrNull(workspacePath, ['cat-file', '-t', `${revision}:${relative}`], {
+    const type = await gitReadOrNull(workspacePath, ['cat-file', '-t', `${revision}:${relative}`], {
       timeout: LIST_TIMEOUT_MS,
     });
     if (type !== 'blob') return [];
 
-    const { stdout } = await git(
+    const { stdout } = await gitRead(
       workspacePath,
       [
         'blame',
@@ -175,7 +180,7 @@ function assertRevisionPath(filePath: string): string {
 
 async function assertRevision(cwd: string, ref: string): Promise<string> {
   const revision = assertRef(ref, 'revision');
-  if (!(await gitOrNull(cwd, ['rev-parse', '--verify', '-q', revision]))) {
+  if (!(await gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', revision]))) {
     throw new NestError('ref_missing', `Unknown revision: ${revision}`);
   }
   return revision;
@@ -190,13 +195,13 @@ async function readRevisionFile(cwd: string, filePath: string, ref: string): Pro
   const target = `${revision}:${assertRevisionPath(filePath)}`;
 
   // `cat-file -t` tells a missing path, a directory and a blob apart in one trip.
-  const type = await gitOrNull(cwd, ['cat-file', '-t', target]);
+  const type = await gitReadOrNull(cwd, ['cat-file', '-t', target]);
   if (!type) throw new NestError('file_missing', `${filePath} was not found`);
   if (type !== 'blob') throw new NestError('not_a_file', `${filePath} is not a file`);
 
   const [{ stdout: sizeRaw }, { stdout }] = await Promise.all([
-    git(cwd, ['cat-file', '-s', target], { timeout: LIST_TIMEOUT_MS }),
-    git(cwd, ['show', target], { timeout: LIST_TIMEOUT_MS }),
+    gitRead(cwd, ['cat-file', '-s', target], { timeout: LIST_TIMEOUT_MS }),
+    gitRead(cwd, ['show', target], { timeout: LIST_TIMEOUT_MS }),
   ]);
   const objectSize = Number(sizeRaw.trim());
   const bytes = Buffer.from(stdout, 'utf8');

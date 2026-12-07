@@ -45,7 +45,7 @@ import {
   revealCenterForTool,
   useRightPanelLayout,
 } from './rightPanelLayout';
-import { changedPathCount } from './sourceControl';
+import { statusChangedCount } from './sourceControl';
 import { resolveShortcut } from './shortcuts';
 import { errorMessage, upsert } from './utils';
 
@@ -279,8 +279,9 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     selectedTaskId && gitStatus ? branchSnapshot(selectedTaskId, gitStatus) : null;
   const currentBranch = branchLabel(selectedTask, gitBranch);
   // The `Source Control` badge counts changed paths, not rows: a partially
-  // staged file is one path with two rows.
-  const changeCount = changedPathCount(gitStatus?.files ?? []);
+  // staged file is one path with two rows. `totalFiles` is exact and O(1), so a
+  // capped list of 61k files still badges 61000; the rows are the fallback.
+  const changeCount = useMemo(() => statusChangedCount(gitStatus), [gitStatus]);
   const selectedProject =
     projects.find((project) => project.id === selectedTask?.projectId) ?? null;
 

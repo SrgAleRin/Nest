@@ -1,4 +1,4 @@
-import type { GitFile } from '@nest/shared';
+import type { GitFile, GitStatus } from '@nest/shared';
 import type { ConfirmRequest } from './confirm';
 
 /**
@@ -132,10 +132,14 @@ export function projectChanges(files: readonly GitFile[]): ChangeSections {
   };
 }
 
+/**
+ * One collator for every row comparison. Building the options object per
+ * comparison costs far more than the comparison itself on a 61k-row list.
+ */
+const ROW_PATH_COLLATOR = new Intl.Collator(undefined, { numeric: true });
+
 function sortRows<T extends { path: string }>(rows: T[]): T[] {
-  return rows.sort((left, right) =>
-    left.path.localeCompare(right.path, undefined, { numeric: true }),
-  );
+  return rows.sort((left, right) => ROW_PATH_COLLATOR.compare(left.path, right.path));
 }
 
 /** Case-insensitive match on the path and on the source path of a rename. */
@@ -145,29 +149,54 @@ export function matchesFilter(
 ): boolean {
   const needle = filter.trim().toLowerCase();
   if (!needle) return true;
+  return matchesNeedle(row, needle);
+}
+
+/** The same match for a needle that is already trimmed and lowercased. */
+function matchesNeedle(
+  row: { path: string; oldPath?: string | null },
+  needle: string,
+): boolean {
   if (row.path.toLowerCase().includes(needle)) return true;
   return Boolean(row.oldPath && row.oldPath.toLowerCase().includes(needle));
 }
 
 /** The same sections with the filter applied; counters follow the visible rows. */
 export function filterSections(sections: ChangeSections, filter: string): ChangeSections {
-  if (!filter.trim()) return sections;
-  const staged = sections.staged.filter((row) => matchesFilter(row, filter));
-  const unstaged = sections.unstaged.filter((row) => matchesFilter(row, filter));
-  const untracked = sections.untracked.filter((row) => matchesFilter(row, filter));
-  const conflicts = sections.conflicts.filter((row) => matchesFilter(row, filter));
+  // Normalized once per keystroke, not once per row: the filter runs on every
+  // row of a 61k-file status.
+  const needle = filter.trim().toLowerCase();
+  if (!needle) return sections;
+  const staged = sections.staged.filter((row) => matchesNeedle(row, needle));
+  const unstaged = sections.unstaged.filter((row) => matchesNeedle(row, needle));
+  const untracked = sections.untracked.filter((row) => matchesNeedle(row, needle));
+  const conflicts = sections.conflicts.filter((row) => matchesNeedle(row, needle));
   return {
     staged,
     unstaged,
     untracked,
     conflicts,
-    total: countPaths([...staged, ...unstaged, ...untracked, ...conflicts]),
+    total: countSectionPaths(staged, unstaged, untracked, conflicts),
   };
 }
 
 /** Unique paths of the given rows. */
 export function countPaths(rows: ReadonlyArray<ChangeRow | ConflictRow>): number {
-  return new Set(rows.map((row) => row.path)).size;
+  if (rows.length === 0) return 0;
+  const paths = new Set<string>();
+  for (const row of rows) paths.add(row.path);
+  return paths.size;
+}
+
+/** Unique paths across sections without joining them into one array first. */
+function countSectionPaths(
+  ...sections: ReadonlyArray<ReadonlyArray<ChangeRow | ConflictRow>>
+): number {
+  const paths = new Set<string>();
+  for (const section of sections) {
+    for (const row of section) paths.add(row.path);
+  }
+  return paths.size;
 }
 
 /** True when the filter shows less than the status has. */
@@ -211,7 +240,23 @@ export function stageablePaths(files: readonly GitFile[]): string[] {
 
 /** Unique changed paths of a status; the badge counts paths, not rows. */
 export function changedPathCount(files: readonly GitFile[]): number {
-  return new Set(files.map((file) => file.path)).size;
+  if (files.length === 0) return 0;
+  const paths = new Set<string>();
+  for (const file of files) paths.add(file.path);
+  return paths.size;
+}
+
+/**
+ * Changed paths of a status for a badge. `git status` reports one record per
+ * unique path, so `totalFiles` is exact and already counted by git: reading it
+ * is O(1), while scanning a capped list of 61k files is not. A status built by
+ * a test or a mock may omit it, so the loaded rows are the fallback.
+ */
+export function statusChangedCount(
+  status: Pick<GitStatus, 'files' | 'totalFiles'> | null | undefined,
+): number {
+  if (!status) return 0;
+  return status.totalFiles ?? changedPathCount(status.files);
 }
 
 /** `old → new` for a rename or a copy, the plain path otherwise. */

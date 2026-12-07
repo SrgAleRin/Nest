@@ -1,4 +1,11 @@
-import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import type { GitSnapshot, GitSnapshotStore, GitTaskMemory } from './gitSnapshot';
 
 const GitSnapshotContext = createContext<GitSnapshotStore | null>(null);
@@ -29,12 +36,20 @@ export function useGitSnapshotStore(): GitSnapshotStore {
  * task (the first holder loads it and catches up on an invalidation it missed
  * while nobody watched), unmounting releases one holder, so a `git:changed` for
  * a task the shell still watches keeps refetching it.
+ *
+ * The subscription is per task, so a read or an invalidation of another task
+ * never re-renders this component, and it never wakes for the task's memory.
  */
 export function useGitSnapshotFor(
   store: GitSnapshotStore,
   taskId: string | null,
 ): GitSnapshot | null {
-  const snapshot = useSyncExternalStore(store.subscribe, () =>
+  const subscribe = useMemo(
+    () => (listener: () => void) =>
+      taskId ? store.subscribeTask(taskId, listener) : () => {},
+    [store, taskId],
+  );
+  const snapshot = useSyncExternalStore(subscribe, () =>
     taskId ? store.getTask(taskId) : null,
   );
   useEffect(() => {
@@ -50,8 +65,12 @@ export function useGitSnapshot(taskId: string | null): GitSnapshot | null {
   return useGitSnapshotFor(useGitSnapshotStore(), taskId);
 }
 
-/** Per-task commit draft, filter, view and selection. */
+/**
+ * Per-task commit draft, filter, view and selection. It listens to the memory
+ * slice only, so typing here re-renders this component and nothing that reads
+ * the task's git data.
+ */
 export function useGitTaskMemory(taskId: string | null): GitTaskMemory {
   const store = useGitSnapshotStore();
-  return useSyncExternalStore(store.subscribe, () => store.getMemory(taskId ?? ''));
+  return useSyncExternalStore(store.subscribeMemory, () => store.getMemory(taskId ?? ''));
 }

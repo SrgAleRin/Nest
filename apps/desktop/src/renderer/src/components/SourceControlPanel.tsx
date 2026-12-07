@@ -94,6 +94,13 @@ export interface ChangeToolbarProps {
   view: GitFileView;
   /** `All changes · N`: the count of the rows the filter leaves visible. */
   total: number;
+  /**
+   * Exact number of changed entries git reported. A capped list is a prefix of
+   * them, so an unfiltered count names the whole change set, not the rows.
+   */
+  totalFiles?: number | undefined;
+  /** `files` was capped: the unfiltered count is `totalFiles`. */
+  truncated?: boolean | undefined;
   busy: boolean;
   /** Paths `Stage all` would add; zero disables the control. */
   stageableCount: number;
@@ -113,6 +120,8 @@ export function ChangeToolbar({
   filter,
   view,
   total,
+  totalFiles,
+  truncated = false,
   busy,
   stageableCount,
   onFilter,
@@ -122,6 +131,10 @@ export function ChangeToolbar({
 }: ChangeToolbarProps) {
   const treeView = view === 'tree';
   const viewTitle = treeView ? 'Switch to flat file list' : 'Switch to directory tree';
+  // An unfiltered count is the whole change set; a filtered one is how many of
+  // the loaded rows match, because the rest were never read.
+  const unfiltered = filter.trim() === '';
+  const count = truncated && unfiltered ? (totalFiles ?? total) : total;
   return (
     <>
       <div className="change-toolbar">
@@ -175,11 +188,51 @@ export function ChangeToolbar({
       </div>
       <div className="change-summary-row">
         <span className="section-label" data-testid="change-count">
-          All changes · {total}
+          All changes · {count}
         </span>
       </div>
     </>
   );
+}
+
+/** What the list had to leave out; nothing is rendered for a complete status. */
+export interface StatusLimitsNoticeProps {
+  /** Exact changed entries git reported; absent when the caller built a status. */
+  totalFiles?: number | undefined;
+  /** Rows the panel actually holds. */
+  loadedFiles: number;
+  truncated?: boolean | undefined;
+  countsOmitted?: boolean | undefined;
+}
+
+/**
+ * One quiet line under the count that says what the list left out: a capped file
+ * list, or line counts skipped for a large change set. Pure and hook-free, so it
+ * is rendered from the panel and checked on its own in the tests.
+ */
+export function StatusLimitsNotice({
+  totalFiles,
+  loadedFiles,
+  truncated = false,
+  countsOmitted = false,
+}: StatusLimitsNoticeProps) {
+  const total = totalFiles ?? loadedFiles;
+  if (truncated) {
+    return (
+      <div className="files-note" role="status" data-testid="status-truncated-note">
+        Showing first {loadedFiles} of {total} changed files.
+        {countsOmitted ? ' Line counts are omitted for large change sets.' : ''}
+      </div>
+    );
+  }
+  if (countsOmitted) {
+    return (
+      <div className="files-note" role="status" data-testid="status-counts-omitted-note">
+        Line counts are omitted for large change sets ({total} changed files).
+      </div>
+    );
+  }
+  return null;
 }
 
 /** The workbench shortcuts under the list; the panel width never changes. */
@@ -283,6 +336,8 @@ export function SourceControlPanel({
   const snapshot = useGitSnapshot(taskId);
   const memory = useGitTaskMemory(taskId);
   const [busy, setBusy] = useState(false);
+  // The change list virtualizes long sections against this element.
+  const changeScrollRef = useRef<HTMLDivElement | null>(null);
   /** The remote action in flight; the control shows what it is doing. */
   const [pendingSync, setPendingSync] = useState<SyncKind | null>(null);
   /** A failed remote action: its reason and the actions it allows. */
@@ -845,6 +900,8 @@ export function SourceControlPanel({
         filter={memory.filter}
         view={memory.view}
         total={visible.total}
+        totalFiles={status.totalFiles}
+        truncated={status.truncated}
         busy={busy}
         stageableCount={stageable.length}
         onFilter={(value) => taskId && store.updateMemory(taskId, { filter: value })}
@@ -855,7 +912,14 @@ export function SourceControlPanel({
         onSendAll={sendAll}
       />
 
-      <div className="change-list-scroll">
+      <StatusLimitsNotice
+        totalFiles={status.totalFiles}
+        loadedFiles={status.files.length}
+        truncated={status.truncated}
+        countsOmitted={status.countsOmitted}
+      />
+
+      <div className="change-list-scroll" ref={changeScrollRef}>
         <ChangeList
           sections={visible}
           filter={memory.filter}
@@ -871,6 +935,7 @@ export function SourceControlPanel({
           onUnstage={unstage}
           onDiscard={discard}
           onClearSelection={() => taskId && store.updateMemory(taskId, { selection: null })}
+          scrollRef={changeScrollRef}
         />
       </div>
 

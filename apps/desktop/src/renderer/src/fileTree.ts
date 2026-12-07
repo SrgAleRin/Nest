@@ -36,10 +36,17 @@ function createDir<T>(name: string, parentPath: string): DirBuilder<T> {
   };
 }
 
+/**
+ * One collator for the whole tree: `String.prototype.localeCompare` builds a
+ * collator per call, which is the most expensive part of sorting tens of
+ * thousands of rows.
+ */
+const TREE_NAME_COLLATOR = new Intl.Collator();
+
 function sortNodes<T>(nodes: Array<TreeDir<T> | TreeFile<T>>): Array<TreeDir<T> | TreeFile<T>> {
   return nodes.sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
-    return a.name.localeCompare(b.name);
+    return TREE_NAME_COLLATOR.compare(a.name, b.name);
   });
 }
 
@@ -151,8 +158,42 @@ export function collectDirectoryPaths<T>(nodes: readonly TreeNode<T>[]): string[
   return paths;
 }
 
-export type FileGitBadge = 'C' | 'M' | 'A' | 'D' | 'R' | 'U';
+/**
+ * One row of the tree in render order: the virtualized tree draws these, and a
+ * small tree keeps drawing the nested structure the flattening came from.
+ */
+export type FlatTreeRow<T> =
+  | { kind: 'dir'; key: string; node: TreeDir<T>; depth: number; open: boolean }
+  | { kind: 'file'; key: string; node: TreeFile<T>; depth: number };
 
+/**
+ * Depth-first walk of a tree into the rows a user actually sees: a collapsed
+ * directory contributes its own row and none of its children, exactly like the
+ * nested render. `forceExpand` mirrors the filtered tree, which ignores the
+ * saved preference so a match is never hidden.
+ */
+export function flattenFileTree<T>(
+  nodes: readonly TreeNode<T>[],
+  collapsed: ReadonlySet<string>,
+  forceExpand = false,
+): FlatTreeRow<T>[] {
+  const rows: FlatTreeRow<T>[] = [];
+  const walk = (list: readonly TreeNode<T>[], depth: number): void => {
+    for (const node of list) {
+      if (node.kind === 'file') {
+        rows.push({ kind: 'file', key: `file:${node.path}`, node, depth });
+        continue;
+      }
+      const open = forceExpand || !collapsed.has(node.path);
+      rows.push({ kind: 'dir', key: `dir:${node.path}`, node, depth, open });
+      if (open) walk(node.children, depth + 1);
+    }
+  };
+  walk(nodes, 0);
+  return rows;
+}
+
+export type FileGitBadge = 'C' | 'M' | 'A' | 'D' | 'R' | 'U';
 export interface FileGitDecorations {
   /** Badge per status path, normalized to `/` separators. */
   files: ReadonlyMap<string, FileGitBadge>;
@@ -185,15 +226,28 @@ function fileGitBadge(file: GitFile): FileGitBadge | null {
 export function buildFileGitDecorations(files: readonly GitFile[]): FileGitDecorations {
   const badges = new Map<string, FileGitBadge>();
   const dirs = new Set<string>();
+  // One scratch list for the ancestors of the file being walked, so a status
+  // with thousands of paths allocates nothing per path.
+  const ancestors: string[] = [];
 
   for (const file of files) {
     const badge = fileGitBadge(file);
     if (!badge) continue;
     const path = normalizePath(file.path);
     badges.set(path, badge);
-    const segments = path.split('/');
-    for (let depth = 1; depth < segments.length; depth += 1) {
-      const dir = segments.slice(0, depth).join('/');
+    // Walk up from the parent: a directory already in `dirs` proves every
+    // directory above it is there too, so the walk stops at the first hit.
+    ancestors.length = 0;
+    let end = path.lastIndexOf('/');
+    while (end > 0) {
+      const dir = path.slice(0, end);
+      if (dirs.has(dir)) break;
+      ancestors.push(dir);
+      end = dir.lastIndexOf('/');
+    }
+    // Added root first, so the insertion order stays the tree order.
+    for (let index = ancestors.length - 1; index >= 0; index -= 1) {
+      const dir = ancestors[index];
       if (dir) dirs.add(dir);
     }
   }
@@ -218,6 +272,31 @@ export function readCollapsedDirectories(
   return new Set();
 }
 
+/**
+ * Height of the box that holds a virtualized list's absolutely placed rows.
+ *
+ * `@tanstack/react-virtual` starts its items at `scrollMargin` (the list's
+ * offset inside the scroll box) and `getTotalSize()` already leaves that margin
+ * out, so the box is exactly the total. Subtracting the margin here would make
+ * a list that sits far down a long scroll box shorter than the rows it holds,
+ * and the last rows would be clipped.
+ */
+export function virtualListHeight(totalSize: number): number {
+  return totalSize;
+}
+
+/** Where one virtual row sits inside that box: its start minus the margin. */
+export function virtualRowTop(start: number, scrollMargin: number): number {
+  return start - scrollMargin;
+}
+
+/**
+ * `Collapse all` on a huge tree would serialize every directory on every
+ * toggle. Above this many paths the preference is kept in memory only: the
+ * panel still collapses, and a reload starts from the expanded default.
+ */
+const MAX_PERSISTED_DIRECTORIES = 500;
+
 export function writeCollapsedDirectories(
   key: string | undefined,
   paths: ReadonlySet<string>,
@@ -226,7 +305,11 @@ export function writeCollapsedDirectories(
   if (!key) return;
   try {
     const storage = getStorage();
-    if (paths.size) storage.setItem(key, JSON.stringify([...paths]));
+    // Too large to be worth writing, and an older, smaller set left behind
+    // would restore a collapse the tree no longer has: drop the stale entry
+    // and let the next affordable write store the real preference.
+    if (paths.size > MAX_PERSISTED_DIRECTORIES) storage.removeItem(key);
+    else if (paths.size) storage.setItem(key, JSON.stringify([...paths]));
     else storage.removeItem(key);
   } catch {
     // The current tree still works without persistence.

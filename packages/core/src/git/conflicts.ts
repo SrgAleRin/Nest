@@ -23,7 +23,7 @@ import type {
 import { NestError } from '../errors.js';
 import { writeFileAtomically } from '../atomic-file.js';
 import { resolveInsideWorkspace } from '../paths.js';
-import { git, gitBuffer, gitOrNull } from './exec.js';
+import { git, gitBuffer, gitRead, gitReadOrNull } from './exec.js';
 
 /**
  * Merge conflict resolution for the conflict editor.
@@ -113,7 +113,7 @@ function roleLabels(operation: ConflictOperation): Omit<ConflictOperationInfo, '
  * rebase that is really open counts.
  */
 export async function detectOperation(cwd: string): Promise<ConflictOperationInfo> {
-  const raw = await gitOrNull(cwd, [
+  const raw = await gitReadOrNull(cwd, [
     'rev-parse',
     ...OPERATION_MARKERS.flatMap((marker) => ['--git-path', marker]),
   ]);
@@ -171,7 +171,7 @@ function parseStageRecords(raw: string): ConflictIndexEntry[] {
 
 /** Index entries of exactly one path; `--` keeps the name out of pathspec syntax. */
 async function readIndexEntries(cwd: string, gitPath: string): Promise<ConflictIndexEntry[]> {
-  const { stdout } = await git(cwd, ['ls-files', '--stage', '-z', '--', gitPath]);
+  const { stdout } = await gitRead(cwd, ['ls-files', '--stage', '-z', '--', gitPath]);
   return parseStageRecords(stdout);
 }
 
@@ -183,7 +183,13 @@ async function readIndexEntries(cwd: string, gitPath: string): Promise<ConflictI
  * below the contract's minimum, `unset` or `unspecified` all mean seven.
  */
 async function readMarkerLength(cwd: string, gitPath: string): Promise<number> {
-  const { stdout } = await git(cwd, ['check-attr', '-z', 'conflict-marker-size', '--', gitPath]);
+  const { stdout } = await gitRead(cwd, [
+    'check-attr',
+    '-z',
+    'conflict-marker-size',
+    '--',
+    gitPath,
+  ]);
   // `<path>\0<attribute>\0<value>\0`
   const value = stdout.split('\0')[2];
   if (value === undefined || !/^\d+$/.test(value)) return DEFAULT_MARKER_LENGTH;
@@ -266,7 +272,7 @@ async function readWorkingFile(lexicalPath: string, resolvedPath: string): Promi
  */
 async function readSideText(cwd: string, oid: string | undefined): Promise<string | null> {
   if (oid === undefined) return null;
-  const bytes = await gitBuffer(cwd, ['cat-file', '-p', oid]);
+  const bytes = await gitBuffer(cwd, ['cat-file', '-p', oid], { noOptionalLocks: true });
   if (bytes.byteLength > MAX_FILE_BYTES) return null;
   if (isBinary(bytes)) return null;
   try {
@@ -330,7 +336,7 @@ function unsupported(
  * `git status` with a rename letter; everything else is a modify/delete.
  */
 async function missingSideReason(cwd: string, gitPath: string): Promise<ConflictUnsupportedReason> {
-  const { stdout } = await git(cwd, ['status', '--porcelain=v1', '-z', '--', gitPath]);
+  const { stdout } = await gitRead(cwd, ['status', '--porcelain=v1', '-z', '--', gitPath]);
   const record = stdout.split('\0').find((entry) => entry.length > 2);
   if (record === undefined) return 'modify_delete';
   return record.charAt(0) === 'R' || record.charAt(1) === 'R' ? 'rename_delete' : 'modify_delete';

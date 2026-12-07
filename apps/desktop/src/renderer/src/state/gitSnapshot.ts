@@ -55,6 +55,11 @@ export interface GitSlice<T> {
  * single snapshot the header, the status bar, `Source Control` and the diff
  * counters read; branches and the recent log load on their own and fail on
  * their own.
+ *
+ * The UI memory (draft, filter, view, selection) is deliberately **not** here:
+ * it changes on every keystroke, and a snapshot that changed with it would
+ * re-render every reader of `useGitSnapshot(taskId)`. It lives beside the
+ * snapshot map and is read through `getMemory`.
  */
 export interface GitSnapshot {
   taskId: string;
@@ -65,7 +70,6 @@ export interface GitSnapshot {
   status: GitSlice<GitStatus>;
   branches: GitSlice<GitBranches>;
   log: GitSlice<GitLog>;
-  memory: GitTaskMemory;
 }
 
 export type GitSnapshotMap = Readonly<Record<string, GitSnapshot>>;
@@ -83,8 +87,22 @@ export interface GitCheckoutParams {
 }
 
 export interface GitSnapshotStore {
-  /** For `useSyncExternalStore`; the map is replaced on every change. */
+  /**
+   * Every change, snapshot or memory. Kept for callers that read both; a
+   * component that only reads git data subscribes to `subscribeSnapshot` or
+   * `subscribeTask`, so typing in a commit box never wakes it.
+   */
   subscribe(listener: () => void): () => void;
+  /**
+   * Snapshot changes only: `status`, `branches`, `log`, `stale`, `revision` and
+   * `forgetTask`. Memory updates never reach these listeners.
+   */
+  subscribeSnapshot(listener: () => void): () => void;
+  /** One task's snapshot changes; another task's read never wakes the listener. */
+  subscribeTask(taskId: string, listener: () => void): () => void;
+  /** Memory changes only: `updateMemory` and `forgetTask`. */
+  subscribeMemory(listener: () => void): () => void;
+  /** The snapshot map; the reference changes only when a snapshot changes. */
   getState(): GitSnapshotMap;
   /** The snapshot of a task, `null` when the store never touched it. */
   getTask(taskId: string): GitSnapshot | null;
@@ -144,7 +162,6 @@ function emptySnapshot(taskId: string): GitSnapshot {
     status: { data: null, loading: false, error: null },
     branches: { data: null, loading: false, error: null },
     log: { data: null, loading: false, error: null },
-    memory: EMPTY_GIT_MEMORY,
   };
 }
 
@@ -162,10 +179,26 @@ function emptySnapshot(taskId: string): GitSnapshot {
  * Visibility is counted rather than flagged: the header badge and the `Source
  * Control` panel watch the same task, so closing the panel must not freeze the
  * refreshes the shell still needs.
+ *
+ * Snapshots and memory are separate slices with separate listeners: a keystroke
+ * in the commit box or in the change filter must not look like new git data to
+ * the sidebar, the header, the diff or the files panel.
  */
 export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore {
   let state: GitSnapshotMap = {};
+  /** Every change, snapshots and memory: the backward-compatible surface. */
   const listeners = new Set<() => void>();
+  /** Snapshot changes only; memory updates never wake these. */
+  const snapshotListeners = new Set<() => void>();
+  /** Memory changes only; a status read never wakes these. */
+  const memoryListeners = new Set<() => void>();
+  /** Per-task snapshot listeners, so one task's read cannot wake another's UI. */
+  const taskListeners = new Map<string, Set<() => void>>();
+  /**
+   * Per-task UI memory, beside the snapshot map and never inside it: replacing
+   * a snapshot object on every keystroke would re-render every reader of it.
+   */
+  const memories = new Map<string, GitTaskMemory>();
   /** Tasks on screen and how many holders each has; only these refetch. */
   const visible = new Map<string, number>();
   /**
@@ -173,8 +206,6 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
    * only one, so the cheap read comes back as soon as it unmounts.
    */
   const countsVisible = new Map<string, number>();
-  /** Tasks whose in-flight status read already asked for the counts. */
-  const countedReads = new Set<string>();
 
   function isVisible(taskId: string): boolean {
     return (visible.get(taskId) ?? 0) > 0;
@@ -188,10 +219,90 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   const pendingReload = new Set<string>();
   /** The same burst, for the branch list: it has its own slice and its own read. */
   const pendingBranches = new Set<string>();
+  /**
+   * Status reads in flight per task, keyed by read id and valued by whether
+   * that read asked for the counts. A `git status` on 61k files takes seconds,
+   * so a watcher burst that arrives meanwhile must queue one follow-up instead
+   * of stacking another process.
+   *
+   * The id map is exact where a per-task counter is not: two reads can overlap
+   * (a plain one, then the panel's counted upgrade), they finish in any order,
+   * and a task can be forgotten and read again while an old answer is still
+   * out. A counter decremented by an answer that no longer owns the entry would
+   * report the wrong number of live reads.
+   */
+  const inFlightStatus = new Map<string, Map<number, boolean>>();
+  /** Ids of status reads, so an answer settles exactly the read it belongs to. */
+  let statusReadId = 0;
+  /** Tasks invalidated while a status read for them was still in flight. */
+  const queuedReload = new Set<string>();
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set by `dispose`: an answer that lands later must not start a new read. */
+  let disposed = false;
 
-  function emit(): void {
+  /** The backward-compatible `subscribe` surface: every change, both slices. */
+  function emitAll(): void {
     for (const listener of listeners) listener();
+  }
+
+  /** Snapshot-only listeners, global and for this one task. */
+  function emitSnapshotListeners(taskId: string): void {
+    for (const listener of snapshotListeners) listener();
+    const perTask = taskListeners.get(taskId);
+    if (perTask) for (const listener of perTask) listener();
+  }
+
+  function emitSnapshot(taskId: string): void {
+    emitAll();
+    emitSnapshotListeners(taskId);
+  }
+
+  /** Memory-only listeners; a snapshot read never wakes them. */
+  function emitMemoryListeners(): void {
+    for (const listener of memoryListeners) listener();
+  }
+
+  function emitMemory(): void {
+    emitAll();
+    emitMemoryListeners();
+  }
+
+  /** True while a status read for the task already asks for the counts. */
+  function hasCountedRead(taskId: string): boolean {
+    const reads = inFlightStatus.get(taskId);
+    if (!reads) return false;
+    for (const counted of reads.values()) if (counted) return true;
+    return false;
+  }
+
+  /** Registers a status read so an invalidation can queue behind it. */
+  function beginStatusRead(taskId: string, counted: boolean): number {
+    statusReadId += 1;
+    let reads = inFlightStatus.get(taskId);
+    if (!reads) {
+      reads = new Map();
+      inFlightStatus.set(taskId, reads);
+    }
+    reads.set(statusReadId, counted);
+    return statusReadId;
+  }
+
+  /**
+   * Settles exactly the read that answers, and once the last read of the task is
+   * gone runs the single follow-up an invalidation queued while it ran.
+   */
+  function endStatusRead(taskId: string, readId: number): void {
+    if (disposed) return;
+    const reads = inFlightStatus.get(taskId);
+    if (!reads) return;
+    // A forgotten task drops its reads: an old answer must not settle a newer
+    // one, nor report an empty set for a task that is being read again.
+    if (!reads.delete(readId)) return;
+    if (reads.size > 0) return;
+    inFlightStatus.delete(taskId);
+    if (!queuedReload.delete(taskId)) return;
+    if (isVisible(taskId)) void requestStatus(taskId);
+    else pendingReload.add(taskId);
   }
 
   function entryOf(taskId: string): GitSnapshot | null {
@@ -201,7 +312,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   function write(taskId: string, next: (entry: GitSnapshot) => GitSnapshot): GitSnapshot {
     const entry = next(entryOf(taskId) ?? emptySnapshot(taskId));
     state = { ...state, [taskId]: entry };
-    emit();
+    emitSnapshot(taskId);
     return entry;
   }
 
@@ -237,8 +348,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     // The counts are only asked for while a holder needs them; the answer is
     // the same shape, so the snapshot stays interchangeable.
     const counted = hasCountsHolder(taskId);
-    if (counted) countedReads.add(taskId);
-    else countedReads.delete(taskId);
+    const readId = beginStatusRead(taskId, counted);
     try {
       const status = counted
         ? await deps.invoke('git.statusWithCounts', { taskId })
@@ -258,7 +368,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
         status: { ...entry.status, loading: false, error: errorMessage(error) },
       }));
     } finally {
-      if (counted) countedReads.delete(taskId);
+      endStatusRead(taskId, readId);
     }
   }
 
@@ -342,11 +452,31 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
    * watcher event happened.
    */
   function reloadSlices(taskId: string, slices: { status: boolean; branches: boolean }): void {
-    if (slices.status) void requestStatus(taskId);
+    if (slices.status) reloadStatus(taskId);
     const branches = entryOf(taskId)?.branches;
     if (slices.branches && (branches?.data != null || branches?.error != null)) {
       void requestBranches(taskId);
     }
+  }
+
+  /** True while any status read for the task is still out. */
+  function hasStatusRead(taskId: string): boolean {
+    return (inFlightStatus.get(taskId)?.size ?? 0) > 0;
+  }
+
+  /**
+   * One status read for an invalidation. A read already in flight covers it as
+   * long as it asks for at least as much — a counted read covers a plain one,
+   * and a plain read covers a plain one while nobody needs the counts — so the
+   * burst queues a single follow-up instead of stacking a second `git status`.
+   * An uncounted read never covers a task whose panel now needs the counts.
+   */
+  function reloadStatus(taskId: string): void {
+    if (hasStatusRead(taskId) && (hasCountedRead(taskId) || !hasCountsHolder(taskId))) {
+      queuedReload.add(taskId);
+      return;
+    }
+    void requestStatus(taskId);
   }
 
   /**
@@ -397,6 +527,32 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
         listeners.delete(listener);
       };
     },
+    subscribeSnapshot(listener) {
+      snapshotListeners.add(listener);
+      return () => {
+        snapshotListeners.delete(listener);
+      };
+    },
+    subscribeTask(taskId, listener) {
+      let perTask = taskListeners.get(taskId);
+      if (!perTask) {
+        perTask = new Set();
+        taskListeners.set(taskId, perTask);
+      }
+      perTask.add(listener);
+      return () => {
+        const current = taskListeners.get(taskId);
+        if (!current) return;
+        current.delete(listener);
+        if (current.size === 0) taskListeners.delete(taskId);
+      };
+    },
+    subscribeMemory(listener) {
+      memoryListeners.add(listener);
+      return () => {
+        memoryListeners.delete(listener);
+      };
+    },
     getState() {
       return state;
     },
@@ -404,27 +560,36 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       return entryOf(taskId);
     },
     getMemory(taskId) {
-      return entryOf(taskId)?.memory ?? EMPTY_GIT_MEMORY;
+      return memories.get(taskId) ?? EMPTY_GIT_MEMORY;
     },
     updateMemory(taskId, patch) {
-      let memory = EMPTY_GIT_MEMORY;
-      write(taskId, (entry) => {
-        memory = { ...entry.memory, ...patch };
-        return { ...entry, memory };
-      });
+      const memory = { ...(memories.get(taskId) ?? EMPTY_GIT_MEMORY), ...patch };
+      memories.set(taskId, memory);
+      // Memory only: the snapshot map keeps its reference, so a keystroke does
+      // not re-render a single `useGitSnapshot` or `getState` reader.
+      emitMemory();
       return memory;
     },
     forgetTask(taskId) {
       pendingReload.delete(taskId);
       pendingBranches.delete(taskId);
+      queuedReload.delete(taskId);
+      inFlightStatus.delete(taskId);
       visible.delete(taskId);
       countsVisible.delete(taskId);
-      countedReads.delete(taskId);
-      if (!entryOf(taskId)) return;
-      const next: Record<string, GitSnapshot> = { ...state };
-      delete next[taskId];
-      state = next;
-      emit();
+      const hadSnapshot = entryOf(taskId) !== null;
+      const hadMemory = memories.delete(taskId);
+      if (!hadSnapshot && !hadMemory) return;
+      if (hadSnapshot) {
+        const next: Record<string, GitSnapshot> = { ...state };
+        delete next[taskId];
+        state = next;
+      }
+      // One change for `subscribe`, and only the slice that really changed:
+      // forgetting a task that only had a draft must not look like git data.
+      emitAll();
+      if (hadSnapshot) emitSnapshotListeners(taskId);
+      if (hadMemory) emitMemoryListeners();
     },
     retain(taskId) {
       const holders = visible.get(taskId) ?? 0;
@@ -459,7 +624,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       // The first counts holder upgrades the snapshot already on screen: the
       // revision bump drops a plain answer still in flight, so the counted one
       // wins. A read that already asks for the counts needs no second one.
-      if (countedReads.has(taskId)) return;
+      if (hasCountedRead(taskId)) return;
       void requestStatus(taskId);
     },
     releaseCounts(taskId) {
@@ -512,14 +677,21 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       );
     },
     dispose() {
+      // An answer that is still out must not start a read for a disposed store.
+      disposed = true;
       if (reloadTimer !== null) clearTimeout(reloadTimer);
       reloadTimer = null;
       pendingReload.clear();
       pendingBranches.clear();
+      queuedReload.clear();
+      inFlightStatus.clear();
       visible.clear();
       countsVisible.clear();
-      countedReads.clear();
+      memories.clear();
       listeners.clear();
+      snapshotListeners.clear();
+      memoryListeners.clear();
+      taskListeners.clear();
     },
   };
 }

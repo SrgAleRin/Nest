@@ -81,6 +81,17 @@ describe('formatGitBadge', () => {
   it('reports zeroes for a clean worktree', () => {
     expect(formatGitBadge(gitStatus())).toEqual({ files: 0, ahead: 0, behind: 0 });
   });
+
+  it('badges the whole change set of a truncated status', () => {
+    // The loaded rows are a prefix of the change set: the card names them all.
+    const status = gitStatus({
+      files: [gitFile({ path: 'src/a.ts' }), gitFile({ path: 'src/b.ts' })],
+      totalFiles: 61_000,
+      truncated: true,
+    });
+
+    expect(formatGitBadge(status)).toEqual({ files: 61_000, ahead: 0, behind: 0 });
+  });
 });
 
 describe('reorderIds', () => {

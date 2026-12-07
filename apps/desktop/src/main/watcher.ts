@@ -6,14 +6,109 @@ import type { NestEvent, Task } from '@nest/shared';
 const DEBOUNCE_MS = 350;
 
 /**
+ * Bulk operations (`git checkout`, `npm install`, extracting an archive) keep a
+ * huge repository churning for seconds. Reloading status every `DEBOUNCE_MS`
+ * while that happens queues refreshes that each take longer than the window, so
+ * a large burst waits for a longer settle instead.
+ */
+const LARGE_BURST_DEBOUNCE_MS = 1200;
+
+/** At or above this many events in one window, the refresh is a bulk reload. */
+const LARGE_BURST_EVENTS = 100;
+
+/**
  * The workspace watch only reports working-tree files: git bookkeeping lives in
  * the repository's git dir, which is watched separately (some of it shared by
  * every worktree of the project).
+ *
+ * Build, cache and dependency directories produce tens of thousands of events
+ * on Windows even when they are gitignored, so they are pruned here instead of
+ * reaching the debounce at all.
  */
-const WORKSPACE_IGNORE = ['**/node_modules/**', '**/.git/**'];
+const WORKSPACE_IGNORE = [
+  '**/node_modules/**',
+  '**/.git/**',
+  '**/.next/**',
+  '**/.nuxt/**',
+  '**/.venv/**',
+  '**/__pycache__/**',
+  '**/.cache/**',
+  '**/target/debug/**',
+  '**/target/release/**',
+];
 
 /** Object and log churn does not change what the UI shows. */
-const GIT_DIR_IGNORE = ['**/objects/**', '**/logs/**', '**/lfs/**', '**/*.lock'];
+const GIT_DIR_IGNORE = [
+  '**/objects/**',
+  '**/logs/**',
+  '**/lfs/**',
+  '**/*.lock',
+  '**/fsmonitor--daemon/**',
+  '**/worktrees/*/logs/**',
+];
+
+/**
+ * Entries directly below the git dir whose churn never changes the UI. Only the
+ * first segment counts: a branch named `refs/heads/logs` is a real change.
+ */
+const GIT_DIR_NOISE_SEGMENTS = ['objects', 'logs', 'lfs', 'fsmonitor--daemon'];
+
+/** `C:/repo/.git` style paths start with a drive letter, POSIX ones with `/`. */
+function isAbsolutePath(path: string): boolean {
+  return path.startsWith('/') || /^[a-zA-Z]:\//.test(path);
+}
+
+/** The part of `path` below `root`, or null when it is not inside it. */
+function pathBelowRoot(path: string, root: string): string | null {
+  const lowerPath = path.toLowerCase();
+  const lowerRoot = root.toLowerCase();
+  if (lowerPath === lowerRoot) return '';
+  if (lowerRoot && lowerPath.startsWith(`${lowerRoot}/`)) return path.slice(root.length + 1);
+  return null;
+}
+
+/** Whether a path below the git dir is bookkeeping churn the UI never shows. */
+function isNoiseBelowGitDir(relative: string): boolean {
+  const segments = relative
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => segment.toLowerCase());
+  const [first] = segments;
+  if (!first) return false;
+  if (GIT_DIR_NOISE_SEGMENTS.includes(first)) return true;
+  // Per-worktree logs: `worktrees/<name>/logs/HEAD`.
+  return first === 'worktrees' && segments[2] === 'logs';
+}
+
+/**
+ * Defense in depth for the `GIT_DIR_IGNORE` globs: `@parcel/watcher` matches
+ * them itself, but its behaviour differs per platform (Windows reports
+ * backslash paths), so the callback filters the noise a second time. Both
+ * separators are accepted, and a relative path counts as relative to the git
+ * dir.
+ */
+export function isIgnoredGitDirEvent(eventPath: string, gitDirPath: string): boolean {
+  if (!eventPath) return false;
+  const normalizedPath = eventPath.replace(/\\/g, '/');
+  if (normalizedPath.endsWith('.lock')) return true;
+
+  const root = gitDirPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const relative = isAbsolutePath(normalizedPath)
+    ? pathBelowRoot(normalizedPath, root)
+    : normalizedPath;
+  if (relative === null) return false;
+
+  return isNoiseBelowGitDir(relative);
+}
+
+export interface WorkspaceWatcherOptions {
+  /** Settle window for an ordinary edit or a small burst of events. */
+  debounceMs?: number;
+  /** Settle window once a burst is large enough to be a bulk operation. */
+  largeBurstDebounceMs?: number;
+  /** Event count, in one window, at which the longer window takes over. */
+  largeBurstThreshold?: number;
+}
 
 interface Target {
   dir: string;
@@ -34,11 +129,22 @@ interface DesiredTarget {
 export class WorkspaceWatcher {
   private readonly targets = new Map<string, Target>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
+  private readonly pendingEventCounts = new Map<string, number>();
   private readonly gitDirs = new Map<string, Promise<string | null>>();
+  private readonly debounceMs: number;
+  private readonly largeBurstDebounceMs: number;
+  private readonly largeBurstThreshold: number;
   private pending: Promise<void> = Promise.resolve();
   private closed = false;
 
-  constructor(private readonly emit: (event: NestEvent) => void) {}
+  constructor(
+    private readonly emit: (event: NestEvent) => void,
+    options: WorkspaceWatcherOptions = {},
+  ) {
+    this.debounceMs = options.debounceMs ?? DEBOUNCE_MS;
+    this.largeBurstDebounceMs = options.largeBurstDebounceMs ?? LARGE_BURST_DEBOUNCE_MS;
+    this.largeBurstThreshold = options.largeBurstThreshold ?? LARGE_BURST_EVENTS;
+  }
 
   /** Reconciles the watched set with the current tasks; safe to call often. */
   sync(tasks: Task[]): Promise<void> {
@@ -50,6 +156,7 @@ export class WorkspaceWatcher {
     this.closed = true;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    this.pendingEventCounts.clear();
     const targets = [...this.targets.values()];
     this.targets.clear();
     this.gitDirs.clear();
@@ -118,7 +225,13 @@ export class WorkspaceWatcher {
           target.dir,
           (error, events) => {
             if (error || this.closed || events.length === 0) return;
-            for (const taskId of entry.taskIds) this.schedule(taskId);
+            // Only events that change what the UI shows count towards a burst:
+            // a hundred object writes plus one `HEAD` update is a single edit.
+            const relevantCount = isGitDir
+              ? events.filter((event) => !isIgnoredGitDirEvent(event.path, entry.dir)).length
+              : events.length;
+            if (relevantCount === 0) return;
+            for (const taskId of entry.taskIds) this.schedule(taskId, relevantCount);
           },
           { ignore: isGitDir ? GIT_DIR_IGNORE : WORKSPACE_IGNORE },
         );
@@ -136,13 +249,25 @@ export class WorkspaceWatcher {
     }
   }
 
-  private schedule(taskId: string): void {
+  /**
+   * Coalesces the events of one task into a single `git:changed`. A burst keeps
+   * resetting the timer, so a bulk operation emits once it goes quiet instead
+   * of on every lull in the middle of it.
+   */
+  private schedule(taskId: string, eventCount = 1): void {
+    const pendingEvents = (this.pendingEventCounts.get(taskId) ?? 0) + eventCount;
+    this.pendingEventCounts.set(taskId, pendingEvents);
+
     const existing = this.timers.get(taskId);
     if (existing) clearTimeout(existing);
+
+    const delay =
+      pendingEvents >= this.largeBurstThreshold ? this.largeBurstDebounceMs : this.debounceMs;
     const timer = setTimeout(() => {
       this.timers.delete(taskId);
+      this.pendingEventCounts.delete(taskId);
       this.emit({ type: 'git:changed', taskId });
-    }, DEBOUNCE_MS);
+    }, delay);
     timer.unref?.();
     this.timers.set(taskId, timer);
   }

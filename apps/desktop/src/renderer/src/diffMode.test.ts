@@ -9,6 +9,7 @@ import {
   fileSideBadge,
   fileStageAction,
   isStaleDiff,
+  truncatedDiffMessage,
 } from './diffMode';
 
 function diffFile(patch: Partial<DiffFile> = {}): DiffFile {
@@ -115,5 +116,13 @@ describe('diff side counts and empty states', () => {
     );
     expect(emptyDiffMessage('base', counts, 'origin/main')).toBe('No changes against origin/main');
     expect(emptyDiffMessage('staged', { staged: 0, unstaged: 0 })).toBe('No staged changes');
+  });
+
+  it('names the change set of a whole-tree diff the server refused to read', () => {
+    const message = truncatedDiffMessage(61_000);
+    expect(message).toContain('61000');
+    expect(message).toContain('Too many changed files');
+    // The way in is one file at a time, so the empty state says where.
+    expect(message).toContain('Select a file from Source Control');
   });
 });

@@ -14,6 +14,7 @@ import {
   sideLetter,
   stageablePaths,
   staleAbortNote,
+  statusChangedCount,
 } from './sourceControl';
 
 function file(overrides: Partial<GitFile> = {}): GitFile {
@@ -226,6 +227,65 @@ describe('filter', () => {
 
   it('counts unique paths across sections', () => {
     expect(countPaths([...sections.staged, ...sections.unstaged])).toBe(2);
+  });
+});
+
+describe('badge count of a status', () => {
+  it('has no count without a status', () => {
+    expect(statusChangedCount(null)).toBe(0);
+    expect(statusChangedCount(undefined)).toBe(0);
+  });
+
+  it('reads the exact total git reported, without scanning the rows', () => {
+    // 2000 loaded rows, 61000 changed paths: the badge names the whole set.
+    const files = [file({ path: 'a.ts', unstaged: true }), file({ path: 'b.ts', unstaged: true })];
+    expect(statusChangedCount({ files, totalFiles: 61_000 })).toBe(61_000);
+    expect(statusChangedCount({ files: [], totalFiles: 0 })).toBe(0);
+  });
+
+  it('falls back to the unique changed paths when the status omits the total', () => {
+    const files = [
+      file({ path: 'src/a.ts', staged: true, unstaged: true }),
+      file({ path: 'src/a.ts', staged: true }),
+      file({ path: 'src/b.ts', untracked: true }),
+    ];
+    expect(statusChangedCount({ files })).toBe(2);
+    expect(statusChangedCount({ files: [] })).toBe(0);
+  });
+});
+
+describe('large lists', () => {
+  it('sorts numeric path segments in natural order', () => {
+    const listed = projectChanges([
+      file({ path: 'src/file10.ts', unstaged: true }),
+      file({ path: 'src/file2.ts', unstaged: true }),
+      file({ path: 'src/file1.ts', unstaged: true }),
+    ]);
+    expect(listed.unstaged.map((row) => row.path)).toEqual([
+      'src/file1.ts',
+      'src/file2.ts',
+      'src/file10.ts',
+    ]);
+  });
+
+  it('projects, filters and counts a 20k-file status', () => {
+    const files = Array.from({ length: 20_000 }, (_, index) =>
+      file({ path: `src/dir${index % 100}/file${index}.ts`, unstaged: true }),
+    );
+    const sections = projectChanges(files);
+    expect(sections.total).toBe(20_000);
+    expect(sections.unstaged).toHaveLength(20_000);
+
+    // The filter is normalized once per call, not once per row; the result and
+    // the count are the same as the row-by-row version produced.
+    const filtered = filterSections(sections, '  DIR7/  ');
+    expect(filtered.unstaged).toHaveLength(200);
+    expect(filtered.total).toBe(200);
+    expect(filtered.staged).toHaveLength(0);
+    expect(filtered.conflicts).toHaveLength(0);
+    expect(filterSections(sections, 'DIR7/').unstaged).toHaveLength(200);
+    expect(changedPathCount(files)).toBe(20_000);
+    expect(changedPathCount([])).toBe(0);
   });
 });
 

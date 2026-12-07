@@ -547,6 +547,282 @@ describe('git snapshot store', () => {
     expect(changes).toBe(3);
   });
 
+  it('keeps a keystroke out of the snapshot, so only memory readers wake', async () => {
+    const { invoke } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    await snapshots.requestStatus('t1');
+    const snapshotBefore = snapshots.getTask('t1');
+    const mapBefore = snapshots.getState();
+
+    let memoryChanges = 0;
+    let snapshotChanges = 0;
+    let taskChanges = 0;
+    snapshots.subscribeMemory(() => {
+      memoryChanges += 1;
+    });
+    snapshots.subscribeSnapshot(() => {
+      snapshotChanges += 1;
+    });
+    snapshots.subscribeTask('t1', () => {
+      taskChanges += 1;
+    });
+
+    const memory = snapshots.updateMemory('t1', { draft: 'fix: typo', filter: 'src/' });
+
+    expect(memory.draft).toBe('fix: typo');
+    expect(snapshots.getMemory('t1')).toEqual({
+      ...EMPTY_GIT_MEMORY,
+      draft: 'fix: typo',
+      filter: 'src/',
+    });
+    // Same references: `useGitSnapshot` and `getState` readers skip the render.
+    expect(snapshots.getTask('t1')).toBe(snapshotBefore);
+    expect(snapshots.getState()).toBe(mapBefore);
+    expect(memoryChanges).toBe(1);
+    expect(snapshotChanges).toBe(0);
+    expect(taskChanges).toBe(0);
+
+    // A status read never wakes the memory listeners either.
+    await snapshots.requestStatus('t1');
+    expect(memoryChanges).toBe(1);
+    expect(snapshotChanges).toBe(2);
+    expect(taskChanges).toBe(2);
+  });
+
+  it('forgets memory without waking snapshot readers', async () => {
+    const { invoke } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    // A task the user only typed a draft into: no status was ever read.
+    snapshots.updateMemory('draft-only', { draft: 'wip' });
+    await snapshots.requestStatus('loaded');
+
+    let snapshotChanges = 0;
+    let memoryChanges = 0;
+    let allChanges = 0;
+    snapshots.subscribeSnapshot(() => {
+      snapshotChanges += 1;
+    });
+    snapshots.subscribeMemory(() => {
+      memoryChanges += 1;
+    });
+    snapshots.subscribe(() => {
+      allChanges += 1;
+    });
+
+    snapshots.forgetTask('draft-only');
+
+    expect(snapshots.getMemory('draft-only')).toEqual(EMPTY_GIT_MEMORY);
+    // The memory went away, so memory readers wake; git data did not change.
+    expect(memoryChanges).toBe(1);
+    expect(snapshotChanges).toBe(0);
+    expect(allChanges).toBe(1);
+
+    // A task with a snapshot wakes the snapshot listeners, and forgetting it
+    // drops its memory too.
+    snapshots.updateMemory('loaded', { draft: 'wip' });
+    expect(allChanges).toBe(2);
+    snapshots.forgetTask('loaded');
+    expect(snapshotChanges).toBe(1);
+    expect(memoryChanges).toBe(3);
+    expect(allChanges).toBe(3);
+
+    // A task that never existed wakes nobody.
+    snapshots.forgetTask('gone');
+    expect(allChanges).toBe(3);
+  });
+
+  it('wakes only the task that changed', async () => {
+    const { invoke } = createInvoke(() => status('main'));
+    const snapshots = makeStore(invoke);
+
+    await snapshots.requestStatus('a');
+    let forA = 0;
+    let forB = 0;
+    snapshots.subscribeTask('a', () => {
+      forA += 1;
+    });
+    snapshots.subscribeTask('b', () => {
+      forB += 1;
+    });
+
+    await snapshots.requestStatus('b');
+    expect(forA).toBe(0);
+    expect(forB).toBe(2);
+
+    await snapshots.requestStatus('a');
+    expect(forA).toBe(2);
+    expect(forB).toBe(2);
+  });
+
+  it('queues one follow-up read instead of stacking a second in-flight one', async () => {
+    vi.useFakeTimers();
+    const slow = deferred<GitStatus>();
+    let reads = 0;
+    const { invoke, calls } = createInvoke(() => {
+      reads += 1;
+      return reads === 1 ? status('main') : slow.promise;
+    });
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(1);
+
+    // This invalidation starts a read that takes a while.
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(2);
+
+    // Two more bursts land while it is still in flight: they queue, they do not
+    // start a `git status` each on a 61k-file worktree.
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(2);
+
+    slow.resolve(status('main', ['a.ts']));
+    await vi.advanceTimersByTimeAsync(50);
+    // Exactly one catch-up read ran once the slow one landed.
+    expect(statusCalls(calls)).toHaveLength(3);
+    expect(snapshots.getTask('t1')?.stale).toBe(false);
+  });
+
+  it('settles overlapping plain and counted reads exactly', async () => {
+    vi.useFakeTimers();
+    const plain = deferred<GitStatus>();
+    const counted = deferred<GitStatus>();
+    const followUp = deferred<GitStatus>();
+    const queue = [plain.promise, counted.promise, followUp.promise];
+    const { invoke, calls } = createInvoke(() => queue.shift() ?? status('main'));
+    const snapshots = makeStore(invoke);
+
+    // The shell loads the task cheaply, then the panel joins and upgrades the
+    // same task to the counted read: two reads are in flight at once.
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(1);
+    snapshots.retainCounts('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(countedCalls(calls)).toHaveLength(1);
+
+    // A watcher burst while both are in flight queues one follow-up.
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls).length + countedCalls(calls).length).toBe(2);
+
+    // The counted read lands first: the plain one is still in flight, so the
+    // queued reload waits for it instead of stacking a third process.
+    counted.resolve(status('main', ['a.ts']));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls).length + countedCalls(calls).length).toBe(2);
+
+    // The last read settles and the single follow-up runs, once.
+    plain.resolve(status('main', ['a.ts']));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(countedCalls(calls)).toHaveLength(2);
+
+    followUp.resolve(status('main', ['a.ts', 'b.ts']));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls).length + countedCalls(calls).length).toBe(3);
+    expect(snapshots.getTask('t1')?.status.data?.files.map((entry) => entry.path)).toEqual([
+      'a.ts',
+      'b.ts',
+    ]);
+    expect(snapshots.getTask('t1')?.stale).toBe(false);
+  });
+
+  it('does not let a plain read in flight cover the panel counts', async () => {
+    vi.useFakeTimers();
+    const plain = deferred<GitStatus>();
+    const counted = deferred<GitStatus>();
+    const fresh = deferred<GitStatus>();
+    const queue = [plain.promise, counted.promise, fresh.promise];
+    const { invoke, calls } = createInvoke(() => queue.shift() ?? status('main'));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    snapshots.retainCounts('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(countedCalls(calls)).toHaveLength(1);
+
+    // The counted read lands while the plain one is still out. No counted read
+    // is in flight any more, so the counts are not covered.
+    counted.resolve(status('main', ['a.ts']));
+    await vi.advanceTimersByTimeAsync(0);
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+
+    // The invalidation reads again right away instead of queueing behind the
+    // plain read, which can never bring the counts.
+    expect(countedCalls(calls)).toHaveLength(2);
+
+    // The stale plain answer settles without starting anything else.
+    plain.resolve(status('stale', ['a.ts']));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(countedCalls(calls)).toHaveLength(2);
+
+    fresh.resolve(status('main', ['a.ts']));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls).length + countedCalls(calls).length).toBe(3);
+    expect(snapshots.getTask('t1')?.status.data?.branch).toBe('main');
+  });
+
+  it('does not start a follow-up read after the store was disposed', async () => {
+    vi.useFakeTimers();
+    const slow = deferred<GitStatus>();
+    const { invoke, calls } = createInvoke(() => slow.promise);
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(1);
+
+    snapshots.dispose();
+    slow.resolve(status('main'));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(1);
+  });
+
+  it('drops a queued reload when the task went off screen', async () => {
+    vi.useFakeTimers();
+    const slow = deferred<GitStatus>();
+    let reads = 0;
+    const { invoke, calls } = createInvoke(() => {
+      reads += 1;
+      return reads === 1 ? status('main') : slow.promise;
+    });
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(2);
+
+    // The user switches away while the slow read runs: the queued catch-up is
+    // deferred, not fired for a task nobody watches.
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    snapshots.release('t1');
+    slow.resolve(status('main'));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(2);
+
+    // Reading the task again catches up on it.
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(3);
+  });
+
   it('does not refetch a hidden task until it is read again', async () => {
     vi.useFakeTimers();
     const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));

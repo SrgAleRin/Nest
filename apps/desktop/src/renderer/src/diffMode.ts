@@ -117,6 +117,14 @@ export function emptyDiffMessage(
   }
 }
 
+/**
+ * Empty state of a whole-tree diff the server refused to read: the count is the
+ * whole change set, and one file at a time is the way in.
+ */
+export function truncatedDiffMessage(totalFiles: number): string {
+  return `Too many changed files (${totalFiles}) to load all diffs at once. Select a file from Source Control to view its diff.`;
+}
+
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }

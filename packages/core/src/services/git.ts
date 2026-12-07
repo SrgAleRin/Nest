@@ -36,7 +36,7 @@ import type {
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
-import { git, gitOrNull, type GitResult } from '../git/exec.js';
+import { git, gitOrNull, gitRead, gitReadOrNull, type GitResult } from '../git/exec.js';
 import {
   BRANCH_FORMAT,
   BRANCH_FORMAT_LEGACY,
@@ -51,7 +51,7 @@ import { readDiffEditFile, readOriginalDiffEditText, saveDiffEditFile } from '..
 import { parseNumstat, sumNumstat, type NumstatSides } from '../git/numstat.js';
 import { assertRef } from '../git/refs.js';
 import { sidesFor } from '../git/sides.js';
-import { parseStatus } from '../git/status.js';
+import { parseStatus, type StatusFile } from '../git/status.js';
 import { readConflict, saveConflict, stageConflict, detectOperation } from '../git/conflicts.js';
 import { analyzeDrop, recoveryRefName, restoreCommand, runDropRebase } from '../git/drop.js';
 import type { TaskService } from './tasks.js';
@@ -77,6 +77,31 @@ const MAX_COMPARE_COMMITS = 100;
 const MAX_COMPARE_FILES = 2000;
 /** Reading untracked files costs IO; a huge untracked tree only needs a sample. */
 const MAX_UNTRACKED_FILES = 200;
+/**
+ * A status answer is capped. The panel virtualizes its rows, but a 61,000-entry
+ * answer still costs a JSON round trip and a re-render on every poll, and no
+ * reader scrolls past a couple of thousand rows. Conflicts are never dropped by
+ * the cap.
+ */
+export const MAX_STATUS_FILES = 2000;
+/**
+ * Above this many changed entries the per-file numstat and the untracked line
+ * counting are skipped: the panel shows the file list without counts instead of
+ * spawning diffs over the whole tree.
+ */
+export const MAX_NUMSTAT_FILES = 500;
+/** A whole-tree diff over more files than this is refused; one file still works. */
+export const MAX_WHOLE_DIFF_FILES = 200;
+/**
+ * One comparator for every path sort. `localeCompare` builds a collator per
+ * call, and a capped status still sorts thousands of paths on every poll.
+ */
+const PATH_COLLATOR = new Intl.Collator(undefined, { numeric: false });
+
+function comparePaths(left: string, right: string): number {
+  return PATH_COLLATOR.compare(left, right);
+}
+
 const DIFF_ARGS = ['--no-color', '-M', '--src-prefix=a/', '--dst-prefix=b/'];
 const FILE_DIFF_CONTEXT = 80;
 /** The well-known empty tree: the baseline of a root commit's own changes. */
@@ -238,6 +263,29 @@ export class GitService {
       assertInsideWorkspace(cwd, request.path);
     }
     const args = ['diff', ...DIFF_ARGS, `--unified=${request.path ? FILE_DIFF_CONTEXT : 3}`];
+    // `base` compares against a ref, resolved once for the size guard and for
+    // the patch itself.
+    const baseRef = mode === 'base' ? await this.resolveDiffBase(cwd, task) : null;
+    // Only the modes that append untracked files need a status; a staged diff is
+    // answered by git alone. It is read at most once per call, and the counts it
+    // carries come from the uncapped parse, so a capped list cannot undercount.
+    let statusRead: Promise<StatusRead> | null = null;
+    const loadStatus = (): Promise<StatusRead> => (statusRead ??= readStatusResult(cwd));
+
+    // A whole-tree diff over a huge change set is not a page anybody reads: it
+    // blows the output buffer and takes tens of seconds. The panel shows the
+    // count instead, and one file at a time still works (`request.path`).
+    if (request.path === undefined) {
+      const totalFiles = await countWholeTreeDiff(cwd, mode, baseRef, loadStatus);
+      if (totalFiles > MAX_WHOLE_DIFF_FILES) {
+        return {
+          descriptor: descriptorFor(mode, baseRef),
+          files: [],
+          truncated: true,
+          totalFiles,
+        };
+      }
+    }
 
     async function workingResult(files: DiffFile[], baseRef: string | null): Promise<GitDiff> {
       const file = files.find(
@@ -266,15 +314,17 @@ export class GitService {
         };
 
       case 'base': {
-        const baseRef = await this.resolveDiffBase(cwd, task);
-        const files = await this.readDiff(cwd, [...args, baseRef, ...pathspec], false);
-        await appendUntracked(cwd, files, request.path);
-        return workingResult(files, baseRef);
+        const ref = baseRef ?? 'HEAD';
+        const files = await this.readDiff(cwd, [...args, ref, ...pathspec], false);
+        const { status } = await loadStatus();
+        await appendUntracked(cwd, files, status, request.path);
+        return workingResult(files, ref);
       }
 
       case 'unstaged': {
         const files = await this.readDiff(cwd, [...args, ...pathspec], false);
-        await appendUntracked(cwd, files, request.path);
+        const { status } = await loadStatus();
+        await appendUntracked(cwd, files, status, request.path);
         return workingResult(files, null);
       }
 
@@ -284,14 +334,15 @@ export class GitService {
           this.readDiff(cwd, [...args, '--cached', ...pathspec], true),
         ]);
         const files = [...unstaged, ...staged];
-        await appendUntracked(cwd, files, request.path);
+        const { status } = await loadStatus();
+        await appendUntracked(cwd, files, status, request.path);
         return workingResult(files, null);
       }
     }
   }
 
   private async readDiff(cwd: string, args: string[], staged: boolean): Promise<DiffFile[]> {
-    const { stdout } = await git(cwd, args);
+    const { stdout } = await gitRead(cwd, args);
     return parseUnifiedDiff(stdout, { staged });
   }
 
@@ -320,7 +371,11 @@ export class GitService {
     const task = this.tasks.get(taskId);
     assertPathsInside(task.workspacePath, paths);
     return this.mutations.run(task.workspacePath, async () => {
-      await git(task.workspacePath, ['add', '--', ...paths]);
+      // A huge selection is staged in batches: one `git add` per chunk keeps the
+      // command line under the platform limit.
+      for (const chunk of chunkPaths(paths)) {
+        await git(task.workspacePath, ['add', '--', ...chunk]);
+      }
       this.emit({ type: 'git:changed', taskId });
       return readStatus(task.workspacePath);
     });
@@ -331,10 +386,13 @@ export class GitService {
     assertPathsInside(task.workspacePath, paths);
     return this.mutations.run(task.workspacePath, async () => {
       // A rename lives in the index as an addition plus a deletion, so undoing
-      // only the new path leaves the original staged as deleted.
-      const status = await readStatus(task.workspacePath);
+      // only the new path leaves the original staged as deleted. The lookup is
+      // uncapped: a path beyond `MAX_STATUS_FILES` must still be unstageable.
+      const status = await readStatus(task.workspacePath, { maxFiles: Infinity });
       const targets = expandChangedPaths(status.files, paths);
-      await unstageTargets(task.workspacePath, targets);
+      for (const chunk of chunkPaths(targets)) {
+        await unstageTargets(task.workspacePath, chunk);
+      }
       this.emit({ type: 'git:changed', taskId });
       return readStatus(task.workspacePath);
     });
@@ -408,8 +466,9 @@ export class GitService {
       // conflict is let through so git explains the unmerged files instead of
       // Nest reporting an empty index.
       if (!amend && !(await indexHasChanges(task.workspacePath))) {
-        const status = await readStatus(task.workspacePath);
-        if (!status.files.some((file) => file.conflict)) {
+        // The index itself answers whether that empty index still holds an
+        // unmerged path, so no full status is needed here.
+        if ((await readUnmergedPaths(task.workspacePath)).length === 0) {
           throw new NestError('nothing_staged', 'Nothing is staged for commit');
         }
       }
@@ -501,7 +560,7 @@ export class GitService {
 
     const search = options.search?.trim() ?? '';
     if (!search) {
-      const { stdout } = await git(
+      const { stdout } = await gitRead(
         cwd,
         [
           'log',
@@ -524,7 +583,7 @@ export class GitService {
     // non-matching ones, then apply `skip` and `limit` to what is left. Running
     // out of the scan window is what `hasMore` then means.
     const scanWindow = skip + SEARCH_SCAN_LIMIT;
-    const { stdout } = await git(
+    const { stdout } = await gitRead(
       cwd,
       [
         'log',
@@ -564,8 +623,10 @@ export class GitService {
     const commit = await readCommit(cwd, hash);
     const [from, to] = commitDiffRange(commit);
     const [raw, numstat] = await Promise.all([
-      git(cwd, ['diff', '--raw', '-z', '-M', from, to, '--'], { timeout: LOG_TIMEOUT_MS }),
-      git(cwd, ['diff', '--numstat', '-z', '-M', from, to, '--'], { timeout: LOG_TIMEOUT_MS }),
+      gitRead(cwd, ['diff', '--raw', '-z', '-M', from, to, '--'], { timeout: LOG_TIMEOUT_MS }),
+      gitRead(cwd, ['diff', '--numstat', '-z', '-M', from, to, '--'], {
+        timeout: LOG_TIMEOUT_MS,
+      }),
     ]);
 
     return { commit, files: toCommitFiles(parseRawDiff(raw.stdout), parseNumstat(numstat.stdout)) };
@@ -589,7 +650,7 @@ export class GitService {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(hash)) {
       throw new NestError('invalid_ref', 'Expected a full commit hash.');
     }
-    const { stdout } = await git(
+    const { stdout } = await gitRead(
       this.tasks.get(taskId).workspacePath,
       [
         'log',
@@ -627,7 +688,7 @@ export class GitService {
     const commit = await readCommit(cwd, hash);
     const paths = commitDiffPaths(request);
     const [from, to] = commitDiffRange(commit);
-    const { stdout } = await git(
+    const { stdout } = await gitRead(
       cwd,
       ['diff', '--no-ext-diff', ...DIFF_ARGS, '--unified=3', from, to, '--', ...paths],
       {
@@ -654,9 +715,9 @@ export class GitService {
     // Same rule as `compare()`: start from the common ancestor when the two
     // revisions share one, otherwise compare the trees directly. Only the
     // object database is read, so the index and the worktree stay untouched.
-    const mergeBase = await gitOrNull(cwd, ['merge-base', base, head]);
+    const mergeBase = await gitReadOrNull(cwd, ['merge-base', base, head]);
     const from = mergeBase?.trim() || base;
-    const { stdout } = await git(
+    const { stdout } = await gitRead(
       cwd,
       [
         'diff',
@@ -678,7 +739,7 @@ export class GitService {
       base,
       head,
       mergeBase: mergeBase?.trim() || null,
-      files: parseUnifiedDiff(stdout).sort((a, b) => a.path.localeCompare(b.path)),
+      files: parseUnifiedDiff(stdout).sort((a, b) => comparePaths(a.path, b.path)),
     };
   }
 
@@ -687,9 +748,9 @@ export class GitService {
     const cwd = task.workspacePath;
     const [refs, remotesRaw, currentRaw, headRaw] = await Promise.all([
       readBranchRefs(cwd),
-      gitOrNull(cwd, ['remote', '-v']),
-      gitOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']),
-      gitOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']),
+      gitReadOrNull(cwd, ['remote', '-v']),
+      gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']),
+      gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']),
     ]);
 
     const records = parseBranches(refs.stdout);
@@ -730,13 +791,15 @@ export class GitService {
     await assertRevision(cwd, base, 'base ref');
     await assertRevision(cwd, head, 'head ref');
 
-    const counts = await git(cwd, ['rev-list', '--left-right', '--count', `${base}...${head}`], {
-      timeout: LOG_TIMEOUT_MS,
-    });
+    const counts = await gitRead(
+      cwd,
+      ['rev-list', '--left-right', '--count', `${base}...${head}`],
+      { timeout: LOG_TIMEOUT_MS },
+    );
     const [behindRaw, aheadRaw] = counts.stdout.trim().split(/\s+/);
-    const mergeBaseRaw = await gitOrNull(cwd, ['merge-base', base, head]);
+    const mergeBaseRaw = await gitReadOrNull(cwd, ['merge-base', base, head]);
 
-    const logRaw = await git(
+    const logRaw = await gitRead(
       cwd,
       [
         'log',
@@ -755,10 +818,10 @@ export class GitService {
     // directly still tells the user which files differ.
     const diffBase = mergeBaseRaw?.trim() || base;
     const [numstatRaw, nameStatusRaw] = await Promise.all([
-      git(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', diffBase, head], {
+      gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', diffBase, head], {
         timeout: NUMSTAT_TIMEOUT_MS,
       }),
-      git(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', diffBase, head], {
+      gitRead(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', diffBase, head], {
         timeout: NUMSTAT_TIMEOUT_MS,
       }),
     ]);
@@ -768,7 +831,7 @@ export class GitService {
       parseNumstat(numstatRaw.stdout),
     )
       .slice(0, MAX_COMPARE_FILES)
-      .sort((a, b) => a.path.localeCompare(b.path));
+      .sort((a, b) => comparePaths(a.path, b.path));
 
     return {
       base,
@@ -1206,7 +1269,9 @@ export class GitService {
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     return this.mutations.run(cwd, async () => {
-      const status = await readStatus(cwd);
+      // Uncapped on purpose: a path beyond `MAX_STATUS_FILES` must still be
+      // discardable, and the answer below is a fresh, capped status.
+      const status = await readStatus(cwd, { maxFiles: Infinity });
       const changed = new Map(status.files.map((file) => [file.path, file]));
 
       const tracked: string[] = [];
@@ -1231,7 +1296,9 @@ export class GitService {
         if (side === 'unstaged') {
           // The index is the baseline: restoring from it needs no HEAD, keeps a
           // staged part of the file, and works on an unborn branch.
-          await git(cwd, ['restore', '--worktree', '--', ...tracked]);
+          for (const chunk of chunkPaths(tracked)) {
+            await git(cwd, ['restore', '--worktree', '--', ...chunk]);
+          }
         } else {
           if (!(await hasHead(cwd))) {
             throw new NestError(
@@ -1239,13 +1306,17 @@ export class GitService {
               'Nothing is committed yet, so tracked changes cannot be restored',
             );
           }
-          await git(cwd, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...tracked]);
+          for (const chunk of chunkPaths(tracked)) {
+            await git(cwd, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...chunk]);
+          }
         }
       }
       if (untracked.length > 0) {
         // `-d` also removes an untracked directory entry (`dir/`), which the
         // `normal` untracked-files mode reports instead of its files.
-        await git(cwd, ['clean', '-f', '-d', '--', ...untracked]);
+        for (const chunk of chunkPaths(untracked)) {
+          await git(cwd, ['clean', '-f', '-d', '--', ...chunk]);
+        }
       }
 
       this.emit({ type: 'git:changed', taskId });
@@ -1363,7 +1434,7 @@ export class GitService {
     filePath: string,
     mode: DiffEditMode,
   ): Promise<void> {
-    const unmerged = await git(cwd, [
+    const unmerged = await gitRead(cwd, [
       '--literal-pathspecs',
       'ls-files',
       '-u',
@@ -1398,7 +1469,7 @@ export class GitService {
     const upstream = local.find((branch) => branch.name === current)?.upstream ?? null;
     if (upstream) return upstream;
 
-    const originHead = await gitOrNull(cwd, [
+    const originHead = await gitReadOrNull(cwd, [
       'symbolic-ref',
       '--short',
       '-q',
@@ -1442,14 +1513,66 @@ function descriptorFor(mode: DiffMode, baseRef: string | null): DiffDescriptor {
   }
 }
 
-/** Files by path; the same path appears at most once per side. */
-function sortDiffFiles(files: DiffFile[]): DiffFile[] {
-  return files.sort((a, b) => a.path.localeCompare(b.path) || Number(a.staged) - Number(b.staged));
+/** Records of a NUL-terminated git listing. */
+function countNulRecords(raw: string): number {
+  return raw.split('\0').filter(Boolean).length;
 }
 
-/** Untracked files are missing from `git diff`, so they are built from disk. */
-async function appendUntracked(cwd: string, files: DiffFile[], filePath?: string): Promise<void> {
-  const status = await readStatus(cwd);
+/**
+ * Diff entries of a change set. A file staged and unstaged at once is one entry
+ * per side, so `both` adds both counts.
+ */
+function wholeDiffFileCount(mode: DiffMode, counts: StatusCounts): number {
+  if (mode === 'staged') return counts.staged;
+  if (mode === 'unstaged') return counts.unstaged;
+  return counts.staged + counts.unstaged;
+}
+
+/**
+ * Exact number of diff entries a whole-tree diff would produce, read without a
+ * single line of patch text.
+ *
+ * The staged set is asked from git itself (`git diff --cached --name-only`), so
+ * a status capped at `MAX_STATUS_FILES` can never make it wrong. The worktree
+ * modes use the counts of the uncapped parse, and `base` adds the untracked
+ * entries to the tracked range. An untracked directory entry stands for the
+ * files inside it, so the `base` count is a lower bound there; `appendUntracked`
+ * expands at most `MAX_UNTRACKED_FILES` of them anyway.
+ */
+async function countWholeTreeDiff(
+  cwd: string,
+  mode: DiffMode,
+  baseRef: string | null,
+  loadStatus: () => Promise<StatusRead>,
+): Promise<number> {
+  if (mode === 'staged') {
+    const { stdout } = await gitRead(cwd, ['diff', '--cached', '--name-only', '-z']);
+    return countNulRecords(stdout);
+  }
+  const { counts } = await loadStatus();
+  if (mode === 'base') {
+    const { stdout } = await gitRead(cwd, ['diff', '--name-only', '-z', baseRef ?? 'HEAD']);
+    return countNulRecords(stdout) + counts.untracked;
+  }
+  return wholeDiffFileCount(mode, counts);
+}
+
+/** Files by path; the same path appears at most once per side. */
+function sortDiffFiles(files: DiffFile[]): DiffFile[] {
+  return files.sort((a, b) => comparePaths(a.path, b.path) || Number(a.staged) - Number(b.staged));
+}
+
+/**
+ * Untracked files are missing from `git diff`, so they are built from disk. The
+ * caller passes the status it already read for the size guard, so one diff does
+ * not run `git status` twice.
+ */
+async function appendUntracked(
+  cwd: string,
+  files: DiffFile[],
+  status: GitStatus,
+  filePath?: string,
+): Promise<void> {
   const targets: string[] = [];
 
   const addListed = async (prefix: string): Promise<void> => {
@@ -1492,7 +1615,7 @@ function isUntrackedDir(file: GitFile): boolean {
 
 /** Files `git ls-files --others` reports under an untracked path. */
 async function listUntrackedFiles(cwd: string, prefix: string): Promise<string[]> {
-  const { stdout } = await git(cwd, [
+  const { stdout } = await gitRead(cwd, [
     'ls-files',
     '-z',
     '--others',
@@ -1511,12 +1634,12 @@ function combineOutput(result: { stdout: string; stderr: string }): string {
 }
 
 async function revisionExists(cwd: string, revision: string): Promise<boolean> {
-  return Boolean(await gitOrNull(cwd, ['rev-parse', '--verify', '-q', revision]));
+  return Boolean(await gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', revision]));
 }
 
 /** The commit HEAD resolves to, or null in an unborn repository. */
 async function resolveHead(cwd: string): Promise<string | null> {
-  const raw = await gitOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']);
+  const raw = await gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']);
   const hash = raw?.trim() ?? '';
   return hash === '' ? null : hash;
 }
@@ -1548,7 +1671,7 @@ async function hasHead(cwd: string): Promise<boolean> {
 
 /** True when the index holds changes against HEAD, or the first commit. */
 async function indexHasChanges(cwd: string): Promise<boolean> {
-  const { stdout } = await git(cwd, ['diff', '--cached', '--name-only', '-z']);
+  const { stdout } = await gitRead(cwd, ['diff', '--cached', '--name-only', '-z']);
   return stdout.replace(/\0/g, '').trim().length > 0;
 }
 
@@ -1594,9 +1717,13 @@ async function readCommit(cwd: string, hash: string): Promise<GitCommit> {
   if (!(await hasHead(cwd))) throw new NestError('commit_missing', `Commit ${hash} was not found`);
   await assertRevision(cwd, ref, 'commit');
 
-  const metaRaw = await git(cwd, ['log', '-1', '--no-color', `--format=${LOG_FORMAT}`, ref, '--'], {
-    timeout: LOG_TIMEOUT_MS,
-  });
+  const metaRaw = await gitRead(
+    cwd,
+    ['log', '-1', '--no-color', `--format=${LOG_FORMAT}`, ref, '--'],
+    {
+      timeout: LOG_TIMEOUT_MS,
+    },
+  );
   const commit = parseLog(metaRaw.stdout)[0];
   if (!commit) throw new NestError('commit_missing', `Commit ${hash} was not found`);
   return commit;
@@ -1627,12 +1754,35 @@ async function assertRevision(cwd: string, revision: string, label = 'ref'): Pro
   }
 }
 
+/**
+ * Paths whose index entries are unmerged, read with `ls-files -u -z` instead of
+ * a status. The operation check runs on every panel refresh, and a full status
+ * over 61,000 files for a two-line answer is wasted work.
+ *
+ * An unmerged path is listed once per stage (1 base, 2 current, 3 incoming), so
+ * the records are deduplicated by path. An unborn repository or an empty index
+ * answers with empty stdout.
+ */
+async function readUnmergedPaths(cwd: string): Promise<string[]> {
+  const { stdout } = await gitRead(cwd, ['ls-files', '-u', '-z']);
+  const paths = new Set<string>();
+  for (const record of stdout.split('\0')) {
+    if (!record) continue;
+    // `<mode> <oid> <stage>\t<path>`: the path is what follows the first tab,
+    // because a name may itself contain spaces.
+    const tab = record.indexOf('\t');
+    if (tab < 0) continue;
+    paths.add(record.slice(tab + 1));
+  }
+  return [...paths].sort(comparePaths);
+}
+
 /** What is in progress, and the paths it left unmerged. */
 async function readOperationState(cwd: string): Promise<GitOperationState> {
-  const [info, status] = await Promise.all([detectOperation(cwd), readStatus(cwd)]);
+  const [info, conflicts] = await Promise.all([detectOperation(cwd), readUnmergedPaths(cwd)]);
   return {
     operation: info.operation === 'other' ? null : info.operation,
-    conflicts: status.files.filter((file) => file.conflict).map((file) => file.path),
+    conflicts,
   };
 }
 
@@ -1653,7 +1803,7 @@ async function assertSequenceReady(cwd: string, options: SequenceOptions): Promi
     }
   }
   if (options.expectedBranch !== undefined) {
-    const branch = await gitOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+    const branch = await gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
     if (branch !== options.expectedBranch) {
       throw new NestError(
         'stale_head',
@@ -1767,12 +1917,12 @@ function matchesLogSearch(commit: GitCommit, query: string): boolean {
 async function readBranchRefs(cwd: string): Promise<GitResult> {
   const format = `--format=${BRANCH_FORMAT}`;
   try {
-    return await git(cwd, ['for-each-ref', format, 'refs/heads', 'refs/remotes'], {
+    return await gitRead(cwd, ['for-each-ref', format, 'refs/heads', 'refs/remotes'], {
       timeout: LOG_TIMEOUT_MS,
     });
   } catch (error) {
     try {
-      return await git(
+      return await gitRead(
         cwd,
         ['for-each-ref', `--format=${BRANCH_FORMAT_LEGACY}`, 'refs/heads', 'refs/remotes'],
         { timeout: LOG_TIMEOUT_MS },
@@ -1815,6 +1965,31 @@ function assertPathsInside(workspacePath: string, paths: string[]): void {
 }
 
 /**
+ * Splits paths into batches that fit one `argv`. Windows caps a whole command
+ * line at 32KB (`CreateProcess`), so a pathspec batch over thousands of files
+ * would otherwise fail with ENAMETOOLONG before git ever starts. One path
+ * always fits into a chunk, even when it alone exceeds the budget.
+ */
+export function chunkPaths(paths: readonly string[], maxBytes = 16_000): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let used = 0;
+  for (const filePath of paths) {
+    // One byte for the NUL separator plus the quoting a long argv adds.
+    const cost = Buffer.byteLength(filePath, 'utf8') + 1;
+    if (current.length > 0 && used + cost > maxBytes) {
+      chunks.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push(filePath);
+    used += cost;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+/**
  * Expands the requested paths with the source side of a rename. Callers only
  * know the new path from the panel, but git needs both halves to undo or
  * unstage the change. A copy keeps its source untouched, so only its new path
@@ -1840,13 +2015,64 @@ function pushRemote(remotes: readonly string[], upstream: string | null): string
   return remotes.includes('origin') ? 'origin' : (remotes[0] ?? 'origin');
 }
 
+export interface ReadStatusOptions {
+  /**
+   * Cap for `files`. `Infinity` reads the whole change set, which an internal
+   * lookup needs: a mutation on a path beyond the cap must still find it.
+   */
+  maxFiles?: number;
+}
+
+/**
+ * Caps a sorted status list. Conflicts stay first and are never dropped: they
+ * are the entries a user has to act on, and the ones a truncated panel must not
+ * hide. Everything else keeps its sorted order behind them.
+ */
+export function capStatusFiles(
+  files: GitFile[],
+  maxFiles: number = MAX_STATUS_FILES,
+): { files: GitFile[]; truncated: boolean } {
+  if (files.length <= maxFiles) return { files, truncated: false };
+  const conflicts = files.filter((file) => file.conflict);
+  const rest = files.filter((file) => !file.conflict);
+  const room = Math.max(maxFiles - conflicts.length, 0);
+  return { files: [...conflicts, ...rest.slice(0, room)], truncated: true };
+}
+
+/** Entries of a change set per side, counted before the list is capped. */
+interface StatusCounts {
+  staged: number;
+  unstaged: number;
+  untracked: number;
+}
+
+/** A status plus the counts of the change set it was capped from. */
+interface StatusRead {
+  status: GitStatus;
+  counts: StatusCounts;
+}
+
+function countStatusEntries(files: readonly StatusFile[]): StatusCounts {
+  const counts: StatusCounts = { staged: 0, unstaged: 0, untracked: 0 };
+  for (const file of files) {
+    if (file.staged) counts.staged += 1;
+    if (file.unstaged) counts.unstaged += 1;
+    if (file.untracked) counts.untracked += 1;
+  }
+  return counts;
+}
+
 /**
  * One `git status` read: no numstat and no file counting, so a caller that only
  * needs the file list and the branch spends a single git process. Every line
  * counter is null until `readStatusWithCounts` fills it in.
+ *
+ * `totalFiles` is the exact number of changed entries git reported; `files` is
+ * capped at `MAX_STATUS_FILES` unless the caller asks for more. The side counts
+ * come from the parse, so they describe the whole change set, not the cap.
  */
-async function readStatus(cwd: string): Promise<GitStatus> {
-  const { stdout } = await git(cwd, [
+async function readStatusResult(cwd: string, options: ReadStatusOptions = {}): Promise<StatusRead> {
+  const { stdout } = await gitRead(cwd, [
     '-c',
     'status.showUntrackedFiles=normal',
     'status',
@@ -1856,7 +2082,8 @@ async function readStatus(cwd: string): Promise<GitStatus> {
   ]);
 
   const parsed = parseStatus(stdout);
-  const files: GitFile[] = parsed.files
+  const totalFiles = parsed.files.length;
+  const sorted: GitFile[] = parsed.files
     .map((file) => ({
       ...file,
       additions: null,
@@ -1866,14 +2093,45 @@ async function readStatus(cwd: string): Promise<GitStatus> {
       unstagedAdditions: null,
       unstagedDeletions: null,
     }))
-    .sort((a, b) => a.path.localeCompare(b.path));
+    .sort((a, b) => comparePaths(a.path, b.path));
+  const capped = capStatusFiles(sorted, options.maxFiles ?? MAX_STATUS_FILES);
 
-  return { ...parsed, files };
+  return {
+    status: { ...parsed, files: capped.files, totalFiles, truncated: capped.truncated },
+    counts: countStatusEntries(parsed.files),
+  };
 }
 
-/** The status plus the line counts of both sides and of untracked files. */
+async function readStatus(cwd: string, options: ReadStatusOptions = {}): Promise<GitStatus> {
+  return (await readStatusResult(cwd, options)).status;
+}
+
+/**
+ * The status plus the line counts of both sides and of untracked files.
+ *
+ * The status is read first on purpose: a change set above `MAX_NUMSTAT_FILES`
+ * must not spawn a numstat diff over the whole tree, and a clean repository
+ * needs neither a diff nor a file read.
+ */
 async function readStatusWithCounts(cwd: string): Promise<GitStatus> {
-  const [status, stats] = await Promise.all([readStatus(cwd), readNumstat(cwd)]);
+  const status = await readStatus(cwd);
+  const totalFiles = status.totalFiles ?? status.files.length;
+
+  if (totalFiles === 0) {
+    status.countsOmitted = false;
+    return status;
+  }
+  if (totalFiles > MAX_NUMSTAT_FILES) {
+    status.countsOmitted = true;
+    return status;
+  }
+
+  // Only the sides that actually have changes are read: a repository with just
+  // untracked files needs no numstat process at all.
+  const stats = await readNumstat(cwd, {
+    staged: status.files.some((file) => file.staged),
+    unstaged: status.files.some((file) => file.unstaged && !file.untracked),
+  });
   const totals = sumNumstat(stats);
 
   for (const file of status.files) {
@@ -1890,6 +2148,7 @@ async function readStatusWithCounts(cwd: string): Promise<GitStatus> {
     file.unstagedDeletions = unstaged?.deletions ?? null;
   }
 
+  status.countsOmitted = false;
   await countUntracked(status.files, cwd);
   return status;
 }
@@ -1922,20 +2181,20 @@ async function mergedIntoBase(task: Task, status: GitStatus): Promise<boolean> {
 async function isMergedIntoBase(cwd: string, baseRef: string): Promise<boolean> {
   const ref = assertRef(baseRef, 'base ref');
   const [headSha, baseSha] = await Promise.all([
-    gitOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']),
-    gitOrNull(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]),
+    gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']),
+    gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]),
   ]);
   if (!headSha || !baseSha || headSha === baseSha) return false;
   try {
     // Exit code 0 means HEAD is an ancestor of the base; 1 means it is not.
-    await git(cwd, ['merge-base', '--is-ancestor', headSha, baseSha]);
+    await gitRead(cwd, ['merge-base', '--is-ancestor', headSha, baseSha]);
   } catch {
     return false;
   }
   // Exclude untouched worktrees left behind on an earlier commit of baseRef:
   // walking `--first-parent` from baseRef stops at HEAD's parents (`HEAD^@`)
   // and only visits HEAD itself if HEAD lies on the base's first-parent line.
-  const firstParent = await gitOrNull(cwd, [
+  const firstParent = await gitReadOrNull(cwd, [
     'rev-list',
     '--first-parent',
     baseSha,
@@ -1956,13 +2215,21 @@ async function isMergedIntoBase(cwd: string, baseRef: string): Promise<boolean> 
  * the empty tree there, so the same two commands still describe an unborn
  * branch and no fallback is needed.
  */
-async function readNumstat(cwd: string): Promise<NumstatSides> {
+async function readNumstat(
+  cwd: string,
+  sides: { staged: boolean; unstaged: boolean },
+): Promise<NumstatSides> {
   const options = { timeout: NUMSTAT_TIMEOUT_MS };
   const [staged, unstaged] = await Promise.all([
-    git(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', '--cached'], options),
-    git(cwd, ['diff', '--numstat', '-z', '-M', '--no-color'], options),
+    sides.staged
+      ? gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', '--cached'], options)
+      : null,
+    sides.unstaged ? gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color'], options) : null,
   ]);
-  return { staged: parseNumstat(staged.stdout), unstaged: parseNumstat(unstaged.stdout) };
+  return {
+    staged: staged ? parseNumstat(staged.stdout) : new Map(),
+    unstaged: unstaged ? parseNumstat(unstaged.stdout) : new Map(),
+  };
 }
 
 /** Untracked files are missing from git diff, so their lines are counted here. */

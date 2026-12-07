@@ -69,6 +69,18 @@ export const GitStatusSchema = z.object({
    */
   mergedIntoBase: z.boolean().optional(),
   files: z.array(GitFileSchema),
+  /**
+   * Number of changed entries `git status` reported before `files` was capped.
+   * Absent on a status a caller built itself.
+   */
+  totalFiles: z.number().int().nonnegative().optional(),
+  /** `files` was capped, so it is a prefix of the whole change set. */
+  truncated: z.boolean().optional(),
+  /**
+   * Numstat and untracked line counting were skipped because the change set is
+   * too large: the rows show the file list without counts.
+   */
+  countsOmitted: z.boolean().optional(),
 });
 export type GitStatus = z.infer<typeof GitStatusSchema>;
 
@@ -181,6 +193,13 @@ export type DiffDescriptor = z.infer<typeof DiffDescriptorSchema>;
 export const GitDiffSchema = z.object({
   descriptor: DiffDescriptorSchema,
   files: z.array(DiffFileSchema),
+  /**
+   * A whole-tree diff over a huge change set is refused instead of read: the
+   * panel shows the count and asks for one file at a time.
+   */
+  truncated: z.boolean().optional(),
+  /** Changed files the refused whole-tree diff would have covered. */
+  totalFiles: z.number().int().nonnegative().optional(),
 });
 export type GitDiff = z.infer<typeof GitDiffSchema>;
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type {
   GitBranch,
   GitBranches,
@@ -106,6 +106,12 @@ export interface FilesPanelViewProps {
   collapseAllNonce?: number;
   truncated?: boolean;
   onOpenFile: (target: FilePreviewTarget) => void;
+  /**
+   * The scrolling element of the tree, owned by the wrapper. A large listing
+   * is virtualized inside it; the pure view never creates it itself, so it
+   * stays callable without a DOM.
+   */
+  scrollRef?: RefObject<HTMLDivElement | null>;
 }
 
 /**
@@ -144,6 +150,8 @@ export function FilesPanel({
   const loadVersion = useRef(0);
   const [filter, setFilter] = useState('');
   const [collapseAllNonce, setCollapseAllNonce] = useState(0);
+  // Owned here because `FilesPanelView` is also called as a plain function.
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
@@ -221,6 +229,7 @@ export function FilesPanel({
     storageKey,
     collapseAllNonce,
     onOpenFile,
+    scrollRef,
   };
 
   if (phase === 'error') {
@@ -265,6 +274,7 @@ export function FilesPanelView({
   collapseAllNonce = 0,
   truncated = false,
   onOpenFile,
+  scrollRef,
 }: FilesPanelViewProps) {
   const filtered = filter.trim().length > 0;
   const canCollapse = files.some((file) => file.path.replace(/\\/g, '/').includes('/'));
@@ -365,7 +375,7 @@ export function FilesPanelView({
             </div>
           ) : null}
 
-          <div className="files-scroll">
+          <div className="files-scroll" ref={scrollRef}>
             {emptyState ?? (
               <FileTree
                 key={storageKey}
@@ -374,6 +384,7 @@ export function FilesPanelView({
                 emptyLabel="No files"
                 forceExpand={filtered}
                 collapseAllNonce={collapseAllNonce}
+                {...(scrollRef ? { scrollRef } : {})}
                 {...(decorationsShown ? { dirtyDirs: decorationsShown.dirs } : {})}
                 renderFile={(file, depth) => {
                   const path = file.path.replace(/\\/g, '/');

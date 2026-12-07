@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { WorkspaceWatcher } from './watcher';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isIgnoredGitDirEvent, WorkspaceWatcher } from './watcher';
 import type { Task } from '@nest/shared';
 
 // The watcher must be testable without a real filesystem or git: both the
@@ -14,6 +14,19 @@ vi.mock('@nest/core', () => ({ gitDir: mocks.gitDir }));
 
 const REPO_PATH = 'C:/repo';
 const GIT_DIR = 'C:/repo/.git';
+
+interface WatchEvent {
+  path: string;
+  type: 'create' | 'update' | 'delete';
+}
+
+type WatchCallback = (error: Error | null, events: WatchEvent[]) => void;
+
+interface WatchRegistration {
+  dir: string;
+  ignore: string[];
+  callback: WatchCallback;
+}
 
 function makeCheckout(overrides: Partial<Task> = {}): Task {
   return {
@@ -76,5 +89,299 @@ describe('WorkspaceWatcher git dir cache', () => {
     expect(mocks.gitDir).toHaveBeenLastCalledWith(REPO_PATH);
 
     await watcher.close();
+  });
+});
+
+describe('isIgnoredGitDirEvent', () => {
+  it('ignores object, log and lfs churn below the git dir', () => {
+    expect(isIgnoredGitDirEvent('/repo/.git/objects/ab/cdef0123', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/logs/HEAD', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/logs/refs/heads/main', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/lfs/objects/aa/bb', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/worktrees/feature/logs/HEAD', '/repo/.git')).toBe(true);
+  });
+
+  it('ignores lock files', () => {
+    expect(isIgnoredGitDirEvent('/repo/.git/index.lock', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/refs/heads/main.lock', '/repo/.git')).toBe(true);
+  });
+
+  it('ignores the fsmonitor daemon and per-worktree logs', () => {
+    expect(isIgnoredGitDirEvent('/repo/.git/fsmonitor--daemon/cookie', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/worktrees/feature/logs/HEAD', '/repo/.git')).toBe(true);
+    expect(
+      isIgnoredGitDirEvent('/repo/.git/worktrees/feature/logs/refs/heads/main', '/repo/.git'),
+    ).toBe(true);
+  });
+
+  it('keeps refs whose names collide with noise directories', () => {
+    // A branch may be called `logs`, `objects` or `lfs`: only the first segment
+    // below the git dir decides, so these are real changes.
+    expect(isIgnoredGitDirEvent('/repo/.git/refs/heads/logs', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/refs/heads/objects', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/refs/heads/objects/foo', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/refs/heads/lfs', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('C:\\repo\\.git\\refs\\heads\\logs', 'C:\\repo\\.git')).toBe(false);
+    expect(
+      isIgnoredGitDirEvent('C:\\repo\\.git\\refs\\heads\\objects\\foo', 'C:\\repo\\.git'),
+    ).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/worktrees/feature/index', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/worktrees/feature/HEAD', '/repo/.git')).toBe(false);
+  });
+
+  it('keeps events that change what the UI shows', () => {
+    expect(isIgnoredGitDirEvent('/repo/.git/HEAD', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/index', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/refs/heads/main', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/MERGE_HEAD', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/worktrees/feature/HEAD', '/repo/.git')).toBe(false);
+  });
+
+  it('handles Windows backslash paths', () => {
+    const gitDir = 'C:\\repo\\.git';
+    expect(isIgnoredGitDirEvent('C:\\repo\\.git\\objects\\ab\\cdef0123', gitDir)).toBe(true);
+    expect(isIgnoredGitDirEvent('C:\\repo\\.git\\logs\\HEAD', gitDir)).toBe(true);
+    expect(isIgnoredGitDirEvent('C:\\repo\\.git\\lfs\\objects\\aa', gitDir)).toBe(true);
+    expect(isIgnoredGitDirEvent('C:\\repo\\.git\\index.lock', gitDir)).toBe(true);
+    expect(isIgnoredGitDirEvent('C:\\repo\\.git\\HEAD', gitDir)).toBe(false);
+    expect(isIgnoredGitDirEvent('C:\\repo\\.git\\index', gitDir)).toBe(false);
+    expect(isIgnoredGitDirEvent('C:\\repo\\.git\\refs\\heads\\main', gitDir)).toBe(false);
+    expect(isIgnoredGitDirEvent('C:\\repo\\.git\\MERGE_HEAD', gitDir)).toBe(false);
+  });
+
+  it('tolerates mixed separators and a trailing separator on the git dir', () => {
+    expect(isIgnoredGitDirEvent('C:\\repo/.git\\objects/ab', 'C:/repo/.git/')).toBe(true);
+    expect(isIgnoredGitDirEvent('C:\\repo/.git\\HEAD', 'C:/repo/.git/')).toBe(false);
+  });
+
+  it('treats a relative event path as relative to the git dir', () => {
+    expect(isIgnoredGitDirEvent('objects/ab/cdef0123', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('refs/heads/main', '/repo/.git')).toBe(false);
+  });
+
+  it('ignores a path outside the watched git dir', () => {
+    expect(isIgnoredGitDirEvent('/other/repo/.git/objects/ab', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('', '/repo/.git')).toBe(false);
+  });
+});
+
+describe('WorkspaceWatcher debounce', () => {
+  const registrations: WatchRegistration[] = [];
+
+  function registrationFor(dir: string): WatchRegistration {
+    const found = registrations.find((entry) => entry.dir === dir);
+    if (!found) throw new Error(`no watcher registered for ${dir}`);
+    return found;
+  }
+
+  function burst(count: number, dir = REPO_PATH): WatchEvent[] {
+    return Array.from({ length: count }, (_, index) => ({
+      path: `${dir}/file-${index}.ts`,
+      type: 'update' as const,
+    }));
+  }
+
+  async function setup(options: {
+    debounceMs?: number;
+    largeBurstDebounceMs?: number;
+    largeBurstThreshold?: number;
+  }) {
+    const emit = vi.fn();
+    const watcher = new WorkspaceWatcher(emit, options);
+    await watcher.sync([makeCheckout()]);
+    return { emit, watcher };
+  }
+
+  beforeEach(() => {
+    registrations.length = 0;
+    mocks.subscribe.mockReset();
+    mocks.gitDir.mockReset();
+    mocks.subscribe.mockImplementation(
+      async (dir: string, callback: WatchCallback, options: { ignore: string[] }) => {
+        registrations.push({ dir, callback, ignore: options.ignore });
+        return { unsubscribe: async () => {} };
+      },
+    );
+    mocks.gitDir.mockImplementation(async () => GIT_DIR);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('prunes heavy build and cache directories from both watches', async () => {
+    const { watcher } = await setup({});
+
+    expect(registrationFor(REPO_PATH).ignore).toEqual(
+      expect.arrayContaining([
+        '**/node_modules/**',
+        '**/.git/**',
+        '**/.next/**',
+        '**/.nuxt/**',
+        '**/.venv/**',
+        '**/__pycache__/**',
+        '**/.cache/**',
+        '**/target/debug/**',
+        '**/target/release/**',
+      ]),
+    );
+    expect(registrationFor(GIT_DIR).ignore).toEqual(
+      expect.arrayContaining([
+        '**/objects/**',
+        '**/logs/**',
+        '**/lfs/**',
+        '**/*.lock',
+        '**/fsmonitor--daemon/**',
+        '**/worktrees/*/logs/**',
+      ]),
+    );
+
+    await watcher.close();
+  });
+
+  it('emits one git:changed for a single edit after the normal debounce', async () => {
+    vi.useFakeTimers();
+    const { emit, watcher } = await setup({
+      debounceMs: 20,
+      largeBurstDebounceMs: 200,
+      largeBurstThreshold: 5,
+    });
+
+    registrationFor(REPO_PATH).callback(null, burst(1));
+    await vi.advanceTimersByTimeAsync(19);
+    expect(emit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith({ type: 'git:changed', taskId: 'task-1' });
+
+    await watcher.close();
+  });
+
+  it('waits for the longer settle window on a large burst', async () => {
+    vi.useFakeTimers();
+    const { emit, watcher } = await setup({
+      debounceMs: 20,
+      largeBurstDebounceMs: 200,
+      largeBurstThreshold: 5,
+    });
+
+    registrationFor(REPO_PATH).callback(null, burst(10));
+
+    // Past the normal window, the burst is still churning: no reload yet.
+    await vi.advanceTimersByTimeAsync(150);
+    expect(emit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(60);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith({ type: 'git:changed', taskId: 'task-1' });
+
+    await watcher.close();
+  });
+
+  it('coalesces a burst that arrives in small batches into one reload', async () => {
+    vi.useFakeTimers();
+    const { emit, watcher } = await setup({
+      debounceMs: 20,
+      largeBurstDebounceMs: 200,
+      largeBurstThreshold: 5,
+    });
+
+    const callback = registrationFor(REPO_PATH).callback;
+    for (let index = 0; index < 4; index += 1) callback(null, burst(2));
+    await vi.advanceTimersByTimeAsync(5);
+    callback(null, burst(2));
+
+    // Eight events accumulated: the longer window applies even though no single
+    // callback carried a large batch.
+    await vi.advanceTimersByTimeAsync(150);
+    expect(emit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(60);
+    expect(emit).toHaveBeenCalledTimes(1);
+
+    await watcher.close();
+  });
+
+  it('returns to the normal debounce once the burst is emitted', async () => {
+    vi.useFakeTimers();
+    const { emit, watcher } = await setup({
+      debounceMs: 20,
+      largeBurstDebounceMs: 200,
+      largeBurstThreshold: 5,
+    });
+
+    const callback = registrationFor(REPO_PATH).callback;
+    callback(null, burst(10));
+    await vi.advanceTimersByTimeAsync(210);
+    expect(emit).toHaveBeenCalledTimes(1);
+
+    callback(null, burst(1));
+    await vi.advanceTimersByTimeAsync(21);
+    expect(emit).toHaveBeenCalledTimes(2);
+
+    await watcher.close();
+  });
+
+  it('ignores git dir events that only touch objects, logs, lfs or lock files', async () => {
+    vi.useFakeTimers();
+    const { emit, watcher } = await setup({
+      debounceMs: 20,
+      largeBurstDebounceMs: 200,
+      largeBurstThreshold: 5,
+    });
+
+    const callback = registrationFor(GIT_DIR).callback;
+    callback(null, [
+      { path: `${GIT_DIR}/objects/ab/cdef0123`, type: 'create' },
+      { path: `${GIT_DIR}/logs/HEAD`, type: 'update' },
+      { path: `${GIT_DIR}/index.lock`, type: 'create' },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(emit).not.toHaveBeenCalled();
+
+    callback(null, [{ path: `${GIT_DIR}/HEAD`, type: 'update' }]);
+    await vi.advanceTimersByTimeAsync(21);
+    expect(emit).toHaveBeenCalledTimes(1);
+
+    await watcher.close();
+  });
+
+  it('does not count ignored git dir churn as a burst', async () => {
+    vi.useFakeTimers();
+    const { emit, watcher } = await setup({
+      debounceMs: 20,
+      largeBurstDebounceMs: 200,
+      largeBurstThreshold: 5,
+    });
+
+    const ignored: WatchEvent[] = Array.from({ length: 100 }, (_, index) => ({
+      path: `${GIT_DIR}/objects/ab/object-${index}`,
+      type: 'create' as const,
+    }));
+    registrationFor(GIT_DIR).callback(null, [
+      ...ignored,
+      { path: `${GIT_DIR}/HEAD`, type: 'update' },
+    ]);
+
+    // One relevant event, so the normal window applies despite 101 events.
+    await vi.advanceTimersByTimeAsync(21);
+    expect(emit).toHaveBeenCalledTimes(1);
+
+    await watcher.close();
+  });
+
+  it('drops pending reloads on close', async () => {
+    vi.useFakeTimers();
+    const { emit, watcher } = await setup({
+      debounceMs: 20,
+      largeBurstDebounceMs: 200,
+      largeBurstThreshold: 5,
+    });
+
+    registrationFor(REPO_PATH).callback(null, burst(1));
+    await watcher.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(emit).not.toHaveBeenCalled();
   });
 });
