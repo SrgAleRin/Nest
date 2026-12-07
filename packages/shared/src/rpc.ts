@@ -96,6 +96,20 @@ export const TaskPreviewSchema = z.object({
   baseSource: z.enum(['explicit', 'project', 'current']),
   /** False when the ref does not exist locally or as a remote-tracking branch. */
   baseAvailable: z.boolean(),
+  /** Computed or explicit directory name for the worktree (last path segment). */
+  folderName: z.string().min(1).nullable(),
+  /** Resolved parent directory the worktree folder is created in. */
+  parentDir: z.string().min(1),
+  /** Where `parentDir` came from: the request, settings, the repo sibling or the environment. */
+  parentDirSource: z.enum(['explicit', 'settings', 'sibling', 'env']),
+  /** False when `workspacePath` already exists on disk or is not a valid target. */
+  workspacePathAvailable: z.boolean(),
+  /** Human-readable reason when `workspacePathAvailable` is false, else null. */
+  workspacePathError: z.string().min(1).nullable(),
+  /** False when the explicit branch name is invalid or already exists in git. */
+  branchAvailable: z.boolean(),
+  /** Human-readable reason when `branchAvailable` is false, else null. */
+  branchError: z.string().min(1).nullable(),
 });
 export type TaskPreview = z.infer<typeof TaskPreviewSchema>;
 
@@ -110,7 +124,10 @@ export const rpcMethods = {
   'clipboard.read': { params: empty, result: z.object({ text: z.string() }) },
   'clipboard.write': { params: z.object({ text: z.string() }), result: z.void() },
 
-  'dialog.pickDirectory': { params: empty, result: z.string().nullable() },
+  'dialog.pickDirectory': {
+    params: z.object({ defaultPath: z.string().min(1).max(2000).optional() }),
+    result: z.string().nullable(),
+  },
 
   'projects.list': { params: empty, result: z.array(ProjectSchema) },
   'projects.add': {
@@ -167,6 +184,12 @@ export const rpcMethods = {
       title: z.string().trim().max(200).optional(),
       /** Overrides the project default, exactly like `tasks.create`. */
       baseRef: z.string().min(1).max(250).optional(),
+      /** Explicit parent directory for the worktree; overrides settings and sibling default. */
+      parentDir: z.string().trim().min(1).max(2000).optional(),
+      /** Explicit folder name under `parentDir`; separate from `branch`. */
+      folderName: z.string().trim().min(1).max(200).optional(),
+      /** Explicit new git branch name; separate from `folderName`. */
+      branch: z.string().trim().min(1).max(250).optional(),
     }),
     result: TaskPreviewSchema,
   },
@@ -176,6 +199,12 @@ export const rpcMethods = {
       title: z.string().trim().min(1).max(200),
       /** Overrides the project default base ref. */
       baseRef: z.string().min(1).max(250).optional(),
+      /** Explicit parent directory for the worktree; overrides settings and sibling default. */
+      parentDir: z.string().trim().min(1).max(2000).optional(),
+      /** Explicit folder name under `parentDir`; separate from `branch`. */
+      folderName: z.string().trim().min(1).max(200).optional(),
+      /** Explicit new git branch name; separate from `folderName`. */
+      branch: z.string().trim().min(1).max(250).optional(),
       setupScript: z.string().max(2000).nullable().optional(),
       /** Renderer-generated handle for `task:progress` and `tasks.abort`. */
       operationId: z.string().min(1).max(200),

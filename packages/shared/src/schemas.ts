@@ -358,8 +358,9 @@ export const AppSettingsSchema = z.object({
   terminal: TerminalPreferencesSchema.default(DEFAULT_TERMINAL_PREFERENCES),
   diffAppearance: DiffAppearanceSchema.default(DEFAULT_DIFF_APPEARANCE),
   /**
-   * Directory new worktrees are created in; empty keeps the root Nest was
-   * started with (`NEST_WORKTREES_ROOT` or `userData/worktrees`). Existing
+   * Directory new worktrees are created in. When empty, new worktrees default to
+   * the repository's parent directory (one level above the repo), or to
+   * `NEST_WORKTREES_ROOT` when that environment variable is set. Existing
    * worktrees are never moved.
    */
   worktreeRoot: z.string().max(2000).default(''),
