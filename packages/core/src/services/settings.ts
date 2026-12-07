@@ -38,11 +38,47 @@ export const DEFAULT_SETTINGS: AppSettings = {
  * the app was started with. A saved path is made absolute once so the stored
  * task paths and `git worktree` always agree; existing worktrees are never
  * moved. An unusable path is not silently replaced here: creating a task
- * reports it.
+ * reports it. `defaultRoot` may be empty, meaning the sibling default next to
+ * each repository.
  */
 export function resolveWorktreesRoot(defaultRoot: string, settingValue: string): string {
   const trimmed = settingValue.trim();
   return trimmed ? path.resolve(trimmed) : defaultRoot;
+}
+
+/** Where a worktree parent directory came from, for the dialog to explain it. */
+export type WorktreeParentSource = 'explicit' | 'settings' | 'env' | 'sibling';
+
+export interface ResolvedWorktreeParent {
+  dir: string;
+  source: WorktreeParentSource;
+}
+
+/**
+ * Picks the directory new worktrees of a project are created in. An explicit
+ * request wins, then the saved setting, then the environment override; with
+ * none of them the parent of the repository itself is used (one level above
+ * the checkout), never a nested container folder.
+ */
+export function resolveWorktreeParent(options: {
+  projectPath: string;
+  explicitParentDir?: string;
+  settingWorktreeRoot: string;
+  envWorktreesRoot?: string;
+}): ResolvedWorktreeParent {
+  const explicit = options.explicitParentDir?.trim();
+  if (explicit) return { dir: path.resolve(explicit), source: 'explicit' };
+
+  const setting = options.settingWorktreeRoot.trim();
+  if (setting) return { dir: path.resolve(setting), source: 'settings' };
+
+  const env = options.envWorktreesRoot?.trim();
+  if (env) return { dir: path.resolve(env), source: 'env' };
+
+  // A filesystem root is its own parent; `path.dirname` returns it unchanged,
+  // so this is stable rather than a special case.
+  const project = path.resolve(options.projectPath);
+  return { dir: path.dirname(project), source: 'sibling' };
 }
 
 /**

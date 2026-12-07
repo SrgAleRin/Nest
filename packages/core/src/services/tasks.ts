@@ -8,6 +8,7 @@ import {
   type NestEvent,
   type Project,
   type Task,
+  type TaskPreview,
   type TaskWorkflowStatus,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
@@ -15,17 +16,26 @@ import { NestError } from '../errors.js';
 import { baseRefExists, currentBranch } from '../git/base.js';
 import { git, gitOrNull } from '../git/exec.js';
 import { listLinkedWorktrees } from '../git/worktrees.js';
+import { isInside } from '../paths.js';
 import { ProjectService, normalizePath } from './projects.js';
 import { prepareWorkspace } from './setup.js';
-import { resolveWorktreesRoot } from './settings.js';
+import { resolveWorktreeParent, type WorktreeParentSource } from './settings.js';
 import { toTask, type TaskRow } from './rows.js';
 import { insertWorktreeTask, nextTaskSlug } from './worktree-task.js';
+
+export type { TaskPreview };
 
 export interface CreateTaskInput {
   projectId: string;
   title: string;
   /** Overrides the project default base ref. */
   baseRef?: string;
+  /** Parent directory of the worktree; overrides settings and the sibling default. */
+  parentDir?: string;
+  /** Worktree folder name; independent of `branch`. */
+  folderName?: string;
+  /** New git branch for the worktree; independent of `folderName`. */
+  branch?: string;
   /** Replaces the project setup script when provided (undefined keeps it). */
   setupScript?: string | null;
   /**
@@ -39,16 +49,30 @@ export interface PreviewTaskInput {
   projectId: string;
   title?: string;
   baseRef?: string;
+  parentDir?: string;
+  folderName?: string;
+  branch?: string;
 }
 
-export interface TaskPreview {
-  /** Null while the title is still empty: no slug, no branch, no path yet. */
-  branch: string | null;
+/**
+ * Everything a creation decides before it touches the disk: the slug, the
+ * folder, the parent directory, the branch and whether each of them is usable.
+ * `workspacePath === path.join(parentDir, folderName)` always holds, so the
+ * dialog can show the same two pieces the creation uses.
+ */
+interface WorkspacePlan {
   slug: string | null;
+  folderName: string | null;
+  parentDir: string;
+  parentDirSource: WorktreeParentSource;
   workspacePath: string | null;
-  baseRef: string | null;
-  baseSource: 'explicit' | 'project' | 'current';
-  baseAvailable: boolean;
+  workspacePathAvailable: boolean;
+  workspacePathError: string | null;
+  workspacePathCode: string | null;
+  branch: string | null;
+  branchAvailable: boolean;
+  branchError: string | null;
+  branchCode: string | null;
 }
 
 /**
@@ -96,7 +120,7 @@ export class TaskService {
   constructor(
     private readonly db: Db,
     private readonly projects: ProjectService,
-    /** Root used while no worktree root is saved in settings. */
+    /** Root from the environment; empty means the sibling default next to each repository. */
     private readonly defaultWorktreesRoot: string,
     private readonly emit: (event: NestEvent) => void = () => {},
     /** Read per creation, so a saved root applies to the next task. */
@@ -176,25 +200,21 @@ export class TaskService {
     const project = this.projects.get(input.projectId);
     const base = await this.effectiveBase(project, input.baseRef);
     const baseAvailable = base.ref ? await baseRefExists(project.path, base.ref) : false;
-    const title = input.title?.trim() ?? '';
-    if (!title) {
-      return {
-        branch: null,
-        slug: null,
-        workspacePath: null,
-        baseRef: base.ref,
-        baseSource: base.source,
-        baseAvailable,
-      };
-    }
-    const plan = await this.planNames(project, title, this.worktreesRoot());
+    const plan = await this.planWorkspace(project, input);
     return {
       branch: plan.branch,
       slug: plan.slug,
-      workspacePath: plan.worktreePath,
+      workspacePath: plan.workspacePath,
       baseRef: base.ref,
       baseSource: base.source,
       baseAvailable,
+      folderName: plan.folderName,
+      parentDir: plan.parentDir,
+      parentDirSource: plan.parentDirSource,
+      workspacePathAvailable: plan.workspacePathAvailable,
+      workspacePathError: plan.workspacePathError,
+      branchAvailable: plan.branchAvailable,
+      branchError: plan.branchError,
     };
   }
 
@@ -350,14 +370,18 @@ export class TaskService {
     const checkout = this.projects.checkout(project.id);
     if (!checkout) throw new NestError('checkout_missing', 'Project has no main checkout');
 
-    const workspaceSettings = this.workspaceSettings();
-    const worktreesRoot = resolveWorktreesRoot(
-      this.defaultWorktreesRoot,
-      workspaceSettings.worktreeRoot,
-    );
-    // An unusable root is reported here instead of falling back to another
-    // directory the user did not choose.
-    await ensureWorktreesRoot(worktreesRoot);
+    const title = input.title.trim();
+    if (!title) throw new NestError('invalid_task_title', 'Task title cannot be empty');
+
+    // Everything the caller chose is planned and validated before the fetch, so
+    // a bad folder, branch or path fails at once and never touches the disk.
+    const plan = await this.planWorkspace(project, input);
+    this.assertPlanUsable(plan);
+    const { slug, workspacePath, branch } = plan;
+    if (!slug || !workspacePath || !branch) {
+      throw new NestError('invalid_workspace_path', 'The worktree path could not be planned');
+    }
+    await ensureWorktreesRoot(plan.parentDir);
 
     // Refresh remote refs so a task created from origin/main does not start on
     // a stale base. Best effort: offline or remote-less repos still work, and a
@@ -376,10 +400,15 @@ export class TaskService {
     this.throwIfAborted(operation);
 
     const base = await this.resolveBase(project, input.baseRef);
-    const plan = await this.planNames(project, input.title, worktreesRoot);
-    const { slug, branch, worktreePath } = plan;
-    const worktreeExisted = existsSync(worktreePath);
+    // A directory or branch that appeared while the fetch ran is a conflict to
+    // report, never something to write into.
+    if (existsSync(workspacePath)) {
+      throw new NestError('workspace_path_exists', 'Directory already exists');
+    }
     const branchExisted = await branchExists(project.path, branch);
+    if (branchExisted) {
+      throw new NestError('branch_exists', `Branch "${branch}" already exists`);
+    }
 
     this.emit({ type: 'task:progress', operationId, projectId: project.id, step: 'worktree' });
     try {
@@ -387,16 +416,16 @@ export class TaskService {
       // --no-track keeps base and upstream apart: nest/<slug> starts at
       // origin/main without inheriting it as its own upstream, so push.default
       // cannot turn the first push into an update of main.
-      await git(project.path, ['worktree', 'add', '--no-track', '-b', branch, worktreePath, base]);
+      await git(project.path, ['worktree', 'add', '--no-track', '-b', branch, workspacePath, base]);
       this.throwIfAborted(operation);
     } catch (error) {
       // git may have created the branch or a half-made directory first.
       await this.rollbackCreate(
         project.path,
-        worktreePath,
+        workspacePath,
         branch,
         {
-          worktree: !worktreeExisted && existsSync(worktreePath),
+          worktree: existsSync(workspacePath),
           branch: !branchExisted,
         },
         project.id,
@@ -410,10 +439,10 @@ export class TaskService {
         id,
         projectId: project.id,
         slug,
-        title: input.title.trim(),
+        title,
         branch,
         baseRef: base,
-        workspacePath: worktreePath,
+        workspacePath,
       });
       operation.taskId = id;
       // Cancelled between the worktree and the row: the row is this operation's
@@ -428,7 +457,7 @@ export class TaskService {
       }
       await this.rollbackCreate(
         project.path,
-        worktreePath,
+        workspacePath,
         branch,
         {
           worktree: true,
@@ -444,9 +473,9 @@ export class TaskService {
     this.emit({ type: 'task:progress', operationId, projectId: project.id, step: 'setup' });
     const setupError = await prepareWorkspace({
       projectPath: project.path,
-      workspacePath: worktreePath,
+      workspacePath,
       setupScript: project.setupScript,
-      copyEnvFiles: workspaceSettings.copyEnvFiles,
+      copyEnvFiles: this.workspaceSettings().copyEnvFiles,
     });
     if (setupError) {
       this.db
@@ -460,7 +489,7 @@ export class TaskService {
       operation.taskId = null;
       await this.rollbackCreate(
         project.path,
-        worktreePath,
+        workspacePath,
         branch,
         {
           worktree: true,
@@ -480,39 +509,230 @@ export class TaskService {
     }
   }
 
-  /** Slug and branch stay unique inside the project, exactly as `create` needs them. */
-  /** Also used by `preview`, which must not create the directory. */
-  private worktreesRoot(): string {
-    return resolveWorktreesRoot(this.defaultWorktreesRoot, this.workspaceSettings().worktreeRoot);
+  /**
+   * Where and under what name a task would land, without touching the disk.
+   * Used by `preview` and by `create` before its fetch, so both agree exactly
+   * and invalid input fails before anything is created.
+   */
+  private async planWorkspace(
+    project: Project,
+    input: { title?: string; parentDir?: string; folderName?: string; branch?: string },
+  ): Promise<WorkspacePlan> {
+    const title = input.title?.trim() ?? '';
+    const requestedFolder = input.folderName?.trim() ?? '';
+    const explicitParent = input.parentDir?.trim() ?? '';
+    const parentIsAbsolute = !explicitParent || path.isAbsolute(explicitParent);
+    // A relative parent is reported as typed; resolving it against the process
+    // cwd would invent a directory the user never named.
+    const resolvedParent = parentIsAbsolute
+      ? resolveWorktreeParent({
+          projectPath: project.path,
+          explicitParentDir: explicitParent,
+          settingWorktreeRoot: this.workspaceSettings().worktreeRoot,
+          envWorktreesRoot: this.defaultWorktreesRoot,
+        })
+      : { dir: explicitParent, source: 'explicit' as const };
+
+    // A central root keeps its per-project container folder, so two checkouts
+    // with the same name never share a worktree. A sibling or explicit parent
+    // is used as given: `workspacePath` is always `parentDir/folderName`.
+    const centralized = resolvedParent.source === 'settings' || resolvedParent.source === 'env';
+    const effectiveParentDir = centralized
+      ? path.join(resolvedParent.dir, projectDirName(project))
+      : resolvedParent.dir;
+
+    const slug = title ? nextTaskSlug(title, this.takenSlugs(project.id)) : null;
+    const branchPlan = await this.planBranch(project, slug, input.branch);
+    const plan: WorkspacePlan = {
+      slug,
+      folderName: null,
+      parentDir: effectiveParentDir,
+      parentDirSource: resolvedParent.source,
+      workspacePath: null,
+      workspacePathAvailable: true,
+      workspacePathError: null,
+      workspacePathCode: null,
+      branch: branchPlan.branch,
+      branchAvailable: branchPlan.available,
+      branchError: branchPlan.error,
+      branchCode: branchPlan.code,
+    };
+
+    if (!parentIsAbsolute) {
+      plan.folderName = requestedFolder || null;
+      return workspaceProblem(
+        plan,
+        'invalid_workspace_path',
+        'Parent directory must be an absolute path',
+      );
+    }
+
+    // Even without a folder name there is no usable path inside the repository.
+    if (isInside(project.path, effectiveParentDir)) {
+      plan.folderName = requestedFolder || null;
+      return workspaceProblem(
+        plan,
+        'invalid_workspace_path',
+        'Worktree path cannot be inside the repository',
+      );
+    }
+
+    if (requestedFolder) {
+      plan.folderName = requestedFolder;
+      if (!isValidFolderName(requestedFolder)) {
+        return workspaceProblem(
+          plan,
+          'invalid_folder_name',
+          `Invalid folder name "${requestedFolder}"`,
+        );
+      }
+    } else if (slug) {
+      plan.folderName = this.autoFolderName(project, effectiveParentDir, slug, centralized);
+    }
+
+    if (!plan.folderName) return plan;
+
+    const workspacePath = path.join(effectiveParentDir, plan.folderName);
+    plan.workspacePath = workspacePath;
+
+    if (isInside(project.path, workspacePath)) {
+      return workspaceProblem(
+        plan,
+        'invalid_workspace_path',
+        'Worktree path cannot be inside the repository',
+      );
+    }
+    if (isInside(workspacePath, project.path)) {
+      return workspaceProblem(
+        plan,
+        'invalid_workspace_path',
+        'Worktree path cannot contain the repository',
+      );
+    }
+    if (existsSync(workspacePath)) {
+      return workspaceProblem(plan, 'workspace_path_exists', 'Directory already exists');
+    }
+    if (this.claimedWorkspacePaths().has(normalizePath(workspacePath))) {
+      return workspaceProblem(
+        plan,
+        'workspace_path_exists',
+        'Directory is already used by another task',
+      );
+    }
+    return plan;
   }
 
-  private async planNames(
+  /**
+   * A folder name the planner made up never collides: it is bumped with a
+   * counter until it is free on disk, unclaimed by a task and outside the
+   * repository. A name the user typed is never renamed, only validated.
+   */
+  private autoFolderName(
     project: Project,
-    title: string,
-    worktreesRoot: string,
-  ): Promise<{ slug: string; branch: string; worktreePath: string }> {
-    const existing = new Set(
-      (
-        this.db.prepare('SELECT slug FROM tasks WHERE project_id = ?').all(project.id) as Array<{
-          slug: string;
-        }>
-      ).map((row) => row.slug),
-    );
+    parentDir: string,
+    slug: string,
+    centralized: boolean,
+  ): string {
+    const base = centralized ? slug : `${sanitizeDir(path.basename(project.path))}-${slug}`;
+    // A parent inside the repository can never produce a valid path; the path
+    // check reports it instead of counting up forever.
+    if (isInside(project.path, parentDir)) return base;
+    const claimed = this.claimedWorkspacePaths();
+    let candidate = base;
+    for (let counter = 2; ; counter += 1) {
+      const candidatePath = path.join(parentDir, candidate);
+      if (
+        !existsSync(candidatePath) &&
+        !claimed.has(normalizePath(candidatePath)) &&
+        !isInside(candidatePath, project.path)
+      ) {
+        return candidate;
+      }
+      candidate = `${base}-${counter}`;
+    }
+  }
 
-    const slug = nextTaskSlug(title, existing);
+  /**
+   * The explicit branch is validated and checked for collisions; without one a
+   * `nest/<slug>` name is generated, bumped while it already exists in git.
+   */
+  private async planBranch(
+    project: Project,
+    slug: string | null,
+    requested?: string,
+  ): Promise<{
+    branch: string | null;
+    available: boolean;
+    error: string | null;
+    code: string | null;
+  }> {
+    const explicit = requested?.trim() ?? '';
+    if (explicit) {
+      const invalid = {
+        branch: explicit,
+        available: false,
+        error: 'Invalid git branch name',
+        code: 'invalid_branch_name',
+      };
+      // `check-ref-format` accepts more than a branch may be; whitespace and
+      // HEAD are refused here so git never has to explain it later.
+      if (/\s/.test(explicit) || explicit.toUpperCase() === 'HEAD') return invalid;
+      if ((await gitOrNull(project.path, ['check-ref-format', '--branch', explicit])) === null) {
+        return invalid;
+      }
+      if (await branchExists(project.path, explicit)) {
+        return {
+          branch: explicit,
+          available: false,
+          error: `Branch "${explicit}" already exists`,
+          code: 'branch_exists',
+        };
+      }
+      return { branch: explicit, available: true, error: null, code: null };
+    }
 
+    if (!slug) return { branch: null, available: true, error: null, code: null };
     let branch = `nest/${slug}`;
     let branchCounter = 2;
     while (await branchExists(project.path, branch)) {
       branch = `nest/${slug}-${branchCounter}`;
       branchCounter += 1;
     }
+    return { branch, available: true, error: null, code: null };
+  }
 
-    return {
-      slug,
-      branch,
-      worktreePath: path.join(worktreesRoot, projectDirName(project), slug),
-    };
+  /** Slugs already used by the project; a new task never reuses one. */
+  private takenSlugs(projectId: string): Set<string> {
+    const rows = this.db
+      .prepare('SELECT slug FROM tasks WHERE project_id = ?')
+      .all(projectId) as Array<{ slug: string }>;
+    return new Set(rows.map((row) => row.slug));
+  }
+
+  /** Workspace paths already owned by a task row, across every project. */
+  private claimedWorkspacePaths(): Set<string> {
+    const rows = this.db.prepare('SELECT workspace_path FROM tasks').all() as Array<{
+      workspace_path: string;
+    }>;
+    return new Set(rows.map((row) => normalizePath(row.workspace_path)));
+  }
+
+  /** Turns an unusable plan into the error `create` would throw for it. */
+  private assertPlanUsable(plan: WorkspacePlan): void {
+    if (!plan.workspacePathAvailable) {
+      throw new NestError(
+        plan.workspacePathCode ?? 'invalid_workspace_path',
+        plan.workspacePathError ?? 'The worktree path is not usable',
+      );
+    }
+    if (!plan.branchAvailable) {
+      const name = plan.branch ?? '';
+      const message =
+        plan.branchCode === 'branch_exists'
+          ? `Branch "${name}" already exists`
+          : `Invalid branch name "${name}"`;
+      throw new NestError(plan.branchCode ?? 'invalid_branch_name', message);
+    }
   }
 
   /**
@@ -1020,6 +1240,32 @@ async function ensureWorktreesRoot(root: string): Promise<void> {
 function sanitizeDir(value: string): string {
   // eslint-disable-next-line no-control-regex
   return value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/\.+$/g, '') || 'project';
+}
+
+/** Marks a plan's workspace path unusable with the code `create` will throw. */
+function workspaceProblem(plan: WorkspacePlan, code: string, error: string): WorkspacePlan {
+  return {
+    ...plan,
+    workspacePathAvailable: false,
+    workspacePathError: error,
+    workspacePathCode: code,
+  };
+}
+
+/** Windows reserved device names, with or without an extension. */
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+/**
+ * A folder name has to be one directory, not a path: no separators, no `.` or
+ * `..`, no Windows metacharacters, no trailing dot or space and no reserved
+ * device name. This is what keeps the join with `parentDir` predictable.
+ */
+function isValidFolderName(value: string): boolean {
+  if (value === '.' || value === '..') return false;
+  // eslint-disable-next-line no-control-regex
+  if (/[<>:"|?*\\/\u0000-\u001f]/.test(value)) return false;
+  if (/[. ]$/.test(value)) return false;
+  return !WINDOWS_RESERVED_NAME.test(value);
 }
 
 /**

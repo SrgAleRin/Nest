@@ -16,6 +16,8 @@ const fakeHarnessScript = fileURLToPath(
 const tempRoot = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'nest-paths-')));
 const worktreesRoot = path.join(tempRoot, 'worktrees');
 let core: Core | null = null;
+/** A second instance without a worktree root, so it uses the sibling default. */
+let siblingCore: Core | null = null;
 
 function git(args: string[], cwd: string): string {
   return execFileSync('git', args, {
@@ -69,12 +71,27 @@ beforeAll(() => {
     worktreesRoot,
     fakeHarnessScript,
   });
+  siblingCore = createCore({
+    dbPath: path.join(tempRoot, 'sibling.db'),
+    fakeHarnessScript,
+  });
 });
 
 afterAll(() => {
+  siblingCore?.close();
   core?.close();
   rmSync(tempRoot, { recursive: true, force: true });
 });
+
+function mainCore(): Core {
+  if (!core) throw new Error('core was not created');
+  return core;
+}
+
+function nextDoorCore(): Core {
+  if (!siblingCore) throw new Error('the sibling core was not created');
+  return siblingCore;
+}
 
 describe('workspace paths', () => {
   it('keeps same-named repositories in different directories', async () => {
@@ -207,5 +224,357 @@ describe('workspace paths', () => {
     expect(fresh.workspacePath).not.toBe(legacyPath);
     expect(fresh.slug).toBe('legacy-task');
     expect(existsSync(legacyPath)).toBe(true);
+  });
+});
+
+describe('sibling and explicit worktree placement', () => {
+  it('puts the default worktree next to the repository', async () => {
+    const service = nextDoorCore();
+    const { project } = await service.projects.add(makeRepo('sibling'));
+    const parent = path.dirname(project.path);
+
+    const preview = await service.tasks.preview({ projectId: project.id, title: 'Next door' });
+    expect(preview.parentDirSource).toBe('sibling');
+    expect(preview.parentDir).toBe(parent);
+    expect(preview.folderName).toBe('repo-next-door');
+    expect(preview.workspacePath).toBe(path.join(parent, 'repo-next-door'));
+    expect(preview.workspacePathAvailable).toBe(true);
+    expect(preview.workspacePathError).toBeNull();
+    expect(preview.branch).toBe('nest/next-door');
+    expect(preview.branchAvailable).toBe(true);
+
+    const task = await service.tasks.create({
+      projectId: project.id,
+      title: 'Next door',
+      setupScript: null,
+    });
+    expect(task.workspacePath).toBe(path.join(parent, 'repo-next-door'));
+    expect(task.branch).toBe('nest/next-door');
+    expect(existsSync(task.workspacePath)).toBe(true);
+    // The worktree is a sibling of the checkout, never a folder inside it.
+    expect(path.dirname(task.workspacePath)).toBe(parent);
+  });
+
+  it('bumps an auto-generated sibling folder that already exists on disk', async () => {
+    const service = nextDoorCore();
+    const { project } = await service.projects.add(makeRepo('sibling-collision'));
+    const parent = path.dirname(project.path);
+    const taken = path.join(parent, 'repo-taken');
+    mkdirSync(taken, { recursive: true });
+
+    const preview = await service.tasks.preview({ projectId: project.id, title: 'Taken' });
+    expect(preview.folderName).toBe('repo-taken-2');
+    expect(preview.workspacePath).toBe(path.join(parent, 'repo-taken-2'));
+
+    const task = await service.tasks.create({
+      projectId: project.id,
+      title: 'Taken',
+      setupScript: null,
+    });
+    expect(task.workspacePath).toBe(path.join(parent, 'repo-taken-2'));
+    expect(existsSync(task.workspacePath)).toBe(true);
+    // The folder that was already there is left alone.
+    expect(existsSync(taken)).toBe(true);
+  });
+
+  it('creates the worktree directly under an explicit parent directory', async () => {
+    const service = nextDoorCore();
+    const { project } = await service.projects.add(makeRepo('explicit-parent'));
+    const parentDir = path.join(tempRoot, 'explicit-worktrees');
+
+    const preview = await service.tasks.preview({
+      projectId: project.id,
+      title: 'Direct',
+      parentDir,
+    });
+    expect(preview.parentDirSource).toBe('explicit');
+    expect(preview.parentDir).toBe(path.resolve(parentDir));
+    expect(preview.folderName).toBe('repo-direct');
+    expect(preview.workspacePath).toBe(path.join(path.resolve(parentDir), 'repo-direct'));
+
+    const task = await service.tasks.create({
+      projectId: project.id,
+      title: 'Direct',
+      parentDir,
+      setupScript: null,
+    });
+    expect(task.workspacePath).toBe(path.join(path.resolve(parentDir), 'repo-direct'));
+    expect(existsSync(task.workspacePath)).toBe(true);
+    // No project container folder is added under an explicit parent.
+    expect(path.dirname(task.workspacePath)).toBe(path.resolve(parentDir));
+  });
+
+  it('keeps the folder name and the branch independent', async () => {
+    const service = nextDoorCore();
+    const { project } = await service.projects.add(makeRepo('separate-names'));
+    const parentDir = path.join(tempRoot, 'separate-worktrees');
+
+    const task = await service.tasks.create({
+      projectId: project.id,
+      title: 'Auth refactor',
+      folderName: 'wt-auth',
+      branch: 'feat/oauth2',
+      parentDir,
+      setupScript: null,
+    });
+
+    expect(task.workspacePath).toBe(path.join(path.resolve(parentDir), 'wt-auth'));
+    expect(task.branch).toBe('feat/oauth2');
+    expect(task.slug).toBe('auth-refactor');
+    expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], task.workspacePath)).toBe('feat/oauth2');
+  });
+
+  it('removes a sibling worktree and its custom branch', async () => {
+    const service = nextDoorCore();
+    const { project } = await service.projects.add(makeRepo('remove-custom'));
+    const task = await service.tasks.create({
+      projectId: project.id,
+      title: 'Custom branch',
+      folderName: 'wt-custom',
+      branch: 'feat/custom-remove',
+      setupScript: null,
+    });
+    expect(existsSync(task.workspacePath)).toBe(true);
+
+    await service.tasks.remove(task.id, { deleteBranch: true });
+
+    expect(existsSync(task.workspacePath)).toBe(false);
+    expect(
+      gitOrNull(['rev-parse', '--verify', 'refs/heads/feat/custom-remove'], project.path),
+    ).toBeNull();
+    expect(service.tasks.list(project.id).some((entry) => entry.id === task.id)).toBe(false);
+  });
+});
+
+describe('explicit path and branch validation', () => {
+  it('refuses an explicit folder name that already exists', async () => {
+    const service = mainCore();
+    const { project } = await service.projects.add(makeRepo('folder-collision'));
+    const parentDir = path.join(tempRoot, 'folder-collision-worktrees');
+    const existing = path.join(parentDir, 'wt-taken');
+    mkdirSync(existing, { recursive: true });
+
+    const preview = await service.tasks.preview({
+      projectId: project.id,
+      title: 'Collision',
+      parentDir,
+      folderName: 'wt-taken',
+    });
+    expect(preview.folderName).toBe('wt-taken');
+    expect(preview.workspacePath).toBe(existing);
+    expect(preview.workspacePathAvailable).toBe(false);
+    expect(preview.workspacePathError).toBe('Directory already exists');
+
+    await expect(
+      service.tasks.create({
+        projectId: project.id,
+        title: 'Collision',
+        parentDir,
+        folderName: 'wt-taken',
+        setupScript: null,
+      }),
+    ).rejects.toMatchObject({ code: 'workspace_path_exists' });
+    // Nothing was created next to the user's own folder.
+    expect(existsSync(path.join(parentDir, 'wt-taken-2'))).toBe(false);
+    expect(service.tasks.list(project.id).some((task) => task.kind === 'worktree')).toBe(false);
+  });
+
+  it('refuses an explicit branch that already exists', async () => {
+    const service = mainCore();
+    const { project } = await service.projects.add(makeRepo('branch-collision'));
+    git(['branch', 'feat/taken'], project.path);
+
+    const preview = await service.tasks.preview({
+      projectId: project.id,
+      title: 'Collision',
+      branch: 'feat/taken',
+    });
+    expect(preview.branch).toBe('feat/taken');
+    expect(preview.branchAvailable).toBe(false);
+    expect(preview.branchError).toBe('Branch "feat/taken" already exists');
+
+    await expect(
+      service.tasks.create({
+        projectId: project.id,
+        title: 'Collision',
+        branch: 'feat/taken',
+        setupScript: null,
+      }),
+    ).rejects.toMatchObject({ code: 'branch_exists' });
+    expect(service.tasks.list(project.id).some((task) => task.kind === 'worktree')).toBe(false);
+  });
+
+  it('refuses invalid folder names without creating anything', async () => {
+    const service = mainCore();
+    const { project } = await service.projects.add(makeRepo('bad-folder'));
+    const parentDir = path.join(tempRoot, 'bad-folder-worktrees');
+
+    for (const folderName of ['../escape', 'a/b', 'bad:name', 'CON', 'trailing.']) {
+      const preview = await service.tasks.preview({
+        projectId: project.id,
+        title: 'Bad folder',
+        parentDir,
+        folderName,
+      });
+      expect(preview.folderName).toBe(folderName);
+      expect(preview.workspacePath).toBeNull();
+      expect(preview.workspacePathAvailable).toBe(false);
+      expect(preview.workspacePathError).toBe(`Invalid folder name "${folderName}"`);
+
+      await expect(
+        service.tasks.create({
+          projectId: project.id,
+          title: 'Bad folder',
+          parentDir,
+          folderName,
+          setupScript: null,
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_folder_name' });
+    }
+
+    expect(existsSync(parentDir)).toBe(false);
+    expect(service.tasks.list(project.id).some((task) => task.kind === 'worktree')).toBe(false);
+  });
+
+  it('refuses invalid branch names without creating anything', async () => {
+    const service = mainCore();
+    const { project } = await service.projects.add(makeRepo('bad-branch'));
+
+    for (const branch of ['bad..branch', 'foo bar', 'HEAD', 'feat~1']) {
+      const preview = await service.tasks.preview({
+        projectId: project.id,
+        title: 'Bad branch',
+        branch,
+      });
+      expect(preview.branch).toBe(branch);
+      expect(preview.branchAvailable).toBe(false);
+      expect(preview.branchError).toBe('Invalid git branch name');
+
+      await expect(
+        service.tasks.create({
+          projectId: project.id,
+          title: 'Bad branch',
+          branch,
+          setupScript: null,
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_branch_name' });
+    }
+
+    expect(service.tasks.list(project.id).some((task) => task.kind === 'worktree')).toBe(false);
+  });
+
+  it('refuses a worktree path inside the repository', async () => {
+    const service = mainCore();
+    const { project } = await service.projects.add(makeRepo('inside-repo'));
+    const nested = path.join(project.path, 'nested');
+
+    for (const parentDir of [project.path, nested]) {
+      const preview = await service.tasks.preview({
+        projectId: project.id,
+        title: 'Inside',
+        parentDir,
+      });
+      expect(preview.workspacePathAvailable).toBe(false);
+      expect(preview.workspacePathError).toBe('Worktree path cannot be inside the repository');
+
+      await expect(
+        service.tasks.create({
+          projectId: project.id,
+          title: 'Inside',
+          parentDir,
+          setupScript: null,
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_workspace_path' });
+    }
+
+    // An explicit folder that would be the repository itself is refused too.
+    const samePath = await service.tasks.preview({
+      projectId: project.id,
+      title: 'Inside',
+      parentDir: path.dirname(project.path),
+      folderName: path.basename(project.path),
+    });
+    expect(samePath.workspacePath).toBe(project.path);
+    expect(samePath.workspacePathAvailable).toBe(false);
+    expect(samePath.workspacePathError).toBe('Worktree path cannot be inside the repository');
+
+    // No folder was created inside the checkout.
+    expect(existsSync(nested)).toBe(false);
+  });
+
+  it('refuses a relative parent directory', async () => {
+    const service = mainCore();
+    const { project } = await service.projects.add(makeRepo('relative-parent'));
+
+    const preview = await service.tasks.preview({
+      projectId: project.id,
+      title: 'Relative',
+      parentDir: 'relative-worktrees',
+    });
+    expect(preview.parentDirSource).toBe('explicit');
+    expect(preview.parentDir).toBe('relative-worktrees');
+    expect(preview.workspacePath).toBeNull();
+    expect(preview.workspacePathAvailable).toBe(false);
+    expect(preview.workspacePathError).toBe('Parent directory must be an absolute path');
+
+    await expect(
+      service.tasks.create({
+        projectId: project.id,
+        title: 'Relative',
+        parentDir: 'relative-worktrees',
+        setupScript: null,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_workspace_path' });
+  });
+
+  it('previews an explicit folder name and branch while the title is empty', async () => {
+    const service = mainCore();
+    const { project } = await service.projects.add(makeRepo('empty-title'));
+
+    const empty = await service.tasks.preview({ projectId: project.id, title: '' });
+    expect(empty.slug).toBeNull();
+    expect(empty.folderName).toBeNull();
+    expect(empty.workspacePath).toBeNull();
+    expect(empty.branch).toBeNull();
+    expect(empty.workspacePathAvailable).toBe(true);
+    expect(empty.workspacePathError).toBeNull();
+    expect(empty.branchAvailable).toBe(true);
+    expect(empty.parentDirSource).toBe('env');
+    expect(empty.parentDir.startsWith(worktreesRoot)).toBe(true);
+
+    const explicit = await service.tasks.preview({
+      projectId: project.id,
+      folderName: 'empty-folder',
+      branch: 'feat/empty-title',
+    });
+    expect(explicit.slug).toBeNull();
+    expect(explicit.folderName).toBe('empty-folder');
+    expect(explicit.workspacePath).toBe(path.join(explicit.parentDir, 'empty-folder'));
+    expect(explicit.workspacePathAvailable).toBe(true);
+    expect(explicit.branch).toBe('feat/empty-title');
+    expect(explicit.branchAvailable).toBe(true);
+  });
+
+  it('keeps workspacePath equal to parentDir plus folderName in every preview', async () => {
+    const service = mainCore();
+    const { project } = await service.projects.add(makeRepo('invariant'));
+    const parentDir = path.join(tempRoot, 'invariant-worktrees');
+
+    const previews = await Promise.all([
+      service.tasks.preview({ projectId: project.id, title: 'Invariant' }),
+      service.tasks.preview({ projectId: project.id, title: 'Invariant', parentDir }),
+      service.tasks.preview({
+        projectId: project.id,
+        title: 'Invariant',
+        folderName: 'wt-invariant',
+      }),
+    ]);
+
+    for (const preview of previews) {
+      expect(preview.folderName).not.toBeNull();
+      expect(preview.workspacePath).toBe(
+        path.join(preview.parentDir, preview.folderName as string),
+      );
+    }
   });
 });

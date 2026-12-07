@@ -17,7 +17,11 @@ import { UsageService, type UsageServiceOptions } from './services/usage.js';
 
 export interface CoreOptions {
   dbPath: string;
-  worktreesRoot: string;
+  /**
+   * Root for new worktrees. Empty or omitted means each repository gets its
+   * worktrees one level above itself, next to the checkout.
+   */
+  worktreesRoot?: string;
   fakeHarnessScript: string;
   /** Folder holding installed extension packages; defaults next to the database. */
   extensionsRoot?: string;
@@ -48,7 +52,10 @@ export interface Core {
 }
 
 export function createCore(options: CoreOptions): Core {
-  mkdirSync(options.worktreesRoot, { recursive: true });
+  const worktreesRoot = options.worktreesRoot ?? '';
+  // An empty root means the sibling default, which exists already: never create
+  // a directory for it here.
+  if (worktreesRoot) mkdirSync(worktreesRoot, { recursive: true });
 
   const db = openDatabase(options.dbPath);
   migrate(db);
@@ -68,7 +75,7 @@ export function createCore(options: CoreOptions): Core {
     getSettings: () => settings.get(),
   });
   const projects = new ProjectService(db, emit);
-  const tasks = new TaskService(db, projects, options.worktreesRoot, emit, () => {
+  const tasks = new TaskService(db, projects, worktreesRoot, emit, () => {
     const current = settings.get();
     return { worktreeRoot: current.worktreeRoot, copyEnvFiles: current.copyEnvFiles };
   });
@@ -131,7 +138,13 @@ export { NestError } from './errors.js';
 export type { Db } from './db/database.js';
 export { migrate, openDatabase } from './db/database.js';
 export { migrations } from './db/migrations.js';
-export { DEFAULT_SETTINGS, SettingsService, resolveWorktreesRoot } from './services/settings.js';
+export {
+  DEFAULT_SETTINGS,
+  SettingsService,
+  resolveWorktreeParent,
+  resolveWorktreesRoot,
+} from './services/settings.js';
+export type { ResolvedWorktreeParent, WorktreeParentSource } from './services/settings.js';
 export { ExtensionService, capabilitiesHash, validatePackageDirectory } from './services/extensions.js';
 export type { ExtensionServiceOptions, ValidatedPackage } from './services/extensions.js';
 export { PluginStoreService } from './services/pluginStore.js';

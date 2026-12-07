@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createCore, type Core } from '../src/index.js';
-import { resolveWorktreesRoot } from '../src/services/settings.js';
+import { resolveWorktreeParent, resolveWorktreesRoot } from '../src/services/settings.js';
 import './gitEnv.js';
 
 // realpath expands Windows 8.3 names (RUNNER~1) so paths match git output.
@@ -120,5 +120,92 @@ describe('worktree root setting', () => {
     expect(resolveWorktreesRoot(defaultRoot, '')).toBe(defaultRoot);
     expect(resolveWorktreesRoot(defaultRoot, '   ')).toBe(defaultRoot);
     expect(resolveWorktreesRoot(defaultRoot, customRoot)).toBe(path.resolve(customRoot));
+    // An empty default keeps the sibling behaviour of the caller.
+    expect(resolveWorktreesRoot('', '')).toBe('');
+    expect(resolveWorktreesRoot('', customRoot)).toBe(path.resolve(customRoot));
+  });
+});
+
+describe('worktree parent resolution', () => {
+  const projectPath = path.join(tempRoot, 'repos', 'app');
+
+  it('prefers an explicit parent over settings and the environment', () => {
+    const explicitParentDir = path.join(tempRoot, 'explicit');
+    expect(
+      resolveWorktreeParent({
+        projectPath,
+        explicitParentDir,
+        settingWorktreeRoot: customRoot,
+        envWorktreesRoot: defaultRoot,
+      }),
+    ).toEqual({ dir: path.resolve(explicitParentDir), source: 'explicit' });
+  });
+
+  it('falls back from settings to the environment to the repository sibling', () => {
+    expect(
+      resolveWorktreeParent({
+        projectPath,
+        settingWorktreeRoot: customRoot,
+        envWorktreesRoot: defaultRoot,
+      }),
+    ).toEqual({ dir: path.resolve(customRoot), source: 'settings' });
+    expect(
+      resolveWorktreeParent({
+        projectPath,
+        settingWorktreeRoot: '  ',
+        envWorktreesRoot: defaultRoot,
+      }),
+    ).toEqual({ dir: path.resolve(defaultRoot), source: 'env' });
+    expect(
+      resolveWorktreeParent({ projectPath, settingWorktreeRoot: '', envWorktreesRoot: '  ' }),
+    ).toEqual({ dir: path.dirname(path.resolve(projectPath)), source: 'sibling' });
+  });
+
+  it('keeps a filesystem root as its own parent instead of crashing', () => {
+    const root = path.parse(path.resolve(projectPath)).root;
+    expect(resolveWorktreeParent({ projectPath: root, settingWorktreeRoot: '' })).toEqual({
+      dir: path.resolve(root),
+      source: 'sibling',
+    });
+  });
+
+  it('creates worktrees next to the repository when no root is configured', async () => {
+    const siblingRepo = path.join(tempRoot, 'sibling-project', 'repo');
+    mkdirSync(siblingRepo, { recursive: true });
+    git(['init', '-b', 'main'], siblingRepo);
+    writeFileSync(path.join(siblingRepo, 'README.md'), '# sibling\n', 'utf8');
+    git(['add', '.'], siblingRepo);
+    git(
+      ['-c', 'user.name=Nest', '-c', 'user.email=nest@example.com', 'commit', '-m', 'init'],
+      siblingRepo,
+    );
+
+    const siblingCore = createCore({
+      dbPath: path.join(tempRoot, 'sibling-project', 'nest.db'),
+      fakeHarnessScript: path.join(tempRoot, 'missing-harness.mjs'),
+    });
+    try {
+      const { project } = await siblingCore.projects.add(siblingRepo);
+      const preview = await siblingCore.tasks.preview({
+        projectId: project.id,
+        title: 'Sibling default',
+      });
+      expect(preview.parentDirSource).toBe('sibling');
+      expect(preview.parentDir).toBe(path.dirname(project.path));
+      expect(preview.folderName).toBe('repo-sibling-default');
+
+      const task = await siblingCore.tasks.create({
+        projectId: project.id,
+        title: 'Sibling default',
+      });
+      expect(task.workspacePath).toBe(
+        path.join(path.dirname(project.path), 'repo-sibling-default'),
+      );
+      expect(existsSync(task.workspacePath)).toBe(true);
+      // The repository's own folder is untouched.
+      expect(existsSync(siblingRepo)).toBe(true);
+    } finally {
+      siblingCore.close();
+    }
   });
 });
