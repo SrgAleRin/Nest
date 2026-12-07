@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import type { DragEvent } from 'react';
 import type { HarnessProfile, Session } from '@nest/shared';
 import { ChevronDownIcon, CloseIcon, HarnessIcon, PlusIcon } from './Icons';
 import { hasOverflow, revealTab, scrollTabsBy } from '../tabScroll';
 import type { CenterSurface, CenterTabId } from '../state/centerTabs';
+import { moveSessionTab } from '../state/sessions';
 import { basename } from '../utils';
 
 /**
@@ -50,6 +52,23 @@ export interface SessionTabStripProps {
   terminalActive?: boolean;
   onSelect: (sessionId: string) => void;
   onClose: (session: Session) => void;
+  /**
+   * Stores a new tab order. Optional: without it (a single tab, a read-only
+   * embed) the tabs are not draggable at all.
+   */
+  onReorder?: (sessionIds: string[]) => void;
+}
+
+/** Where the dragged tab would land: on the left or the right half of a tab. */
+interface DropTarget {
+  sessionId: string;
+  edge: 'before' | 'after';
+}
+
+/** Which half of the tab the pointer is over; the midpoint is the border. */
+function dropEdge(event: DragEvent<HTMLElement>): 'before' | 'after' {
+  const rect = event.currentTarget.getBoundingClientRect();
+  return event.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
 }
 
 export function SessionTabStrip({
@@ -59,9 +78,37 @@ export function SessionTabStrip({
   terminalActive = true,
   onSelect,
   onClose,
+  onReorder,
 }: SessionTabStripProps) {
   const tabListRef = useRef<HTMLDivElement>(null);
   const labels = sessionTabLabels(sessions);
+  // A drag that is in flight: the tab that is moving and, once the pointer is
+  // over another tab, where it would land. One state object, so a `dragover`
+  // storm on the same edge does not re-render the strip.
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const canDrag = Boolean(onReorder) && sessions.length > 1;
+
+  const clearDrag = (): void => {
+    setDraggedId(null);
+    setDropTarget(null);
+  };
+
+  const endDrag = (): void => {
+    // A drop is handled by the tab under the pointer; reaching here means the
+    // drag was cancelled (Escape, dropped outside), so nothing moves.
+    if (!draggedId) return;
+    clearDrag();
+  };
+
+  const dropOn = (session: Session, event: DragEvent<HTMLElement>): void => {
+    if (!onReorder || !draggedId) return;
+    event.preventDefault();
+    const ids = sessions.map((entry) => entry.id);
+    const next = moveSessionTab(ids, draggedId, session.id, dropEdge(event));
+    clearDrag();
+    if (next.some((id, index) => id !== ids[index])) onReorder(next);
+  };
 
   // The strip hides its scrollbar, so a tab that overflows on the right (a
   // freshly opened one especially) would stay half cut off and its close
@@ -99,6 +146,12 @@ export function SessionTabStrip({
     <div
       className="terminal-tab-list"
       ref={tabListRef}
+      // Leaving the whole strip drops the indicator, leaving one tab for the
+      // next one does not: the target is replaced by its `dragover`.
+      onDragLeave={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+        clearDrag();
+      }}
       // A vertical wheel is the only gesture most users try, and a horizontal
       // box ignores it; translate it instead of hiding the overflow behind an
       // invisible scrollbar.
@@ -122,6 +175,8 @@ export function SessionTabStrip({
         const current = session.id === selectedSessionId;
         const selected = current && terminalActive;
         const remembered = current && !terminalActive;
+        const dragging = session.id === draggedId;
+        const drop = dropTarget?.sessionId === session.id ? dropTarget.edge : null;
         return (
           <div
             key={session.id}
@@ -129,10 +184,32 @@ export function SessionTabStrip({
             aria-selected={selected}
             tabIndex={0}
             data-session-id={session.id}
+            data-drop-edge={drop ?? undefined}
+            draggable={canDrag}
             className={`terminal-tab${selected ? ' selected' : ''}${
               remembered ? ' remembered' : ''
-            }`}
+            }${dragging ? ' is-dragging' : ''}${drop ? ` drop-${drop}` : ''}`}
             onClick={() => onSelect(session.id)}
+            onDragStart={(event) => {
+              if (!canDrag) return;
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('text/plain', session.id);
+              setDraggedId(session.id);
+              setDropTarget(null);
+            }}
+            onDragOver={(event) => {
+              if (!canDrag || !draggedId || draggedId === session.id) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = 'move';
+              const edge = dropEdge(event);
+              setDropTarget((prev) =>
+                prev?.sessionId === session.id && prev.edge === edge
+                  ? prev
+                  : { sessionId: session.id, edge },
+              );
+            }}
+            onDrop={(event) => dropOn(session, event)}
+            onDragEnd={endDrag}
             onKeyDown={(event) => {
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
@@ -171,6 +248,8 @@ export function SessionTabStrip({
               className="terminal-tab-close"
               aria-label={`Close ${session.title}`}
               title="Close tab (stops the session)"
+              // Dragging the close button must close on click, not move the tab.
+              draggable={false}
               onClick={(event) => {
                 event.stopPropagation();
                 onClose(session);

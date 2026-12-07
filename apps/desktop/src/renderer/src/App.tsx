@@ -182,6 +182,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     resumeSession,
     stopSession,
     closeSession,
+    reorderSessions,
     selectSession,
     selectSessionTab,
     focusTerminal,
@@ -975,6 +976,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onSelectSession={selectSessionTab}
           onStart={(harnessId) => void startSession(harnessId)}
           onCloseSession={(session) => void closeSession(session)}
+          onReorderSessions={(sessionIds) => void reorderSessions(sessionIds)}
           onResume={(session) => void resumeSession(session)}
           onNewSession={(session) => void restartSession(session)}
           onError={reportError}

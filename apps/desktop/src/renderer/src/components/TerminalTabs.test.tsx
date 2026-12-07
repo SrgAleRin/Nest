@@ -37,6 +37,7 @@ function renderStrip(
   sessions: Session[],
   selectedSessionId: string | null,
   terminalActive?: boolean,
+  onReorder?: (sessionIds: string[]) => void,
 ): string {
   return renderToStaticMarkup(
     <SessionTabStrip
@@ -46,6 +47,7 @@ function renderStrip(
       terminalActive={terminalActive}
       onSelect={noop}
       onClose={noop}
+      onReorder={onReorder}
     />,
   );
 }
@@ -130,6 +132,28 @@ describe('SessionTabStrip', () => {
     const html = renderStrip(sessions, null, true);
     expect(html).toContain('title="fake · running · Ctrl+1"');
     expect(html).toContain('title="pi · running · Ctrl+2"');
+  });
+
+  it('makes the tabs draggable when a reorder handler is passed', () => {
+    const sessions = [
+      session({ id: 'session-a', title: 'Terminal' }),
+      session({ id: 'session-b', title: 'pi', harnessId: 'pi' }),
+    ];
+    const html = renderStrip(sessions, 'session-a', true, noop);
+    expect(html.match(/draggable="true"/g)).toHaveLength(2);
+    // The close button must stay a plain button: a drag from it is a close.
+    expect(html.match(/class="terminal-tab-close"[^>]*draggable="false"/g)).toHaveLength(2);
+  });
+
+  it('keeps a single tab and a strip without a handler undraggable', () => {
+    const one = renderStrip([session({ id: 'session-a', title: 'Terminal' })], null, true, noop);
+    expect(one).not.toContain('draggable="true"');
+
+    const two = [
+      session({ id: 'session-a', title: 'Terminal' }),
+      session({ id: 'session-b', title: 'pi', harnessId: 'pi' }),
+    ];
+    expect(renderStrip(two, null, true)).not.toContain('draggable="true"');
   });
 });
 

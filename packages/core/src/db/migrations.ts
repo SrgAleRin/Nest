@@ -299,4 +299,15 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    id: 18,
+    name: 'session_sort_order',
+    sql: `
+      -- Tab order inside one task, like the sidebar order of projects and
+      -- tasks. Rows created before this migration share 0 and therefore keep
+      -- their creation order until the user drags a tab.
+
+      ALTER TABLE sessions ADD COLUMN sort_order REAL NOT NULL DEFAULT 0;
+    `,
+  },
 ];

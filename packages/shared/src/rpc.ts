@@ -682,6 +682,15 @@ export const rpcMethods = {
   'sessions.close': { params: z.object({ sessionId: id }), result: z.void() },
   'sessions.resume': { params: z.object({ sessionId: id }), result: SessionSchema },
   /**
+   * Stores the tab order of one task exactly as given: index becomes
+   * `sort_order`. Sessions the caller did not list keep their relative order
+   * and land after the listed ones.
+   */
+  'sessions.reorder': {
+    params: z.object({ taskId: id, sessionIds: z.array(id) }),
+    result: z.void(),
+  },
+  /**
    * Starts a fresh session in an existing tab: no conversation is continued.
    * `clearScrollback` (default true) drops the previous output, otherwise it
    * stays above a separator.

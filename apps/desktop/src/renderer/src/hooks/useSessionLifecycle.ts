@@ -9,7 +9,12 @@ import {
   resolveSelectedSession,
   type SessionTabs,
 } from '../state/sessionTabs';
-import { removeSession, upsertSession, type SessionsState } from '../state/sessions';
+import {
+  removeSession,
+  reorderTaskSessions,
+  upsertSession,
+  type SessionsState,
+} from '../state/sessions';
 import { errorMessage } from '../utils';
 import type { Notify } from './useAppBootstrap';
 
@@ -50,6 +55,8 @@ export interface SessionLifecycle {
   resumeSession: (session: Session) => Promise<void>;
   stopSession: (sessionId: string) => Promise<void>;
   closeSession: (session: Session) => Promise<void>;
+  /** Stores a dragged tab order; the strip only sends the ids of one task. */
+  reorderSessions: (sessionIds: string[]) => Promise<void>;
   selectSession: (sessionId: string) => void;
   selectSessionTab: (sessionId: string) => void;
   focusTerminal: () => void;
@@ -277,6 +284,28 @@ export function useSessionLifecycle({
     [client, notify, setSessionState],
   );
 
+  /**
+   * Stores a dragged tab order. The strip updates optimistically, so a failed
+   * call puts the previous order back instead of leaving a lie on screen.
+   */
+  const reorderSessions = useCallback(
+    async (sessionIds: string[]) => {
+      if (!selectedTaskId) return;
+      const taskId = selectedTaskId;
+      const previousIds = sessions
+        .filter((session) => session.taskId === taskId)
+        .map((session) => session.id);
+      setSessionState((prev) => reorderTaskSessions(prev, taskId, sessionIds));
+      try {
+        await client.invoke('sessions.reorder', { taskId, sessionIds });
+      } catch (error) {
+        notify('error', errorMessage(error));
+        setSessionState((prev) => reorderTaskSessions(prev, taskId, previousIds));
+      }
+    },
+    [client, notify, selectedTaskId, sessions, setSessionState],
+  );
+
   const selectSession = useCallback(
     (sessionId: string) => {
       const session = sessions.find((candidate) => candidate.id === sessionId);
@@ -350,6 +379,7 @@ export function useSessionLifecycle({
     resumeSession,
     stopSession,
     closeSession,
+    reorderSessions,
     selectSession,
     selectSessionTab,
     focusTerminal,

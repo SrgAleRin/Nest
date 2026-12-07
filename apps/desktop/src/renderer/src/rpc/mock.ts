@@ -1684,6 +1684,23 @@ export function createMockClient(): NestClient {
       }
       case 'sessions.list':
         return sessions;
+      case 'sessions.reorder': {
+        const taskId = String(params.taskId);
+        const own = sessions.filter((session) => session.taskId === taskId);
+        const ordered: Session[] = [];
+        for (const id of (params.sessionIds as string[]).map(String)) {
+          const index = own.findIndex((session) => session.id === id);
+          if (index >= 0) ordered.push(...own.splice(index, 1));
+        }
+        // Sessions the caller did not list keep their order and land last,
+        // exactly like the core service.
+        ordered.push(...own);
+        let cursor = 0;
+        sessions = sessions.map((session) =>
+          session.taskId === taskId ? (ordered[cursor++] ?? session) : session,
+        );
+        return undefined;
+      }
       case 'sessions.history':
         return [];
       case 'sessions.openConversation':

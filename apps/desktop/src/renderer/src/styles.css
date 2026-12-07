@@ -757,6 +757,9 @@ code,
   flex: 0 0 auto;
   display: flex;
   align-items: center;
+  /* The drop indicator is drawn with `::before`/`::after`, so the tab is the
+     containing block and the marker never shifts a neighbour. */
+  position: relative;
   gap: calc(5px * var(--density));
   max-width: 220px;
   padding: calc(4px * var(--density)) calc(6px * var(--density)) calc(4px * var(--density))
@@ -847,6 +850,32 @@ code,
 .tab-exit {
   color: var(--red);
   font-size: calc(10px * var(--density));
+}
+
+/* Dragging a tab: the source fades out and the target shows which edge the tab
+   would land on. Both are pure paint, so the strip never reflows mid-drag. */
+.terminal-tab.is-dragging {
+  opacity: 0.4;
+}
+
+.terminal-tab.drop-before::before,
+.terminal-tab.drop-after::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--blue);
+  pointer-events: none;
+}
+
+.terminal-tab.drop-before::before {
+  left: -2px;
+}
+
+.terminal-tab.drop-after::after {
+  right: -2px;
 }
 
 /* The right end of the strip: the terminal action, then the tool tabs. */

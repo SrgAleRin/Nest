@@ -101,6 +101,9 @@ const projects = {
   removeRoot: vi.fn(),
 };
 
+/** Session tabs; the router only forwards the stored order to the service. */
+const sessions = { reorder: vi.fn() };
+
 /** Watcher reconciliation the router asks for after a mutation. */
 const tasksChanged = vi.fn();
 
@@ -211,6 +214,7 @@ beforeEach(() => {
   projects.import.mockReset();
   projects.listRoots.mockReset();
   projects.removeRoot.mockReset();
+  sessions.reorder.mockReset();
   tasksChanged.mockReset();
   tasks.preview.mockReset();
   tasks.create.mockReset();
@@ -221,7 +225,7 @@ beforeEach(() => {
   plugins.notifySettingsChanged.mockReset();
   window = { webContents, isDestroyed: () => false };
   registerIpc({
-    core: { extensions, pluginStore, projects, usage, tasks } as unknown as Core,
+    core: { extensions, pluginStore, projects, sessions, usage, tasks } as unknown as Core,
     info: () => info,
     updates: {} as UpdateService,
     getWindow: () => window as never,
@@ -668,6 +672,27 @@ const discoveryResult: ProjectDiscoveryResult = {
 function addedEntry(project: Project, checkout: Task, relativePath: string) {
   return { path: project.path, relativePath, project, checkout };
 }
+
+describe('nest:rpc session tabs', () => {
+  it('forwards a dragged tab order to the session service', async () => {
+    sessions.reorder.mockReturnValue(undefined);
+
+    await expect(
+      router()(event(windowFrame), 'sessions.reorder', {
+        taskId: 'task-a',
+        sessionIds: ['session-b', 'session-a'],
+      }),
+    ).resolves.toEqual({ ok: true, data: undefined });
+    expect(sessions.reorder).toHaveBeenCalledWith('task-a', ['session-b', 'session-a']);
+  });
+
+  it('rejects a reorder without a task before reaching the service', async () => {
+    await expect(
+      router()(event(windowFrame), 'sessions.reorder', { sessionIds: ['session-a'] }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    expect(sessions.reorder).not.toHaveBeenCalled();
+  });
+});
 
 describe('nest:rpc composite projects', () => {
   it('previews the repositories below a folder', async () => {

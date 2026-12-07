@@ -72,6 +72,8 @@ export interface CenterPaneProps {
   onSelectSession: (sessionId: string) => void;
   onStart: (harnessId: string) => void;
   onCloseSession: (session: Session) => void;
+  /** Stores a dragged tab order; without it the strip is not draggable. */
+  onReorderSessions?: (sessionIds: string[]) => void;
   onResume: (session: Session) => void;
   onNewSession: (session: Session) => void;
   onError: (message: string) => void;
@@ -213,6 +215,7 @@ export function CenterPane(props: CenterPaneProps) {
             terminalActive={surface === 'terminal'}
             onSelect={selectSession}
             onClose={props.onCloseSession}
+            onReorder={props.onReorderSessions}
           />
 
           {/* The plus control follows the last tab instead of the far edge, so

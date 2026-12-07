@@ -87,12 +87,15 @@ export function applySnapshot(
   const rev = state.rev + 1;
   const entries: Record<string, Entry> = {};
   const order: string[] = [];
+  /** Rows a local change already touched after the request started. */
+  const pinned = new Set<string>();
 
   for (const row of rows) {
     const removedAt = state.removed[row.id];
     if (removedAt !== undefined && removedAt > baseline) continue;
     const existing = state.entries[row.id];
     entries[row.id] = existing && existing.rev > baseline ? existing : { session: row, rev };
+    if (existing && existing.rev > baseline) pinned.add(row.id);
     order.push(row.id);
   }
 
@@ -106,6 +109,19 @@ export function applySnapshot(
     order.push(id);
   }
 
+  // A local change also owns where its row sits. Without this a `sessions.list`
+  // answer taken before a drag would put the tabs back where they were.
+  const localOrder = state.order.filter((id) => pinned.has(id));
+  const slots: number[] = [];
+  order.forEach((id, index) => {
+    if (pinned.has(id)) slots.push(index);
+  });
+  if (localOrder.length === slots.length && slots.length > 1) {
+    slots.forEach((slot, index) => {
+      order[slot] = localOrder[index] ?? order[slot] ?? '';
+    });
+  }
+
   // Every tombstone at or below this baseline is already reflected by the
   // snapshot, so keeping it would only grow the map.
   const removed: Record<string, number> = {};
@@ -114,4 +130,70 @@ export function applySnapshot(
   }
 
   return { entries, order, removed, rev };
+}
+
+/**
+ * Applies a dragged tab order to one task. Sessions of other tasks keep their
+ * slots, sessions of this task the caller did not list stay after the listed
+ * ones, and an order that changes nothing returns the very same state.
+ */
+export function reorderTaskSessions(
+  state: SessionsState,
+  taskId: string,
+  sessionIds: readonly string[],
+): SessionsState {
+  const own = state.order.filter((id) => state.entries[id]?.session.taskId === taskId);
+  const listed = new Set<string>();
+  const next: string[] = [];
+  for (const id of sessionIds) {
+    if (listed.has(id) || !own.includes(id)) continue;
+    listed.add(id);
+    next.push(id);
+  }
+  for (const id of own) {
+    if (!listed.has(id)) next.push(id);
+  }
+  if (next.length === own.length && next.every((id, index) => id === own[index])) {
+    return state;
+  }
+
+  // Every moved row takes a new revision, so a `sessions.list` snapshot that
+  // started before the drag cannot undo it.
+  const rev = state.rev + 1;
+  const entries = { ...state.entries };
+  for (const id of next) {
+    const entry = entries[id];
+    if (entry) entries[id] = { session: entry.session, rev };
+  }
+  let cursor = 0;
+  const order = state.order.map((id) => {
+    if (state.entries[id]?.session.taskId !== taskId) return id;
+    const moved = next[cursor];
+    cursor += 1;
+    return moved ?? id;
+  });
+
+  return { entries, order, removed: state.removed, rev };
+}
+
+/**
+ * The tab order after dragging `sourceId` onto `targetId`. Pure, so the
+ * drop-before and drop-after maths of the strip is unit-tested instead of
+ * living in a DOM event handler.
+ */
+export function moveSessionTab(
+  ids: readonly string[],
+  sourceId: string,
+  targetId: string,
+  placement: 'before' | 'after',
+): string[] {
+  const from = ids.indexOf(sourceId);
+  const target = ids.indexOf(targetId);
+  if (from < 0 || target < 0 || from === target) return [...ids];
+
+  const next = ids.filter((id) => id !== sourceId);
+  const anchor = next.indexOf(targetId);
+  if (anchor < 0) return [...ids];
+  next.splice(placement === 'before' ? anchor : anchor + 1, 0, sourceId);
+  return next;
 }

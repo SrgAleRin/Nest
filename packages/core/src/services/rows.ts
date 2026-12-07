@@ -61,6 +61,8 @@ export interface SessionRow {
   stop_requested: number;
   harness_session_id: string | null;
   resume_mode: ResumeMode;
+  /** Tab order inside the task; 0 for rows written before it existed. */
+  sort_order: number | null;
   created_at: string;
   updated_at: string;
 }

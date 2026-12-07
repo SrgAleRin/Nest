@@ -4,7 +4,9 @@ import {
   applySnapshot,
   emptySessions,
   listSessions,
+  moveSessionTab,
   removeSession,
+  reorderTaskSessions,
   sessionById,
   snapshotBaseline,
   upsertSession,
@@ -124,5 +126,76 @@ describe('events for removed sessions', () => {
     const closed = removeSession(loaded, 'a');
     const merged = applySnapshot(closed, [], snapshotBaseline(closed));
     expect(merged.removed).toEqual({});
+  });
+});
+
+describe('dragged tab order', () => {
+  const mixed = () =>
+    upsertSessions(emptySessions, [
+      session('a'),
+      session('b', { taskId: 't2' }),
+      session('c'),
+      session('d', { taskId: 't2' }),
+    ]);
+
+  it('reorders one task and leaves the sessions of other tasks in place', () => {
+    const state = reorderTaskSessions(mixed(), 't1', ['c', 'a']);
+
+    expect(ids(listSessions(state))).toEqual(['c', 'b', 'a', 'd']);
+  });
+
+  it('keeps sessions the caller did not list after the listed ones', () => {
+    const state = reorderTaskSessions(mixed(), 't1', ['c']);
+
+    expect(ids(listSessions(state))).toEqual(['c', 'b', 'a', 'd']);
+  });
+
+  it('returns the same state when the order did not change', () => {
+    const state = mixed();
+    expect(reorderTaskSessions(state, 't1', ['a', 'c'])).toBe(state);
+    expect(reorderTaskSessions(state, 't1', [])).toBe(state);
+    expect(reorderTaskSessions(state, 'missing', ['a'])).toBe(state);
+  });
+
+  it('ignores ids of another task instead of moving them', () => {
+    const state = reorderTaskSessions(mixed(), 't1', ['b', 'c', 'a']);
+
+    expect(ids(listSessions(state))).toEqual(['c', 'b', 'a', 'd']);
+  });
+
+  it('keeps a local reorder over a sessions.list answer taken before it', () => {
+    const loaded = mixed();
+    const baseline = snapshotBaseline(loaded);
+    const dragged = reorderTaskSessions(loaded, 't1', ['c', 'a']);
+
+    const merged = applySnapshot(dragged, listSessions(loaded), baseline);
+
+    expect(ids(listSessions(merged))).toEqual(['c', 'b', 'a', 'd']);
+  });
+});
+
+describe('moveSessionTab', () => {
+  const tabs = ['a', 'b', 'c'];
+
+  it('moves a tab before its target', () => {
+    expect(moveSessionTab(tabs, 'c', 'a', 'before')).toEqual(['c', 'a', 'b']);
+  });
+
+  it('moves a tab after its target', () => {
+    expect(moveSessionTab(tabs, 'a', 'c', 'after')).toEqual(['b', 'c', 'a']);
+  });
+
+  it('keeps adjacent tabs where they are', () => {
+    expect(moveSessionTab(tabs, 'a', 'b', 'before')).toEqual(['a', 'b', 'c']);
+    expect(moveSessionTab(tabs, 'b', 'a', 'after')).toEqual(['a', 'b', 'c']);
+  });
+
+  it('does nothing when the source and the target are the same tab', () => {
+    expect(moveSessionTab(tabs, 'b', 'b', 'before')).toEqual(tabs);
+  });
+
+  it('does nothing for an unknown id', () => {
+    expect(moveSessionTab(tabs, 'missing', 'a', 'before')).toEqual(tabs);
+    expect(moveSessionTab(tabs, 'a', 'missing', 'after')).toEqual(tabs);
   });
 });

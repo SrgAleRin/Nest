@@ -198,14 +198,70 @@ export class SessionService {
   }
 
   list(taskId?: string): Session[] {
+    // `sort_order` is the tab order the user dragged into place; rows written
+    // before it existed all share 0 and keep their creation order.
+    const order = 'ORDER BY sort_order ASC, created_at ASC, id ASC';
     const rows = taskId
       ? (this.db
-          .prepare('SELECT * FROM sessions WHERE task_id = ? ORDER BY created_at')
+          .prepare(`SELECT * FROM sessions WHERE task_id = ? ${order}`)
           .all(taskId) as unknown as SessionRow[])
-      : (this.db
-          .prepare('SELECT * FROM sessions ORDER BY created_at')
-          .all() as unknown as SessionRow[]);
+      : (this.db.prepare(`SELECT * FROM sessions ${order}`).all() as unknown as SessionRow[]);
     return rows.map(toSession);
+  }
+
+  /**
+   * Stores the tab order of one task exactly as given: index becomes
+   * `sort_order`. Sessions the caller did not list (a start that raced the
+   * drag) keep their relative order and land after the listed ones, so no tab
+   * is ever dropped from the strip. `updated_at` is deliberately untouched: a
+   * drag must not move the workspace in the sidebar's recent sort.
+   */
+  reorder(taskId: string, sessionIds: string[]): void {
+    this.tasks.get(taskId);
+    const rows = this.db
+      .prepare(
+        'SELECT id FROM sessions WHERE task_id = ? ORDER BY sort_order ASC, created_at ASC, id ASC',
+      )
+      .all(taskId) as Array<{ id: string }>;
+    const known = new Set(rows.map((row) => row.id));
+
+    const seen = new Set<string>();
+    for (const sessionId of sessionIds) {
+      if (seen.has(sessionId)) {
+        throw new NestError(
+          'session_duplicate_id',
+          `Session ${sessionId} is listed twice in one tab order`,
+        );
+      }
+      seen.add(sessionId);
+      if (known.has(sessionId)) continue;
+      const other = this.db.prepare('SELECT task_id FROM sessions WHERE id = ?').get(sessionId) as
+        { task_id: string } | undefined;
+      if (!other) {
+        throw new NestError('session_not_found', `Session ${sessionId} was not found`);
+      }
+      throw new NestError(
+        'session_wrong_task',
+        `Session ${sessionId} belongs to another task, so the tab order was not stored`,
+      );
+    }
+
+    const order = [...seen, ...rows.map((row) => row.id).filter((id) => !seen.has(id))];
+    const update = this.db.prepare(
+      'UPDATE sessions SET sort_order = ? WHERE id = ? AND task_id = ?',
+    );
+    this.db.exec('BEGIN');
+    try {
+      order.forEach((sessionId, index) => update.run(index, sessionId, taskId));
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // preserve original error
+      }
+      throw error;
+    }
   }
 
   get(sessionId: string): Session {
@@ -328,11 +384,18 @@ export class SessionService {
     const id = newId();
     const timestamp = nowIso();
     const title = conversation?.title ?? harness.label;
+    // A new tab always lands at the end of its strip, whatever the user
+    // dragged before: `list()` sorts by `sort_order`, and this is the largest
+    // one of the task plus one.
+    const next = this.db
+      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS last FROM sessions WHERE task_id = ?')
+      .get(input.taskId) as { last: number | bigint } | undefined;
+    const sortOrder = Number(next?.last ?? 0) + 1;
 
     this.db
       .prepare(
-        `INSERT INTO sessions (id, task_id, harness_id, title, status, cwd, exit_code, scrollback, stream_position, created_at, updated_at, harness_session_id, resume_mode)
-         VALUES (?, ?, ?, ?, 'starting', ?, NULL, '', 0, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (id, task_id, harness_id, title, status, cwd, exit_code, scrollback, stream_position, created_at, updated_at, harness_session_id, resume_mode, sort_order)
+         VALUES (?, ?, ?, ?, 'starting', ?, NULL, '', 0, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -344,6 +407,7 @@ export class SessionService {
         timestamp,
         conversation?.id ?? null,
         conversation ? 'exact' : 'latest',
+        sortOrder,
       );
 
     this.spawnRuntime({
