@@ -66,9 +66,16 @@ test.afterAll(() => {
 
 /* --------------------------------- helpers -------------------------------- */
 
-async function openSettings(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(page.locator('.settings-modal')).toBeVisible();
+/** Opens Settings, then switches to one category tab (idempotent). */
+async function openSettingsTab(page: Page, name: string): Promise<void> {
+  const modal = page.locator('.settings-modal');
+  if ((await modal.count()) === 0) {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  }
+  await expect(modal).toBeVisible();
+  const tab = modal.getByRole('tab', { name, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
 }
 
 async function closeSettings(page: Page): Promise<void> {
@@ -94,7 +101,7 @@ async function installFolder(
   await app.evaluate(({ dialog }, dir) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
   }, folder);
-  await openSettings(page);
+  await openSettingsTab(page, 'Extensions');
   await page.getByRole('button', { name: 'Install from folder…' }).click();
   const row = extensionRow(page, name);
   await expect(row).toBeVisible({ timeout: 60_000 });
@@ -200,7 +207,7 @@ test('installs hello-panel, enforces consent, tests isolation, runs commands and
     expect(await paletteOffers(page, 'Hello Panel: Increment counter')).toBe(false);
 
     // Approving the exact capability set is what starts it.
-    await openSettings(page);
+    await openSettingsTab(page, 'Extensions');
     const approved = extensionRow(page, 'Hello Panel');
     await approveConsent(approved);
     await closeSettings(page);
@@ -243,7 +250,7 @@ test('installs hello-panel, enforces consent, tests isolation, runs commands and
     await expect(indicator(page, 'Clicks').locator('.plugin-indicator-value')).toHaveText('2');
 
     // Disabling stops the sandbox and takes every slot with it at once.
-    await openSettings(page);
+    await openSettingsTab(page, 'Extensions');
     await extensionRow(page, 'Hello Panel').getByLabel('Enabled').uncheck();
     await expect(extensionRow(page, 'Hello Panel').locator('.extensions-badge')).toHaveText(
       'disabled',
@@ -346,7 +353,7 @@ test('blocks sandbox escape attempts, faults a misbehaving plugin, and stays out
     await expect(page.locator('.right-tab-plugin')).toHaveCount(0);
     await expect(page.locator('.status-plugin-item')).toHaveCount(0);
 
-    await openSettings(page);
+    await openSettingsTab(page, 'Extensions');
     // The packages are still installed; only their code is paused.
     await expect(page.locator('.extensions-item')).not.toHaveCount(0);
     await expect(page.locator('.extensions-safe-mode')).toBeVisible();
@@ -424,7 +431,7 @@ test('installs model-prices, asks again when permissions grow, and disables clea
     expect(await paletteOffers(page, 'Hello Panel: Increment counter')).toBe(false);
 
     // Re-approving the wider set starts the new version.
-    await openSettings(page);
+    await openSettingsTab(page, 'Extensions');
     await approveConsent(extensionRow(page, 'Hello Panel'));
     await closeSettings(page);
     await expect(pluginTab(page, 'hello-panel/hello')).toBeVisible({ timeout: 60_000 });

@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { _electron as electron, type ElectronApplication } from 'playwright';
+import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import type { NestBridge } from '@nest/shared';
 
 declare global {
@@ -18,6 +18,19 @@ declare global {
  * `latest.yml`: no installer is downloaded and no build is mutated.
  */
 const appDir = path.resolve(__dirname, '..');
+
+/** Opens Settings, then switches to the Updates & About tab (idempotent). */
+async function openUpdatesTab(page: Page): Promise<void> {
+  const modal = page.locator('.settings-modal');
+  if ((await modal.count()) === 0) {
+    await page.locator('.statusbar').getByRole('button', { name: 'Settings' }).click();
+  }
+  await expect(modal).toBeVisible();
+  const tab = modal.getByRole('tab', { name: 'Updates & About', exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+}
+
 const appVersion = JSON.parse(readFileSync(path.join(appDir, 'package.json'), 'utf8')).version;
 const unpackedExe = path.join(appDir, 'release', 'win-unpacked', 'Nest.exe');
 const packagedExe = process.env.NEST_E2E_EXE ?? unpackedExe;
@@ -105,7 +118,7 @@ test('packaged app checks a generic feed and reports up to date', async () => {
 
   const page = await app.firstWindow();
   await page.waitForSelector('.app', { timeout: 60_000 });
-  await page.locator('.statusbar').getByRole('button', { name: 'Settings' }).click();
+  await openUpdatesTab(page);
   await expect(page.locator('.update-state')).toHaveText('Ready to check');
   await expect(page.locator('.update-meta')).toContainText('feed configured');
 
@@ -143,7 +156,7 @@ test('rejects a plain HTTP feed and shows the error in settings and statusbar', 
 
   const page = await app.firstWindow();
   await page.waitForSelector('.app', { timeout: 60_000 });
-  await page.locator('.statusbar').getByRole('button', { name: 'Settings' }).click();
+  await openUpdatesTab(page);
   await page
     .locator('.field')
     .filter({ hasText: 'Update feed' })
@@ -153,6 +166,7 @@ test('rejects a plain HTTP feed and shows the error in settings and statusbar', 
 
   await expect(page.locator('.status-update.error')).toHaveText('Update check failed');
   await page.locator('.status-update.error').click();
+  await openUpdatesTab(page);
   await expect(page.locator('.update-state')).toHaveText('Update check failed');
   await expect(page.locator('.update-message')).toContainText('HTTPS');
 });

@@ -4457,10 +4457,366 @@ code,
   color: var(--red);
 }
 
+/*
+ * The settings window: a two-column shell. The modal itself never scrolls;
+ * only the right pane does, so the header, the category rail and the footer
+ * keep their place while a long category scrolls.
+ */
 .settings-modal {
-  width: 620px;
-  max-height: calc(100vh - 56px);
-  overflow: auto;
+  width: min(880px, calc(100vw - 48px));
+  height: min(680px, calc(100vh - 56px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 40px);
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.settings-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: calc(14px * var(--density)) calc(18px * var(--density));
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.settings-modal-title {
+  min-width: 0;
+}
+
+.settings-modal-head h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: calc(15px * var(--density));
+  font-weight: 600;
+}
+
+.settings-modal-head p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+  line-height: 1.45;
+}
+
+.settings-error-bar {
+  margin: calc(8px * var(--density)) calc(18px * var(--density)) 0;
+}
+
+.settings-shell {
+  display: grid;
+  grid-template-columns: 204px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ---------- settings: left navigation rail ---------- */
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--density));
+  min-height: 0;
+  padding: calc(12px * var(--density)) calc(10px * var(--density));
+  border-right: 1px solid var(--border-soft);
+  background: var(--panel-2);
+}
+
+.settings-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.settings-search-input {
+  width: 100%;
+  padding: 6px 26px 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(11.5px * var(--density)) var(--sans);
+  outline: none;
+}
+
+.settings-search-input:focus {
+  border-color: var(--blue);
+}
+
+.settings-search-input::placeholder {
+  color: var(--dim);
+}
+
+/* The rail draws its own clear button, so Chromium's is not needed. */
+.settings-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.settings-search-clear {
+  position: absolute;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.settings-search-clear:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.settings-search-clear svg {
+  width: 11px;
+  height: 11px;
+}
+
+.settings-nav-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: calc(7px * var(--density)) calc(9px * var(--density));
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  font: calc(12px * var(--density)) var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-nav-item:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.settings-nav-item:focus-visible {
+  outline: 1px solid var(--blue);
+  outline-offset: -1px;
+}
+
+.settings-nav-item[aria-selected='true'] {
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.settings-nav-item.inactive {
+  color: var(--dim);
+}
+
+.settings-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The category glyph: dim at rest, accent-tinted once its tab is selected. */
+.settings-nav-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  color: var(--dim);
+}
+
+.settings-nav-item:hover .settings-nav-icon {
+  color: var(--muted);
+}
+
+.settings-nav-item[aria-selected='true'] .settings-nav-icon {
+  color: var(--blue);
+}
+
+.settings-nav-badge {
+  flex: 0 0 auto;
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--blue) 22%, transparent);
+  color: var(--text);
+  font: calc(9.5px * var(--density)) var(--mono);
+  text-align: center;
+}
+
+.settings-nav-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+}
+
+.settings-nav-hint {
+  margin: 0;
+  padding: 0 4px;
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
+  line-height: 1.4;
+}
+
+/* ---------- settings: right content pane ---------- */
+
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  gap: calc(16px * var(--density));
+  min-height: 0;
+  padding: 20px 24px;
+  overflow-y: auto;
+}
+
+.settings-pane {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: calc(10px * var(--density));
+  min-width: 0;
+}
+
+.settings-pane-head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: calc(13px * var(--density));
+  font-weight: 600;
+}
+
+.settings-pane-head p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: calc(11px * var(--density));
+  line-height: 1.5;
+}
+
+.settings-content .settings-section {
+  gap: calc(9px * var(--density));
+  padding: calc(12px * var(--density)) calc(14px * var(--density));
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface-elevated);
+}
+
+.settings-content .settings-list {
+  max-height: none;
+  background: var(--surface-sunken);
+}
+
+.settings-content .harness-list {
+  max-height: none;
+}
+
+.settings-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-empty {
+  margin: 0;
+  padding: 24px 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--density));
+}
+
+.settings-about {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  gap: 5px 12px;
+  margin: 0;
+}
+
+.settings-about dt {
+  color: var(--dim);
+  font-size: calc(10px * var(--density));
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.settings-about dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text);
+  font-size: calc(11px * var(--density));
+  overflow-wrap: anywhere;
+}
+
+.settings-about dd code {
+  font: calc(10.5px * var(--density)) var(--mono);
+  color: var(--muted);
+}
+
+/* ---------- settings: sticky footer ---------- */
+
+.settings-foot {
+  align-items: center;
+  gap: 8px;
+  margin-top: 0;
+  padding: calc(10px * var(--density)) calc(18px * var(--density));
+  border-top: 1px solid var(--border-soft);
+  background: var(--panel);
+}
+
+.settings-dirty {
+  margin-right: auto;
+  color: var(--amber);
+  font-size: calc(10.5px * var(--density));
+}
+
+/* Narrow windows: the rail becomes a row of tabs above the pane. */
+@media (max-width: 680px) {
+  .settings-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .settings-nav {
+    border-right: 0;
+    border-bottom: 1px solid var(--border-soft);
+  }
+
+  .settings-nav-list {
+    flex: 0 0 auto;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .settings-nav-item {
+    flex: 0 0 auto;
+  }
+
+  .settings-nav-hint {
+    display: none;
+  }
 }
 
 .settings-grid {

@@ -88,9 +88,20 @@ function inlineVar(page: Page, name: string): Promise<string> {
   );
 }
 
+/** Opens Settings, then switches to one category tab (idempotent). */
+async function openSettingsTab(page: Page, name: string): Promise<void> {
+  const modal = page.locator('.settings-modal');
+  if ((await modal.count()) === 0) {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  }
+  await expect(modal).toBeVisible();
+  const tab = modal.getByRole('tab', { name, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+}
+
 async function openSettings(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(page.locator('.settings-modal')).toBeVisible();
+  await openSettingsTab(page, 'Appearance');
 }
 
 /** The `Theme pack` picker; the value is a catalog id or `packageId/themeId`. */
@@ -163,6 +174,7 @@ test('applies built-in themes offline, cancels a preview, and keeps a live PTY',
     // Tokyo Night plus a terminal that follows the chrome theme.
     await openSettings(page);
     await themePack(page).selectOption('tokyo-night');
+    await openSettingsTab(page, 'Terminal');
     await page.getByLabel('Match app theme colours').check();
     await saveSettings(page);
     await expect.poll(() => cssVar(page, '--bg')).toBe('#1a1b26');
@@ -174,6 +186,7 @@ test('applies built-in themes offline, cancels a preview, and keeps a live PTY',
     await expect.poll(() => cssVar(page, '--bg')).toBe('#1a1b26');
     await openSettings(page);
     await expect(themePack(page)).toHaveValue('tokyo-night');
+    await openSettingsTab(page, 'Terminal');
     await expect(page.getByLabel('Match app theme colours')).toBeChecked();
     await page.keyboard.press('Escape');
     await expect(page.locator('.settings-modal')).toHaveCount(0);
@@ -249,14 +262,16 @@ test('installs a theme extension, survives a restart, and falls back when disabl
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
     }, extensionDir);
 
-    await openSettings(page);
+    await openSettingsTab(page, 'Extensions');
     await page.getByRole('button', { name: 'Install from folder…' }).click();
     const installed = page.locator('.extensions-item').filter({ hasText: 'Demo Sunset' });
     await expect(installed).toBeVisible({ timeout: 30_000 });
     await expect(installed.locator('.extensions-badge')).toHaveText('active');
     await expect(page.locator('.extensions-status')).toContainText('Installed Demo Sunset');
 
+    await openSettingsTab(page, 'Appearance');
     await themePack(page).selectOption('demo-sunset/sunset');
+    await openSettingsTab(page, 'Terminal');
     await page.getByLabel('Match app theme colours').check();
     await saveSettings(page);
     await expect.poll(() => cssVar(page, '--bg')).toBe('#1c1218');
@@ -269,13 +284,15 @@ test('installs a theme extension, survives a restart, and falls back when disabl
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect.poll(() => cssVar(page, '--bg')).toBe('#1c1218');
 
-    await openSettings(page);
+    await openSettingsTab(page, 'Extensions');
     const restored = page.locator('.extensions-item').filter({ hasText: 'Demo Sunset' });
     await expect(restored).toBeVisible();
     await expect(restored.locator('.extensions-badge')).toHaveText('active');
+    await openSettingsTab(page, 'Appearance');
     await expect(themePack(page)).toHaveValue('demo-sunset/sunset');
 
     // Disabling the package drops its palette back to the built-in scheme.
+    await openSettingsTab(page, 'Extensions');
     await restored.getByLabel('Enabled').uncheck();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect.poll(() => inlineVar(page, '--bg')).toBe('');
@@ -283,7 +300,7 @@ test('installs a theme extension, survives a restart, and falls back when disabl
     await saveSettings(page);
 
     // Removing the package leaves nothing behind in the list.
-    await openSettings(page);
+    await openSettingsTab(page, 'Extensions');
     const removable = page.locator('.extensions-item').filter({ hasText: 'Demo Sunset' });
     await removable.getByRole('button', { name: 'Remove' }).click();
     await expect(page.locator('.extensions-item')).toHaveCount(0);

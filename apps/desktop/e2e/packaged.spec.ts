@@ -160,6 +160,10 @@ test('the packaged app runs sandboxed plugins behind the same boundary', async (
   const openSettings = async (page: Page): Promise<void> => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(page.locator('.settings-modal')).toBeVisible();
+    await page
+      .locator('.settings-modal')
+      .getByRole('tab', { name: 'Extensions', exact: true })
+      .click();
   };
 
   /** Installs a folder; the native picker is answered by the main process. */

@@ -1,14 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import {
   BUILTIN_CATALOG_THEMES,
   DEFAULT_DIFF_APPEARANCE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
-  DEFAULT_UPDATE_FEED_URL,
   listAvailableThemeOptions,
-  normalizeTerminalFontFamily,
   resolveTerminalPalette,
-  UI_ACCENT_PRESETS,
   type AppInfo,
   type AppSettings,
   type DiffAppearance,
@@ -17,17 +22,22 @@ import {
   type HarnessProfile,
   type NestClient,
   type NewSessionDefault,
-  type PluginCapability,
-  type PluginSettingDefinition,
-  type PluginSettingValues,
   type ResolvedExtensionTheme,
   type TerminalPreferences,
   type UiTheme,
   type UpdateStatus,
 } from '@nest/shared';
 import { Button } from '@nest/ui';
-import { FontField } from './FontField';
-import { CloseIcon } from './Icons';
+import {
+  CloseIcon,
+  DiffSplitIcon,
+  EyeIcon,
+  FolderIcon,
+  GearIcon,
+  PlayIcon,
+  RefreshIcon,
+  TerminalIcon,
+} from './Icons';
 import { SettingsListSkeleton } from './PanelSkeletons';
 import {
   applyAppearance,
@@ -35,6 +45,22 @@ import {
   type Appearance,
 } from '../hooks/useAppBootstrap';
 import { errorMessage } from '../utils';
+import { AppearanceSection } from './settings/AppearanceSection';
+import { DiffSection } from './settings/DiffSection';
+import { ExtensionsSection } from './settings/ExtensionsSection';
+import { HarnessesSection } from './settings/HarnessesSection';
+import { TerminalSection } from './settings/TerminalSection';
+import { UpdatesSection } from './settings/UpdatesSection';
+import { WorkspaceSection } from './settings/WorkspaceSection';
+import {
+  isSettingsDirty,
+  matchSettingsCategories,
+  settingsCategoryMeta,
+  SETTINGS_CATEGORIES,
+  type SettingsCategoryId,
+} from './settings/types';
+
+export { describeCapabilities } from './settings/ExtensionsSection';
 
 interface SettingsDialogProps {
   client: NestClient;
@@ -48,40 +74,35 @@ interface SettingsDialogProps {
   safeMode?: boolean;
 }
 
-const UI_THEMES: ReadonlyArray<{ value: UiTheme; label: string }> = [
-  { value: 'dark', label: 'Dark' },
-  { value: 'dim', label: 'Dim' },
-  { value: 'light', label: 'Light' },
-];
-
-function themeLabel(theme: UiTheme): string {
-  return UI_THEMES.find((option) => option.value === theme)?.label ?? theme;
-}
-
 /** Whether a theme id belongs to the given extension package. */
 function belongsTo(id: string | null | undefined, extensionId: string): boolean {
   return Boolean(id && id.startsWith(`${extensionId}/`));
 }
 
-const CAPABILITY_LABELS: Record<Exclude<PluginCapability['kind'], 'net:https'>, string> = {
-  'storage:own': 'own storage',
-  'settings:own': 'own settings',
-  'notifications:show': 'notifications',
-};
-
 /**
- * The permissions a sandbox plugin asked for, in the words the consent box
- * uses. The list comes from the manifest, so the user approves exactly what the
- * plugin may do and nothing else.
+ * The glyph beside one category label. It is decoration only: the tab keeps its
+ * exact label as its accessible name, so `role="tab"` queries stay unchanged.
  */
-export function describeCapabilities(capabilities: readonly PluginCapability[]): string {
-  if (capabilities.length === 0) return 'Permissions: none';
-  const parts = capabilities.map((capability) =>
-    capability.kind === 'net:https'
-      ? `HTTPS: ${capability.hosts.join(', ')}`
-      : CAPABILITY_LABELS[capability.kind],
-  );
-  return `Permissions: ${parts.join(', ')}`;
+function SettingsCategoryIcon({ id }: { id: SettingsCategoryId }) {
+  const size = 13;
+  switch (id) {
+    case 'appearance':
+      return <EyeIcon size={size} />;
+    case 'terminal':
+      return <TerminalIcon size={size} />;
+    case 'diff':
+      return <DiffSplitIcon size={size} />;
+    case 'harnesses':
+      return <PlayIcon size={size} />;
+    case 'workspace':
+      return <FolderIcon size={size} />;
+    case 'extensions':
+      return <GearIcon size={size} />;
+    case 'updates':
+      return <RefreshIcon size={size} />;
+    default:
+      return null;
+  }
 }
 
 export function SettingsDialog({
@@ -121,13 +142,22 @@ export function SettingsDialog({
   /** The extension whose plugin settings form is open, if any. */
   const [pluginSettingsId, setPluginSettingsId] = useState<string | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  /** What the dialog loaded, so the footer can tell an edit from the baseline. */
+  const [loadedSettings, setLoadedSettings] = useState<AppSettings | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('appearance');
+  const [query, setQuery] = useState('');
   const aliveRef = useRef(true);
   /** The appearance the dialog opened with; cancelling puts it back. */
   const savedAppearanceRef = useRef<Appearance | null>(null);
   /** True once the preview may touch the document, and false again on save. */
   const previewRef = useRef(false);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef(new Map<SettingsCategoryId, HTMLButtonElement | null>());
+  const queryRef = useRef(query);
+  queryRef.current = query;
 
   // The themes the pickers may offer: built-in catalog first, then whatever the
   // active extensions contribute. Until the dialog's own list arrives, the
@@ -152,9 +182,51 @@ export function SettingsDialog({
     ],
     [activeThemes],
   );
-  const terminalThemeValue = terminal.themeId
-    ? `id:${terminal.themeId}`
-    : `builtin:${terminal.theme}`;
+
+  /** The categories the content pane paints: all matches while searching. */
+  const matchingCategories = useMemo(() => matchSettingsCategories(query), [query]);
+  const searching = query.trim().length > 0;
+  const visibleCategories: SettingsCategoryId[] = searching ? matchingCategories : [activeCategory];
+
+  const currentSettings = useMemo<AppSettings>(
+    () => ({
+      disabledHarnesses: [...disabled] as HarnessId[],
+      customCommand,
+      harnessArgs,
+      shellCommand,
+      terminal,
+      diffAppearance,
+      worktreeRoot,
+      copyEnvFiles,
+      updateFeedUrl,
+      updatesEnabled,
+      newSessionDefault,
+      uiDensity,
+      uiTheme,
+      uiThemeId,
+      uiFontFamily,
+      uiAccent,
+    }),
+    [
+      disabled,
+      customCommand,
+      harnessArgs,
+      shellCommand,
+      terminal,
+      diffAppearance,
+      worktreeRoot,
+      copyEnvFiles,
+      updateFeedUrl,
+      updatesEnabled,
+      newSessionDefault,
+      uiDensity,
+      uiTheme,
+      uiThemeId,
+      uiFontFamily,
+      uiAccent,
+    ],
+  );
+  const dirty = isSettingsDirty(loadedSettings, currentSettings);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -194,7 +266,7 @@ export function SettingsDialog({
         client.invoke('extensions.list', {}).catch(() => [] as ExtensionRecord[]),
       ]);
       if (!aliveRef.current) return;
-      // The custom profile is configured through the text field below, not
+      // The custom profile is configured through the text field, not
       // through a checkbox, so it is not part of the toggle list.
       setProfiles(list.filter((profile) => profile.source === 'builtin'));
       setDisabled(new Set(settings.disabledHarnesses));
@@ -215,6 +287,7 @@ export function SettingsDialog({
       setDiffAppearance(settings.diffAppearance);
       setExtensionList(installed);
       setExtensionsLoaded(true);
+      setLoadedSettings(settings);
       savedAppearanceRef.current = {
         uiTheme: settings.uiTheme,
         uiThemeId: settings.uiThemeId ?? null,
@@ -253,13 +326,42 @@ export function SettingsDialog({
     });
   }, [client, refreshExtensions]);
 
+  // Every switch of category starts at the top of its pane.
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0 });
+  }, [activeCategory, query]);
+
+  const saveRef = useRef<() => void>(() => {});
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      // A control that already acted on the key (a plugin form, a select) keeps
+      // the event: Escape must not also close the window under it.
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape') {
+        // The filter box swallows the first Escape to clear itself.
+        if (
+          searchRef.current &&
+          document.activeElement === searchRef.current &&
+          queryRef.current.trim()
+        ) {
+          setQuery('');
+          event.preventDefault();
+          return;
+        }
+        closeRef.current();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        saveRef.current();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, []);
 
   const toggle = (id: HarnessId, enabled: boolean): void => {
     setDisabled((prev) => {
@@ -309,6 +411,10 @@ export function SettingsDialog({
       const themeId = value.slice('id:'.length);
       setTerminal((prev) => ({ ...prev, themeId }));
     }
+  };
+
+  const updateDiffAppearance = (patch: Partial<DiffAppearance>): void => {
+    setDiffAppearance((current) => ({ ...current, ...patch }));
   };
 
   /** Drops a selection that belonged to a package that is now gone or disabled. */
@@ -444,6 +550,11 @@ export function SettingsDialog({
     }
   };
 
+  saveRef.current = () => {
+    if (profiles === null || busy) return;
+    void save();
+  };
+
   const checkUpdates = async (): Promise<void> => {
     try {
       setUpdateStatus(await client.invoke('updates.check', {}));
@@ -470,6 +581,132 @@ export function SettingsDialog({
     !busy &&
     !updateBusy;
 
+  /** Switching to a category leaves the filter, so the pane shows that one. */
+  const selectCategory = (id: SettingsCategoryId): void => {
+    setActiveCategory(id);
+    setQuery('');
+    tabRefs.current.get(id)?.focus();
+  };
+
+  const onTablistKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    const index = SETTINGS_CATEGORIES.findIndex((category) => category.id === activeCategory);
+    let next = -1;
+    if (event.key === 'ArrowDown') next = (index + 1) % SETTINGS_CATEGORIES.length;
+    else if (event.key === 'ArrowUp')
+      next = (index - 1 + SETTINGS_CATEGORIES.length) % SETTINGS_CATEGORIES.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = SETTINGS_CATEGORIES.length - 1;
+    if (next < 0) return;
+    const meta = SETTINGS_CATEGORIES[next];
+    if (!meta) return;
+    event.preventDefault();
+    selectCategory(meta.id);
+  };
+
+  const renderSection = (id: SettingsCategoryId): ReactNode => {
+    switch (id) {
+      case 'appearance':
+        return (
+          <AppearanceSection
+            uiTheme={uiTheme}
+            uiThemeId={uiThemeId}
+            themeOptions={themeOptions}
+            uiDensity={uiDensity}
+            uiFontFamily={uiFontFamily}
+            uiAccent={uiAccent}
+            onSelectBaseTheme={selectBaseTheme}
+            onSelectThemePack={selectThemePack}
+            onDensityChange={setUiDensity}
+            onFontFamilyChange={setUiFontFamily}
+            onAccentChange={setUiAccent}
+          />
+        );
+      case 'terminal':
+        return (
+          <TerminalSection
+            terminal={terminal}
+            shellCommand={shellCommand}
+            previewPalette={previewTerminalTheme}
+            themeChoices={terminalThemeChoices}
+            onTerminalChange={setTerminalValue}
+            onSelectTerminalTheme={selectTerminalTheme}
+            onShellCommandChange={setShellCommand}
+          />
+        );
+      case 'diff':
+        return (
+          <DiffSection
+            diffAppearance={diffAppearance}
+            onChange={updateDiffAppearance}
+            onReset={() => setDiffAppearance(DEFAULT_DIFF_APPEARANCE)}
+          />
+        );
+      case 'harnesses':
+        return (
+          <HarnessesSection
+            profiles={profiles ?? []}
+            disabled={disabled}
+            harnessArgs={harnessArgs}
+            customCommand={customCommand}
+            newSessionDefault={newSessionDefault}
+            onToggle={toggle}
+            onArgsChange={setArgs}
+            onCustomCommandChange={setCustomCommand}
+            onNewSessionDefaultChange={setNewSessionDefault}
+          />
+        );
+      case 'workspace':
+        return (
+          <WorkspaceSection
+            client={client}
+            worktreeRoot={worktreeRoot}
+            copyEnvFiles={copyEnvFiles}
+            defaultWorktreesRoot={info?.defaultWorktreesRoot}
+            onWorktreeRootChange={setWorktreeRoot}
+            onCopyEnvFilesChange={setCopyEnvFiles}
+            onError={setError}
+          />
+        );
+      case 'extensions':
+        return (
+          <ExtensionsSection
+            client={client}
+            extensionList={extensionList}
+            safeMode={safeMode}
+            installBusy={installBusy}
+            installStatus={installStatus}
+            consentBusyId={consentBusyId}
+            pluginSettingsId={pluginSettingsId}
+            busy={busy}
+            onInstall={() => void installExtension()}
+            onToggleEnabled={(extension, enabled) => void setExtensionEnabled(extension, enabled)}
+            onRemove={(extension) => void removeExtension(extension)}
+            onGrantConsent={(extension) => void grantConsent(extension)}
+            onTogglePluginSettings={(id) =>
+              setPluginSettingsId((current) => (current === id ? null : id))
+            }
+            onError={setError}
+          />
+        );
+      case 'updates':
+        return (
+          <UpdatesSection
+            updateStatus={updateStatus}
+            updatesEnabled={updatesEnabled}
+            updateFeedUrl={updateFeedUrl}
+            info={info}
+            canCheck={canCheck}
+            onCheckUpdates={() => void checkUpdates()}
+            onInstallUpdate={() => void installUpdate()}
+            onUpdatesEnabledChange={setUpdatesEnabled}
+            onFeedUrlChange={setUpdateFeedUrl}
+          />
+        );
+      default:
+        return null;
+    }
+  };
+
   return (
     <div className="modal-overlay" onMouseDown={onClose}>
       <div
@@ -479,14 +716,10 @@ export function SettingsDialog({
         aria-label="Settings"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <header className="modal-head">
-          <div>
+        <header className="settings-modal-head">
+          <div className="settings-modal-title">
             <h2>Settings</h2>
-            <p>
-              UI and terminal appearance, extensions, workspace paths, harness launch arguments and
-              updates. Disabling a profile only hides it from the start pickers — sessions that
-              already exist keep resuming.
-            </p>
+            <p>Every Nest setting, one category at a time.</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close settings">
             <CloseIcon />
@@ -494,7 +727,7 @@ export function SettingsDialog({
         </header>
 
         {error ? (
-          <div className="settings-error">
+          <div className="settings-error settings-error-bar">
             <span>{error}</span>
             {profiles === null ? (
               <button type="button" className="link-btn" onClick={() => void load()}>
@@ -504,675 +737,120 @@ export function SettingsDialog({
           </div>
         ) : null}
 
-        {profiles === null ? (
-          error ? (
-            <div className="settings-loading">Could not load settings.</div>
-          ) : (
-            <SettingsListSkeleton />
-          )
-        ) : (
-          <>
-            <div className="settings-section">
-              <span className="section-label">Appearance</span>
-              <div className="field">
-                <span>Theme</span>
-                <div className="theme-segmented" role="group" aria-label="UI theme">
-                  {UI_THEMES.map((option) => (
-                    <button
-                      key={option.value}
-                      type="button"
-                      className={`theme-seg${
-                        uiTheme === option.value && !uiThemeId ? ' active' : ''
-                      }`}
-                      aria-pressed={uiTheme === option.value && !uiThemeId}
-                      onClick={() => selectBaseTheme(option.value)}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-                <small className="field-hint">
-                  Paints the whole window. The terminal keeps its own colours, set below.
-                </small>
-              </div>
-
-              <label className="field">
-                <span>Theme pack</span>
-                <select
-                  className="settings-select"
-                  aria-label="Theme pack"
-                  value={uiThemeId ?? ''}
-                  onChange={(event) => selectThemePack(event.target.value)}
-                >
-                  <option value="">Base scheme ({themeLabel(uiTheme)})</option>
-                  {themeOptions.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.title}
-                      {option.source === 'extension' ? ' (extension)' : ''}
-                    </option>
-                  ))}
-                </select>
-                <small className="field-hint">
-                  Layers a catalog or installed theme over the base scheme. Disabling or removing
-                  the extension that ships it falls back to the scheme.
-                </small>
-              </label>
-
-              <div className="field">
-                <span>UI density</span>
-                <div className="density-row">
-                  <span className="density-edge">Compact</span>
-                  <input
-                    type="range"
-                    className="density-slider"
-                    min={0.85}
-                    max={1.2}
-                    step={0.05}
-                    value={uiDensity}
-                    aria-label="UI density"
-                    onChange={(event) => setUiDensity(Number(event.target.value))}
-                  />
-                  <span className="density-edge">Comfortable</span>
-                  <span className="density-value">{Math.round(uiDensity * 100)}%</span>
-                </div>
-                <small className="field-hint">
-                  Scales text, rows and both chrome bars together. 100% is the default.
-                </small>
-              </div>
-
-              <FontField
-                label="UI font"
-                value={uiFontFamily}
-                defaultValue=""
-                fallback="sans-serif"
-                onChange={setUiFontFamily}
+        <div className="settings-shell">
+          <nav className="settings-nav" aria-label="Settings navigation">
+            <div className="settings-search">
+              <input
+                ref={searchRef}
+                type="search"
+                className="settings-search-input"
+                value={query}
+                placeholder="Filter settings…"
+                aria-label="Filter settings"
+                spellCheck={false}
+                onChange={(event) => setQuery(event.target.value)}
               />
-
-              <div className="field">
-                <span>Accent colour</span>
-                <div className="accent-row">
-                  <div className="accent-swatches" role="group" aria-label="Accent colour">
-                    {UI_ACCENT_PRESETS.map((preset) => {
-                      const active = uiAccent.toLowerCase() === preset.value;
-                      return (
-                        <button
-                          key={preset.value}
-                          type="button"
-                          className={`accent-swatch${active ? ' active' : ''}`}
-                          style={{ background: preset.value }}
-                          aria-pressed={active}
-                          aria-label={`${preset.label} accent`}
-                          title={preset.label}
-                          onClick={() => setUiAccent(preset.value)}
-                        />
-                      );
-                    })}
-                  </div>
-                  {uiAccent.toLowerCase() !== DEFAULT_UI_ACCENT.toLowerCase() ? (
-                    <button
-                      type="button"
-                      className="link-btn accent-reset"
-                      onClick={() => setUiAccent(DEFAULT_UI_ACCENT)}
-                    >
-                      Use theme accent
-                    </button>
-                  ) : null}
-                </div>
-                <small className="field-hint">
-                  Used by selections, focus rings and the selected row marker.
-                </small>
-              </div>
-            </div>
-
-            <div className="settings-section">
-              <span className="section-label">Diff</span>
-              <FontField
-                label="Diff font"
-                value={diffAppearance.fontFamily}
-                defaultValue={DEFAULT_DIFF_APPEARANCE.fontFamily}
-                fallback="monospace"
-                onChange={(fontFamily) =>
-                  setDiffAppearance((current) => ({ ...current, fontFamily }))
-                }
-              />
-              <div className="settings-grid">
-                <NumberField
-                  label="Diff font size"
-                  value={diffAppearance.fontSize}
-                  min={9}
-                  max={28}
-                  onChange={(fontSize) =>
-                    setDiffAppearance((current) => ({ ...current, fontSize }))
-                  }
-                />
-                <NumberField
-                  label="Diff line height"
-                  value={diffAppearance.lineHeight}
-                  min={1.2}
-                  max={2}
-                  step={0.05}
-                  onChange={(lineHeight) =>
-                    setDiffAppearance((current) => ({ ...current, lineHeight }))
-                  }
-                />
-                <label className="field">
-                  <span>Change contrast</span>
-                  <select
-                    value={diffAppearance.contrast}
-                    onChange={(event) => {
-                      const contrast = event.target.value === 'subtle' ? 'subtle' : 'strong';
-                      setDiffAppearance((current) => ({ ...current, contrast }));
-                    }}
-                  >
-                    <option value="strong">Strong</option>
-                    <option value="subtle">Subtle</option>
-                  </select>
-                </label>
-              </div>
-              <div className="diff-appearance-preview" role="group" aria-label="Diff preview">
-                <div className="diff-line diff-del">
-                  <span className="diff-num">1</span>
-                  <span className="diff-sign">-</span>
-                  <span className="diff-text">const retries = 1;</span>
-                </div>
-                <div className="diff-line diff-add">
-                  <span className="diff-num">1</span>
-                  <span className="diff-sign">+</span>
-                  <span className="diff-text">const retries = 3;</span>
-                </div>
-              </div>
-              <div>
-                <Button
+              {searching ? (
+                <button
                   type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setDiffAppearance(DEFAULT_DIFF_APPEARANCE)}
+                  className="settings-search-clear"
+                  aria-label="Clear settings filter"
+                  onClick={() => {
+                    setQuery('');
+                    searchRef.current?.focus();
+                  }}
                 >
-                  Reset diff appearance
-                </Button>
-              </div>
-            </div>
-
-            <div className="settings-section">
-              <span className="section-label">Terminal</span>
-              <FontField
-                label="Terminal font"
-                value={terminal.fontFamily}
-                defaultValue={DEFAULT_TERMINAL_PREFERENCES.fontFamily}
-                fallback="monospace"
-                onChange={(value) => setTerminalValue('fontFamily', value)}
-              />
-              <div className="settings-grid">
-                <NumberField
-                  label="Font size"
-                  value={terminal.fontSize}
-                  min={8}
-                  max={32}
-                  onChange={(value) => setTerminalValue('fontSize', value)}
-                />
-                <NumberField
-                  label="Line height"
-                  value={terminal.lineHeight}
-                  min={1}
-                  max={2}
-                  step={0.05}
-                  onChange={(value) => setTerminalValue('lineHeight', value)}
-                />
-                <NumberField
-                  label="Scrollback"
-                  value={terminal.scrollback}
-                  min={1000}
-                  max={200000}
-                  step={1000}
-                  onChange={(value) => setTerminalValue('scrollback', value)}
-                />
-              </div>
-              <div className="settings-grid">
-                <label className="field">
-                  <span>Colours</span>
-                  <select
-                    className="settings-select"
-                    value={terminalThemeValue}
-                    disabled={Boolean(terminal.linkToUiTheme)}
-                    onChange={(event) => selectTerminalTheme(event.target.value)}
-                  >
-                    <option value="builtin:nest">Nest dark</option>
-                    <option value="builtin:solarized">Solarized dark</option>
-                    <option value="builtin:paper">Paper light</option>
-                    <optgroup label="Themes">
-                      {terminalThemeChoices.map((choice) => (
-                        <option key={choice.id} value={`id:${choice.id}`}>
-                          {choice.title}
-                        </option>
-                      ))}
-                    </optgroup>
-                  </select>
-                </label>
-                <label className="field">
-                  <span>Cursor</span>
-                  <select
-                    className="settings-select"
-                    value={terminal.cursorStyle}
-                    onChange={(event) =>
-                      setTerminalValue(
-                        'cursorStyle',
-                        event.target.value as TerminalPreferences['cursorStyle'],
-                      )
-                    }
-                  >
-                    <option value="block">Block</option>
-                    <option value="underline">Underline</option>
-                    <option value="bar">Bar</option>
-                  </select>
-                </label>
-                <div className="field">
-                  <span>Preview</span>
-                  <div
-                    className="terminal-preview"
-                    style={{
-                      background: previewTerminalTheme.background,
-                      color: previewTerminalTheme.foreground,
-                      fontFamily: normalizeTerminalFontFamily(terminal.fontFamily),
-                    }}
-                    aria-hidden="true"
-                  >
-                    <span className="terminal-preview-text">$ nest</span>
-                    <span
-                      className="terminal-preview-cursor"
-                      style={{ background: previewTerminalTheme.cursor }}
-                    />
-                  </div>
-                </div>
-              </div>
-              <label className="settings-check">
-                <input
-                  type="checkbox"
-                  checked={Boolean(terminal.linkToUiTheme)}
-                  onChange={(event) =>
-                    setTerminalValue('linkToUiTheme', event.target.checked ? true : undefined)
-                  }
-                />
-                Match app theme colours
-              </label>
-              <label className="settings-check">
-                <input
-                  type="checkbox"
-                  checked={terminal.cursorBlink}
-                  onChange={(event) => setTerminalValue('cursorBlink', event.target.checked)}
-                />
-                Blinking cursor
-              </label>
-              <label className="field">
-                <span>
-                  Shell command <em>optional</em>
-                </span>
-                <input
-                  value={shellCommand}
-                  onChange={(event) => setShellCommand(event.target.value)}
-                  placeholder="Auto: pwsh, powershell or the login shell"
-                  maxLength={2000}
-                  spellCheck={false}
-                />
-                <small className="field-hint">
-                  Used by the Terminal profile. Leave empty to auto-detect. Extra terminal arguments
-                  belong in the Terminal row below.
-                </small>
-              </label>
-            </div>
-
-            <div className="settings-section">
-              <div className="extensions-head">
-                <span className="section-label">Extensions</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={installBusy || busy}
-                  onClick={() => void installExtension()}
-                >
-                  {installBusy ? 'Installing…' : 'Install from folder…'}
-                </Button>
-              </div>
-              <small className="field-hint">
-                Install theme packs and sandboxed plugins from a local folder. A theme pack only
-                sets colour values; a plugin runs in its own sandbox process and only draws the
-                declarative panels it contributes, never markup of its own.
-              </small>
-              {safeMode ? (
-                <p className="extensions-safe-mode" role="status">
-                  Plugins are paused (Safe Mode). Only data themes are active.
-                </p>
+                  <CloseIcon />
+                </button>
               ) : null}
-              {installStatus ? <p className="extensions-status">{installStatus}</p> : null}
-              {extensionList.length === 0 ? (
-                <p className="extensions-empty">
-                  No extensions installed. The built-in themes are always available in Appearance.
-                </p>
-              ) : (
-                <div className="settings-list extensions-list">
-                  {extensionList.map((extension) => (
-                    <div className="extensions-item" key={extension.id}>
-                      <div className="extensions-item-head">
-                        <span className="extensions-item-title">
-                          {extension.name}
-                          <code>v{extension.version}</code>
-                        </span>
-                        <span className={`extensions-badge status-${extension.status}`}>
-                          {extension.status}
-                        </span>
-                      </div>
-                      <div className="extensions-item-meta">
-                        <code>{extension.id}</code>
-                        {extension.publisher ? <span>{extension.publisher}</span> : null}
-                      </div>
-                      {extension.description ? (
-                        <p className="extensions-item-desc">{extension.description}</p>
-                      ) : null}
-                      {extension.themes.length > 0 ? (
-                        <p className="extensions-item-themes">
-                          Themes: {extension.themes.map((theme) => theme.title).join(', ')}
-                        </p>
-                      ) : null}
-                      {extension.execution === 'sandbox' ? (
-                        <>
-                          <div className="extensions-item-meta">
-                            <span className="extensions-tag">
-                              Sandbox API v{extension.pluginApi ?? 1}
-                            </span>
-                            <span className="extensions-capabilities">
-                              {describeCapabilities(extension.capabilities)}
-                            </span>
-                          </div>
-                          {extension.status === 'awaiting_consent' ? (
-                            <div className="extensions-consent-box">
-                              <p>
-                                This plugin stays paused until you approve the permissions above.
-                              </p>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="primary"
-                                disabled={busy || consentBusyId === extension.id}
-                                onClick={() => void grantConsent(extension)}
-                              >
-                                {consentBusyId === extension.id ? 'Approving…' : 'Approve & Enable'}
-                              </Button>
-                            </div>
-                          ) : null}
-                          {extension.runtimeError ? (
-                            <p className="extensions-item-error">{extension.runtimeError}</p>
-                          ) : null}
-                          {extension.settingsSchema.length > 0 && extension.consentGranted ? (
-                            <div className="extensions-settings-block">
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                onClick={() =>
-                                  setPluginSettingsId((current) =>
-                                    current === extension.id ? null : extension.id,
-                                  )
-                                }
-                              >
-                                {pluginSettingsId === extension.id
-                                  ? 'Hide plugin settings'
-                                  : 'Plugin settings'}
-                              </Button>
-                              {pluginSettingsId === extension.id ? (
-                                <PluginSettingsForm
-                                  client={client}
-                                  extension={extension}
-                                  onError={setError}
-                                />
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </>
-                      ) : null}
-                      {extension.error ? (
-                        <p className="extensions-item-error">{extension.error}</p>
-                      ) : null}
-                      <div className="extensions-item-actions">
-                        <label className="settings-check">
-                          <input
-                            type="checkbox"
-                            checked={extension.enabled}
-                            disabled={busy || !extension.consentGranted}
-                            onChange={(event) =>
-                              void setExtensionEnabled(extension, event.target.checked)
-                            }
-                          />
-                          Enabled
-                        </label>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          disabled={busy}
-                          onClick={() => void removeExtension(extension)}
-                        >
-                          Remove
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
 
-            <div className="settings-section">
-              <span className="section-label">Workspace</span>
-              <label className="field">
-                <span>
-                  Worktree root <em>optional</em>
-                </span>
-                <input
-                  value={worktreeRoot}
-                  onChange={(event) => setWorktreeRoot(event.target.value)}
-                  placeholder={info?.defaultWorktreesRoot ?? 'Default worktree folder'}
-                  maxLength={2000}
-                  spellCheck={false}
-                />
-                <small className="field-hint">
-                  New worktrees are created here. Empty uses{' '}
-                  <code>{info?.defaultWorktreesRoot ?? 'the default worktree folder'}</code>.
-                  Existing worktrees keep their paths; nothing is moved. An unusable folder is
-                  reported when a task is created.
-                </small>
-              </label>
-              <label className="settings-check">
-                <input
-                  type="checkbox"
-                  checked={copyEnvFiles}
-                  onChange={(event) => setCopyEnvFiles(event.target.checked)}
-                />
-                Copy <code>.env</code> files into new worktrees
-              </label>
-              <small className="field-hint">
-                Off by default: copied keys can end up in a workspace that does not ignore them.
-                Copies are always refused when either file resolves outside the project or the
-                worktree.
-              </small>
-            </div>
-
-            <div className="settings-section">
-              <span className="section-label">Harnesses</span>
-              <div className="settings-list harness-list">
-                {profiles.map((profile) => {
-                  const enabled = !disabled.has(profile.id);
-                  return (
-                    <div className="settings-harness" key={profile.id}>
-                      <label className="settings-row">
-                        <input
-                          type="checkbox"
-                          checked={enabled}
-                          onChange={(event) => toggle(profile.id, event.target.checked)}
-                        />
-                        <span className="settings-row-main">
-                          <span className="settings-row-title">
-                            {profile.label}
-                            <code>{profile.command}</code>
-                          </span>
-                          <span className="settings-row-sub">{profile.description}</span>
-                        </span>
-                        <span className={`settings-avail ${profile.available ? 'ok' : ''}`}>
-                          {profile.available ? 'found' : 'not found'}
-                        </span>
-                      </label>
-                      <input
-                        className="harness-args"
-                        value={harnessArgs[profile.id] ?? ''}
-                        onChange={(event) => setArgs(profile.id, event.target.value)}
-                        placeholder="Extra launch arguments, e.g. --model opus"
-                        maxLength={2000}
-                        spellCheck={false}
-                        aria-label={`${profile.label} launch arguments`}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-              <small className="field-hint">
-                Arguments are added after the profile command and before resume flags. Quotes keep
-                words together.
-              </small>
-            </div>
-
-            <div className="settings-section">
-              <span className="section-label">New tab</span>
-              <label className="field">
-                <span>Plus button starts</span>
-                <select
-                  className="settings-select"
-                  value={newSessionDefault}
-                  onChange={(event) =>
-                    setNewSessionDefault(event.target.value as NewSessionDefault)
-                  }
-                >
-                  <option value="ask">Ask every time</option>
-                  {profiles.map((profile) => (
-                    <option key={profile.id} value={profile.id}>
-                      {profile.label}
-                      {disabled.has(profile.id)
-                        ? ' (disabled)'
-                        : profile.available
-                          ? ''
-                          : ' (not found)'}
-                    </option>
-                  ))}
-                </select>
-                <small className="field-hint">
-                  The plus button starts this profile directly. The arrow next to it always opens
-                  the full picker. A disabled or missing default opens the picker instead.
-                </small>
-              </label>
-            </div>
-
-            <div className="settings-section">
-              <span className="section-label">Custom command</span>
-              <label className="field">
-                <span>
-                  Command <em>optional</em>
-                </span>
-                <input
-                  value={customCommand}
-                  onChange={(event) => setCustomCommand(event.target.value)}
-                  placeholder="my-agent or C:\Tools\my-agent.cmd"
-                  maxLength={2000}
-                  spellCheck={false}
-                />
-                <small className="field-hint">
-                  An executable on PATH or a full path. It starts in the task workspace and has no
-                  resume support. Clear the field to hide it.
-                </small>
-              </label>
-              <label className="field">
-                <span>Launch arguments</span>
-                <input
-                  value={harnessArgs.custom ?? ''}
-                  onChange={(event) => setArgs('custom', event.target.value)}
-                  placeholder="Extra launch arguments"
-                  maxLength={2000}
-                  spellCheck={false}
-                />
-              </label>
-            </div>
-
-            <div className="settings-section">
-              <span className="section-label">Updates</span>
-              <div className="update-card">
-                <div className="update-head">
-                  <div className="update-main">
-                    <span className={`update-state state-${updateStatus?.state ?? 'idle'}`}>
-                      {updateTitle(updateStatus)}
+            <div
+              className="settings-nav-list"
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label="Settings sections"
+              onKeyDown={onTablistKeyDown}
+            >
+              {SETTINGS_CATEGORIES.map((category) => {
+                const selected = category.id === activeCategory;
+                const matched = matchingCategories.includes(category.id);
+                return (
+                  <button
+                    key={category.id}
+                    type="button"
+                    role="tab"
+                    id={`settings-tab-${category.id}`}
+                    className={`settings-nav-item${searching && !matched ? ' inactive' : ''}`}
+                    aria-selected={selected}
+                    aria-controls="settings-panel"
+                    tabIndex={selected ? 0 : -1}
+                    data-settings-tab={category.id}
+                    ref={(element) => {
+                      tabRefs.current.set(category.id, element);
+                    }}
+                    onClick={() => selectCategory(category.id)}
+                  >
+                    <span className="settings-nav-icon" aria-hidden="true">
+                      <SettingsCategoryIcon id={category.id} />
                     </span>
-                    <span className="update-meta">
-                      version {updateStatus?.currentVersion ?? '—'}
-                      {updateStatus?.availableVersion ? ` → ${updateStatus.availableVersion}` : ''}
-                      {' · '}
-                      {updateStatus?.feedUrl ? 'feed configured' : 'no feed'}
-                    </span>
-                  </div>
-                  <div className="update-actions">
-                    {updateStatus?.state === 'downloaded' ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="primary"
-                        onClick={() => void installUpdate()}
-                      >
-                        Install and restart
-                      </Button>
+                    <span className="settings-nav-label">{category.label}</span>
+                    {category.id === 'extensions' && extensionList.length > 0 ? (
+                      <span className="settings-nav-badge" aria-hidden="true">
+                        {extensionList.length}
+                      </span>
                     ) : null}
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={!canCheck}
-                      onClick={() => void checkUpdates()}
-                    >
-                      {updateStatus?.state === 'checking' ? 'Checking…' : 'Check now'}
-                    </Button>
-                  </div>
-                </div>
-                {updateStatus?.message ? (
-                  <p className="update-message">{updateStatus.message}</p>
-                ) : null}
-                {typeof updateStatus?.percent === 'number' ? (
-                  <div className="update-progress">
-                    <span style={{ width: `${updateStatus.percent}%` }} />
-                  </div>
-                ) : null}
-              </div>
-              <label className="settings-check">
-                <input
-                  type="checkbox"
-                  checked={updatesEnabled}
-                  onChange={(event) => setUpdatesEnabled(event.target.checked)}
-                />
-                Check for updates automatically
-              </label>
-              <label className="field">
-                <span>
-                  Update feed <em>optional</em>
-                </span>
-                <input
-                  value={updateFeedUrl}
-                  onChange={(event) => setUpdateFeedUrl(event.target.value)}
-                  placeholder={DEFAULT_UPDATE_FEED_URL}
-                  maxLength={2000}
-                  spellCheck={false}
-                />
-                <small className="field-hint">
-                  A static directory serving electron-updater&apos;s <code>latest.yml</code>.
-                  Packaged builds use the built-in GitHub Releases feed when this is empty and check
-                  on launch and every six hours. Turning the switch off stops every check and drops
-                  a downloaded installer; <code>NEST_UPDATE_URL</code> overrides the address.
-                </small>
-              </label>
+                    {category.id === 'updates' &&
+                    (updateStatus?.state === 'available' ||
+                      updateStatus?.state === 'downloaded') ? (
+                      <span className="settings-nav-dot" aria-hidden="true" />
+                    ) : null}
+                  </button>
+                );
+              })}
             </div>
-          </>
-        )}
 
-        <footer className="modal-foot">
+            <p className="settings-nav-hint">
+              {searching
+                ? `${matchingCategories.length} of ${SETTINGS_CATEGORIES.length} sections shown`
+                : 'Unsaved edits preview live and revert on Cancel.'}
+            </p>
+          </nav>
+
+          <div
+            className="settings-content"
+            role="tabpanel"
+            id="settings-panel"
+            aria-labelledby={`settings-tab-${activeCategory}`}
+            ref={contentRef}
+          >
+            {profiles === null && !error ? (
+              <SettingsListSkeleton />
+            ) : profiles === null ? (
+              <div className="settings-loading">Could not load settings.</div>
+            ) : visibleCategories.length === 0 ? (
+              <p className="settings-empty">No settings match “{query.trim()}”.</p>
+            ) : (
+              visibleCategories.map((id) => {
+                const meta = settingsCategoryMeta(id);
+                return (
+                  <div className="settings-pane" key={id}>
+                    <div className="settings-pane-head">
+                      <h3>{meta.label}</h3>
+                      <p>{meta.description}</p>
+                    </div>
+                    {renderSection(id)}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <footer className="modal-foot settings-foot">
+          <span className="settings-dirty" role="status">
+            {dirty ? 'Unsaved changes' : ''}
+          </span>
           <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
@@ -1188,317 +866,4 @@ export function SettingsDialog({
       </div>
     </div>
   );
-}
-
-/**
- * The typed form of one plugin's settings. The host draws the inputs, so a
- * plugin declares keys, types and defaults but never renders a field itself.
- */
-function PluginSettingsForm({
-  client,
-  extension,
-  onError,
-}: {
-  client: NestClient;
-  extension: ExtensionRecord;
-  onError: (message: string) => void;
-}) {
-  const [values, setValues] = useState<PluginSettingValues | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
-  const aliveRef = useRef(true);
-
-  useEffect(() => {
-    aliveRef.current = true;
-    return () => {
-      aliveRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    void client
-      .invoke('extensions.getPluginSettings', { id: extension.id })
-      .then((loaded) => {
-        if (cancelled) return;
-        // Declared defaults fill the keys the plugin has not written yet.
-        const next: PluginSettingValues = {};
-        for (const definition of extension.settingsSchema) {
-          next[definition.key] = definition.default;
-        }
-        setValues({ ...next, ...loaded });
-      })
-      .catch((loadError: unknown) => {
-        if (!cancelled) onError(errorMessage(loadError));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, extension.id, extension.settingsSchema, onError]);
-
-  const setValue = (key: string, value: string | number | boolean): void => {
-    setValues((prev) => (prev ? { ...prev, [key]: value } : prev));
-  };
-
-  const save = async (): Promise<void> => {
-    if (!values) return;
-    setBusy(true);
-    setStatus(null);
-    try {
-      const saved = await client.invoke('extensions.updatePluginSettings', {
-        id: extension.id,
-        values,
-      });
-      if (!aliveRef.current) return;
-      setValues(saved);
-      setStatus('Plugin settings saved');
-    } catch (saveError) {
-      if (aliveRef.current) onError(errorMessage(saveError));
-    } finally {
-      if (aliveRef.current) setBusy(false);
-    }
-  };
-
-  if (!values) return <p className="extensions-settings-loading">Loading plugin settings…</p>;
-
-  return (
-    <div className="extensions-settings">
-      {extension.settingsSchema.map((definition) => (
-        <PluginSettingField
-          key={definition.key}
-          definition={definition}
-          value={values[definition.key] ?? definition.default}
-          onChange={(value) => setValue(definition.key, value)}
-        />
-      ))}
-      <div className="extensions-settings-actions">
-        <Button
-          type="button"
-          size="sm"
-          variant="primary"
-          disabled={busy}
-          onClick={() => void save()}
-        >
-          {busy ? 'Saving…' : 'Save plugin settings'}
-        </Button>
-        {status ? <span className="extensions-settings-status">{status}</span> : null}
-      </div>
-    </div>
-  );
-}
-
-/** One declared setting, drawn as the input its type asks for. */
-function PluginSettingField({
-  definition,
-  value,
-  onChange,
-}: {
-  definition: PluginSettingDefinition;
-  value: string | number | boolean;
-  onChange: (value: string | number | boolean) => void;
-}) {
-  const hint = definition.description ? (
-    <small className="field-hint">{definition.description}</small>
-  ) : null;
-
-  if (definition.type === 'boolean') {
-    return (
-      <div className="extensions-settings-row">
-        <label className="settings-check">
-          <input
-            type="checkbox"
-            checked={Boolean(value)}
-            onChange={(event) => onChange(event.target.checked)}
-          />
-          {definition.title}
-        </label>
-        {hint}
-      </div>
-    );
-  }
-
-  if (definition.type === 'string') {
-    return (
-      <label className="field">
-        <span>{definition.title}</span>
-        <input
-          value={String(value)}
-          maxLength={definition.maxLength}
-          spellCheck={false}
-          onChange={(event) => onChange(event.target.value)}
-        />
-        {hint}
-      </label>
-    );
-  }
-
-  return (
-    <PluginNumberField
-      title={definition.title}
-      value={Number(value)}
-      integer={definition.type === 'integer'}
-      min={definition.minimum}
-      max={definition.maximum}
-      hint={hint}
-      onChange={onChange}
-    />
-  );
-}
-
-/**
- * A declared numeric setting. The box keeps its own text so the user can clear
- * it and retype freely: a finite number inside the declared range reaches the
- * plugin on every valid keystroke, and blur or Enter commits a clamped value.
- */
-function PluginNumberField({
-  title,
-  value,
-  integer,
-  min,
-  max,
-  hint,
-  onChange,
-}: {
-  title: string;
-  value: number;
-  integer: boolean;
-  min?: number | undefined;
-  max?: number | undefined;
-  hint: ReactNode;
-  onChange: (value: number) => void;
-}) {
-  const [text, setText] = useState(String(value));
-
-  // A saved value, or one reloaded from the plugin, is the new baseline.
-  useEffect(() => {
-    setText(String(value));
-  }, [value]);
-
-  const inRange = (parsed: number): boolean =>
-    (min === undefined || parsed >= min) && (max === undefined || parsed <= max);
-
-  const commit = (): void => {
-    const parsed = Number(text);
-    if (!Number.isFinite(parsed)) {
-      setText(String(value));
-      return;
-    }
-    let clamped = parsed;
-    if (min !== undefined) clamped = Math.max(min, clamped);
-    if (max !== undefined) clamped = Math.min(max, clamped);
-    if (integer) clamped = Math.round(clamped);
-    onChange(clamped);
-    setText(String(clamped));
-  };
-
-  return (
-    <label className="field">
-      <span>{title}</span>
-      <input
-        type="number"
-        value={text}
-        min={min}
-        max={max}
-        step={integer ? 1 : 'any'}
-        onChange={(event) => {
-          // The box keeps what was typed, including an empty one, so digits can
-          // be deleted; only a finite in-range number is passed on.
-          const next = event.target.value;
-          setText(next);
-          if (next.trim() === '') return;
-          const parsed = Number(next);
-          if (!Number.isFinite(parsed) || !inRange(parsed)) return;
-          onChange(parsed);
-        }}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') commit();
-        }}
-      />
-      {hint}
-    </label>
-  );
-}
-
-function NumberField({
-  label,
-  value,
-  min,
-  max,
-  step = 1,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  onChange: (value: number) => void;
-}) {
-  const [text, setText] = useState(String(value));
-
-  useEffect(() => {
-    setText(String(value));
-  }, [value]);
-
-  const commit = (): void => {
-    const parsed = Number(text);
-    if (!Number.isFinite(parsed)) {
-      setText(String(value));
-      return;
-    }
-    const clamped = Math.min(max, Math.max(min, parsed));
-    onChange(clamped);
-    setText(String(clamped));
-  };
-
-  return (
-    <label className="field">
-      <span>{label}</span>
-      <input
-        type="number"
-        value={text}
-        min={min}
-        max={max}
-        step={step}
-        onChange={(event) => {
-          // A valid in-range value applies immediately so the terminal preview
-          // follows the field; clamping still happens on blur and Enter.
-          const next = event.target.value;
-          setText(next);
-          if (next.trim() === '') return;
-          const parsed = Number(next);
-          if (Number.isFinite(parsed) && parsed >= min && parsed <= max) onChange(parsed);
-        }}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') commit();
-        }}
-      />
-    </label>
-  );
-}
-
-function updateTitle(status: UpdateStatus | null): string {
-  if (!status) return 'Updates unavailable';
-  switch (status.state) {
-    case 'idle':
-      return 'Ready to check';
-    case 'disabled':
-      return 'Updates disabled';
-    case 'checking':
-      return 'Checking for updates…';
-    case 'available':
-      return `Version ${status.availableVersion ?? 'new'} found`;
-    case 'not-available':
-      return 'Up to date';
-    case 'downloading':
-      return status.percent === null ? 'Downloading…' : `Downloading ${status.percent}%`;
-    case 'downloaded':
-      return `Version ${status.availableVersion ?? 'new'} ready`;
-    case 'error':
-      return 'Update check failed';
-    default:
-      return 'Updates unavailable';
-  }
 }

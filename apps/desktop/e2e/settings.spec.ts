@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { _electron as electron, type ElectronApplication } from 'playwright';
+import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import type { NestBridge } from '@nest/shared';
 import { DEFAULT_DIFF_APPEARANCE, DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
 import { openNewTabPicker } from './helpers';
@@ -21,6 +21,18 @@ let repoPath = '';
 
 function git(args: string[], cwd: string): void {
   execFileSync('git', args, { cwd, stdio: 'ignore', windowsHide: true });
+}
+
+/** Opens Settings, then switches to one category tab (idempotent). */
+async function openSettingsTab(page: Page, name: string): Promise<void> {
+  const modal = page.locator('.settings-modal');
+  if ((await modal.count()) === 0) {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  }
+  await expect(modal).toBeVisible();
+  const tab = modal.getByRole('tab', { name, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
 }
 
 test.beforeAll(() => {
@@ -59,7 +71,11 @@ test('lists installed fonts and remembers the selected families', async () => {
     const settings = page.getByRole('button', { name: 'Settings', exact: true });
     await settings.click();
     const selections = [];
-    for (const label of ['UI font', 'Terminal font']) {
+    for (const { label, tab } of [
+      { label: 'UI font', tab: 'Appearance' },
+      { label: 'Terminal font', tab: 'Terminal' },
+    ] as const) {
+      await openSettingsTab(page, tab);
       const field = page.getByRole('combobox', { name: label, exact: true });
       await expect(field).toHaveValue('');
       await page
@@ -69,12 +85,14 @@ test('lists installed fonts and remembers the selected families', async () => {
       await expect(installed).toBeAttached();
       const value = (await installed.getAttribute('value'))!;
       await field.selectOption(value);
-      selections.push({ field, value });
+      selections.push({ field, tab, value });
     }
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.locator('.settings-modal')).toBeHidden();
-    await settings.click();
-    for (const { field, value } of selections) await expect(field).toHaveValue(value);
+    for (const { field, tab, value } of selections) {
+      await openSettingsTab(page, tab);
+      await expect(field).toHaveValue(value);
+    }
   } finally {
     await app.close();
   }
@@ -133,21 +151,30 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(page.locator('.settings-modal')).toBeVisible();
+
+    // Harnesses: the profile toggles, their launch arguments and the custom command.
+    await openSettingsTab(page, 'Harnesses');
     expect(await page.locator('.settings-row').count()).toBeGreaterThanOrEqual(7);
-    await expect(page.locator('.update-state')).toHaveText('Updates disabled');
     const customSection = page.locator('.settings-section').filter({ hasText: 'Custom command' });
     const customCommandField = customSection.locator('.field').filter({ hasText: 'Command' });
-    const feedField = page.locator('.field').filter({ hasText: 'Update feed' });
-    const fontSizeField = page.getByRole('spinbutton', { name: 'Font size', exact: true });
-
     const fakeRow = page.locator('.settings-row').filter({ hasText: 'Fake harness' });
     await expect(fakeRow.locator('input')).toBeChecked();
     await fakeRow.locator('input').uncheck();
     await page.getByLabel('Fake harness launch arguments').fill('--demo');
+    await customCommandField.locator('input').fill('node');
+
+    // Terminal: the font size follows the field.
+    await openSettingsTab(page, 'Terminal');
+    const fontSizeField = page.getByRole('spinbutton', { name: 'Font size', exact: true });
     await fontSizeField.fill('15');
     await fontSizeField.press('Enter');
-    await customCommandField.locator('input').fill('node');
+
+    // Updates: the status card and the feed.
+    await openSettingsTab(page, 'Updates & About');
+    await expect(page.locator('.update-state')).toHaveText('Updates disabled');
+    const feedField = page.locator('.field').filter({ hasText: 'Update feed' });
     await feedField.locator('input').fill('https://updates.example.com/nest/');
+
     await page.getByRole('button', { name: 'Save', exact: true }).click();
 
     await expect(page.locator('.settings-modal')).toHaveCount(0);
@@ -206,11 +233,14 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(page.locator('.settings-modal')).toBeVisible();
+    await openSettingsTab(page, 'Harnesses');
     await expect(fakeRow.locator('input')).not.toBeChecked();
     await expect(customCommandField.locator('input')).toHaveValue('node');
-    await expect(feedField.locator('input')).toHaveValue('https://updates.example.com/nest/');
     await expect(page.getByLabel('Fake harness launch arguments')).toHaveValue('--demo');
+    await openSettingsTab(page, 'Terminal');
     await expect(fontSizeField).toHaveValue('15');
+    await openSettingsTab(page, 'Updates & About');
+    await expect(feedField.locator('input')).toHaveValue('https://updates.example.com/nest/');
     await expect(page.locator('.update-meta')).toContainText('feed configured');
   } finally {
     await app.close();
@@ -252,6 +282,9 @@ test('previews, saves, and restores UI appearance settings (theme, density, acce
     await page.getByRole('button', { name: 'Light', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await page.getByLabel('UI density').fill('1.2');
+
+    // Diff: its own font, size and contrast live on their own tab.
+    await openSettingsTab(page, 'Diff');
     await page.getByLabel('Diff font size').fill('18');
     await page.getByLabel('Change contrast').selectOption('subtle');
     await expect(page.locator('.diff-appearance-preview .diff-add')).toHaveCSS(
@@ -284,6 +317,7 @@ test('previews, saves, and restores UI appearance settings (theme, density, acce
     await page.getByRole('button', { name: 'Light', exact: true }).click();
     await page.getByLabel('UI density').fill('1.15');
     await page.getByRole('button', { name: 'Teal accent' }).click();
+    await openSettingsTab(page, 'Diff');
     await page.getByRole('combobox', { name: /^Diff font\b/ }).selectOption('custom');
     await page.getByLabel('Custom diff font stack').fill('Consolas, monospace');
     await page.getByLabel('Diff font size').fill('17');
