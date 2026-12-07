@@ -4,6 +4,8 @@ import {
   baseRefLabel,
   blockedReason,
   defaultHarnessId,
+  parentDirOf,
+  parentDirSourceLabel,
   startFailureMessage,
   taskToSelect,
 } from './newTask';
@@ -52,6 +54,13 @@ describe('dialog summary', () => {
     baseRef: 'origin/main',
     baseSource: 'project',
     baseAvailable: true,
+    folderName: 'fix-x',
+    parentDir: 'C:/worktrees/repo',
+    parentDirSource: 'sibling',
+    workspacePathAvailable: true,
+    workspacePathError: null,
+    branchAvailable: true,
+    branchError: null,
   };
 
   it('labels the effective base and where it came from', () => {
@@ -72,6 +81,70 @@ describe('dialog summary', () => {
     expect(blockedReason(null, 'project not found', 'Fix x')).toBe('project not found');
     // Before the first preview answer arrives there is nothing to complain about.
     expect(blockedReason(null, null, 'Fix x')).toBeNull();
+  });
+
+  it('blocks a worktree path that is not available, with or without a reason', () => {
+    expect(
+      blockedReason(
+        {
+          ...preview,
+          workspacePathAvailable: false,
+          workspacePathError: 'Directory already exists',
+        },
+        null,
+        'Fix x',
+      ),
+    ).toBe('Directory already exists');
+    expect(
+      blockedReason(
+        { ...preview, workspacePathAvailable: false, workspacePathError: null },
+        null,
+        'Fix x',
+      ),
+    ).toBe('Worktree path is not available');
+  });
+
+  it('blocks a branch that is not available, with or without a reason', () => {
+    expect(
+      blockedReason(
+        { ...preview, branchAvailable: false, branchError: 'Branch nest/fix-x already exists' },
+        null,
+        'Fix x',
+      ),
+    ).toBe('Branch nest/fix-x already exists');
+    expect(
+      blockedReason({ ...preview, branchAvailable: false, branchError: null }, null, 'Fix x'),
+    ).toBe('Branch name is not available');
+  });
+});
+
+describe('worktree parent directory', () => {
+  it('labels where the parent directory came from', () => {
+    expect(parentDirSourceLabel('explicit')).toBe('custom folder');
+    expect(parentDirSourceLabel('settings')).toBe('from settings');
+    expect(parentDirSourceLabel('env')).toBe('from environment');
+    expect(parentDirSourceLabel('sibling')).toBe('next to repository');
+  });
+
+  it('strips the last segment with either separator', () => {
+    expect(parentDirOf('C:\\worktrees\\repo\\fix-x')).toBe('C:\\worktrees\\repo');
+    expect(parentDirOf('C:/worktrees/repo/fix-x')).toBe('C:/worktrees/repo');
+  });
+
+  it('ignores trailing separators', () => {
+    expect(parentDirOf('C:\\worktrees\\repo\\fix-x\\')).toBe('C:\\worktrees\\repo');
+    expect(parentDirOf('C:/worktrees/repo/fix-x/')).toBe('C:/worktrees/repo');
+    expect(parentDirOf('C:/worktrees/repo/fix-x//')).toBe('C:/worktrees/repo');
+  });
+
+  it('keeps a drive root absolute', () => {
+    expect(parentDirOf('C:\\repo')).toBe('C:\\');
+    expect(parentDirOf('C:\\')).toBe('C:\\');
+  });
+
+  it('handles a path without a parent segment', () => {
+    expect(parentDirOf('/repo')).toBe('/');
+    expect(parentDirOf('')).toBe('');
   });
 });
 

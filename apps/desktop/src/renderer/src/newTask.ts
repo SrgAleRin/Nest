@@ -35,6 +35,18 @@ const BASE_SOURCE_LABELS: Record<TaskPreview['baseSource'], string> = {
   current: 'current branch (no project default)',
 };
 
+const PARENT_SOURCE_LABELS: Record<TaskPreview['parentDirSource'], string> = {
+  explicit: 'custom folder',
+  settings: 'from settings',
+  env: 'from environment',
+  sibling: 'next to repository',
+};
+
+/** `custom folder`, `from settings`, `from environment` or `next to repository`. */
+export function parentDirSourceLabel(source: TaskPreview['parentDirSource']): string {
+  return PARENT_SOURCE_LABELS[source];
+}
+
 /** `origin/main · project default`, or a dash while nothing is known yet. */
 export function baseRefLabel(preview: TaskPreview | null): string {
   if (!preview?.baseRef) return '—';
@@ -55,7 +67,32 @@ export function blockedReason(
   if (!preview) return null;
   if (!preview.baseRef) return 'No base branch: check out a branch in the project first';
   if (!preview.baseAvailable) return `Base branch ${preview.baseRef} does not exist`;
+  if (!preview.workspacePathAvailable) {
+    return preview.workspacePathError ?? 'Worktree path is not available';
+  }
+  if (!preview.branchAvailable) return preview.branchError ?? 'Branch name is not available';
   return null;
+}
+
+/**
+ * Directory one level above `filePath` as pure string manipulation: the
+ * renderer seeds the folder picker with it and never imports `node:path`.
+ * Trailing separators are ignored, and a drive root keeps its separator
+ * (`C:\repo` becomes `C:\`).
+ */
+export function parentDirOf(filePath: string): string {
+  const value = filePath.trim();
+  const trimmed = value.replace(/[\\/]+$/, '');
+  if (trimmed.length === 0) return value;
+  const separator = value.slice(trimmed.length, trimmed.length + 1);
+  // A bare drive root has no parent above it; keep it usable as a default path.
+  if (/^[A-Za-z]:$/.test(trimmed)) return `${trimmed}${separator || '\\'}`;
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (cut < 0) return trimmed;
+  const parent = trimmed.slice(0, cut);
+  if (parent.length === 0) return trimmed.slice(0, 1);
+  if (/^[A-Za-z]:$/.test(parent)) return `${parent}${trimmed.slice(cut, cut + 1)}`;
+  return parent;
 }
 
 /**

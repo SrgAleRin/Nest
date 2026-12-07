@@ -8,7 +8,14 @@ import type {
 } from '@nest/shared';
 import { Button } from '@nest/ui';
 import type { TaskPreview } from '@nest/shared';
-import { STEP_LABELS, baseRefLabel, blockedReason, defaultHarnessId } from '../newTask';
+import {
+  STEP_LABELS,
+  baseRefLabel,
+  blockedReason,
+  defaultHarnessId,
+  parentDirOf,
+  parentDirSourceLabel,
+} from '../newTask';
 import { errorMessage } from '../utils';
 
 export type NewTaskLocation = 'worktree' | 'checkout';
@@ -18,6 +25,12 @@ export interface NewTaskSubmission {
   title?: string;
   /** Empty means the project default; core resolves the effective ref either way. */
   baseRef?: string;
+  /** Explicit parent directory override; omitted uses core's default (sibling/settings/env). */
+  parentDir?: string;
+  /** Explicit worktree folder name; independent of branch. */
+  folderName?: string;
+  /** Explicit new git branch name; independent of folderName. */
+  branch?: string;
   setupScript?: string | null;
   harnessId?: string;
   /** `Create & start` starts the chosen profile right after the task exists. */
@@ -72,6 +85,13 @@ export function NewTaskDialog({
   const [location, setLocation] = useState<NewTaskLocation>('worktree');
   const [title, setTitle] = useState('');
   const [baseRef, setBaseRef] = useState(initialBaseRef ?? '');
+  // Empty means "let core decide": the placeholder and the preview show the
+  // effective value, and neither field is overwritten by an arriving preview.
+  const [parentDir, setParentDir] = useState('');
+  const [folderName, setFolderName] = useState('');
+  const [branch, setBranch] = useState('');
+  const [browsingParent, setBrowsingParent] = useState(false);
+  const [browseError, setBrowseError] = useState<string | null>(null);
   const [setupScript, setSetupScript] = useState(project.setupScript ?? '');
   const seededBase = useRef(false);
   const [harnessId, setHarnessId] = useState(() => defaultHarnessId(harnesses, newSessionDefault));
@@ -98,7 +118,9 @@ export function NewTaskDialog({
   }, [harnessId, harnesses, newSessionDefault]);
 
   // The effective branch, path and base come from core, so the dialog never
-  // guesses what `tasks.create` will do (slug collisions included).
+  // guesses what `tasks.create` will do (slug collisions included). The three
+  // overrides are sent only when they are non-empty, so clearing a field hands
+  // that decision straight back to core.
   useEffect(() => {
     if (location !== 'worktree') {
       setPreview(null);
@@ -112,6 +134,9 @@ export function NewTaskDialog({
           projectId: project.id,
           ...(title.trim() ? { title: title.trim() } : {}),
           ...(baseRef.trim() ? { baseRef: baseRef.trim() } : {}),
+          ...(parentDir.trim() ? { parentDir: parentDir.trim() } : {}),
+          ...(folderName.trim() ? { folderName: folderName.trim() } : {}),
+          ...(branch.trim() ? { branch: branch.trim() } : {}),
         })
         .then((result) => {
           if (cancelled) return;
@@ -123,12 +148,27 @@ export function NewTaskDialog({
           setPreview(null);
           setPreviewError(errorMessage(cause));
         });
-    }, 180);
+    }, 150);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [client, project.id, location, title, baseRef]);
+  }, [client, project.id, location, title, baseRef, parentDir, folderName, branch]);
+
+  /** Native folder picker; the seed is the override, the preview or the project's parent. */
+  const browseParent = async () => {
+    const seed = parentDir.trim() || preview?.parentDir || parentDirOf(project.path);
+    setBrowsingParent(true);
+    setBrowseError(null);
+    try {
+      const picked = await client.invoke('dialog.pickDirectory', seed ? { defaultPath: seed } : {});
+      if (picked) setParentDir(picked);
+    } catch (cause) {
+      setBrowseError(errorMessage(cause));
+    } finally {
+      setBrowsingParent(false);
+    }
+  };
 
   const worktree = location === 'worktree';
   const blocked = worktree ? blockedReason(preview, previewError, title) : null;
@@ -138,6 +178,9 @@ export function NewTaskDialog({
     location: 'worktree',
     title: title.trim(),
     ...(baseRef.trim() ? { baseRef: baseRef.trim() } : {}),
+    ...(parentDir.trim() ? { parentDir: parentDir.trim() } : {}),
+    ...(folderName.trim() ? { folderName: folderName.trim() } : {}),
+    ...(branch.trim() ? { branch: branch.trim() } : {}),
     setupScript: setupScript.trim() ? setupScript.trim() : null,
     ...(harnessId ? { harnessId } : {}),
     start,
@@ -157,7 +200,7 @@ export function NewTaskDialog({
   return (
     <div className="modal-overlay" onMouseDown={onClose}>
       <form
-        className="modal"
+        className="modal modal-new-task"
         onMouseDown={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault();
@@ -223,6 +266,12 @@ export function NewTaskDialog({
             </dd>
           </div>
           <div>
+            <dt>Folder</dt>
+            <dd data-testid="preview-folder">
+              <code>{worktree ? (preview?.folderName ?? '—') : 'project folder'}</code>
+            </dd>
+          </div>
+          <div>
             <dt>Path</dt>
             <dd
               data-testid="preview-path"
@@ -269,6 +318,82 @@ export function NewTaskDialog({
                 maxLength={250}
               />
             </label>
+
+            <div className="field">
+              <span>
+                Worktree location{' '}
+                <em>
+                  {preview ? parentDirSourceLabel(preview.parentDirSource) : 'next to repository'}
+                </em>
+              </span>
+              <div className="field-input-row">
+                <input
+                  aria-label="Worktree location"
+                  data-testid="input-parent-dir"
+                  value={parentDir}
+                  onChange={(event) => setParentDir(event.target.value)}
+                  placeholder={preview?.parentDir ?? parentDirOf(project.path)}
+                  spellCheck={false}
+                  maxLength={2000}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={browsingParent}
+                  onClick={() => void browseParent()}
+                >
+                  Browse…
+                </Button>
+                {parentDir.trim() ? (
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setParentDir('')}>
+                    Reset
+                  </Button>
+                ) : null}
+              </div>
+              {browseError ? <small className="field-error">{browseError}</small> : null}
+              <small className="field-hint">
+                Leave it empty to keep the default parent folder.
+              </small>
+            </div>
+
+            <div className="field-row">
+              <label className="field">
+                <span>Folder name</span>
+                <input
+                  aria-label="Folder name"
+                  data-testid="input-folder-name"
+                  value={folderName}
+                  onChange={(event) => setFolderName(event.target.value)}
+                  placeholder={preview?.folderName ?? 'auto from title'}
+                  spellCheck={false}
+                  maxLength={200}
+                />
+                {preview && !preview.workspacePathAvailable && preview.workspacePathError ? (
+                  <small className="field-error">{preview.workspacePathError}</small>
+                ) : (
+                  <small className="field-hint">Directory name on disk.</small>
+                )}
+              </label>
+
+              <label className="field">
+                <span>Branch name</span>
+                <input
+                  aria-label="Branch name"
+                  data-testid="input-branch-name"
+                  value={branch}
+                  onChange={(event) => setBranch(event.target.value)}
+                  placeholder={preview?.branch ?? 'nest/task-name'}
+                  spellCheck={false}
+                  maxLength={250}
+                />
+                {preview && !preview.branchAvailable && preview.branchError ? (
+                  <small className="field-error">{preview.branchError}</small>
+                ) : (
+                  <small className="field-hint">New git branch.</small>
+                )}
+              </label>
+            </div>
 
             <label className="field">
               <span>Agent</span>

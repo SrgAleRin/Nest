@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { HarnessProfile, NestClient, Project } from '@nest/shared';
+import { NewTaskDialog } from './NewTaskDialog';
+
+/**
+ * The dialog as markup: the separate folder name, branch name and worktree
+ * location fields, the folder picker, and the facts block that still shows the
+ * preview of what core would create.
+ *
+ * The rules behind the values live in `newTask.ts` and are checked there.
+ */
+
+// The dialog only talks to the client from effects and handlers, and static
+// markup runs neither.
+const client = {
+  invoke: () => new Promise(() => {}),
+  on: () => () => {},
+} as unknown as NestClient;
+
+const project: Project = {
+  id: 'project-a',
+  name: 'nest',
+  path: 'C:\\repo\\nest',
+  setupScript: 'pnpm install',
+  defaultBaseRef: 'origin/main',
+  sortOrder: 0,
+  hidden: false,
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+
+const harnesses: HarnessProfile[] = [
+  {
+    id: 'fake',
+    label: 'Fake harness',
+    description: 'A harness the tests can launch.',
+    command: 'fake-harness',
+    args: [],
+    resumeArgs: [],
+    available: true,
+    source: 'builtin',
+  },
+];
+
+function render(): string {
+  return renderToStaticMarkup(
+    <NewTaskDialog
+      client={client}
+      project={project}
+      harnesses={harnesses}
+      newSessionDefault="ask"
+      busy={false}
+      step={null}
+      error={null}
+      retryStart={null}
+      onCreate={() => undefined}
+      onCancel={() => undefined}
+      onClose={() => undefined}
+      onRetryStart={() => undefined}
+    />,
+  );
+}
+
+/** The whole tag of one element, so attributes can be checked in any order. */
+function tag(html: string, testId: string): string {
+  const index = html.indexOf(`data-testid="${testId}"`);
+  if (index === -1) return '';
+  const start = html.lastIndexOf('<', index);
+  const end = html.indexOf('>', index);
+  return html.slice(start, end + 1);
+}
+
+describe('new task dialog', () => {
+  it('keeps the worktree a new task creates visible', () => {
+    const html = render();
+    expect(html).toContain('data-testid="preview-branch"');
+    expect(html).toContain('data-testid="preview-folder"');
+    expect(html).toContain('data-testid="preview-path"');
+    expect(html).toContain('data-testid="preview-base"');
+    expect(html).toContain('New worktree');
+    expect(html).toContain('Main checkout');
+    expect(html).toContain('data-testid="input-folder-name"');
+  });
+
+  it('edits the folder name and the branch name as two separate fields', () => {
+    const html = render();
+    const folder = tag(html, 'input-folder-name');
+    const branch = tag(html, 'input-branch-name');
+
+    expect(folder).toContain('aria-label="Folder name"');
+    expect(folder).toContain('placeholder="auto from title"');
+    expect(branch).toContain('aria-label="Branch name"');
+    expect(branch).toContain('placeholder="nest/task-name"');
+    // Neither field is filled in from a preview: empty means "core decides".
+    expect(folder).toContain('value=""');
+    expect(branch).toContain('value=""');
+  });
+
+  it('shows the worktree location with a picker and the default parent', () => {
+    const html = render();
+    const location = tag(html, 'input-parent-dir');
+
+    expect(location).toContain('aria-label="Worktree location"');
+    expect(location).toContain('placeholder="C:\\repo"');
+    expect(location).toContain('spellCheck="false"');
+    expect(html).toContain('Worktree location');
+    expect(html).toContain('next to repository');
+    expect(html).toContain('Browse…');
+    // Reset only appears once the user overrides the default.
+    expect(html).not.toContain('>Reset<');
+  });
+
+  it('keeps the existing accessible labels of the dialog', () => {
+    const html = render();
+    expect(html).toContain('aria-label="Title"');
+    expect(html).toContain('aria-label="Base branch"');
+    expect(html).toContain('aria-label="Agent"');
+    expect(html).toContain('aria-label="Setup script"');
+    expect(html).toContain('modal-new-task');
+  });
+});
