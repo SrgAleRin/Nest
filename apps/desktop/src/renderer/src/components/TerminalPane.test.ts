@@ -10,6 +10,8 @@ import {
   pushMountedSession,
   resolveActiveSessionId,
   resolveMountedSessions,
+  resolveTerminalKeyAction,
+  type TerminalKeyEvent,
 } from './TerminalPane';
 
 function session(id: string, taskId = 'task-a'): Session {
@@ -194,5 +196,99 @@ describe('TerminalPane first render', () => {
     // list, and the first render of the pane has not warmed the other task yet.
     expect(views(html)).toBe(1);
     expect(html).toContain('class="terminal-view active"');
+  });
+});
+
+function keyEvent(overrides: Partial<TerminalKeyEvent>): TerminalKeyEvent {
+  return {
+    type: 'keydown',
+    key: '',
+    ctrlKey: true,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    ...overrides,
+  };
+}
+
+describe('resolveTerminalKeyAction', () => {
+  const idle = { hasSelection: false, findOpen: false };
+
+  it('pastes on Ctrl+V and Ctrl+Shift+V across Latin and non-Latin layouts', () => {
+    expect(resolveTerminalKeyAction(keyEvent({ key: 'v', code: 'KeyV' }), idle)).toBe('paste');
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: 'V', code: 'KeyV', shiftKey: true }), idle),
+    ).toBe('paste');
+    // Cyrillic layout sends a non-Latin `key` while physical `code` stays `KeyV`.
+    expect(resolveTerminalKeyAction(keyEvent({ key: '\u043c', code: 'KeyV' }), idle)).toBe('paste');
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: '\u041c', code: 'KeyV', shiftKey: true }), idle),
+    ).toBe('paste');
+    // Synthetic events without `code` still match by `key`.
+    expect(resolveTerminalKeyAction(keyEvent({ key: 'v' }), idle)).toBe('paste');
+    // macOS Cmd+V also pastes.
+    expect(
+      resolveTerminalKeyAction(
+        keyEvent({ key: 'v', code: 'KeyV', ctrlKey: false, metaKey: true }),
+        idle,
+      ),
+    ).toBe('paste');
+  });
+
+  it('ignores keyup/keypress and AltGr combinations', () => {
+    expect(
+      resolveTerminalKeyAction(keyEvent({ type: 'keyup', key: 'v', code: 'KeyV' }), idle),
+    ).toBe('pass-to-term');
+    expect(resolveTerminalKeyAction(keyEvent({ key: 'v', code: 'KeyV', altKey: true }), idle)).toBe(
+      'pass-to-term',
+    );
+  });
+
+  it('copies on Ctrl+Shift+C and on Ctrl+C only when text is selected', () => {
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: '\u0421', code: 'KeyC', shiftKey: true }), idle),
+    ).toBe('copy');
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: '\u0441', code: 'KeyC' }), {
+        hasSelection: true,
+        findOpen: false,
+      }),
+    ).toBe('copy');
+    // Without a selection Ctrl+C stays SIGINT for the PTY.
+    expect(resolveTerminalKeyAction(keyEvent({ key: 'c', code: 'KeyC' }), idle)).toBe(
+      'pass-to-term',
+    );
+  });
+
+  it('opens palette, find and app shortcuts regardless of keyboard layout', () => {
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: '\u0417', code: 'KeyP', shiftKey: true }), idle),
+    ).toBe('palette');
+    expect(resolveTerminalKeyAction(keyEvent({ key: '\u0430', code: 'KeyF' }), idle)).toBe('find');
+    expect(resolveTerminalKeyAction(keyEvent({ key: '\u0451', code: 'Backquote' }), idle)).toBe(
+      'pass-to-app',
+    );
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: '\u0418', code: 'KeyB', shiftKey: true }), idle),
+    ).toBe('pass-to-app');
+    // Ctrl+N and Ctrl+W stay with the shell.
+    expect(resolveTerminalKeyAction(keyEvent({ key: 'n', code: 'KeyN' }), idle)).toBe(
+      'pass-to-term',
+    );
+    expect(resolveTerminalKeyAction(keyEvent({ key: 'w', code: 'KeyW' }), idle)).toBe(
+      'pass-to-term',
+    );
+  });
+
+  it('closes the find bar on Escape only while it is open', () => {
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: 'Escape', ctrlKey: false }), {
+        hasSelection: false,
+        findOpen: true,
+      }),
+    ).toBe('close-find');
+    expect(resolveTerminalKeyAction(keyEvent({ key: 'Escape', ctrlKey: false }), idle)).toBe(
+      'pass-to-term',
+    );
   });
 });

@@ -716,8 +716,10 @@ separate stage with `nestd`, after the MVP.
   and the app never executes code from the PTY stream as an API;
 - links in the output go through `@xterm/addon-web-links` and open on Ctrl/Cmd+click through
   `app.openExternal`, which allows only `http:`, `https:` and `mailto:`;
-- clipboard: `Ctrl+Shift+C/V` on Linux/Windows, `Cmd+Shift+C/V` on macOS; `Ctrl+C` copies only when
-  there is a selection, otherwise it goes to the PTY as SIGINT;
+- clipboard: `Ctrl+V` / `Ctrl+Shift+V` (and `Cmd+V` / `Cmd+Shift+V` on macOS) paste into the PTY;
+  `Ctrl+Shift+C` (`Cmd+Shift+C` on macOS) copies, and `Ctrl+C` copies only when there is a
+  selection, otherwise it goes to the PTY as SIGINT; shortcuts match physical `code` so they keep
+  working on non-Latin keyboard layouts;
 - agent output is never interpreted as HTML.
 
 ### 6.8 Notifications and unread

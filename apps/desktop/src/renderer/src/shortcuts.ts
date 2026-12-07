@@ -29,6 +29,7 @@ export type Shortcut =
 
 export interface ShortcutEvent {
   key: string;
+  code?: string;
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
@@ -46,29 +47,22 @@ export function resolveShortcut(event: ShortcutEvent, context: ShortcutContext):
   if (!(event.ctrlKey || event.metaKey)) return null;
 
   const key = event.key.toLowerCase();
+  const isLetter = (letter: string, code: string): boolean => event.code === code || key === letter;
   // No shell binds `Ctrl+1..9` to editing, so the numbered tabs work
   // everywhere, like `Ctrl+Tab`.
   if (!event.shiftKey && /^[1-9]$/.test(event.key)) return `tab-${event.key}` as Shortcut;
   if (event.shiftKey) {
-    if (key === 'p') return 'palette';
+    if (isLetter('p', 'KeyP')) return 'palette';
     if (key === 'tab') return 'previous-tab';
     // `Ctrl+Shift+B` belongs to no shell, so the sidebar toggles even in a terminal.
-    if (key === 'b') return 'toggle-left-panel';
+    if (isLetter('b', 'KeyB')) return 'toggle-left-panel';
     return null;
   }
 
-  switch (key) {
-    case 'tab':
-      return 'next-tab';
-    case '`':
-      return 'focus-terminal';
-    case 'n':
-      return context.terminalFocused ? null : 'new-task';
-    case 'w':
-      return context.terminalFocused ? null : 'close-tab';
-    case 'b':
-      return context.terminalFocused ? null : 'toggle-left-panel';
-    default:
-      return null;
-  }
+  if (key === 'tab') return 'next-tab';
+  if (event.code === 'Backquote' || key === '`') return 'focus-terminal';
+  if (isLetter('n', 'KeyN')) return context.terminalFocused ? null : 'new-task';
+  if (isLetter('w', 'KeyW')) return context.terminalFocused ? null : 'close-tab';
+  if (isLetter('b', 'KeyB')) return context.terminalFocused ? null : 'toggle-left-panel';
+  return null;
 }

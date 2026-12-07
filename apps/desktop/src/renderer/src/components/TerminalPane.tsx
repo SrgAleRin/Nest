@@ -119,6 +119,61 @@ export function resolveActiveSessionId(
   return sessions.some((session) => session.id === selectedSessionId) ? selectedSessionId : null;
 }
 
+export type TerminalKeyAction =
+  'copy' | 'paste' | 'palette' | 'find' | 'close-find' | 'pass-to-app' | 'pass-to-term';
+
+export interface TerminalKeyEvent {
+  type: string;
+  key: string;
+  code?: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}
+
+/**
+ * Classifies a key event inside xterm.
+ *
+ * Letter shortcuts match on physical `code` (`KeyC`, `KeyV`, `KeyP`, `KeyF`)
+ * first, falling back to `key.toLowerCase()` when `code` is missing (synthetic
+ * events), so `Ctrl+V`, `Ctrl+Shift+V`, `Ctrl+Shift+C`, etc. keep working on
+ * Cyrillic and other non-Latin keyboard layouts.
+ *
+ * `Ctrl+V` (without `Alt`) pastes directly, matching Windows Terminal / VS Code
+ * and avoiding Electron's disabled-menu quirk where `Ctrl+V` otherwise sent
+ * `0x16` (`^V`) into the PTY instead of pasting.
+ */
+export function resolveTerminalKeyAction(
+  event: TerminalKeyEvent,
+  state: { hasSelection: boolean; findOpen: boolean },
+): TerminalKeyAction {
+  if (event.type !== 'keydown') return 'pass-to-term';
+  // AltGr on Windows arrives as ctrlKey + altKey; never steal it from the PTY.
+  if (event.altKey) return 'pass-to-term';
+  const mod = event.ctrlKey || event.metaKey;
+  const key = event.key.toLowerCase();
+  const isLetter = (letter: string, code: string): boolean => event.code === code || key === letter;
+
+  if (mod && event.shiftKey && isLetter('c', 'KeyC')) return 'copy';
+  if (mod && isLetter('v', 'KeyV')) return 'paste';
+  if (mod && event.shiftKey && isLetter('p', 'KeyP')) return 'palette';
+  // Tab cycling and terminal focus are app shortcuts, not shell input.
+  // Ctrl+N and Ctrl+W are deliberately not listed: bash uses them.
+  if (mod && key === 'tab') return 'pass-to-app';
+  // Numbered tabs: no shell binds Ctrl+1..9 to editing, so they reach the
+  // window listener that selects the tab.
+  if (mod && !event.shiftKey && /^[1-9]$/.test(event.key)) return 'pass-to-app';
+  if (mod && (event.code === 'Backquote' || event.key === '`')) return 'pass-to-app';
+  // Ctrl+Shift+B toggles the sidebar even from inside a terminal.
+  if (mod && event.shiftKey && isLetter('b', 'KeyB')) return 'pass-to-app';
+  // Ctrl+C is SIGINT unless the user selected text first.
+  if (mod && !event.shiftKey && isLetter('c', 'KeyC') && state.hasSelection) return 'copy';
+  if (mod && !event.shiftKey && isLetter('f', 'KeyF')) return 'find';
+  if (event.key === 'Escape' && state.findOpen) return 'close-find';
+  return 'pass-to-term';
+}
+
 interface TerminalPaneProps {
   client: NestClient;
   task: Task | null;
@@ -748,45 +803,39 @@ function TerminalView({
     };
 
     term.attachCustomKeyEventHandler((event) => {
-      if (event.type !== 'keydown') return true;
-      const mod = event.ctrlKey || event.metaKey;
-      const key = event.key.toLowerCase();
-      if (mod && event.shiftKey && key === 'c') {
-        copySelection();
-        return false;
+      const action = resolveTerminalKeyAction(event, {
+        hasSelection: term.hasSelection(),
+        findOpen: findOpenRef.current,
+      });
+      switch (action) {
+        case 'copy':
+          event.preventDefault();
+          copySelection();
+          return false;
+        case 'paste':
+          event.preventDefault();
+          pasteClipboard();
+          return false;
+        case 'palette':
+          event.preventDefault();
+          onOpenPaletteRef.current();
+          return false;
+        case 'find':
+          event.preventDefault();
+          setFindOpen(true);
+          return false;
+        case 'close-find':
+          event.preventDefault();
+          setFindOpen(false);
+          search.clearDecorations();
+          setFindResults({ index: -1, count: 0 });
+          term.focus();
+          return false;
+        case 'pass-to-app':
+          return false;
+        case 'pass-to-term':
+          return true;
       }
-      if (mod && event.shiftKey && key === 'v') {
-        pasteClipboard();
-        return false;
-      }
-      if (mod && event.shiftKey && key === 'p') {
-        onOpenPaletteRef.current();
-        return false;
-      }
-      // Tab cycling and terminal focus are app shortcuts, not shell input.
-      // Ctrl+N and Ctrl+W are deliberately not listed: bash uses them.
-      if (mod && key === 'tab') return false;
-      // Numbered tabs: no shell binds Ctrl+1..9 to editing, so they reach the
-      // window listener that selects the tab.
-      if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) return false;
-      if (mod && event.key === '`') return false;
-      // Ctrl+C is SIGINT unless the user selected text first.
-      if (mod && !event.shiftKey && key === 'c' && term.hasSelection()) {
-        copySelection();
-        return false;
-      }
-      if (mod && key === 'f') {
-        setFindOpen(true);
-        return false;
-      }
-      if (event.key === 'Escape' && findOpenRef.current) {
-        setFindOpen(false);
-        search.clearDecorations();
-        setFindResults({ index: -1, count: 0 });
-        term.focus();
-        return false;
-      }
-      return true;
     });
 
     // Subscribe before asking for history: chunks that arrive while the

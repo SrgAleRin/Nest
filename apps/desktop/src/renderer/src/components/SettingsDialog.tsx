@@ -354,7 +354,11 @@ export function SettingsDialog({
         closeRef.current();
         return;
       }
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        (event.code === 'KeyS' || event.key.toLowerCase() === 's')
+      ) {
         event.preventDefault();
         saveRef.current();
       }

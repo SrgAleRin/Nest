@@ -61,4 +61,16 @@ describe('shortcuts', () => {
     expect(resolveShortcut(key({ key: '`', ctrlKey: false }), away)).toBeNull();
     expect(resolveShortcut(key({ key: 'x' }), away)).toBeNull();
   });
+
+  it('matches physical key codes on non-Latin keyboard layouts', () => {
+    expect(resolveShortcut(key({ key: '\u0417', code: 'KeyP', shiftKey: true }), inTerminal)).toBe(
+      'palette',
+    );
+    expect(resolveShortcut(key({ key: '\u0418', code: 'KeyB', shiftKey: true }), inTerminal)).toBe(
+      'toggle-left-panel',
+    );
+    expect(resolveShortcut(key({ key: '\u0442', code: 'KeyN' }), away)).toBe('new-task');
+    expect(resolveShortcut(key({ key: '\u0446', code: 'KeyW' }), away)).toBe('close-tab');
+    expect(resolveShortcut(key({ key: '\u0451', code: 'Backquote' }), away)).toBe('focus-terminal');
+  });
 });
