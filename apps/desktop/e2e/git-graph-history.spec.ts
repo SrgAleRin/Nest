@@ -101,7 +101,11 @@ test.beforeAll(() => {
 
 test.afterAll(async () => {
   await app?.close().catch(() => {});
-  rmSync(tempRoot, { recursive: true, force: true });
+  try {
+    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  } catch {
+    // Windows may keep SQLite or PTY handles briefly after exit.
+  }
 });
 
 test('reads a historical diff and keeps the graph state', async () => {
@@ -266,9 +270,13 @@ test('reads a historical diff and keeps the graph state', async () => {
   const historyDiff = page.locator('[data-testid="history-diff-panel"]');
   await expect(historyDiff).toBeVisible({ timeout: 20_000 });
   await expect(historyDiff.locator('[data-testid="history-diff-banner"]')).toContainText('new.txt');
-  // No working-diff controls: no mode switch, no staging buttons.
+  // No working-diff controls: no mode switch and no staging action. The only
+  // button a read-only file header carries is the `Open file` shortcut.
   await expect(historyDiff.locator('.diff-modes')).toHaveCount(0);
-  await expect(historyDiff.locator('.diff-file-head .mini-btn')).toHaveCount(0);
+  await expect(historyDiff.locator('.diff-file-head')).toContainText('Open file');
+  await expect(
+    historyDiff.locator('.diff-file-head').getByRole('button', { name: /^(Stage|Unstage)$/ }),
+  ).toHaveCount(0);
 
   // `Back to graph` returns to the same row, the same filter and the same page.
   await expect(historyDiff.locator('[data-testid="history-diff-back"]')).toBeVisible();
