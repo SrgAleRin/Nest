@@ -40,8 +40,54 @@ const SEARCH_DECORATIONS = {
 /**
  * Mounted xterm instances. A PTY keeps running regardless; evicted terminals
  * are disposed and replayed from scrollback when the tab is selected again.
+ *
+ * The pool spans every task, not only the selected one: the terminals of the
+ * task the user just left stay mounted and warm, so coming back to it neither
+ * remounts xterm nor replays its scrollback.
  */
-const MOUNT_LIMIT = 16;
+export const MOUNT_LIMIT = 24;
+
+/**
+ * Moves a session to the front of the mounted list and drops the oldest entry
+ * past the limit. The selected session is always kept, even with a tiny limit.
+ */
+export function pushMountedSession(
+  mounted: readonly string[],
+  sessionId: string | null,
+  limit: number = MOUNT_LIMIT,
+): string[] {
+  if (sessionId === null) return mounted.slice();
+  const rest = mounted.filter((id) => id !== sessionId);
+  return [sessionId, ...rest].slice(0, Math.max(1, limit));
+}
+
+/**
+ * Drops the ids of sessions that no longer exist. Pruning runs against the
+ * whole pool, never against the selected task: the terminal of another task is
+ * kept, a closed or deleted one is not.
+ */
+export function pruneMountedSessions(
+  mounted: readonly string[],
+  sessions: readonly Pick<Session, 'id'>[],
+): string[] {
+  const existing = new Set(sessions.map((session) => session.id));
+  const next = mounted.filter((id) => existing.has(id));
+  return next.length === mounted.length ? mounted.slice() : next;
+}
+
+/**
+ * The sessions to render, in pool order. Keeping the order of the pool means a
+ * tab switch never reorders the mounted views, so React leaves their DOM nodes
+ * where they are.
+ */
+export function resolveMountedSessions(
+  pool: readonly Session[],
+  mounted: readonly string[],
+): Session[] {
+  if (mounted.length === 0) return [];
+  const wanted = new Set(mounted);
+  return pool.filter((session) => wanted.has(session.id));
+}
 
 /**
  * Whether a bumped find nonce opens the bar of this view. Starting a search is
@@ -58,6 +104,19 @@ export function consumeFindRequest(state: {
   visible: boolean;
 }): boolean {
   return state.nonce !== state.lastNonce && state.active && state.visible;
+}
+
+/**
+ * The session that may be active: the selected one, and only when it belongs
+ * to the sessions of the task on screen. A terminal of another task stays
+ * mounted and warm, but never active, so it cannot fit itself or take focus.
+ */
+export function resolveActiveSessionId(
+  sessions: readonly Pick<Session, 'id'>[],
+  selectedSessionId: string | null,
+): string | null {
+  if (selectedSessionId === null) return null;
+  return sessions.some((session) => session.id === selectedSessionId) ? selectedSessionId : null;
 }
 
 interface TerminalPaneProps {
@@ -86,6 +145,12 @@ interface TerminalPaneProps {
    */
   visible: boolean;
   /**
+   * Every session of every task: the pool the mounted terminals are kept in.
+   * Optional, because a caller that only has the sessions of the selected task
+   * keeps the old behaviour, where leaving a task drops its terminals.
+   */
+  allSessions?: Session[];
+  /**
    * Bumped by the `Find in terminal` button of the strip. The active view opens
    * its find bar on a change, the same bar `Ctrl+F` opens.
    */
@@ -110,27 +175,38 @@ interface TerminalPaneProps {
 
 export function TerminalPane(props: TerminalPaneProps) {
   const { task, sessions, selectedSessionId, visible } = props;
-  const activeSession = sessions.find((session) => session.id === selectedSessionId) ?? null;
-  const [mounted, setMounted] = useState<string[]>([]);
+  // The selected session of the selected task: the only view that may be
+  // active, fit itself or take the focus. A session of another task is mounted
+  // and warm, never active.
+  const activeSessionId = resolveActiveSessionId(sessions, selectedSessionId);
+  // Seeded from the selection: the first render already contains the active
+  // session, so the pane never paints one empty frame before the effect below
+  // runs, and a static render carries the active view too.
+  const [mounted, setMounted] = useState<string[]>(() =>
+    selectedSessionId === null ? [] : [selectedSessionId],
+  );
   const terminalTheme = props.terminalTheme ?? BUILTIN_TERMINAL_THEMES[props.terminal.theme];
+  /** The sessions the mounted views may come from: every task, or just this one. */
+  const pool = props.allSessions ?? sessions;
 
   useEffect(() => {
-    if (!selectedSessionId) return;
     setMounted((prev) => {
-      const next = [selectedSessionId, ...prev.filter((id) => id !== selectedSessionId)];
-      return next.slice(0, MOUNT_LIMIT);
+      const next = pushMountedSession(prev, selectedSessionId);
+      const unchanged = next.length === prev.length && next.every((id, i) => id === prev[i]);
+      return unchanged ? prev : next;
     });
   }, [selectedSessionId]);
 
+  // Only a session that is gone for good leaves the list: switching tasks keeps
+  // the terminals of the task that was left.
   useEffect(() => {
-    const existing = new Set(sessions.map((session) => session.id));
     setMounted((prev) => {
-      const next = prev.filter((id) => existing.has(id));
+      const next = pruneMountedSessions(prev, pool);
       return next.length === prev.length ? prev : next;
     });
-  }, [sessions]);
+  }, [pool]);
 
-  const mountedSessions = sessions.filter((session) => mounted.includes(session.id));
+  const mountedSessions = resolveMountedSessions(pool, mounted);
 
   return (
     <div className="terminal-body">
@@ -178,7 +254,7 @@ export function TerminalPane(props: TerminalPaneProps) {
           session={session}
           terminal={props.terminal}
           terminalTheme={terminalTheme}
-          active={session.id === activeSession?.id}
+          active={session.id === activeSessionId}
           visible={visible}
           findNonce={props.findNonce ?? 0}
           canResume={props.resumableHarnesses.has(session.harnessId)}
@@ -466,6 +542,14 @@ function TerminalView({
   /** The layer is on screen; the fit below skips a hidden terminal. */
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+
+  /**
+   * This view is the selected session of the selected task. The terminals of
+   * other tasks are mounted but hidden, so they must never fit themselves and
+   * resize a PTY nobody is looking at.
+   */
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   /**
    * The preferences the live `Terminal` currently carries. A change that
@@ -775,8 +859,10 @@ function TerminalView({
 
     const applyFit = () => {
       // A hidden layer has no box: fitting it would ask xterm for a size of
-      // zero columns and the PTY would be told 0x0.
-      if (!visibleRef.current || host.clientWidth <= 0 || host.clientHeight <= 0) return;
+      // zero columns and the PTY would be told 0x0. A terminal of another task
+      // is hidden and inactive for the same reason.
+      if (!visibleRef.current || !activeRef.current) return;
+      if (host.clientWidth <= 0 || host.clientHeight <= 0) return;
       try {
         fit.fit();
         sendResize(term.cols, term.rows);
@@ -876,6 +962,8 @@ function TerminalView({
       (session.status === 'starting' || session.status === 'running')
     ) {
       lastSizeRef.current = null;
+      // A resume in a task the user is not looking at must not steal the focus.
+      if (!visibleRef.current || !activeRef.current) return;
       termRef.current?.focus();
       applyFitRef.current();
     }

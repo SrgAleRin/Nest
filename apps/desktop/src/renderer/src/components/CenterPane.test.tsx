@@ -305,6 +305,21 @@ describe('center strip', () => {
     expect(classAfter(terminal, 'data-testid="center-diff-tab"')).toBe('');
   });
 
+  it('keeps the terminals of other tasks out of the strip', () => {
+    // The mount pool spans every task so the xterm of the task that was left
+    // stays warm, but the strip still lists the selected task only.
+    const other: Session = { ...session, id: 'session-b', taskId: 'task-b', title: 'Other task' };
+    const html = render(EMPTY_CENTER_STATE, task, {
+      sessions: [session],
+      allSessions: [session, other],
+      selectedSessionId: session.id,
+    });
+
+    expect(html).toContain('data-session-id="session-a"');
+    expect(html).not.toContain('Other task');
+    expect(html).toContain('terminal-body');
+  });
+
   it('offers the terminal find action only while the terminals are on screen', () => {
     const terminal = render(EMPTY_CENTER_STATE, task, {
       sessions: [session],

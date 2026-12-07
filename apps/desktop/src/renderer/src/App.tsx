@@ -24,6 +24,7 @@ import { useTaskLifecycle } from './hooks/useTaskLifecycle';
 import { useUsage } from './hooks/useUsage';
 import { createClient } from './rpc/client';
 import { branchLabel, branchSnapshot, type BranchSnapshot } from './state/branch';
+import { shouldAutoFocusTerminal } from './terminalFocus';
 import {
   createCenterTabsStore,
   forgetTaskViews,
@@ -672,6 +673,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     modalOpen: false,
     selectedProjectId: selectedProject?.id ?? null,
     selectedSessionId,
+    terminalVisible: centerState.active === 'terminal',
     tabs: selectedSessions,
     closeSession,
     selectSession,
@@ -692,6 +694,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       Boolean(importProjects),
     selectedProjectId: selectedProject?.id ?? null,
     selectedSessionId,
+    terminalVisible: centerState.active === 'terminal',
     tabs: selectedSessions,
     closeSession,
     selectSession,
@@ -773,6 +776,55 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Coming back to the window (Alt+Tab, a taskbar click, a tray restore) hands
+  // the caret back to the terminal the user was typing in. The surface is never
+  // switched here: a tool tab keeps the center, and only a terminal that is
+  // already on screen may take the focus.
+  useEffect(() => {
+    /**
+     * Whether the terminal may take the keyboard right now, read fresh from the
+     * DOM: the window `focus` event and the focus of the control the user
+     * clicked arrive in an order the app does not control.
+     */
+    const focusWantedNow = (): boolean => {
+      const actions = shortcutsRef.current;
+      const element = document.activeElement as HTMLElement | null;
+      const insideTerminal = Boolean(element?.closest('.terminal-view'));
+      // xterm keeps its input in a `<textarea>`: that one is the terminal, not
+      // a control that owns the keyboard.
+      const helperTextarea = element?.classList.contains('xterm-helper-textarea') ?? false;
+      const editable =
+        !helperTextarea &&
+        Boolean(element?.closest('input, textarea, select, [contenteditable], .cm-editor'));
+      return shouldAutoFocusTerminal({
+        terminalVisible: actions.terminalVisible,
+        hasSelectedSession: actions.selectedSessionId !== null,
+        // A dialog owns the keyboard while it is up, including the ones the
+        // center renders itself with a bare `.modal-overlay`.
+        modalOpen: actions.modalOpen || document.querySelector('.modal-overlay') !== null,
+        activeElementTag: element?.tagName ?? null,
+        activeElementEditable: editable,
+        insideTerminal,
+      });
+    };
+
+    const onWindowFocus = () => {
+      if (document.hidden || !focusWantedNow()) return;
+      requestAnimationFrame(() => {
+        // Clicking straight into a field of another window: the window `focus`
+        // can fire before that click lands. Re-read the DOM a frame later, so a
+        // search box or a commit message box that just took the keyboard keeps
+        // it, while an Alt+Tab into the app still ends up in the terminal.
+        if (document.hidden || !focusWantedNow()) return;
+        const view = document.querySelector<HTMLElement>('.terminal-view.active');
+        const target = view?.querySelector<HTMLElement>('.xterm-helper-textarea') ?? view ?? null;
+        target?.focus();
+      });
+    };
+    window.addEventListener('focus', onWindowFocus);
+    return () => window.removeEventListener('focus', onWindowFocus);
   }, []);
 
   if (loading) {
@@ -904,6 +956,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           task={selectedTask}
           hasProjects={projects.length > 0}
           sessions={selectedSessions}
+          allSessions={sessions}
           selectedSessionId={selectedSessionId}
           unread={unread}
           harnesses={visibleHarnesses}

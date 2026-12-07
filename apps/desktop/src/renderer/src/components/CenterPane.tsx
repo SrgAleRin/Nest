@@ -43,6 +43,13 @@ export interface CenterPaneProps {
   task: Task | null;
   hasProjects: boolean;
   sessions: Session[];
+  /**
+   * Every session of every task, not only the selected one. The terminals use
+   * it as the mount pool, so the terminals of the task that was left stay
+   * mounted instead of replaying their scrollback on the way back. Optional:
+   * without it the pane falls back to `sessions`.
+   */
+  allSessions?: Session[];
   selectedSessionId: string | null;
   unread: Record<string, number>;
   harnesses: HarnessProfile[];
@@ -257,6 +264,7 @@ export function CenterPane(props: CenterPaneProps) {
             task={task}
             hasProjects={props.hasProjects}
             sessions={props.sessions}
+            allSessions={props.allSessions}
             selectedSessionId={props.selectedSessionId}
             harnesses={props.harnesses}
             allHarnessesDisabled={props.allHarnessesDisabled}
