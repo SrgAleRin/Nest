@@ -8,6 +8,7 @@ import type { FilePreviewTarget } from '../state/centerTabs';
 import { errorMessage } from '../utils';
 import { AskAgentDialog } from './AskAgentDialog';
 import type { AskAgentHost } from './DiffPanel';
+import { PlusIcon } from './Icons';
 import { useAskAgent } from './useAskAgent';
 
 /** Clamps a 1-based jump line to `[1, totalLines]`, or `null` when absent. */
@@ -159,6 +160,21 @@ export function FilePreviewPanel({
   const lineAnchor = useRef<number | null>(null);
   const [askRange, setAskRange] = useState<{ start: number; end: number } | null>(null);
   const lines = useMemo(() => (content === null ? [] : previewFileLines(content).lines), [content]);
+
+  // Another file starts a new selection: the anchor of the old one means nothing
+  // here, even though the panel is normally remounted per target.
+  useEffect(() => {
+    lineAnchor.current = null;
+    setAskRange(null);
+  }, [path, ref]);
+
+  // The highlight belongs to the open composer, so it goes when the dialog does,
+  // whether the user closed it, pressed Escape or opened the session instead.
+  const dialogOpen = ask.dialog !== null;
+  useEffect(() => {
+    if (dialogOpen) return;
+    setAskRange(null);
+  }, [dialogOpen]);
 
   const openWholeFile = useCallback((): void => {
     lineAnchor.current = null;
@@ -362,7 +378,7 @@ export function FilePreview({
                   title="Ask agent about this line (Shift+click to select a range)"
                   onClick={(event) => onAskLine(lineNumber, event.shiftKey)}
                 >
-                  +
+                  <PlusIcon size={12} />
                 </button>
               ) : null}
               {attribution ? <BlameLabel range={attribution[index]} /> : null}

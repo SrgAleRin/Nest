@@ -54,6 +54,21 @@ export interface AskAgentController {
   close: () => void;
 }
 
+/**
+ * The `Escape` handler of an open dialog. It runs in the capture phase on
+ * purpose: the center pane closes the active Diff, File or Graph tab on the
+ * same key in the bubble phase, so the composer must claim the event before
+ * that shortcut sees it. Escape closes the dialog and nothing else.
+ */
+export function askAgentEscapeHandler(close: () => void): (event: KeyboardEvent) => void {
+  return (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  };
+}
+
 export function useAskAgent(input: UseAskAgentInput): AskAgentController {
   const {
     client,
@@ -165,6 +180,15 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
     setState(null);
   }, []);
 
+  // `Escape` closes the composer, not the tab behind it. The listener is
+  // captured, so it wins over the panel shortcut that also listens on document.
+  useEffect(() => {
+    if (state === null) return;
+    const onKeyDown = askAgentEscapeHandler(close);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [close, state]);
+
   const send = useCallback((): void => {
     if (state === null || taskId === null) return;
     // Re-checked here, not only when the dialog opened: sessions die and stop.
@@ -234,10 +258,14 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
             startHarnessId: chosenHarness?.id ?? null,
             startHarnessLabel: chosenHarness?.label ?? null,
             agentHarnesses,
-            onSelectSession: (sessionId) =>
+            onSelectSession: (sessionId) => {
+              // A manual pick wins: a session that is still booting must not
+              // replace the choice the user just made.
+              pendingNewSession.current = false;
               setState((current) =>
                 current === null ? current : askAgentDraftChanged(current, { sessionId }),
-              ),
+              );
+            },
             onPickHarness: (harnessId) => setPickedHarnessId(harnessId),
             onIntent: (intent: AskAgentIntent) =>
               setState((current) =>

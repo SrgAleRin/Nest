@@ -5,6 +5,7 @@ import {
   askAgentTitle,
   type AskAgentIntent,
   type AskAgentState,
+  type AskAgentTarget,
 } from '../state/askAgent';
 
 /**
@@ -54,6 +55,49 @@ const STATUS_LABEL: Record<Session['status'], string> = {
   exited: 'exited',
   failed: 'failed',
 };
+
+/**
+ * What the instruction box suggests. A file of the workspace is not a commit:
+ * its example names the file itself, and only a historical selection mentions
+ * the working tree a task would change.
+ */
+export function askAgentPlaceholder(target: AskAgentTarget, intent: AskAgentIntent): string {
+  if (target.kind === 'workspace-file') {
+    if (target.file.ref !== null) {
+      return intent === 'question'
+        ? 'What did this file do at this revision, and what changed since?'
+        : 'Port this revision of the file to the current working tree.';
+    }
+    return intent === 'question'
+      ? 'What does this file do, and where would the retry loop fit?'
+      : 'Add the retry loop to this file.';
+  }
+  return intent === 'question'
+    ? 'Which of these commits introduced the retry loop, and why?'
+    : 'Apply the renamed helper from this commit to the current working tree.';
+}
+
+/**
+ * What the footer promises about what the request may change. It follows the
+ * selection: a file of the working tree may be edited, a file at a ref is
+ * context only, and a commit selection is history the agent never restores.
+ */
+export function askAgentFooterNote(target: AskAgentTarget, intent: AskAgentIntent): string {
+  if (target.kind === 'workspace-file') {
+    const historical = target.file.ref !== null;
+    if (intent === 'question') {
+      return historical
+        ? 'The agent answers in the chat. The file at this revision is read-only context; no file of the workspace is written by this request.'
+        : 'The agent answers in the chat. No file of the workspace is written by this request.';
+    }
+    return historical
+      ? 'The agent may edit the current working tree; the file at this revision stays read-only context.'
+      : 'The agent may edit this file in the current working tree; this request makes no commit.';
+  }
+  return intent === 'question'
+    ? 'The agent answers in the chat. No file of the workspace is written by this request.'
+    : 'The agent may edit the current working tree; the selected history stays read-only context.';
+}
 
 /**
  * The agent picker plus the `Start <agent>` button. It is shown when nobody can
@@ -238,11 +282,7 @@ export function AskAgentDialog({
             aria-label={
               draft.intent === 'question' ? 'Question for the agent' : 'Task for the agent'
             }
-            placeholder={
-              draft.intent === 'question'
-                ? 'Which of these commits introduced the retry loop, and why?'
-                : 'Apply the renamed helper from this commit to the current working tree.'
-            }
+            placeholder={askAgentPlaceholder(draft.target, draft.intent)}
             spellCheck={false}
             value={draft.instruction}
             onChange={(event) => onInstruction(event.target.value)}
@@ -287,10 +327,8 @@ export function AskAgentDialog({
         ) : null}
 
         <div className="conflict-dialog-foot">
-          <span className="conflict-dialog-note">
-            {draft.intent === 'question'
-              ? 'The agent answers in the chat. No file of the workspace is written by this request.'
-              : 'The agent may edit the current working tree; the selected history stays read-only context.'}
+          <span className="conflict-dialog-note" data-testid="ask-agent-foot-note">
+            {askAgentFooterNote(draft.target, draft.intent)}
           </span>
           <button
             type="button"

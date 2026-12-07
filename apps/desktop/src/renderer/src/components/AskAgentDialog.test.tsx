@@ -225,3 +225,60 @@ describe('ask agent dialog new session', () => {
     expect(html).toContain('data-testid="ask-agent-start-session"');
   });
 });
+
+describe('ask agent dialog wording', () => {
+  const WORKTREE_FILE: AskAgentTarget = {
+    kind: 'workspace-file',
+    file: { path: 'src/app.ts', ref: null, startLine: null, endLine: null, excerpt: null },
+  };
+  const HISTORICAL_FILE: AskAgentTarget = {
+    kind: 'workspace-file',
+    file: { path: 'src/app.ts', ref: 'abc123', startLine: 4, endLine: 4, excerpt: 'const x = 1;' },
+  };
+
+  function drafted(target: AskAgentTarget, intent: 'question' | 'task'): AskAgentState {
+    const opened = openAskAgent({
+      target,
+      sessions: [session({ id: 'agent-1', title: 'the model' })],
+      taskId: 'task-a',
+      selectedSessionId: null,
+    });
+    return { ...opened, draft: { ...opened.draft, intent } };
+  }
+
+  it('suggests an example of the file, not of a commit, for a working-tree file', () => {
+    const html = render({ state: drafted(WORKTREE_FILE, 'question') });
+    expect(html).toContain('What does this file do');
+    expect(html).not.toContain('Which of these commits introduced the retry loop');
+    expect(html).toContain('No file of the workspace is written by this request.');
+    expect(html).not.toContain('the selected history stays read-only context');
+
+    const task = render({ state: drafted(WORKTREE_FILE, 'task') });
+    expect(task).toContain('Add the retry loop to this file.');
+    expect(task).toContain('may edit this file in the current working tree');
+    expect(task).not.toContain('the selected history stays read-only context');
+  });
+
+  it('calls a file at a ref read-only context', () => {
+    const html = render({ state: drafted(HISTORICAL_FILE, 'question') });
+    expect(html).toContain('What did this file do at this revision');
+    expect(html).toContain('The file at this revision is read-only context');
+    // The historical wording of the selection reaches the footer itself.
+    expect(html).toContain('data-testid="ask-agent-foot-note"');
+    expect(html.slice(html.indexOf('ask-agent-foot-note'))).toContain('read-only context');
+
+    const task = render({ state: drafted(HISTORICAL_FILE, 'task') });
+    expect(task).toContain('Port this revision of the file to the current working tree.');
+    expect(task).toContain('the file at this revision stays read-only context');
+  });
+
+  it('keeps the commit wording for a history selection', () => {
+    const question = render();
+    expect(question).toContain('Which of these commits introduced the retry loop, and why?');
+    expect(question).toContain('No file of the workspace is written by this request.');
+
+    const task = render({ state: { ...state(), draft: { ...state().draft, intent: 'task' } } });
+    expect(task).toContain('Apply the renamed helper from this commit to the current working tree.');
+    expect(task).toContain('the selected history stays read-only context');
+  });
+});
