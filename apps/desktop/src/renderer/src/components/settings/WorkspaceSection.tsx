@@ -26,12 +26,19 @@ export function WorkspaceSection({
   onError,
 }: WorkspaceSectionProps) {
   const [browsing, setBrowsing] = useState(false);
+  // Empty or absent means the sibling default is in force, so the placeholder
+  // and the hint name it instead of showing an empty path.
+  const hasEnvDefault = Boolean(defaultWorktreesRoot?.trim());
 
   /** The native folder picker; a dismissed dialog leaves the field alone. */
   const browse = async (): Promise<void> => {
     setBrowsing(true);
     try {
-      const picked = await client.invoke('dialog.pickDirectory', {});
+      const trimmed = worktreeRoot.trim();
+      const picked = await client.invoke(
+        'dialog.pickDirectory',
+        trimmed ? { defaultPath: trimmed } : {},
+      );
       if (picked) onWorktreeRootChange(picked);
     } catch (browseError) {
       onError?.(errorMessage(browseError));
@@ -52,7 +59,7 @@ export function WorkspaceSection({
               id="settings-worktree-root"
               value={worktreeRoot}
               onChange={(event) => onWorktreeRootChange(event.target.value)}
-              placeholder={defaultWorktreesRoot ?? 'Default worktree folder'}
+              placeholder={hasEnvDefault ? defaultWorktreesRoot : 'One level above each repository'}
               maxLength={2000}
               spellCheck={false}
             />
@@ -67,10 +74,20 @@ export function WorkspaceSection({
             </Button>
           </div>
           <small className="field-hint">
-            New worktrees are created here. Empty uses{' '}
-            <code>{defaultWorktreesRoot ?? 'the default worktree folder'}</code>. Existing worktrees
-            keep their paths; nothing is moved. An unusable folder is reported when a task is
-            created.
+            {hasEnvDefault ? (
+              <>
+                New worktrees are created here. Empty uses <code>{defaultWorktreesRoot}</code>.
+                Existing worktrees keep their paths; nothing is moved. An unusable folder is
+                reported when a task is created.
+              </>
+            ) : (
+              <>
+                New worktrees are created here. Empty creates each worktree one level above its
+                repository (you can still choose a custom folder when creating a task). Existing
+                worktrees keep their paths; nothing is moved. An unusable folder is reported when a
+                task is created.
+              </>
+            )}
           </small>
         </div>
       </SettingsGroup>

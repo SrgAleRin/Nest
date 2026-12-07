@@ -37,9 +37,10 @@ if (process.env.NEST_USER_DATA) {
 
 const userData = app.getPath('userData');
 const dbPath = process.env.NEST_DB_PATH ?? path.join(userData, 'nest.db');
-// The default root: the environment override or the platform user-data folder.
-// A path saved in Settings replaces it for new worktrees only.
-const defaultWorktreesRoot = process.env.NEST_WORKTREES_ROOT ?? path.join(userData, 'worktrees');
+// Empty means each repository creates worktrees one level above itself by default.
+// `NEST_WORKTREES_ROOT` overrides that default (e.g. for isolated E2E runs);
+// a path saved in Settings overrides both for new worktrees.
+const defaultWorktreesRoot = process.env.NEST_WORKTREES_ROOT?.trim() ?? '';
 const fakeHarnessScript = app.isPackaged
   ? path.join(process.resourcesPath, 'fake-harness.mjs')
   : path.resolve(app.getAppPath(), '../../scripts/fake-harness.mjs');

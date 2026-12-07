@@ -14,7 +14,7 @@ import type {
   Task,
   UsageSnapshot,
 } from '@nest/shared';
-import { UsageSnapshotSchema } from '@nest/shared';
+import { TaskPreviewSchema, UsageSnapshotSchema, type TaskPreview } from '@nest/shared';
 import type { Core } from '@nest/core';
 import type { PluginRuntimeManager } from './pluginHost';
 import type { UpdateService } from './updates';
@@ -103,6 +103,9 @@ const projects = {
 
 /** Watcher reconciliation the router asks for after a mutation. */
 const tasksChanged = vi.fn();
+
+/** Task creation and preview; the router only forwards to it. */
+const tasks = { preview: vi.fn(), create: vi.fn() };
 
 /** The usage monitor; the router only forwards to it. */
 const usage = { getSnapshot: vi.fn() };
@@ -209,6 +212,8 @@ beforeEach(() => {
   projects.listRoots.mockReset();
   projects.removeRoot.mockReset();
   tasksChanged.mockReset();
+  tasks.preview.mockReset();
+  tasks.create.mockReset();
   usage.getSnapshot.mockReset();
   plugins.sync.mockReset();
   plugins.snapshot.mockReset();
@@ -216,7 +221,7 @@ beforeEach(() => {
   plugins.notifySettingsChanged.mockReset();
   window = { webContents, isDestroyed: () => false };
   registerIpc({
-    core: { extensions, pluginStore, projects, usage } as unknown as Core,
+    core: { extensions, pluginStore, projects, usage, tasks } as unknown as Core,
     info: () => info,
     updates: {} as UpdateService,
     getWindow: () => window as never,
@@ -777,5 +782,130 @@ describe('nest:rpc composite projects', () => {
     ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
     expect(projects.discover).not.toHaveBeenCalled();
     expect(projects.import).not.toHaveBeenCalled();
+  });
+});
+
+/** Options the folder picker was called with, whether or not a window is passed. */
+function pickerOptions(call: unknown[]): Record<string, unknown> {
+  const last = call[call.length - 1];
+  return last as Record<string, unknown>;
+}
+
+describe('nest:rpc folder picker', () => {
+  it('starts in the default path when the renderer names one', async () => {
+    state.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: ['D:/nest/picked'] });
+
+    await expect(
+      router()(event(windowFrame), 'dialog.pickDirectory', { defaultPath: 'D:/nest/worktrees' }),
+    ).resolves.toEqual({ ok: true, data: 'D:/nest/picked' });
+
+    expect(state.showOpenDialog).toHaveBeenCalledTimes(1);
+    expect(pickerOptions(state.showOpenDialog.mock.calls[0]!)).toEqual({
+      properties: ['openDirectory'],
+      defaultPath: 'D:/nest/worktrees',
+    });
+  });
+
+  it('omits the default path when the renderer sends none', async () => {
+    await expect(router()(event(windowFrame), 'dialog.pickDirectory', {})).resolves.toEqual({
+      ok: true,
+      data: null,
+    });
+
+    const options = pickerOptions(state.showOpenDialog.mock.calls[0]!);
+    expect(options).toEqual({ properties: ['openDirectory'] });
+    expect('defaultPath' in options).toBe(false);
+  });
+});
+
+const worktreePreview: TaskPreview = {
+  branch: 'nest/fix-login',
+  slug: 'fix-login',
+  workspacePath: 'D:/repos/alpha-fix-login',
+  baseRef: 'main',
+  baseSource: 'project',
+  baseAvailable: true,
+  folderName: 'alpha-fix-login',
+  parentDir: 'D:/repos',
+  parentDirSource: 'sibling',
+  workspacePathAvailable: true,
+  workspacePathError: null,
+  branchAvailable: true,
+  branchError: null,
+};
+
+const worktreeTask: Task = {
+  ...demoCheckout,
+  id: 'task-worktree',
+  kind: 'worktree',
+  slug: 'fix-login',
+  title: 'Fix login',
+  branch: 'nest/fix-login',
+  baseRef: 'main',
+  workspacePath: 'D:/repos/alpha-fix-login',
+};
+
+describe('nest:rpc task workspace params', () => {
+  it('forwards the explicit parent, folder and branch to the preview', async () => {
+    tasks.preview.mockResolvedValue(worktreePreview);
+
+    await expect(
+      router()(event(windowFrame), 'tasks.preview', {
+        projectId: demoProject.id,
+        title: 'Fix login',
+        baseRef: 'main',
+        parentDir: 'D:/repos',
+        folderName: 'alpha-fix-login',
+        branch: 'nest/fix-login',
+      }),
+    ).resolves.toEqual({ ok: true, data: worktreePreview });
+
+    expect(tasks.preview).toHaveBeenCalledTimes(1);
+    expect(tasks.preview).toHaveBeenCalledWith({
+      projectId: demoProject.id,
+      title: 'Fix login',
+      baseRef: 'main',
+      parentDir: 'D:/repos',
+      folderName: 'alpha-fix-login',
+      branch: 'nest/fix-login',
+    });
+    // The router validates the whole preview, so every new field reaches the dialog.
+    expect(TaskPreviewSchema.safeParse(worktreePreview).success).toBe(true);
+  });
+
+  it('forwards the explicit parent, folder and branch to the creation', async () => {
+    tasks.create.mockResolvedValue(worktreeTask);
+
+    await expect(
+      router()(event(windowFrame), 'tasks.create', {
+        projectId: demoProject.id,
+        title: 'Fix login',
+        baseRef: 'main',
+        parentDir: 'D:/repos',
+        folderName: 'alpha-fix-login',
+        branch: 'nest/fix-login',
+        operationId: 'op-1',
+      }),
+    ).resolves.toEqual({ ok: true, data: worktreeTask });
+
+    expect(tasks.create).toHaveBeenCalledTimes(1);
+    expect(tasks.create).toHaveBeenCalledWith({
+      projectId: demoProject.id,
+      title: 'Fix login',
+      baseRef: 'main',
+      parentDir: 'D:/repos',
+      folderName: 'alpha-fix-login',
+      branch: 'nest/fix-login',
+      operationId: 'op-1',
+    });
+    expect(tasksChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an unusable preview result instead of passing it on', async () => {
+    tasks.preview.mockResolvedValue({ ...worktreePreview, parentDirSource: 'elsewhere' });
+
+    await expect(
+      router()(event(windowFrame), 'tasks.preview', { projectId: demoProject.id }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_result' } });
   });
 });

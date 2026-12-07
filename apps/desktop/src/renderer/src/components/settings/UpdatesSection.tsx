@@ -130,7 +130,7 @@ export function UpdatesSection({
           </dd>
           <dt>Worktrees</dt>
           <dd>
-            <code>{info?.worktreesRoot ?? '—'}</code>
+            <code>{info?.worktreesRoot || 'One level above each repository'}</code>
           </dd>
         </dl>
       </SettingsGroup>

@@ -457,6 +457,36 @@ describe('WorkspaceSection', () => {
     expect(markup).toContain('value="D:/other/worktrees"');
     expect(markup).toContain('checked=""');
   });
+
+  it('names the sibling default when no worktree root is provided', () => {
+    const markup = html(
+      <WorkspaceSection
+        client={client}
+        worktreeRoot=""
+        copyEnvFiles={false}
+        defaultWorktreesRoot=""
+        onWorktreeRootChange={noop}
+        onCopyEnvFilesChange={noop}
+      />,
+    );
+    expect(markup).toContain('placeholder="One level above each repository"');
+    expect(markup).toContain('one level above its repository');
+    expect(markup).not.toContain('Empty uses');
+  });
+
+  it('names the sibling default when app.info has not answered yet', () => {
+    const markup = html(
+      <WorkspaceSection
+        client={client}
+        worktreeRoot=""
+        copyEnvFiles={false}
+        onWorktreeRootChange={noop}
+        onCopyEnvFilesChange={noop}
+      />,
+    );
+    expect(markup).toContain('placeholder="One level above each repository"');
+    expect(markup).toContain('one level above its repository');
+  });
 });
 
 describe('ExtensionsSection', () => {
@@ -564,6 +594,16 @@ describe('UpdatesSection', () => {
     const markup = html(<UpdatesSection {...base} info={null} updateStatus={null} />);
     expect(markup).toContain('Updates unavailable');
     expect(markup).toContain('—');
+  });
+
+  it('names the sibling default when no worktree root is reported', () => {
+    const markup = html(
+      <UpdatesSection
+        {...base}
+        info={{ ...appInfo, worktreesRoot: '', defaultWorktreesRoot: '' }}
+      />,
+    );
+    expect(markup).toContain('One level above each repository');
   });
 
   it('names every updater state', () => {

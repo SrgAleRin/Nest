@@ -46,6 +46,7 @@ import type {
   RpcResult,
   Session,
   Task,
+  TaskPreview,
   TerminalPreferences,
   UpdateStatus,
   UsageSnapshot,
@@ -73,6 +74,24 @@ function mockRelativePath(root: string, candidate: string): string | null {
 /** True for `D:\dev\x`, `D:/dev/x` and `/home/me/x`. */
 function mockIsAbsolute(value: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('/') || value.startsWith('\\\\');
+}
+
+/** Parent of a mock path, keeping the separator the path already uses. */
+function mockParentDir(value: string): string {
+  const normalized = value.replace(/[\\/]+$/, '');
+  const index = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'));
+  if (index < 0) return normalized;
+  const parent = normalized.slice(0, index);
+  if (!parent) return normalized.slice(0, 1);
+  // `D:` is not a directory: a drive root keeps its separator.
+  if (/^[A-Za-z]:$/.test(parent)) return `${parent}${normalized.slice(index, index + 1)}`;
+  return parent;
+}
+
+/** `parent/folder` in the separator style of `parent`. */
+function mockJoin(parent: string, folder: string): string {
+  const separator = parent.includes('\\') && !parent.includes('/') ? '\\' : '/';
+  return `${parent.replace(/[\\/]+$/, '')}${separator}${folder}`;
 }
 
 const GREETING =
@@ -1086,6 +1105,71 @@ export function createMockClient(): NestClient {
     };
   }
 
+  /**
+   * Where a task would land, without a filesystem: the parent directory comes
+   * from the request, then the saved setting, then one level above the
+   * repository, exactly like the core planner.
+   */
+  function planMockWorkspace(
+    project: Project,
+    input: {
+      title?: string;
+      parentDir?: string;
+      folderName?: string;
+      branch?: string;
+    },
+  ): Pick<
+    TaskPreview,
+    | 'slug'
+    | 'folderName'
+    | 'parentDir'
+    | 'parentDirSource'
+    | 'workspacePath'
+    | 'workspacePathAvailable'
+    | 'workspacePathError'
+    | 'branch'
+    | 'branchAvailable'
+    | 'branchError'
+  > {
+    const title = input.title?.trim() ?? '';
+    const slug = title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-') : null;
+    const explicitParent = input.parentDir?.trim() ?? '';
+    const settingRoot = settings.worktreeRoot.trim();
+    const parentDirSource = explicitParent ? 'explicit' : settingRoot ? 'settings' : 'sibling';
+    const centralized = parentDirSource === 'settings';
+    const parentDir = explicitParent || settingRoot || mockParentDir(project.path);
+    const requestedFolder = input.folderName?.trim() ?? '';
+    const folderName =
+      requestedFolder || (slug ? (centralized ? slug : `${project.name}-${slug}`) : null);
+    const explicitBranch = input.branch?.trim() ?? '';
+    const branch = explicitBranch || (slug ? `nest/${slug}` : null);
+    const workspacePath = folderName ? mockJoin(parentDir, folderName) : null;
+    const pathTaken = tasks.some(
+      (task) =>
+        task.kind !== 'checkout' &&
+        workspacePath !== null &&
+        mockPathKey(task.workspacePath) === mockPathKey(workspacePath),
+    );
+    const branchTaken = tasks.some(
+      (task) =>
+        task.kind !== 'checkout' &&
+        branch !== null &&
+        task.branch.toLowerCase() === branch.toLowerCase(),
+    );
+    return {
+      slug,
+      folderName,
+      parentDir,
+      parentDirSource,
+      workspacePath,
+      workspacePathAvailable: !pathTaken,
+      workspacePathError: pathTaken ? 'Directory is already used by another task' : null,
+      branch,
+      branchAvailable: !branchTaken,
+      branchError: branchTaken ? 'Branch is already used by another task' : null,
+    };
+  }
+
   async function handle(method: RpcMethod, params: Record<string, unknown>): Promise<unknown> {
     switch (method) {
       case 'app.info':
@@ -1459,13 +1543,15 @@ export function createMockClient(): NestClient {
       case 'tasks.preview': {
         const project = projects.find((candidate) => candidate.id === params.projectId);
         if (!project) throw new Error('project not found');
-        const title = String(params.title ?? '').trim();
-        const slug = title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-') : '';
         const explicit = params.baseRef ? String(params.baseRef) : null;
+        const plan = planMockWorkspace(project, {
+          title: params.title === undefined ? undefined : String(params.title),
+          parentDir: params.parentDir === undefined ? undefined : String(params.parentDir),
+          folderName: params.folderName === undefined ? undefined : String(params.folderName),
+          branch: params.branch === undefined ? undefined : String(params.branch),
+        });
         return {
-          branch: slug ? `nest/${slug}` : null,
-          slug: slug || null,
-          workspacePath: slug ? `D:\\dev\\nest-worktrees\\nest-demo\\${slug}` : null,
+          ...plan,
           baseRef: explicit ?? project.defaultBaseRef,
           baseSource: explicit ? ('explicit' as const) : ('project' as const),
           baseAvailable: true,
@@ -1473,10 +1559,18 @@ export function createMockClient(): NestClient {
       }
       case 'tasks.create': {
         const id = `task-${tasks.length + 1}`;
-        const title = String(params.title ?? 'new task');
-        const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-        const operationId = String(params.operationId);
         const project = projects.find((candidate) => candidate.id === params.projectId);
+        const title = String(params.title ?? 'new task');
+        const plan = project
+          ? planMockWorkspace(project, {
+              title,
+              parentDir: params.parentDir === undefined ? undefined : String(params.parentDir),
+              folderName: params.folderName === undefined ? undefined : String(params.folderName),
+              branch: params.branch === undefined ? undefined : String(params.branch),
+            })
+          : null;
+        const slug = plan?.slug ?? title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        const operationId = String(params.operationId);
         if (project && params.setupScript !== undefined) {
           project.setupScript = params.setupScript ? String(params.setupScript) : null;
         }
@@ -1498,9 +1592,9 @@ export function createMockClient(): NestClient {
           kind: 'worktree',
           slug,
           title,
-          branch: `nest/${slug}`,
+          branch: plan?.branch ?? `nest/${slug}`,
           baseRef: params.baseRef ? String(params.baseRef) : 'origin/main',
-          workspacePath: `D:\\dev\\nest-worktrees\\nest-demo\\${slug}`,
+          workspacePath: plan?.workspacePath ?? `D:\\dev\\nest-worktrees\\nest-demo\\${slug}`,
           status: 'active',
           setupError: null,
           workflowStatus: 'in_progress',

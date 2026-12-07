@@ -64,11 +64,15 @@ export function registerIpc(context: IpcContext): void {
       await clipboard.writeText(text);
     },
 
-    'dialog.pickDirectory': async () => {
+    'dialog.pickDirectory': async ({ defaultPath }) => {
       const window = context.getWindow();
+      const options = {
+        properties: ['openDirectory'] as 'openDirectory'[],
+        ...(defaultPath ? { defaultPath } : {}),
+      };
       const result = window
-        ? await dialog.showOpenDialog(window, { properties: ['openDirectory'] })
-        : await dialog.showOpenDialog({ properties: ['openDirectory'] });
+        ? await dialog.showOpenDialog(window, options)
+        : await dialog.showOpenDialog(options);
       return result.canceled ? null : (result.filePaths[0] ?? null);
     },
 
@@ -122,8 +126,8 @@ export function registerIpc(context: IpcContext): void {
       return core.tasks.list(projectId, { includeArchived });
     },
 
-    'tasks.preview': ({ projectId, title, baseRef }) =>
-      core.tasks.preview({ projectId, title, baseRef }),
+    'tasks.preview': ({ projectId, title, baseRef, parentDir, folderName, branch }) =>
+      core.tasks.preview({ projectId, title, baseRef, parentDir, folderName, branch }),
 
     'tasks.create': async (input) => {
       const task = await core.tasks.create(input);
