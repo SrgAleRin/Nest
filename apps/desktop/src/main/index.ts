@@ -299,6 +299,9 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
           void watcher.sync(core.tasks.list(undefined, { includeArchived: false }));
         }
       },
+      beforeRemoveTask: async (taskId) => {
+        await watcher?.unwatchTask(taskId);
+      },
       showNotification: (input) =>
         showNotification(input, (sessionId) => {
           showWindow();

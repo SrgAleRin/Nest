@@ -49,7 +49,15 @@ test.beforeAll(() => {
 });
 
 test.afterAll(async () => {
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+  if (!tempRoot) return;
+  try {
+    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  } catch (error) {
+    test.info().annotations.push({
+      type: 'environment',
+      description: `could not remove ${tempRoot}: ${String(error)}`,
+    });
+  }
 });
 
 test('lists installed fonts and remembers the selected families', async () => {

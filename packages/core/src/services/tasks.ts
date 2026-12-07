@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
-import { mkdir, stat } from 'node:fs/promises';
+import { mkdir, rm, stat } from 'node:fs/promises';
 import {
   MAIN_CHECKOUT_SLUG,
   newId,
@@ -603,13 +603,56 @@ export class TaskService {
     const args = options.force
       ? ['worktree', 'remove', '--force', task.workspacePath]
       : ['worktree', 'remove', task.workspacePath];
-    try {
-      await git(project.path, args);
-    } catch (error) {
+    // On Windows a just-unsubscribed filesystem watch or a short-lived git
+    // status subprocess can hold a directory handle on the worktree for a few
+    // hundred milliseconds. When that happens, `git worktree remove` deletes
+    // `.git` and the worktree files, then fails with `Permission denied` on the
+    // empty root folder — leaving it unregistered (`not a working tree`) on a
+    // second git call. Retry `rm` on the leftover folder once git has already
+    // unregistered it, and retry `git worktree remove` on transient busy errors.
+    const maxAttempts = process.platform === 'win32' ? 5 : 1;
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        await git(project.path, args);
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+        const details = gitDetails(error).toLowerCase();
+        const transient =
+          details.includes('permission denied') ||
+          details.includes('device or resource busy') ||
+          details.includes('directory not empty') ||
+          (attempt > 1 && details.includes('not a working tree'));
+        if (!transient) break;
+        // If git already stripped `.git` and unregistered the worktree (only the
+        // empty root folder handle was briefly held on Windows), prune git's
+        // metadata and remove the leftover directory with retries directly.
+        if (details.includes('not a working tree') || !(await this.isRegistered(project.path, task.workspacePath))) {
+          await gitOrNull(project.path, ['worktree', 'prune']);
+          try {
+            await rm(task.workspacePath, {
+              recursive: true,
+              force: true,
+              maxRetries: 8,
+              retryDelay: 300,
+            });
+            lastError = null;
+            break;
+          } catch {
+            // Fall through to the next attempt / normal error reporting below.
+          }
+        }
+        if (attempt === maxAttempts) break;
+        await new Promise((resolve) => setTimeout(resolve, attempt * 200));
+      }
+    }
+    if (lastError !== null) {
       throw new NestError(
         'worktree_remove_failed',
         `Could not remove worktree ${task.workspacePath}`,
-        `${gitDetails(error)}\n\nClose anything holding files in the worktree, ` +
+        `${gitDetails(lastError)}\n\nClose anything holding files in the worktree, ` +
           'unlock it with "git worktree unlock <path>", or retry with force to discard ' +
           'local changes. The task and its worktree were kept.',
       );

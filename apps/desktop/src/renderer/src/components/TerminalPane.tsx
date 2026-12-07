@@ -45,7 +45,7 @@ const SEARCH_DECORATIONS = {
  * task the user just left stay mounted and warm, so coming back to it neither
  * remounts xterm nor replays its scrollback.
  */
-export const MOUNT_LIMIT = 24;
+export const MOUNT_LIMIT = 16;
 
 /**
  * Moves a session to the front of the mounted list and drops the oldest entry

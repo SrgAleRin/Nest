@@ -152,6 +152,31 @@ export class WorkspaceWatcher {
     return this.pending;
   }
 
+  /**
+   * Releases the filesystem watch on one workspace before its directory is
+   * removed. On Windows, `@parcel/watcher` holds a directory handle that causes
+   * `git worktree remove` to fail with `Permission denied` unless unsubscribed
+   * first.
+   */
+  unwatchTask(taskId: string): Promise<void> {
+    this.pending = this.pending.then(() => this.dropWorkspace(taskId)).catch(() => {});
+    return this.pending;
+  }
+
+  private async dropWorkspace(taskId: string): Promise<void> {
+    const timer = this.timers.get(taskId);
+    if (timer) {
+      clearTimeout(timer);
+      this.timers.delete(taskId);
+    }
+    this.pendingEventCounts.delete(taskId);
+    const key = `workspace:${taskId}`;
+    const target = this.targets.get(key);
+    if (!target) return;
+    this.targets.delete(key);
+    await target.subscription?.unsubscribe().catch(() => {});
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     for (const timer of this.timers.values()) clearTimeout(timer);

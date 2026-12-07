@@ -94,7 +94,11 @@ test('opens the exact background agent from a collapsed sidebar notification', a
     await expect(unread).toHaveCount(0);
   } finally {
     await app.close().catch(() => {});
-    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    } catch {
+      // Windows may keep SQLite or PTY handles briefly after exit.
+    }
   }
 });
 
@@ -417,6 +421,10 @@ test('covers cards, rename, pin, grouping, filters, archive/restore, delete dial
     expect(horizontalOverflow).toBeLessThanOrEqual(1);
   } finally {
     await app.close().catch(() => {});
-    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    } catch {
+      // Windows may keep SQLite or PTY handles briefly after exit.
+    }
   }
 });

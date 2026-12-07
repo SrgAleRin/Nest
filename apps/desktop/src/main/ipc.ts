@@ -25,6 +25,8 @@ export interface IpcContext {
   getWindow: () => BrowserWindow | null;
   /** Called after a project/task mutation so filesystem watches can be reconciled. */
   onTasksChanged?: () => void;
+  /** Called before a task worktree is removed so Windows directory watch handles are released. */
+  beforeRemoveTask?: (taskId: string) => Promise<void>;
   showNotification?: (input: NotificationInput) => boolean;
   setBadge?: (count: number) => void;
   /** Sandboxed plugin runtime; absent in tests and when plugins are off. */
@@ -132,8 +134,12 @@ export function registerIpc(context: IpcContext): void {
     'tasks.abort': async ({ operationId }) => core.tasks.abort(operationId),
 
     'tasks.remove': async ({ taskId, force, deleteBranch }) => {
-      await core.tasks.remove(taskId, { force, deleteBranch });
-      tasksChanged();
+      await context.beforeRemoveTask?.(taskId);
+      try {
+        await core.tasks.remove(taskId, { force, deleteBranch });
+      } finally {
+        tasksChanged();
+      }
     },
 
     'tasks.update': ({ taskId, title, workflowStatus, pinned, notes, unread, sortOrder }) =>

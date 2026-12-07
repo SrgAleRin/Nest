@@ -773,7 +773,7 @@ export function SettingsDialog({
               onKeyDown={onTablistKeyDown}
             >
               {SETTINGS_CATEGORIES.map((category) => {
-                const selected = category.id === activeCategory;
+                const selected = !searching && category.id === activeCategory;
                 const matched = matchingCategories.includes(category.id);
                 return (
                   <button
@@ -784,7 +784,7 @@ export function SettingsDialog({
                     className={`settings-nav-item${searching && !matched ? ' inactive' : ''}`}
                     aria-selected={selected}
                     aria-controls="settings-panel"
-                    tabIndex={selected ? 0 : -1}
+                    tabIndex={category.id === activeCategory ? 0 : -1}
                     data-settings-tab={category.id}
                     ref={(element) => {
                       tabRefs.current.set(category.id, element);
