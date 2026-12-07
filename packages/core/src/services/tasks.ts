@@ -568,7 +568,7 @@ export class TaskService {
     }
 
     // Even without a folder name there is no usable path inside the repository.
-    if (isInside(project.path, effectiveParentDir)) {
+    if (isPathInside(project.path, effectiveParentDir)) {
       plan.folderName = requestedFolder || null;
       return workspaceProblem(
         plan,
@@ -595,14 +595,14 @@ export class TaskService {
     const workspacePath = path.join(effectiveParentDir, plan.folderName);
     plan.workspacePath = workspacePath;
 
-    if (isInside(project.path, workspacePath)) {
+    if (isPathInside(project.path, workspacePath)) {
       return workspaceProblem(
         plan,
         'invalid_workspace_path',
         'Worktree path cannot be inside the repository',
       );
     }
-    if (isInside(workspacePath, project.path)) {
+    if (isPathInside(workspacePath, project.path)) {
       return workspaceProblem(
         plan,
         'invalid_workspace_path',
@@ -636,7 +636,7 @@ export class TaskService {
     const base = centralized ? slug : `${sanitizeDir(path.basename(project.path))}-${slug}`;
     // A parent inside the repository can never produce a valid path; the path
     // check reports it instead of counting up forever.
-    if (isInside(project.path, parentDir)) return base;
+    if (isPathInside(project.path, parentDir)) return base;
     const claimed = this.claimedWorkspacePaths();
     let candidate = base;
     for (let counter = 2; ; counter += 1) {
@@ -644,7 +644,7 @@ export class TaskService {
       if (
         !existsSync(candidatePath) &&
         !claimed.has(normalizePath(candidatePath)) &&
-        !isInside(candidatePath, project.path)
+        !isPathInside(candidatePath, project.path)
       ) {
         return candidate;
       }
@@ -1240,6 +1240,17 @@ async function ensureWorktreesRoot(root: string): Promise<void> {
 function sanitizeDir(value: string): string {
   // eslint-disable-next-line no-control-regex
   return value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/\.+$/g, '') || 'project';
+}
+
+/**
+ * Containment check on normalized spellings. On Windows the same folder can be
+ * spelled with another drive-letter case (`d:\repos` vs `D:\repos`), and a plain
+ * `path.relative` treats the two as unrelated, so a worktree inside the
+ * repository could slip through. `normalizePath` resolves and lowercases on
+ * Windows, which makes the comparison case-insensitive where the filesystem is.
+ */
+function isPathInside(root: string, target: string): boolean {
+  return isInside(normalizePath(root), normalizePath(target));
 }
 
 /** Marks a plan's workspace path unusable with the code `create` will throw. */

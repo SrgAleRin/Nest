@@ -52,6 +52,15 @@ function registeredWorktrees(repoPath: string): string[] {
     .map((line) => line.slice('worktree '.length).trim());
 }
 
+/** Same path with the case of its first letter flipped, to test Windows casing. */
+function flipCase(value: string): string {
+  const index = value.search(/[A-Za-z]/);
+  if (index === -1) return value;
+  const char = value.charAt(index);
+  const flipped = char === char.toLowerCase() ? char.toUpperCase() : char.toLowerCase();
+  return value.slice(0, index) + flipped + value.slice(index + 1);
+}
+
 /** A repository whose directory name is `repo`, under its own parent. */
 function makeRepo(parent: string): string {
   const repoPath = path.join(tempRoot, parent, 'repo');
@@ -501,6 +510,89 @@ describe('explicit path and branch validation', () => {
     // No folder was created inside the checkout.
     expect(existsSync(nested)).toBe(false);
   });
+
+  it('refuses a worktree path that would contain the repository', async () => {
+    const service = mainCore();
+    const { project } = await service.projects.add(makeRepo('contained-repo'));
+    const repoParent = path.dirname(project.path);
+    const grandParent = path.dirname(repoParent);
+
+    // The parent folder of the checkout as "worktree": it would swallow the
+    // repository instead of sitting next to it.
+    const preview = await service.tasks.preview({
+      projectId: project.id,
+      title: 'Contain',
+      parentDir: grandParent,
+      folderName: path.basename(repoParent),
+    });
+    expect(preview.workspacePath).toBe(repoParent);
+    expect(preview.workspacePathAvailable).toBe(false);
+    expect(preview.workspacePathError).toBe('Worktree path cannot contain the repository');
+
+    await expect(
+      service.tasks.create({
+        projectId: project.id,
+        title: 'Contain',
+        parentDir: grandParent,
+        folderName: path.basename(repoParent),
+        setupScript: null,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_workspace_path' });
+    // The repository and its parent folder were left exactly as they were.
+    expect(existsSync(project.path)).toBe(true);
+    expect(
+      service.tasks.list(project.id).some((task) => task.kind === 'worktree'),
+    ).toBe(false);
+  });
+
+  it('refuses a saved worktree root inside the repository', async () => {
+    const service = mainCore();
+    const { project } = await service.projects.add(makeRepo('root-inside-repo'));
+    const insideRoot = path.join(project.path, 'worktrees');
+    service.settings.update({ worktreeRoot: insideRoot });
+    try {
+      const preview = await service.tasks.preview({ projectId: project.id, title: 'Inside root' });
+      expect(preview.parentDirSource).toBe('settings');
+      expect(preview.workspacePathAvailable).toBe(false);
+      expect(preview.workspacePathError).toBe('Worktree path cannot be inside the repository');
+
+      await expect(
+        service.tasks.create({ projectId: project.id, title: 'Inside root', setupScript: null }),
+      ).rejects.toMatchObject({ code: 'invalid_workspace_path' });
+      // Validation runs before the root is created, so nothing lands in the repo.
+      expect(existsSync(insideRoot)).toBe(false);
+    } finally {
+      service.settings.update({ worktreeRoot: '' });
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'detects a repository path that only differs in case',
+    async () => {
+      const service = mainCore();
+      const { project } = await service.projects.add(makeRepo('case-variant'));
+      const otherCase = flipCase(project.path);
+      // The same folder, spelled with another letter case.
+      expect(otherCase).not.toBe(project.path);
+
+      const preview = await service.tasks.preview({
+        projectId: project.id,
+        title: 'Case variant',
+        parentDir: otherCase,
+      });
+      expect(preview.workspacePathAvailable).toBe(false);
+      expect(preview.workspacePathError).toBe('Worktree path cannot be inside the repository');
+
+      await expect(
+        service.tasks.create({
+          projectId: project.id,
+          title: 'Case variant',
+          parentDir: otherCase,
+          setupScript: null,
+        }),
+      ).rejects.toMatchObject({ code: 'invalid_workspace_path' });
+    },
+  );
 
   it('refuses a relative parent directory', async () => {
     const service = mainCore();
