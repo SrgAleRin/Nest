@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GitBranches, GitFile, GitLog, GitStatus } from '@nest/shared';
 import {
+  BACKGROUND_CONCURRENCY,
+  BACKGROUND_RELOAD_DEBOUNCE_MS,
   EMPTY_GIT_MEMORY,
   createGitSnapshotStore,
   type GitSnapshotInvoke,
@@ -1025,5 +1027,303 @@ describe('git snapshot store', () => {
 
     expect(countedCalls(calls)).toHaveLength(1);
     expect(statusCalls(calls)).toHaveLength(2);
+  });
+
+  it('refreshes a listed card in the background after the debounce', async () => {
+    vi.useFakeTimers();
+    let current = 'main';
+    const { invoke, calls } = createInvoke((method) =>
+      method === 'git.branches' ? branches(current) : status(current, ['a.ts']),
+    );
+    const snapshots = makeStore(invoke);
+
+    // The card was read once, then the user moved to another workspace.
+    snapshots.retain('a');
+    await vi.advanceTimersByTimeAsync(0);
+    await snapshots.requestBranches('a');
+    snapshots.release('a');
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(branchCalls(calls)).toHaveLength(1);
+
+    snapshots.setBackgroundTasks(['a']);
+    current = 'pushed-branch';
+    snapshots.invalidate('a');
+    await vi.advanceTimersByTimeAsync(50);
+    // The foreground window found the card hidden: nothing was fetched yet.
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(snapshots.getTask('a')?.stale).toBe(true);
+
+    // The background window is slower and cheap: status only, no counts.
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(2);
+    expect(snapshots.getTask('a')?.status.data?.branch).toBe('pushed-branch');
+    expect(snapshots.getTask('a')?.stale).toBe(false);
+    expect(countedCalls(calls)).toHaveLength(0);
+    expect(branchCalls(calls)).toHaveLength(1);
+
+    // The branch list stayed pending, so reading the card catches it up.
+    snapshots.retain('a');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(branchCalls(calls)).toHaveLength(2);
+    expect(snapshots.getTask('a')?.branches.data?.current).toBe('pushed-branch');
+  });
+
+  it('leaves a card that the list does not show to the foreground read', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('a');
+    await vi.advanceTimersByTimeAsync(0);
+    snapshots.release('a');
+
+    // No `setBackgroundTasks`: the watcher event is only remembered, however
+    // long the store waits.
+    snapshots.invalidate('a');
+    await vi.advanceTimersByTimeAsync(50 + BACKGROUND_RELOAD_DEBOUNCE_MS * 2);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(snapshots.getTask('a')?.stale).toBe(true);
+
+    snapshots.retain('a');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(2);
+    expect(snapshots.getTask('a')?.stale).toBe(false);
+  });
+
+  it('runs at most two background reads at a time and drains the rest', async () => {
+    vi.useFakeTimers();
+    const reads = new Map<string, Deferred<GitStatus>>();
+    const { invoke, calls } = createInvoke((_method, params) => {
+      const taskId = String(params.taskId);
+      const read = deferred<GitStatus>();
+      reads.set(taskId, read);
+      return read.promise;
+    });
+    const snapshots = makeStore(invoke);
+    const ids = ['a', 'b', 'c', 'd', 'e'];
+
+    snapshots.setBackgroundTasks(ids);
+    for (const taskId of ids) snapshots.invalidate(taskId);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+
+    // The burst is one read per card, but only two run at once.
+    expect(statusCalls(calls).map((call) => call.params.taskId)).toEqual(['a', 'b']);
+    expect(statusCalls(calls)).toHaveLength(BACKGROUND_CONCURRENCY);
+
+    // Every answer frees one slot and the next card follows it.
+    reads.get('a')?.resolve(status('main'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls).map((call) => call.params.taskId)).toEqual(['a', 'b', 'c']);
+
+    reads.get('b')?.resolve(status('main'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls).map((call) => call.params.taskId)).toEqual(['a', 'b', 'c', 'd']);
+
+    reads.get('c')?.resolve(status('main'));
+    await vi.advanceTimersByTimeAsync(0);
+    reads.get('d')?.resolve(status('main'));
+    await vi.advanceTimersByTimeAsync(0);
+    reads.get('e')?.resolve(status('main'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(statusCalls(calls)).toHaveLength(5);
+    for (const taskId of ids) expect(snapshots.getTask(taskId)?.stale).toBe(false);
+  });
+
+  it('catches up a card that was invalidated before it entered the list', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('a');
+    await vi.advanceTimersByTimeAsync(0);
+    snapshots.release('a');
+    snapshots.invalidate('a');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(snapshots.getTask('a')?.stale).toBe(true);
+
+    // The card is scrolled into the list only now; its waiting reload is taken
+    // by the background queue instead of waiting for a click.
+    snapshots.setBackgroundTasks(['a']);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(2);
+    expect(snapshots.getTask('a')?.stale).toBe(false);
+
+    // A card with nothing pending is not read just because it is listed.
+    snapshots.setBackgroundTasks(['a', 'b']);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(2);
+  });
+
+  it('drops a card that leaves the list from the background queue', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main'));
+    const snapshots = makeStore(invoke);
+
+    snapshots.setBackgroundTasks(['a']);
+    snapshots.scheduleBackgroundRefresh(['a']);
+    // The list closes before the debounce closes.
+    snapshots.setBackgroundTasks([]);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(0);
+  });
+
+  it('refreshes on request through the same queue and stops on dispose', async () => {
+    vi.useFakeTimers();
+    const reads = new Map<string, Deferred<GitStatus>>();
+    const { invoke, calls } = createInvoke((_method, params) => {
+      const taskId = String(params.taskId);
+      const read = deferred<GitStatus>();
+      reads.set(taskId, read);
+      return read.promise;
+    });
+    const snapshots = makeStore(invoke);
+
+    // `f` is the focused workspace: the foreground read already owns it.
+    snapshots.retain('f');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls).map((call) => call.params.taskId)).toEqual(['f']);
+
+    snapshots.setBackgroundTasks(['a', 'b', 'c', 'f']);
+    snapshots.scheduleBackgroundRefresh(['a', 'b', 'c', 'f']);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    // The focused card is skipped and the concurrency limit still holds.
+    expect(statusCalls(calls).map((call) => call.params.taskId)).toEqual(['f', 'a', 'b']);
+
+    // A card with a read in flight is not read a second time.
+    snapshots.scheduleBackgroundRefresh(['a']);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(3);
+
+    reads.get('a')?.resolve(status('main'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls).map((call) => call.params.taskId)).toEqual(['f', 'a', 'b', 'c']);
+
+    // Disposing drops the queue and its timer for good.
+    snapshots.scheduleBackgroundRefresh(['a', 'b', 'c']);
+    snapshots.dispose();
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS * 2);
+    expect(statusCalls(calls)).toHaveLength(4);
+  });
+
+  it('forgets a card before the background queue reaches it', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main'));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('a');
+    await vi.advanceTimersByTimeAsync(0);
+    snapshots.release('a');
+
+    snapshots.setBackgroundTasks(['a']);
+    snapshots.invalidate('a');
+    snapshots.scheduleBackgroundRefresh(['a']);
+    // The workspace is deleted while its refresh is still waiting.
+    snapshots.forgetTask('a');
+
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(snapshots.getTask('a')).toBeNull();
+  });
+
+  it('takes the background debounce from its deps', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main'));
+    const snapshots = createGitSnapshotStore({ invoke, backgroundReloadDebounceMs: 20 });
+    store = snapshots;
+
+    snapshots.retain('a');
+    await vi.advanceTimersByTimeAsync(0);
+    snapshots.release('a');
+    snapshots.setBackgroundTasks(['a']);
+    snapshots.invalidate('a');
+    await vi.advanceTimersByTimeAsync(50 + 20);
+    expect(statusCalls(calls)).toHaveLength(2);
+  });
+
+  it('queues one background catch-up for an invalidation during a background read', async () => {
+    vi.useFakeTimers();
+    const pendingReads: Deferred<GitStatus>[] = [];
+    const { invoke, calls } = createInvoke(() => {
+      const read = deferred<GitStatus>();
+      pendingReads.push(read);
+      return read.promise;
+    });
+    const snapshots = makeStore(invoke);
+
+    // The card is loaded, then the user moves to another workspace.
+    snapshots.retain('a');
+    await vi.advanceTimersByTimeAsync(0);
+    snapshots.release('a');
+    pendingReads[0]?.resolve(status('main'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    snapshots.setBackgroundTasks(['a']);
+    snapshots.invalidate('a');
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(2);
+
+    // A second watcher event lands while that background read is still out:
+    // the follow-up must not be lost with the read that answers it.
+    snapshots.invalidate('a');
+    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(2);
+
+    pendingReads[1]?.resolve(status('pushed'));
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+
+    // The queued follow-up ran once, on its own, after the read it waited for.
+    expect(statusCalls(calls)).toHaveLength(3);
+    pendingReads[2]?.resolve(status('pushed'));
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(3);
+    expect(snapshots.getTask('a')?.status.data?.branch).toBe('pushed');
+    expect(snapshots.getTask('a')?.stale).toBe(false);
+  });
+
+  it('catches up a card released between the invalidation and the flush', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('a');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(1);
+
+    // The event lands while the card is still focused, and the user leaves
+    // before the 50 ms flush opens: the background queue takes it from there.
+    snapshots.setBackgroundTasks(['a']);
+    snapshots.invalidate('a');
+    snapshots.release('a');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(2);
+    expect(snapshots.getTask('a')?.stale).toBe(false);
+  });
+
+  it('starts no further background read when a queued card answers after dispose', async () => {
+    vi.useFakeTimers();
+    const pendingReads: Deferred<GitStatus>[] = [];
+    const { invoke, calls } = createInvoke(() => {
+      const read = deferred<GitStatus>();
+      pendingReads.push(read);
+      return read.promise;
+    });
+    const snapshots = makeStore(invoke);
+
+    snapshots.setBackgroundTasks(['a', 'b', 'c']);
+    for (const taskId of ['a', 'b', 'c']) snapshots.invalidate(taskId);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    // Two reads fill the cap; the third card waits for a free slot.
+    expect(statusCalls(calls)).toHaveLength(BACKGROUND_CONCURRENCY);
+
+    snapshots.dispose();
+    for (const read of pendingReads) read.resolve(status('main'));
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS * 2);
+    expect(statusCalls(calls)).toHaveLength(BACKGROUND_CONCURRENCY);
   });
 });

@@ -6,7 +6,18 @@ export type GitSnapshotInvoke = NestClient['invoke'];
 
 export interface GitSnapshotDeps {
   invoke: GitSnapshotInvoke;
+  /**
+   * How long a burst of `git:changed` for a card that is only in the sidebar
+   * waits before the low-priority status refresh runs. Tests shorten it.
+   */
+  backgroundReloadDebounceMs?: number;
 }
+
+/** Default debounce of the low-priority background status refresh. */
+export const BACKGROUND_RELOAD_DEBOUNCE_MS = 1000;
+
+/** How many background `git.status` reads may run at the same time. */
+export const BACKGROUND_CONCURRENCY = 2;
 
 /** Side of a change a diff target points at. */
 export type GitSide = 'staged' | 'unstaged';
@@ -132,6 +143,20 @@ export interface GitSnapshotStore {
   retainCounts(taskId: string): void;
   /** Drops one counts holder; the next read falls back to `git.status`. */
   releaseCounts(taskId: string): void;
+  /**
+   * The tasks the sidebar shows as cards. They are on screen but not focused:
+   * a watcher event for one of them refreshes its status in the background,
+   * throttled and never with the counted read, so a large list stays cheap.
+   * The branch list still waits for a foreground `retain`.
+   */
+  setBackgroundTasks(taskIds: readonly string[]): void;
+  /**
+   * Asks for a slow, low-priority status refresh of the given cards: the same
+   * throttled queue `setBackgroundTasks` feeds, used by the periodic fallback
+   * that catches remote updates the watcher never saw. Foreground tasks and
+   * tasks that already have a read in flight are skipped.
+   */
+  scheduleBackgroundRefresh(taskIds: readonly string[]): void;
   requestStatus(taskId: string): Promise<void>;
   requestBranches(taskId: string): Promise<void>;
   requestLog(taskId: string, limit?: number): Promise<void>;
@@ -178,7 +203,9 @@ function emptySnapshot(taskId: string): GitSnapshot {
  *
  * Visibility is counted rather than flagged: the header badge and the `Source
  * Control` panel watch the same task, so closing the panel must not freeze the
- * refreshes the shell still needs.
+ * refreshes the shell still needs. The sidebar cards are watched too, but as
+ * background tasks: a debounced, concurrency-limited status read that never
+ * asks for the counts and never reloads the branch list.
  *
  * Snapshots and memory are separate slices with separate listeners: a keystroke
  * in the commit box or in the change filter must not look like new git data to
@@ -240,6 +267,19 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   /** Set by `dispose`: an answer that lands later must not start a new read. */
   let disposed = false;
 
+  /**
+   * The cards the sidebar lists. They are on screen but nobody focuses them, so
+   * they are watched at a lower priority than a `retain`ed task: status only,
+   * debounced and limited to `BACKGROUND_CONCURRENCY` reads at a time.
+   */
+  const backgroundTasks = new Set<string>();
+  /** Background refreshes waiting for a free slot. */
+  const backgroundQueue = new Set<string>();
+  /** Background reads running now; the queue waits while these fill the cap. */
+  const backgroundInFlight = new Set<string>();
+  const backgroundDebounceMs = deps.backgroundReloadDebounceMs ?? BACKGROUND_RELOAD_DEBOUNCE_MS;
+  let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+
   /** The backward-compatible `subscribe` surface: every change, both slices. */
   function emitAll(): void {
     for (const listener of listeners) listener();
@@ -300,9 +340,23 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     if (!reads.delete(readId)) return;
     if (reads.size > 0) return;
     inFlightStatus.delete(taskId);
-    if (!queuedReload.delete(taskId)) return;
-    if (isVisible(taskId)) void requestStatus(taskId);
-    else pendingReload.add(taskId);
+    if (queuedReload.delete(taskId)) {
+      if (isVisible(taskId)) void requestStatus(taskId);
+      else {
+        pendingReload.add(taskId);
+        // A card of the sidebar was invalidated while its read was still out:
+        // the follow-up it queued belongs to the background queue, not to a
+        // click that may never come.
+        if (backgroundTasks.has(taskId)) scheduleBackgroundFlush();
+      }
+      return;
+    }
+    // A background card invalidated during this read kept its reload in
+    // `pendingReload` because the background flush found the read in flight:
+    // take it now, as the last read of the task is gone.
+    if (!isVisible(taskId) && pendingReload.has(taskId) && backgroundTasks.has(taskId)) {
+      scheduleBackgroundFlush();
+    }
   }
 
   function entryOf(taskId: string): GitSnapshot | null {
@@ -494,8 +548,14 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     for (const taskId of new Set([...statuses, ...branchLists])) {
       if (!isVisible(taskId)) {
         // Hidden panels do not refetch; the read that shows the task reloads it.
-        pendingReload.add(taskId);
+        // Only a status intent that is still waiting is kept: a background card
+        // may already have taken it, and re-adding it would read it twice.
+        if (statuses.includes(taskId)) pendingReload.add(taskId);
         pendingBranches.add(taskId);
+        // A card released between the invalidation and this flush is still in
+        // the sidebar: it catches up in the background instead of waiting for
+        // a click.
+        if (pendingReload.has(taskId) && backgroundTasks.has(taskId)) scheduleBackgroundFlush();
         continue;
       }
       reloadSlices(taskId, {
@@ -503,6 +563,67 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
         branches: branchLists.includes(taskId),
       });
     }
+  }
+
+  /**
+   * Queues one card for the low-priority status read. A card that is focused,
+   * counted, or already being read is left alone: the foreground read owns it.
+   */
+  function enqueueBackground(taskId: string): void {
+    if (!backgroundTasks.has(taskId)) return;
+    if (isVisible(taskId) || hasCountsHolder(taskId)) return;
+    if (hasStatusRead(taskId)) return;
+    backgroundQueue.add(taskId);
+  }
+
+  /**
+   * Drains the queue up to the concurrency cap. Each finished read calls this
+   * again, so the remaining cards follow one after another instead of all at
+   * once: a large project never floods the main process with `git status`.
+   */
+  function pumpBackground(): void {
+    if (disposed) return;
+    for (const taskId of [...backgroundQueue]) {
+      if (backgroundInFlight.size >= BACKGROUND_CONCURRENCY) return;
+      // Dropped from the queue either way: a skipped card is re-queued by the
+      // next invalidation or the next `setBackgroundTasks`.
+      backgroundQueue.delete(taskId);
+      if (!backgroundTasks.has(taskId)) continue;
+      if (isVisible(taskId) || hasCountsHolder(taskId)) continue;
+      if (hasStatusRead(taskId)) continue;
+      void runBackgroundStatus(taskId);
+    }
+  }
+
+  async function runBackgroundStatus(taskId: string): Promise<void> {
+    backgroundInFlight.add(taskId);
+    try {
+      // The cheap read only: a background card shows counters, not diffs.
+      await requestStatus(taskId);
+    } finally {
+      backgroundInFlight.delete(taskId);
+      // A disposed store never starts another read, however late this answer is.
+      if (!disposed) pumpBackground();
+    }
+  }
+
+  function scheduleBackgroundFlush(): void {
+    if (disposed || backgroundTimer !== null) return;
+    backgroundTimer = setTimeout(flushBackground, backgroundDebounceMs);
+  }
+
+  /**
+   * Runs after the debounce: every card still waiting for a reload gets one
+   * status read. The branch list stays pending, because only a foreground
+   * `retain` needs it.
+   */
+  function flushBackground(): void {
+    backgroundTimer = null;
+    if (disposed) return;
+    for (const taskId of [...pendingReload]) {
+      if (backgroundTasks.has(taskId)) enqueueBackground(taskId);
+    }
+    pumpBackground();
   }
 
   function invalidate(taskId: string): void {
@@ -516,6 +637,9 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     }
     pendingReload.add(taskId);
     pendingBranches.add(taskId);
+    // A card in the sidebar is on screen but not focused: it catches up on its
+    // own, slowly, instead of waiting for the user to click it.
+    if (!isVisible(taskId) && backgroundTasks.has(taskId)) scheduleBackgroundFlush();
     if (reloadTimer !== null) return;
     reloadTimer = setTimeout(flushReloads, 50);
   }
@@ -575,6 +699,8 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       pendingBranches.delete(taskId);
       queuedReload.delete(taskId);
       inFlightStatus.delete(taskId);
+      backgroundTasks.delete(taskId);
+      backgroundQueue.delete(taskId);
       visible.delete(taskId);
       countsVisible.delete(taskId);
       const hadSnapshot = entryOf(taskId) !== null;
@@ -637,6 +763,25 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       // The last counts holder is gone: the next read is the cheap one again.
       countsVisible.delete(taskId);
     },
+    setBackgroundTasks(taskIds) {
+      backgroundTasks.clear();
+      for (const taskId of taskIds) backgroundTasks.add(taskId);
+      // A card that scrolled out of the list, or a closed panel, must not keep
+      // fetching: only the tasks still listed stay in the queue.
+      for (const taskId of [...backgroundQueue]) {
+        if (!backgroundTasks.has(taskId)) backgroundQueue.delete(taskId);
+      }
+      // A card that was invalidated while it was hidden or before it entered
+      // the list has a reload waiting: it is caught up in the background too.
+      for (const taskId of pendingReload) {
+        if (backgroundTasks.has(taskId)) enqueueBackground(taskId);
+      }
+      if (backgroundQueue.size > 0) scheduleBackgroundFlush();
+    },
+    scheduleBackgroundRefresh(taskIds) {
+      for (const taskId of taskIds) enqueueBackground(taskId);
+      if (backgroundQueue.size > 0) scheduleBackgroundFlush();
+    },
     requestStatus,
     requestBranches,
     requestLog,
@@ -681,10 +826,15 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       disposed = true;
       if (reloadTimer !== null) clearTimeout(reloadTimer);
       reloadTimer = null;
+      if (backgroundTimer !== null) clearTimeout(backgroundTimer);
+      backgroundTimer = null;
       pendingReload.clear();
       pendingBranches.clear();
       queuedReload.clear();
       inFlightStatus.clear();
+      backgroundTasks.clear();
+      backgroundQueue.clear();
+      backgroundInFlight.clear();
       visible.clear();
       countsVisible.clear();
       memories.clear();

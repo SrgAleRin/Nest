@@ -144,6 +144,12 @@ const ROW_HEIGHT_LIVE_SESSION = 26;
 const GIT_BATCH_DELAY_MS = 250;
 /** Statuses fetched in one deferred batch. */
 const GIT_BATCH_SIZE = 8;
+/**
+ * How often the cards of an open list are checked again outside the watcher.
+ * It catches what `git:changed` missed: a remote update, or a `git push` whose
+ * event landed while the user was switching branches.
+ */
+const GIT_BACKGROUND_REFRESH_MS = 45_000;
 
 type WorkspaceRow = Extract<SidebarRow, { kind: 'workspace-card' }>;
 
@@ -580,6 +586,63 @@ export function Sidebar(props: SidebarProps) {
     }, GIT_BATCH_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [archiveOpen, gitState, gitStore, open, plan.visibleItems, view.shownProperties.gitChanges]);
+
+  /** The cards the list shows, in list order. */
+  const visibleTaskIds = useMemo(
+    () => plan.visibleItems.map((item) => item.task.id),
+    [plan.visibleItems],
+  );
+
+  // The listed cards are watched in the background: a watcher event for a
+  // workspace the user is not looking at refreshes its counters on its own, so
+  // a `git push` in a terminal of another branch shows up without a click.
+  useEffect(() => {
+    if (!open || archiveOpen || !view.shownProperties.gitChanges) {
+      gitStore.setBackgroundTasks([]);
+      return;
+    }
+    gitStore.setBackgroundTasks(visibleTaskIds);
+  }, [archiveOpen, gitStore, open, view.shownProperties.gitChanges, visibleTaskIds]);
+
+  // Unmounting the list drops its background watch with it.
+  useEffect(() => () => gitStore.setBackgroundTasks([]), [gitStore]);
+
+  // The slow fallback reads the newest list and snapshots through a ref, so the
+  // timer survives the status answers it causes instead of restarting on each.
+  const backgroundRefreshSource = useRef({ items: plan.visibleItems, gitState, selectedTaskId });
+  useEffect(() => {
+    backgroundRefreshSource.current = { items: plan.visibleItems, gitState, selectedTaskId };
+  }, [gitState, plan.visibleItems, selectedTaskId]);
+
+  useEffect(() => {
+    if (!open || archiveOpen || !view.shownProperties.gitChanges) return;
+    const refresh = (onlyStale: boolean): void => {
+      if (document.hidden) return;
+      const source = backgroundRefreshSource.current;
+      const ids: string[] = [];
+      for (const item of source.items) {
+        if (item.task.id === source.selectedTaskId) continue;
+        const snapshot = source.gitState[item.task.id];
+        const status = snapshot?.status.data;
+        const stale = snapshot?.stale === true;
+        if (onlyStale && !stale) continue;
+        const worthReading =
+          stale ||
+          item.summary.liveSessions.length > 0 ||
+          (status?.ahead ?? 0) > 0 ||
+          (status?.behind ?? 0) > 0;
+        if (worthReading) ids.push(item.task.id);
+      }
+      if (ids.length > 0) gitStore.scheduleBackgroundRefresh(ids);
+    };
+    const timer = window.setInterval(() => refresh(false), GIT_BACKGROUND_REFRESH_MS);
+    const onFocus = (): void => refresh(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [archiveOpen, gitStore, open, view.shownProperties.gitChanges]);
 
   /** The activity summary the filters and the attention bar read for a task. */
   const summaryOfTask = useCallback(
