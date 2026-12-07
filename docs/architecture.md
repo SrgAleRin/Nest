@@ -1222,10 +1222,12 @@ The insertion mode comes from the registry: `HarnessRegistry.inputMode(harnessId
 
 The submit `\r` is not part of the same PTY write as the block: `buildPasteChunks` returns the body and
 the submit keypress separately, and `SessionService` writes the keypress after
-`pasteSubmitDelayMs` (default 50 ms). On Windows ConPTY and in Ink-style TUIs a `\r` that arrives in the
+`pasteSubmitDelayMs` (default 120 ms). On Windows ConPTY and in Ink-style TUIs a `\r` that arrives in the
 same chunk as `ESC[201~` is swallowed while bracketed-paste mode closes, so the note would sit in the
-agent's input box instead of being submitted. Pending keypresses are dropped when the session stops,
-closes or shuts down, and `askAgent` resolves only after the keypress was written.
+agent's input box instead of being submitted. The pause covers the re-render a TUI does for a multi-line
+block of a few kilobytes, and it is still imperceptible. Pending keypresses are dropped when the session
+stops, closes or shuts down, and `askAgent` resolves only after the keypress was written: it refuses with
+`session_not_alive` when the session ended inside that window.
 
 If there is no live session, `comments.send` returns `sent: false` with the reason and the ready text:
 the panel shows the message and copies the note to the clipboard, losing nothing.

@@ -42,9 +42,11 @@ const EXACT_RESUME_GRACE_MS = 20_000;
 /**
  * A `\r` in the same chunk as `CSI 201~` is swallowed by ConPTY and by Ink
  * TUIs while they close bracketed-paste mode, so the submit follows the body
- * as its own write after this pause.
+ * as its own write after this pause. A few hundred bytes of multi-line text
+ * make those TUIs re-render the whole block, so the pause is generous enough
+ * to outlast one render: still far below anything a user can notice.
  */
-export const DEFAULT_PASTE_SUBMIT_DELAY_MS = 50;
+export const DEFAULT_PASTE_SUBMIT_DELAY_MS = 120;
 
 /**
  * Output batching. TUI agents emit many tiny escape sequences, so one IPC
@@ -153,9 +155,9 @@ interface Runtime {
   startedAt: number;
   /**
    * Delayed submit keypresses waiting for their timer, each with the callback
-   * that settles the caller once the write is done or was cancelled.
+   * that reports whether the keypress reached the PTY.
    */
-  pasteTimers: Map<NodeJS.Timeout, () => void>;
+  pasteTimers: Map<NodeJS.Timeout, (delivered: boolean) => void>;
 }
 
 type BindOutcome = 'bound' | 'kept' | 'claimed';
@@ -753,38 +755,54 @@ export class SessionService {
   }
 
   /**
-   * `writeText` plus the promise that settles once the submit keypress was
-   * written, so a caller can report the prompt as delivered only after the
-   * agent actually received its Enter.
+   * `writeText` plus a promise that reports whether the block really left:
+   * true when the body and its submit keypress were written (or the body
+   * submits itself), false when the session stopped, closed or exited before
+   * the keypress could be written. A caller that promises the user a delivered
+   * prompt must not report success on `false`.
    */
   private writeTextAndSettle(
     sessionId: string,
     text: string,
     options: { singleSubmission?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const runtime = this.runtime(sessionId);
     const mode = this.harnesses.inputMode(this.get(sessionId).harnessId);
     const chunks = buildPasteChunks(text, mode, options);
     runtime.pty.write(chunks.body);
     this.nudgeDiscovery(sessionId);
     const submit = chunks.submit;
-    if (submit === null) return Promise.resolve();
-    if (this.pasteSubmitDelayMs <= 0) {
-      runtime.pty.write(submit);
-      return Promise.resolve();
-    }
+    if (submit === null) return Promise.resolve(true);
+    if (this.pasteSubmitDelayMs <= 0) return Promise.resolve(this.writeSubmit(runtime, submit));
 
-    return new Promise<void>((resolve) => {
+    return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         runtime.pasteTimers.delete(timer);
         const active = this.runtimes.get(sessionId);
-        if (active === runtime && !runtime.stopping) runtime.pty.write(submit);
-        resolve();
+        if (active !== runtime || runtime.stopping) {
+          resolve(false);
+          return;
+        }
+        resolve(this.writeSubmit(runtime, submit));
       }, this.pasteSubmitDelayMs);
       // A pending Enter must never keep the process alive on its own.
       timer.unref();
       runtime.pasteTimers.set(timer, resolve);
     });
+  }
+
+  /**
+   * Writes the submit keypress of a paste. The PTY can die between the body and
+   * the keypress, and a throw inside a timer callback would be an uncaught
+   * exception, so the failure is reported as `false` instead.
+   */
+  private writeSubmit(runtime: Runtime, submit: string): boolean {
+    try {
+      runtime.pty.write(submit);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -830,7 +848,12 @@ export class SessionService {
     // The prompt is one submission for line-mode profiles too, and awaiting
     // the short pause guarantees the Enter already reached the agent before
     // the UI reports the prompt as sent.
-    await this.writeTextAndSettle(session.id, text, { singleSubmission: true });
+    if (!(await this.writeTextAndSettle(session.id, text, { singleSubmission: true }))) {
+      throw new NestError(
+        'session_not_alive',
+        'The session stopped before the prompt could be submitted',
+      );
+    }
     return { delivered: true };
   }
 
@@ -1307,12 +1330,12 @@ export class SessionService {
   /**
    * Drops delayed submit keypresses of a session that is going away: a stray
    * `\r` must never reach a PTY that already exited, and the callers waiting
-   * on those writes are settled instead of hanging.
+   * on those writes are told the keypress never left.
    */
   private clearPasteTimers(runtime: Runtime): void {
     for (const [timer, settle] of runtime.pasteTimers) {
       clearTimeout(timer);
-      settle();
+      settle(false);
     }
     runtime.pasteTimers.clear();
   }

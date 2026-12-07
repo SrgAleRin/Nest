@@ -32,6 +32,8 @@ let core: Core | null = null;
 /** A PTY stand-in that records every write and never spawns a process. */
 class RecordingPty implements PtyProcess {
   readonly written: string[] = [];
+  /** Index of a write that throws, as a PTY that died at that edge would. */
+  throwOnWriteIndex: number | null = null;
   private readonly dataListeners: Array<(data: string) => void> = [];
   private readonly exitListeners: Array<(event: { exitCode: number }) => void> = [];
 
@@ -45,6 +47,9 @@ class RecordingPty implements PtyProcess {
 
   write(data: string): void {
     this.written.push(data);
+    if (this.throwOnWriteIndex !== null && this.written.length - 1 === this.throwOnWriteIndex) {
+      throw new Error('the PTY is gone');
+    }
   }
 
   resize(): void {}
@@ -181,6 +186,67 @@ describe('sessions.askAgent', () => {
 
     // One submission: the newline is text, and one Enter as its own write.
     expect(pty.written).toEqual(['Question:\\nWhy was the retry loop added?', '\r']);
+  });
+
+  it('refuses the prompt when the session stops before the submit keypress', async () => {
+    if (!core) throw new Error('core was not created');
+    const project = core.projects.list()[0];
+    if (!project) throw new Error('project missing');
+    const checkout = core.tasks.list(project.id).find((task) => task.kind === 'checkout');
+    if (!checkout) throw new Error('checkout missing');
+
+    const session = await core.sessions.start({
+      taskId: checkout.id,
+      harnessId: 'fake',
+      cols: 80,
+      rows: 24,
+    });
+    const pty = ptys[ptys.length - 1];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    pty.written.length = 0;
+
+    // The stop lands inside the submit delay: the body is out, the Enter never
+    // will be, so the prompt must not be reported as delivered.
+    const pending = core.sessions.askAgent({
+      taskId: checkout.id,
+      sessionId: session.id,
+      prompt: 'Why was the retry loop added?',
+    });
+    core.sessions.stop(session.id);
+
+    expect(await refusal(pending)).toBe('session_not_alive');
+    expect(pty.written).toEqual(['\u001b[200~Why was the retry loop added?\u001b[201~']);
+  });
+
+  it('refuses the prompt when the PTY dies at the submit write', async () => {
+    if (!core) throw new Error('core was not created');
+    const project = core.projects.list()[0];
+    if (!project) throw new Error('project missing');
+    const checkout = core.tasks.list(project.id).find((task) => task.kind === 'checkout');
+    if (!checkout) throw new Error('checkout missing');
+
+    const session = await core.sessions.start({
+      taskId: checkout.id,
+      harnessId: 'fake',
+      cols: 80,
+      rows: 24,
+    });
+    const pty = ptys[ptys.length - 1];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    pty.written.length = 0;
+    // The second write is the Enter: it throws instead of escaping the timer.
+    pty.throwOnWriteIndex = 1;
+
+    expect(
+      await refusal(
+        core.sessions.askAgent({
+          taskId: checkout.id,
+          sessionId: session.id,
+          prompt: 'Why was the retry loop added?',
+        }),
+      ),
+    ).toBe('session_not_alive');
+    expect(pty.written).toEqual(['\u001b[200~Why was the retry loop added?\u001b[201~', '\r']);
   });
 
   it('refuses a session of another task', async () => {

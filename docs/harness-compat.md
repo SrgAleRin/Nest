@@ -62,8 +62,10 @@ escape sequences. A profile that is not registered gets `bracketed-paste` — th
 regress.
 
 The submit `\r` always follows the body as its own PTY write after a short pause
-(`pasteSubmitDelayMs`, 50 ms): ConPTY and Ink-style TUIs swallow a `\r` that arrives in the same chunk
-as `ESC[201~` while they close bracketed-paste mode, which left prompts waiting in the input box.
+(`pasteSubmitDelayMs`, 120 ms): ConPTY and Ink-style TUIs swallow a `\r` that arrives in the same chunk
+as `ESC[201~` while they close bracketed-paste mode, which left prompts waiting in the input box. The
+pause also covers the re-render of a multi-line block of a few kilobytes, and a keypress whose session
+ends inside that window is dropped instead of written.
 
 Verification: `packages/core/test/paste.test.ts` pins the exact bytes for both modes and the mode choice
 by `harnessId`. Use the protocol below to verify input against a real CLI and record its version.

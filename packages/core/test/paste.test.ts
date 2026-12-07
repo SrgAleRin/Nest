@@ -44,10 +44,15 @@ it('submits a multiline batch once in a line-based harness', () => {
 
 class FakePty implements PtyProcess {
   readonly written: string[] = [];
+  /** Index of a write that throws, as a PTY that died at that edge would. */
+  throwOnWriteIndex: number | null = null;
   onData(): void {}
   onExit(): void {}
   write(data: string): void {
     this.written.push(data);
+    if (this.throwOnWriteIndex !== null && this.written.length - 1 === this.throwOnWriteIndex) {
+      throw new Error('the PTY is gone');
+    }
   }
   resize(): void {}
   kill(): void {}
@@ -225,10 +230,25 @@ describe('multi-line paste', () => {
     fixture.sessions.writeText(closed.id, NOTE);
     fixture.sessions.close(closed.id);
 
-    await sleep(150);
+    await sleep(300);
     // Only the bodies left; a stray `\r` must never reach a dead PTY.
     expect(stoppedPty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`]);
     expect(closedPty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`]);
+  });
+
+  it('survives a PTY that dies exactly at the submit write', async () => {
+    const fixture = createFixture();
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    // The body lands, then the process is gone when the Enter is written: the
+    // throw must not escape the timer callback as an uncaught exception.
+    pty.throwOnWriteIndex = 1;
+
+    fixture.sessions.writeText(session.id, NOTE);
+    await waitFor(() => pty.written.length === 2);
+    await sleep(200);
+    expect(pty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`, '\r']);
   });
 
   it('writes the fallback bytes for a harness without bracketed paste', async () => {
