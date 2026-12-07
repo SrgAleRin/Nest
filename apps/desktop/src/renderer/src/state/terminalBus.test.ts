@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { emitSessionData, eventSessionData, onSessionData } from './terminalBus';
+import {
+  emitSessionData,
+  emitSessionReset,
+  eventSessionData,
+  onSessionData,
+  onSessionReset,
+} from './terminalBus';
 import type { SessionDataChunk } from '@nest/shared';
 
 describe('terminal bus', () => {
@@ -40,5 +46,17 @@ describe('terminal bus', () => {
     off();
     emitSessionData('session-3', { data: 'after', start: 3, end: 8 });
     expect(seen).toEqual(['own']);
+  });
+
+  it('delivers a reset only to the restarted session, once per listener', () => {
+    let resets = 0;
+    const off = onSessionReset('session-5', () => {
+      resets += 1;
+    });
+    emitSessionReset('session-6');
+    emitSessionReset('session-5');
+    off();
+    emitSessionReset('session-5');
+    expect(resets).toBe(1);
   });
 });

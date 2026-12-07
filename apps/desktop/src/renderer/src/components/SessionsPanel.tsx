@@ -154,7 +154,11 @@ export function SessionsPanelView({
                             {resumeActionLabel(session)}
                           </button>
                         ) : null}
-                        <button className="mini-btn" onClick={() => onNewSession(session)}>
+                        <button
+                          className="mini-btn"
+                          title="Start a fresh session in this tab (clears history)"
+                          onClick={() => onNewSession(session)}
+                        >
                           New session
                         </button>
                       </>

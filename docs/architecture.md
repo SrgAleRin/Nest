@@ -622,6 +622,9 @@ separate improvement: today a snapshot is a raw ANSI tail, not a screen.
 - The cross on a tab (or a middle click) closes it for good: the PTY is stopped, the session row and
   its scrollback are deleted from the database; `Stop` in the terminal, on the contrary, keeps the
   session for resume.
+- `New session` on an ended tab restarts in place: the row and the tab stay, the conversation
+  binding is cleared and the scrollback is dropped, and `session:reset` tells the mounted xterm to
+  start over from stream position 0. `Resume` remains the way to continue a conversation.
 - The `+` button opens a new tab, the arrow next to it opens the shared profile picker (Terminal +
   agents). What `+` itself does is set by `newSessionDefault`: `ask` (the picker) or a specific profile.
 - The sidebar (ADR-012, see §6.5.1) aggregates session status at the task card level and ranks tasks by

@@ -652,6 +652,15 @@ export const rpcMethods = {
   'sessions.stop': { params: z.object({ sessionId: id }), result: z.void() },
   'sessions.close': { params: z.object({ sessionId: id }), result: z.void() },
   'sessions.resume': { params: z.object({ sessionId: id }), result: SessionSchema },
+  /**
+   * Starts a fresh session in an existing tab: no conversation is continued.
+   * `clearScrollback` (default true) drops the previous output, otherwise it
+   * stays above a separator.
+   */
+  'sessions.restart': {
+    params: z.object({ sessionId: id, clearScrollback: z.boolean().optional() }),
+    result: SessionSchema,
+  },
   'sessions.resize': {
     params: z.object({
       sessionId: id,
@@ -783,6 +792,13 @@ export type NestEvent =
       end: number;
     }
   | { type: 'session:status'; session: Session }
+  /**
+   * The session restarted in place with a cleared scrollback. A mounted
+   * terminal drops its xterm content and its replay position, so the first
+   * chunk of the new stream (position 0) is written instead of being dropped
+   * as already covered.
+   */
+  | { type: 'session:reset'; sessionId: string }
   | { type: 'session:attention'; sessionId: string }
   | { type: 'project:updated'; project: Project }
   | { type: 'task:updated'; task: Task }

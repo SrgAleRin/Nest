@@ -1657,6 +1657,24 @@ export function createMockClient(): NestClient {
         }, 80);
         return updated;
       }
+      case 'sessions.restart': {
+        const session = sessions.find((candidate) => candidate.id === params.sessionId);
+        if (!session) throw new Error('session not found');
+        const harness = harnesses.find((candidate) => candidate.id === session.harnessId);
+        const clear = params.clearScrollback !== false;
+        session.status = 'running';
+        session.exitCode = null;
+        session.harnessSessionId = null;
+        session.resumeMode = 'latest';
+        session.title = harness?.label ?? session.title;
+        session.updatedAt = new Date().toISOString();
+        if (clear) streamPositions.set(session.id, 0);
+        const updated = { ...session };
+        if (clear) emit({ type: 'session:reset', sessionId: session.id });
+        emit({ type: 'session:status', session: updated });
+        setTimeout(() => emitData(session.id, GREETING), 80);
+        return updated;
+      }
       case 'sessions.resize':
         return undefined;
       case 'sessions.askAgent': {

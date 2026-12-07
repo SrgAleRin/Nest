@@ -39,7 +39,7 @@ import { createGitSnapshotStore, type GitSnapshotStore } from './state/gitSnapsh
 import { GitSnapshotProvider, useGitSnapshotFor } from './state/GitSnapshotProvider';
 import { applyOperationProgress, settleOperation } from './state/taskOperations';
 import { upsertSession } from './state/sessions';
-import { eventSessionData } from './state/terminalBus';
+import { emitSessionReset, eventSessionData } from './state/terminalBus';
 import { sessionEndEffect } from './notifications';
 import {
   RIGHT_PANEL_RAIL_WIDTH,
@@ -548,6 +548,9 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
             setUnread((prev) => (prev[event.sessionId] ? prev : { ...prev, [event.sessionId]: 1 }));
           }
           return;
+        case 'session:reset':
+          emitSessionReset(event.sessionId);
+          return;
         case 'session:status': {
           const session = event.session;
           const previous = sessionStatusRef.current.get(session.id);
@@ -973,7 +976,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onStart={(harnessId) => void startSession(harnessId)}
           onCloseSession={(session) => void closeSession(session)}
           onResume={(session) => void resumeSession(session)}
-          onNewSession={restartSession}
+          onNewSession={(session) => void restartSession(session)}
           onError={reportError}
           onOpenPalette={openPalette}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -1014,7 +1017,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onSelectSession={selectSession}
           onStopSession={(sessionId) => void stopSession(sessionId)}
           onResumeSession={(session) => void resumeSession(session)}
-          onNewSession={restartSession}
+          onNewSession={(session) => void restartSession(session)}
           resumableHarnesses={resumableHarnesses}
           changeCount={changeCount}
           open={rightLayout.open}

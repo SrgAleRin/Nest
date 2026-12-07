@@ -46,7 +46,7 @@ export interface SessionLifecycle {
     conversation: HarnessConversation,
     targetHarnessId?: string,
   ) => Promise<void>;
-  restartSession: (session: Session) => void;
+  restartSession: (session: Session) => Promise<void>;
   resumeSession: (session: Session) => Promise<void>;
   stopSession: (sessionId: string) => Promise<void>;
   closeSession: (session: Session) => Promise<void>;
@@ -203,11 +203,29 @@ export function useSessionLifecycle({
     [centerTabs, client, notify, setSelectedTaskId, setSessionState],
   );
 
+  /**
+   * Starts a fresh session in the tab of an ended one: same tab, no
+   * conversation continued, previous output dropped.
+   */
   const restartSession = useCallback(
-    (session: Session) => {
-      void startSession(session.harnessId, session.taskId);
+    async (session: Session) => {
+      setBusy(true);
+      try {
+        const restarted = await client.invoke('sessions.restart', {
+          sessionId: session.id,
+          clearScrollback: true,
+        });
+        setSessionState((prev) => upsertSession(prev, restarted));
+        setSelectedTaskId(session.taskId);
+        setSessionTabs((prev) => rememberSession(prev, session.taskId, session.id));
+        centerTabs.activateCenterSurface(session.taskId, 'terminal');
+      } catch (error) {
+        notify('error', errorMessage(error));
+      } finally {
+        setBusy(false);
+      }
     },
-    [startSession],
+    [centerTabs, client, notify, setSelectedTaskId, setSessionState],
   );
 
   const resumeSession = useCallback(

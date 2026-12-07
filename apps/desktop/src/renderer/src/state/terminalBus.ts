@@ -18,6 +18,28 @@ export function emitSessionData(sessionId: string, chunk: SessionDataChunk): voi
   for (const listener of listeners.get(sessionId) ?? []) listener(chunk);
 }
 
+type ResetListener = () => void;
+
+const resetListeners = new Map<string, Set<ResetListener>>();
+
+/**
+ * A restarted session reuses its id, so a mounted terminal has to drop what it
+ * shows and start its replay position over. This is that notification.
+ */
+export function onSessionReset(sessionId: string, listener: ResetListener): () => void {
+  const set = resetListeners.get(sessionId) ?? new Set<ResetListener>();
+  set.add(listener);
+  resetListeners.set(sessionId, set);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) resetListeners.delete(sessionId);
+  };
+}
+
+export function emitSessionReset(sessionId: string): void {
+  for (const listener of resetListeners.get(sessionId) ?? []) listener();
+}
+
 /** Converts the wire event into a chunk; older senders may omit positions. */
 export function eventSessionData(event: NestEvent): void {
   if (event.type !== 'session:data') return;

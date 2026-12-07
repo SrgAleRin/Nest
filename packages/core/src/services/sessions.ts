@@ -476,6 +476,94 @@ export class SessionService {
     return this.get(sessionId);
   }
 
+  /**
+   * Starts a fresh session in an existing tab. Unlike `resume` it never
+   * continues a conversation: the row keeps its id and its place in the tab
+   * strip, and the previous output is either dropped or kept above a
+   * separator. That is what the `New session` button of an ended tab calls.
+   */
+  async restart(sessionId: string, options: { clearScrollback?: boolean } = {}): Promise<Session> {
+    const session = this.get(sessionId);
+    if (
+      this.runtimes.has(sessionId) ||
+      session.status === 'starting' ||
+      session.status === 'running' ||
+      session.status === 'idle'
+    ) {
+      throw new NestError('session_running', 'Session is already running');
+    }
+
+    // A profile disabled in Settings only disappears from the start pickers:
+    // restarting a tab that already exists must keep working, like resume.
+    const harness = this.harnesses.get(session.harnessId, { allowDisabled: true });
+    const task = this.tasks.get(session.taskId);
+    const clear = options.clearScrollback ?? true;
+    const timestamp = nowIso();
+
+    // A fresh conversation starts unbound, with a fresh title, so an old
+    // conversation id never leaks into the new one.
+    const resetColumns = `status = 'starting', title = ?, exit_code = NULL, stop_requested = 0,
+                resume_on_start = 0, harness_session_id = NULL, resume_mode = 'latest',
+                updated_at = ?`;
+
+    let initialBuffer: string;
+    let initialPosition: number;
+    let marker = '';
+
+    if (clear) {
+      initialBuffer = '';
+      initialPosition = 0;
+      this.db
+        .prepare(
+          `UPDATE sessions SET ${resetColumns}, scrollback = '', stream_position = 0 WHERE id = ?`,
+        )
+        .run(harness.label, timestamp, sessionId);
+      // Before the status event: a mounted terminal drops its xterm and its
+      // replay position first, so the first chunk of the new stream is written.
+      this.emit({ type: 'session:reset', sessionId });
+    } else {
+      marker = `\r\n\x1b[90m── new session ${harness.label} ──\x1b[0m\r\n`;
+      // The marker joins the stored snapshot, so the row and the event below
+      // describe the same range.
+      const snapshot = this.snapshot(sessionId);
+      initialBuffer = `${snapshot.data}${marker}`;
+      initialPosition = snapshot.position + marker.length;
+      this.db
+        .prepare(
+          `UPDATE sessions SET ${resetColumns}, scrollback = ?, stream_position = ? WHERE id = ?`,
+        )
+        .run(harness.label, timestamp, initialBuffer, initialPosition, sessionId);
+    }
+
+    this.emit({ type: 'session:status', session: this.get(sessionId) });
+    if (marker) {
+      this.emit({
+        type: 'session:data',
+        sessionId,
+        data: marker,
+        start: initialPosition - marker.length,
+        end: initialPosition,
+      });
+    }
+
+    this.spawnRuntime({
+      sessionId,
+      taskId: task.id,
+      cwd: task.workspacePath,
+      harness,
+      extraArgs: [],
+      initialBuffer,
+      initialPosition,
+      discovery: { since: new Date(timestamp), includeUpdated: false },
+      exactResume: false,
+      keepExactId: false,
+      harnessSessionId: null,
+      exactId: false,
+    });
+
+    return this.get(sessionId);
+  }
+
   private spawnRuntime(input: {
     sessionId: string;
     taskId: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { UsageSnapshotSchema } from '@nest/shared';
+import { UsageSnapshotSchema, type NestEvent } from '@nest/shared';
 import { createMockClient } from './mock';
 
 /**
@@ -95,6 +95,48 @@ describe('mock composite projects', () => {
     expect(projects.some((project) => project.path === 'D:\\dev\\suite\\platform')).toBe(true);
     const tasks = await client.invoke('tasks.list', {});
     expect(tasks.some((task) => task.projectId === imported.added[0]?.project.id)).toBe(true);
+  });
+});
+
+/**
+ * The preview's `New session` button restarts an ended tab in place. These
+ * tests pin the two things the renderer depends on: the row keeps its id and
+ * the stream starts over at position 0.
+ */
+describe('mock session restart', () => {
+  it('restarts an ended tab in place and resets the stream', async () => {
+    const client = createMockClient();
+    const events: NestEvent[] = [];
+    client.on((event) => events.push(event));
+    await client.invoke('sessions.stop', { sessionId: 'session-old' });
+    events.length = 0;
+
+    const restarted = await client.invoke('sessions.restart', {
+      sessionId: 'session-old',
+      clearScrollback: true,
+    });
+
+    expect(restarted.id).toBe('session-old');
+    expect(restarted.status).toBe('running');
+    expect(restarted.exitCode).toBeNull();
+    expect(restarted.harnessSessionId).toBeNull();
+    expect(restarted.resumeMode).toBe('latest');
+    expect(events[0]).toEqual({ type: 'session:reset', sessionId: 'session-old' });
+    expect(events[1]?.type).toBe('session:status');
+  });
+
+  it('keeps the scrollback without a reset event', async () => {
+    const client = createMockClient();
+    const events: NestEvent[] = [];
+    client.on((event) => events.push(event));
+
+    const restarted = await client.invoke('sessions.restart', {
+      sessionId: 'session-old',
+      clearScrollback: false,
+    });
+
+    expect(restarted.status).toBe('running');
+    expect(events.some((event) => event.type === 'session:reset')).toBe(false);
   });
 });
 

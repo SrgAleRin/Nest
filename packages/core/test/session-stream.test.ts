@@ -553,3 +553,81 @@ describe('stop and quit', () => {
     expect(reopened.snapshot(second.id).data).toContain('restart Terminal');
   });
 });
+
+describe('restart in place', () => {
+  /** Runs a session to its end, so the row is restartable. */
+  async function endSession(fixture: Fixture, sessionId: string, index: number): Promise<void> {
+    fixture.sessions.stop(sessionId);
+    fixture.ptys[index]!.exit(0);
+    await waitFor(() => fixture.sessions.get(sessionId).status === 'exited');
+  }
+
+  it('starts a fresh stream in the same tab and drops the old output', async () => {
+    const fixture = createFixture();
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    fixture.ptys[0]!.emit('first-run');
+    await waitFor(() => fixture.sessions.snapshot(session.id).data.includes('first-run'));
+    await endSession(fixture, session.id, 0);
+
+    // An old conversation must not leak into the fresh one.
+    fixture.db
+      .prepare(
+        "UPDATE sessions SET harness_session_id = 'ses_old', resume_mode = 'exact', title = 'old title' WHERE id = ?",
+      )
+      .run(session.id);
+    fixture.events.length = 0;
+
+    const restarted = await fixture.sessions.restart(session.id);
+
+    expect(restarted.id).toBe(session.id);
+    expect(restarted.title).toBe('Fake harness');
+    expect(restarted.harnessSessionId).toBeNull();
+    expect(restarted.resumeMode).toBe('latest');
+    expect(restarted.exitCode).toBeNull();
+    expect(fixture.sessions.snapshot(session.id)).toEqual({ data: '', position: 0 });
+    expect(fixture.ptys).toHaveLength(2);
+
+    // The reset event comes first, so a mounted terminal clears itself before
+    // the new stream arrives.
+    const types = fixture.events.map((event) => event.type);
+    const resetIndex = types.indexOf('session:reset');
+    expect(fixture.events[resetIndex]).toEqual({ type: 'session:reset', sessionId: session.id });
+    expect(types.indexOf('session:status')).toBeGreaterThan(resetIndex);
+
+    // The new stream starts at position 0 again.
+    fixture.ptys[1]!.emit('second-run');
+    await waitFor(() => dataEvents(fixture.events).at(-1)?.data === 'second-run');
+    const chunk = dataEvents(fixture.events).at(-1)!;
+    expect(chunk.start).toBe(0);
+    expect(chunk.end).toBe('second-run'.length);
+  });
+
+  it('keeps the old output above a separator when the scrollback is not cleared', async () => {
+    const fixture = createFixture();
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'shell' });
+    fixture.ptys[0]!.emit('shell-one');
+    await waitFor(() => fixture.sessions.snapshot(session.id).data.includes('shell-one'));
+    await endSession(fixture, session.id, 0);
+    fixture.events.length = 0;
+
+    await fixture.sessions.restart(session.id, { clearScrollback: false });
+
+    const snapshot = fixture.sessions.snapshot(session.id);
+    expect(snapshot.data.startsWith('shell-one')).toBe(true);
+    expect(snapshot.data).toContain('── new session Terminal ──');
+    expect(snapshot.position).toBe(snapshot.data.length);
+    expect(fixture.events.some((event) => event.type === 'session:reset')).toBe(false);
+    const marker = dataEvents(fixture.events).at(-1)!;
+    expect(marker.data).toContain('── new session Terminal ──');
+    expect(marker.start).toBe('shell-one'.length);
+    expect(marker.end).toBe(snapshot.position);
+  });
+
+  it('refuses to restart a session that is still running', async () => {
+    const fixture = createFixture();
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+
+    await expect(fixture.sessions.restart(session.id)).rejects.toThrow(/already running/);
+    expect(fixture.ptys).toHaveLength(1);
+  });
+});

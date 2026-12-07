@@ -16,7 +16,7 @@ import {
 } from '@nest/shared';
 import { Button, EmptyState } from '@nest/ui';
 import { BranchIcon, DiffSplitIcon, HarnessIcon, TerminalIcon } from './Icons';
-import { onSessionData } from '../state/terminalBus';
+import { onSessionData, onSessionReset } from '../state/terminalBus';
 import { replayTerminal } from '../state/chunkReplay';
 import { loadHarnessHistory } from './HarnessHistory';
 import {
@@ -818,19 +818,42 @@ function TerminalView({
       // already cleared `replaying`: only a replay still in flight is cancelled.
       if (replaying) cancelReplay = cancel;
     };
-    const replay = new TerminalReplay((data) => {
+    let replay = new TerminalReplay((data) => {
       pendingOutput += data;
       drainOutput();
     });
     const offData = onSessionData(session.id, (chunk) => replay.push(chunk));
+    // The scrollback request below closes over this instance, not over `replay`:
+    // a reset that lands while the snapshot is in flight disposes it, so a late
+    // answer is a harmless no-op instead of writing stale history into the
+    // freshly restarted terminal.
+    const initialReplay = replay;
+    // A restarted session keeps its id but starts a new stream at position 0.
+    // Drop what this terminal shows and rebuild the replay, otherwise the new
+    // chunks would be trimmed as already covered by the old position.
+    const offReset = onSessionReset(session.id, () => {
+      cancelReplay?.();
+      cancelReplay = null;
+      replaying = false;
+      pendingOutput = '';
+      replay.dispose();
+      term.reset();
+      warnedRef.current = false;
+      lastSizeRef.current = null;
+      replay = new TerminalReplay((data) => {
+        pendingOutput += data;
+        drainOutput();
+      });
+      replay.attach({ data: '', position: 0 });
+    });
     const input = term.onData((data) => {
       if (statusRef.current === 'exited' || statusRef.current === 'failed') {
         if (!warnedRef.current) {
           warnedRef.current = true;
           onErrorRef.current(
             canResume
-              ? 'This session is paused. Press Resume to continue it in this tab.'
-              : 'This session ended when Nest closed. Scrollback is read-only — start a new session.',
+              ? 'This session is paused. Press Resume or New session to continue in this tab.'
+              : 'This session ended. Press New session to start a fresh session in this tab.',
           );
         }
         return;
@@ -842,10 +865,10 @@ function TerminalView({
 
     void client
       .invoke('sessions.scrollback', { sessionId: session.id })
-      .then((snapshot) => replay.attach(snapshot))
+      .then((snapshot) => initialReplay.attach(snapshot))
       .catch((error) => {
         // Keep the terminal live with whatever arrived while history failed.
-        replay.attach({ data: '', position: 0 });
+        initialReplay.attach({ data: '', position: 0 });
         onErrorRef.current(errorMessage(error));
       });
 
@@ -891,6 +914,7 @@ function TerminalView({
       observer.disconnect();
       searchResults.dispose();
       offData();
+      offReset();
       // A late chunk or a snapshot that resolves after unmount must not touch
       // the disposed xterm.
       replay.dispose();
@@ -961,6 +985,8 @@ function TerminalView({
       (previous === 'exited' || previous === 'failed') &&
       (session.status === 'starting' || session.status === 'running')
     ) {
+      // A restarted tab is writable again, so its warning is armed once more.
+      warnedRef.current = false;
       lastSizeRef.current = null;
       // A resume in a task the user is not looking at must not steal the focus.
       if (!visibleRef.current || !activeRef.current) return;
@@ -1043,7 +1069,11 @@ function TerminalView({
               {resumeActionLabel(session)}
             </button>
           ) : null}
-          <button className="mini-btn" onClick={() => onNewSession(session)}>
+          <button
+            className="mini-btn"
+            title="Start a fresh session in this tab (clears history)"
+            onClick={() => onNewSession(session)}
+          >
             New session
           </button>
         </div>

@@ -91,6 +91,24 @@ describe('terminal replay', () => {
     expect(replay.pendingBytes).toBe(0);
   });
 
+  it('keeps a restarted stream clean when the old snapshot arrives late', () => {
+    const sink = recorder();
+    const before = new TerminalReplay(sink.write);
+    before.push(chunk(0, 'old-output'));
+
+    // The session restarts while the scrollback request is still in flight:
+    // the mounted terminal disposes the old replay and starts a fresh one at 0.
+    before.dispose();
+    const after = new TerminalReplay(sink.write);
+    after.attach({ data: '', position: 0 });
+    after.push(chunk(0, 'new-output'));
+
+    // The stale answer can only reach the disposed instance, so the restarted
+    // terminal shows the new stream and never the old history.
+    before.attach({ data: 'old-output', position: 10 });
+    expect(sink.all()).toBe('new-output');
+  });
+
   it('keeps arrival order for chunks without positions', () => {
     const sink = recorder();
     const replay = new TerminalReplay(sink.write);

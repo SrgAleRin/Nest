@@ -210,6 +210,8 @@ describe('sessions panel', () => {
     expect(html).toContain('Stop');
     expect(html).toContain('Resume exact');
     expect(html).toContain('New session');
+    // The button restarts in place, so it says so before the user clears history.
+    expect(html).toContain('title="Start a fresh session in this tab (clears history)"');
     expect(html).toContain('abcdef12');
     expect(html).not.toContain('No terminal tabs');
   });
