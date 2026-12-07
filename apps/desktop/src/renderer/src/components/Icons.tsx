@@ -364,6 +364,15 @@ export function FileTextIcon({ size = 14, className }: IconProps) {
   );
 }
 
+/** Pilcrow glyph: toggles visible whitespace markers in diffs. */
+export function WhitespaceIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size)} className={className}>
+      <path d="M8.5 3v10M11.5 3v10M12.5 3H7a2.5 2.5 0 0 0 0 5h1.5" />
+    </svg>
+  );
+}
+
 const treeFileGlyphs = {
   code: 'm5.5 4.5-3.5 3.5 3.5 3.5m5-7 3.5 3.5-3.5 3.5M9 3l-2 10',
   markup: 'm6 4-4 4 4 4m4-8 4 4-4 4',

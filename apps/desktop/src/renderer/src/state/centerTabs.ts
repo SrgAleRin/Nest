@@ -52,6 +52,10 @@ export interface FilePreviewTarget {
   path: string;
   /** `null` reads the working tree; otherwise read the inspected revision. */
   ref: string | null;
+  /** Optional 1-based line number to scroll to and highlight in the preview. */
+  line?: number | null;
+  /** Monotonic stamp so jumping to the same line twice still re-scrolls. */
+  lineNonce?: number;
 }
 
 /** The unmerged path the `Resolve Conflict` tab edits. */
@@ -245,7 +249,9 @@ export function openFilePreview(
   if (
     state.active === 'file' &&
     state.fileTarget?.path === target.path &&
-    state.fileTarget.ref === target.ref
+    state.fileTarget.ref === target.ref &&
+    (state.fileTarget.line ?? null) === (target.line ?? null) &&
+    state.fileTarget.lineNonce === target.lineNonce
   ) {
     return state;
   }

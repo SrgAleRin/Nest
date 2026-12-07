@@ -26,7 +26,12 @@ import {
 } from '../fileTree';
 import { panelPhase } from '../panelState';
 import type { FilePreviewTarget } from '../state/centerTabs';
-import { filesViewActions, useInspectedRef } from '../state/filesView';
+import {
+  filesViewActions,
+  useInspectedRef,
+  useRevealRequest,
+  type FileRevealRequest,
+} from '../state/filesView';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import { basename, errorMessage } from '../utils';
 
@@ -104,6 +109,8 @@ export interface FilesPanelViewProps {
   activeFile?: FilePreviewTarget | null;
   storageKey: string;
   collapseAllNonce?: number;
+  revealTarget?: { nonce: number; path: string } | null;
+  onRevealHandled?: (nonce: number) => void;
   truncated?: boolean;
   onOpenFile: (target: FilePreviewTarget) => void;
   /**
@@ -135,6 +142,7 @@ export function FilesPanel({
   const branchesLoading = snapshot?.branches.loading ?? false;
   const branchesError = snapshot?.branches.error ?? null;
   const inspectedRef = useInspectedRef(taskId);
+  const revealRequest = useRevealRequest(taskId);
 
   // The branch list comes from the snapshot the whole right panel reads; the
   // picker never starts a second `git.branches` call of its own.
@@ -207,6 +215,27 @@ export function FilesPanel({
   const onRefresh = useCallback(() => void load(), [load]);
   const onCollapseAll = useCallback(() => setCollapseAllNonce((nonce) => nonce + 1), []);
 
+  // A reveal request targets a specific file: clear any active filter that
+  // would hide it so the tree can expand and scroll right to that row.
+  useEffect(() => {
+    if (!revealRequest) return;
+    if (revealRequest.ref !== inspectedRef) return;
+    if (filter.trim().length > 0) setFilter('');
+  }, [filter, inspectedRef, revealRequest]);
+
+  const activeReveal: FileRevealRequest | null =
+    revealRequest && revealRequest.ref === inspectedRef && list !== null && filter.trim().length === 0
+      ? revealRequest
+      : null;
+
+  const onRevealHandled = useCallback(
+    (nonce: number) => {
+      if (!taskId) return;
+      filesViewActions.consumeReveal(taskId, nonce);
+    },
+    [taskId],
+  );
+
   if (!task) {
     return (
       <EmptyState title="No workspace selected">Select a task to browse its files.</EmptyState>
@@ -228,6 +257,8 @@ export function FilesPanel({
     activeFile,
     storageKey,
     collapseAllNonce,
+    revealTarget: activeReveal ? { nonce: activeReveal.nonce, path: activeReveal.path } : null,
+    onRevealHandled,
     onOpenFile,
     scrollRef,
   };
@@ -272,6 +303,8 @@ export function FilesPanelView({
   activeFile = null,
   storageKey,
   collapseAllNonce = 0,
+  revealTarget = null,
+  onRevealHandled,
   truncated = false,
   onOpenFile,
   scrollRef,
@@ -384,6 +417,8 @@ export function FilesPanelView({
                 emptyLabel="No files"
                 forceExpand={filtered}
                 collapseAllNonce={collapseAllNonce}
+                revealTarget={revealTarget}
+                onRevealHandled={onRevealHandled}
                 {...(scrollRef ? { scrollRef } : {})}
                 {...(decorationsShown ? { dirtyDirs: decorationsShown.dirs } : {})}
                 renderFile={(file, depth) => {

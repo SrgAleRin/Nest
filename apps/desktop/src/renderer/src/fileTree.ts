@@ -144,6 +144,42 @@ export function filterFileEntries<T extends { path: string }>(
   return entries.filter((entry) => normalizePath(entry.path).toLowerCase().includes(needle));
 }
 
+/**
+ * Finds the ancestor directory paths in `nodes` that contain `targetPath`.
+ * Returns `null` when `targetPath` is not present in the tree. Uses the actual
+ * compacted tree nodes so compacted directory chains (`apps/desktop/src`) are
+ * expanded with their exact keys.
+ */
+export function findFileAncestorPaths<T>(
+  nodes: readonly TreeNode<T>[],
+  targetPath: string,
+): string[] | null {
+  const normalizedTarget = normalizePath(targetPath);
+  const walk = (list: readonly TreeNode<T>[], ancestors: string[]): string[] | null => {
+    for (const node of list) {
+      if (node.kind === 'file') {
+        if (normalizePath(node.path) === normalizedTarget) return ancestors;
+        continue;
+      }
+      const found = walk(node.children, [...ancestors, node.path]);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  return walk(nodes, []);
+}
+
+/**
+ * Index of `targetPath` inside the flattened rows, or `-1` when not visible.
+ * Normalizes path separators so Windows and git paths always match.
+ */
+export function findFlatFileIndex<T>(rows: readonly FlatTreeRow<T>[], targetPath: string): number {
+  const normalizedTarget = normalizePath(targetPath);
+  return rows.findIndex(
+    (row) => row.kind === 'file' && normalizePath(row.node.path) === normalizedTarget,
+  );
+}
+
 /** Every directory path of a tree in tree order, for `Collapse all`. */
 export function collectDirectoryPaths<T>(nodes: readonly TreeNode<T>[]): string[] {
   const paths: string[] = [];

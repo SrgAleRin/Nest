@@ -10,12 +10,29 @@ import { useSyncExternalStore } from 'react';
  * panel is mounted or not yet mounted. The panel reads the same store, so the
  * handoff needs no prop drilling through components this store cannot see.
  */
+export interface FileRevealRequest {
+  /** Monotonic id so revealing the same path twice triggers both times. */
+  nonce: number;
+  path: string;
+  /** Revision the revealed file belongs to; `null` is the working tree. */
+  ref: string | null;
+}
+
 export interface FilesViewStore {
   subscribe(listener: () => void): () => void;
   /** The revision a task's `Files` panel shows; `null` is the working tree. */
   getInspectedRef(taskId: string | null): string | null;
   /** Sets the inspected revision; `null` resets the panel to the working tree. */
   setInspectedRef(taskId: string, ref: string | null): void;
+  /** The latest reveal request for a task's `Files` panel, or `null`. */
+  getRevealRequest(taskId: string | null): FileRevealRequest | null;
+  /**
+   * Switches a task's `Files` panel to `ref` (defaulting to the working tree)
+   * and asks it to expand and scroll the tree to `path`.
+   */
+  revealFile(taskId: string, path: string, ref?: string | null): void;
+  /** Marks a handled reveal request as consumed if its nonce still matches. */
+  consumeReveal(taskId: string, nonce: number): void;
   /** Forgets a task, e.g. when it is removed. */
   clear(taskId: string): void;
 }
@@ -24,9 +41,10 @@ export function createFilesViewStore(): FilesViewStore {
   const listeners = new Set<() => void>();
   /** Only tasks whose panel was pointed at a revision have an entry. */
   let refs: ReadonlyMap<string, string> = new Map();
+  let reveals: ReadonlyMap<string, FileRevealRequest> = new Map();
+  let nextRevealNonce = 0;
 
-  function write(next: ReadonlyMap<string, string>): void {
-    refs = next;
+  function emit(): void {
     for (const listener of listeners) listener();
   }
 
@@ -47,13 +65,46 @@ export function createFilesViewStore(): FilesViewStore {
       const next = new Map(refs);
       if (ref === null) next.delete(taskId);
       else next.set(taskId, ref);
-      write(next);
+      refs = next;
+      emit();
+    },
+    getRevealRequest(taskId) {
+      if (!taskId) return null;
+      return reveals.get(taskId) ?? null;
+    },
+    revealFile(taskId, path, ref = null) {
+      const nextRefs = new Map(refs);
+      if (ref === null) nextRefs.delete(taskId);
+      else nextRefs.set(taskId, ref);
+      refs = nextRefs;
+
+      nextRevealNonce += 1;
+      const nextReveals = new Map(reveals);
+      nextReveals.set(taskId, { nonce: nextRevealNonce, path, ref });
+      reveals = nextReveals;
+      emit();
+    },
+    consumeReveal(taskId, nonce) {
+      const current = reveals.get(taskId);
+      if (!current || current.nonce !== nonce) return;
+      const next = new Map(reveals);
+      next.delete(taskId);
+      reveals = next;
+      emit();
     },
     clear(taskId) {
-      if (!refs.has(taskId)) return;
-      const next = new Map(refs);
-      next.delete(taskId);
-      write(next);
+      if (!refs.has(taskId) && !reveals.has(taskId)) return;
+      if (refs.has(taskId)) {
+        const nextRefs = new Map(refs);
+        nextRefs.delete(taskId);
+        refs = nextRefs;
+      }
+      if (reveals.has(taskId)) {
+        const nextReveals = new Map(reveals);
+        nextReveals.delete(taskId);
+        reveals = nextReveals;
+      }
+      emit();
     },
   };
 }
@@ -63,11 +114,17 @@ export const filesViewStore = createFilesViewStore();
 
 /**
  * Actions on the shared store, for call sites that only send a task to a
- * revision and never read it (`Browse files` in the graph or the inspector).
+ * revision or reveal a file and never read it.
  */
 export const filesViewActions = {
   setInspectedRef(taskId: string, ref: string | null): void {
     filesViewStore.setInspectedRef(taskId, ref);
+  },
+  revealFile(taskId: string, path: string, ref: string | null = null): void {
+    filesViewStore.revealFile(taskId, path, ref);
+  },
+  consumeReveal(taskId: string, nonce: number): void {
+    filesViewStore.consumeReveal(taskId, nonce);
   },
   clear(taskId: string): void {
     filesViewStore.clear(taskId);
@@ -78,5 +135,12 @@ export const filesViewActions = {
 export function useInspectedRef(taskId: string | null): string | null {
   return useSyncExternalStore(filesViewStore.subscribe, () =>
     filesViewStore.getInspectedRef(taskId),
+  );
+}
+
+/** Pending reveal request for this task's `Files` panel, or `null`. */
+export function useRevealRequest(taskId: string | null): FileRevealRequest | null {
+  return useSyncExternalStore(filesViewStore.subscribe, () =>
+    filesViewStore.getRevealRequest(taskId),
   );
 }

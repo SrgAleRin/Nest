@@ -478,3 +478,50 @@
 .diff-cm-editor .comment-body[hidden] {
   display: none;
 }
+
+/* ---------- visible whitespace markers in plain diff rows ---------- */
+
+.diff-ws-space {
+  background-image: radial-gradient(
+    circle at 50% 55%,
+    color-mix(in srgb, var(--muted) 65%, transparent) 1.1px,
+    transparent 1.2px
+  );
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.diff-ws-tab {
+  position: relative;
+}
+
+.diff-ws-tab::before {
+  content: '→';
+  position: absolute;
+  inset-inline-start: 0.15em;
+  color: color-mix(in srgb, var(--muted) 60%, transparent);
+  pointer-events: none;
+}
+
+.diff-open-file-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.diff-num-btn {
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-left: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.diff-num-btn:hover,
+.diff-num-btn:focus-visible {
+  color: var(--blue);
+  text-decoration: underline;
+}

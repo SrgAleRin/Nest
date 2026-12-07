@@ -5,6 +5,8 @@ import {
   buildFileTree,
   collectDirectoryPaths,
   filterFileEntries,
+  findFileAncestorPaths,
+  findFlatFileIndex,
   flattenFileTree,
   readCollapsedDirectories,
   virtualListHeight,
@@ -230,6 +232,43 @@ describe('collectDirectoryPaths', () => {
       [],
     );
     expect(collectDirectoryPaths([])).toEqual([]);
+  });
+});
+
+describe('findFileAncestorPaths and findFlatFileIndex', () => {
+  it('finds compacted directory ancestors and normalizes separators', () => {
+    const tree = buildFileTree([
+      entry('apps/desktop/src/main/index.ts'),
+      entry('apps/desktop/src/main/ipc.ts'),
+      entry('apps/web/index.ts'),
+      entry('README.md'),
+    ]);
+
+    expect(findFileAncestorPaths(tree, 'apps/desktop/src/main/ipc.ts')).toEqual([
+      'apps',
+      'apps/desktop/src/main',
+    ]);
+    expect(findFileAncestorPaths(tree, 'apps\\desktop\\src\\main\\ipc.ts')).toEqual([
+      'apps',
+      'apps/desktop/src/main',
+    ]);
+    expect(findFileAncestorPaths(tree, 'README.md')).toEqual([]);
+    expect(findFileAncestorPaths(tree, 'missing/file.ts')).toBeNull();
+  });
+
+  it('finds the row index of a file in flattened rows', () => {
+    const tree = buildFileTree(
+      [entry('src/lib/util.ts'), entry('src/index.ts'), entry('README.md')],
+      { compact: false },
+    );
+    const rows = flattenFileTree(tree, new Set());
+    expect(findFlatFileIndex(rows, 'src/lib/util.ts')).toBe(2);
+    expect(findFlatFileIndex(rows, 'src\\lib\\util.ts')).toBe(2);
+    expect(findFlatFileIndex(rows, 'README.md')).toBe(4);
+    expect(findFlatFileIndex(rows, 'src/absent.ts')).toBe(-1);
+
+    const collapsedRows = flattenFileTree(tree, new Set(['src/lib']));
+    expect(findFlatFileIndex(collapsedRows, 'src/lib/util.ts')).toBe(-1);
   });
 });
 

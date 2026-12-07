@@ -3370,6 +3370,16 @@ code,
   background: color-mix(in srgb, var(--blue) 5%, transparent);
 }
 
+.code-line.code-line-target {
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+
+.code-line.code-line-target .code-num {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .code-blame {
   flex: 0 0 calc(190px * var(--density));
   padding: 0 8px;
@@ -3583,6 +3593,10 @@ code,
   background: color-mix(in srgb, var(--surface-input) 96%, transparent);
   backdrop-filter: blur(4px);
   pointer-events: none;
+}
+
+.diff-file-head-sticky button {
+  pointer-events: auto;
 }
 
 .diff-path {
@@ -4133,6 +4147,12 @@ code,
 .icon-btn.tiny {
   width: 24px;
   height: 24px;
+}
+
+.icon-btn.active {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--blue) 20%, transparent);
+  color: var(--text);
 }
 
 .icon-btn:disabled {

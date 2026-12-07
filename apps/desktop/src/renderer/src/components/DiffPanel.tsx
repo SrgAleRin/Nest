@@ -32,11 +32,13 @@ import { Button, EmptyState, ErrorState } from '@nest/ui';
 import {
   CheckIcon,
   ChevronIcon,
+  FileTextIcon,
   PlusIcon,
   RefreshIcon,
   RestoreIcon,
   SendIcon,
   TrashIcon,
+  WhitespaceIcon,
 } from './Icons';
 import { ConfirmAction } from './ConfirmAction';
 import { CodeMirrorDiffEditor } from './CodeMirrorDiffEditor';
@@ -47,7 +49,16 @@ import { panelPhase } from '../panelState';
 import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import { diffDrafts } from '../state/diffDrafts';
 import type { GitSelection, GitSide } from '../state/gitSnapshot';
-import type { CompareDiffTarget, HistoryDiffTarget } from '../state/centerTabs';
+import type {
+  CompareDiffTarget,
+  FilePreviewTarget,
+  HistoryDiffTarget,
+} from '../state/centerTabs';
+import {
+  readDiffShowWhitespace,
+  splitWhitespaceSegments,
+  writeDiffShowWhitespace,
+} from '../diffWhitespace';
 import {
   diffSideCounts,
   initialMode,
@@ -156,6 +167,8 @@ interface DiffPanelProps {
   onBackToGraph?: () => void;
   /** File-to-file navigation inside a historical commit diff. */
   onOpenHistoryDiff?: (target: HistoryDiffTarget) => void;
+  /** Opens a file in the preview tab and positions the Files tree on it. */
+  onOpenFile?: (target: FilePreviewTarget) => void;
   /**
    * The `Ask Agent` hand-off of a historical diff: a commit, one of its files or
    * one of its hunks goes to an agent session of the same task. Optional, so a
@@ -217,6 +230,15 @@ type DiffRow =
  * anchor, so it shares only the row model with the working diff.
  */
 export function DiffPanel(props: DiffPanelProps) {
+  const [showWhitespace, setShowWhitespace] = useState<boolean>(() => readDiffShowWhitespace());
+  const toggleWhitespace = useCallback(() => {
+    setShowWhitespace((current) => {
+      const next = !current;
+      writeDiffShowWhitespace(next);
+      return next;
+    });
+  }, []);
+
   if (props.historyTarget) {
     return (
       <HistoryDiffPanel
@@ -237,6 +259,9 @@ export function DiffPanel(props: DiffPanelProps) {
         returnToGraph={props.returnToGraph ?? false}
         onBackToGraph={props.onBackToGraph}
         onOpenTarget={props.onOpenHistoryDiff}
+        onOpenFile={props.onOpenFile}
+        showWhitespace={showWhitespace}
+        onToggleWhitespace={toggleWhitespace}
       />
     );
   }
@@ -254,10 +279,19 @@ export function DiffPanel(props: DiffPanelProps) {
         compareTarget={props.compareTarget}
         refreshKey={props.refreshKey}
         onNotify={props.onNotify}
+        onOpenFile={props.onOpenFile}
+        showWhitespace={showWhitespace}
+        onToggleWhitespace={toggleWhitespace}
       />
     );
   }
-  return <WorkingDiffPanel {...props} />;
+  return (
+    <WorkingDiffPanel
+      {...props}
+      showWhitespace={showWhitespace}
+      onToggleWhitespace={toggleWhitespace}
+    />
+  );
 }
 
 /**
@@ -280,7 +314,13 @@ function WorkingDiffPanel({
   onChanged,
   onNotify,
   target = null,
-}: DiffPanelProps) {
+  onOpenFile,
+  showWhitespace,
+  onToggleWhitespace,
+}: DiffPanelProps & {
+  showWhitespace: boolean;
+  onToggleWhitespace: () => void;
+}) {
   const targetPath = target?.path ?? null;
   const targetSide = target?.mode ?? null;
   /** Path and side of the open row; a change here opens its own view again. */
@@ -1059,6 +1099,36 @@ function WorkingDiffPanel({
     if (request && wantedRequest.current === request) void load(request);
   }
 
+  /** Opens a non-deleted working-tree file and reveals it in the Files tree. */
+  const openDiffFile = useCallback(
+    (file: DiffFile, line?: number | null): (() => void) | undefined => {
+      if (!onOpenFile || file.status === 'deleted') return undefined;
+      return () =>
+        onOpenFile({
+          path: file.path,
+          ref: null,
+          ...(line !== undefined && line !== null ? { line } : {}),
+        });
+    },
+    [onOpenFile],
+  );
+
+  /** Opens a non-deleted file from the current line of the in-place editor. */
+  const openInPlaceFile = useCallback(
+    (file: DiffFile): (() => void) | undefined => {
+      if (!onOpenFile || file.status === 'deleted') return undefined;
+      return () => {
+        const line = cmHandleRef.current?.currentLine() ?? firstDiffLine(file);
+        onOpenFile({
+          path: file.path,
+          ref: null,
+          ...(line !== null ? { line } : {}),
+        });
+      };
+    },
+    [onOpenFile],
+  );
+
   function renderRow(row: DiffRow) {
     switch (row.kind) {
       case 'file': {
@@ -1070,6 +1140,7 @@ function WorkingDiffPanel({
               mode={mode}
               busy={busy}
               onStage={(action) => void changeStage(row.file, action)}
+              onOpenFile={openDiffFile(row.file, firstDiffLine(row.file))}
               editToggle={
                 hasEditToggle(row.file)
                   ? {
@@ -1099,6 +1170,7 @@ function WorkingDiffPanel({
             oldPath={row.file.oldPath}
             mode={editableMode}
             refreshKey={refreshKey}
+            showWhitespace={showWhitespace}
             comments={placedComments.filter(
               (comment) =>
                 comment.filePath === row.file.path && comment.placement.kind === 'inline',
@@ -1119,6 +1191,11 @@ function WorkingDiffPanel({
               onDelete: (comment) => void removeComment(comment),
             }}
             onSaved={finishCmSave}
+            onOpenAtLine={
+              onOpenFile && row.file.status !== 'deleted'
+                ? (line) => onOpenFile({ path: row.file.path, ref: null, line })
+                : undefined
+            }
             onUnsupported={(_code, message) =>
               setEmbeddedUnsupported((current) => ({ ...current, [row.fileKey]: message }))
             }
@@ -1180,7 +1257,16 @@ function WorkingDiffPanel({
             className={`diff-line diff-line-reviewable diff-${row.line.type} ${selected ? 'diff-line-selected' : ''}`}
           >
             {renderCommentButton('left')}
-            <DiffLineContent line={row.line} tokens={tokens} />
+            <DiffLineContent
+              line={row.line}
+              tokens={tokens}
+              showWhitespace={showWhitespace}
+              onOpenLine={
+                onOpenFile && row.file.status !== 'deleted'
+                  ? (lineNumber) => onOpenFile({ path: row.file.path, ref: null, line: lineNumber })
+                  : undefined
+              }
+            />
             {renderCommentButton('right')}
             {canDiscard ? (
               <button
@@ -1273,6 +1359,8 @@ function WorkingDiffPanel({
           counts={counts}
           target={target}
           loading={loading}
+          showWhitespace={showWhitespace}
+          onToggleWhitespace={onToggleWhitespace}
           onMode={setMode}
           onRefresh={() => request && void load(request)}
         />
@@ -1298,6 +1386,8 @@ function WorkingDiffPanel({
         counts={counts}
         target={target}
         loading={loading}
+        showWhitespace={showWhitespace}
+        onToggleWhitespace={onToggleWhitespace}
         onMode={setMode}
         onRefresh={() => request && void load(request)}
         onShowAll={target ? showAllFiles : undefined}
@@ -1367,6 +1457,7 @@ function WorkingDiffPanel({
           mode={mode}
           busy={busy}
           onStage={(action) => void changeStage(inPlace.file, action)}
+          onOpenFile={openInPlaceFile(inPlace.file)}
         />
       ) : unsupportedNotice !== null && unsupportedNotice.key === targetFileKey ? (
         <div className="diff-unsupported-note" role="status">
@@ -1389,6 +1480,7 @@ function WorkingDiffPanel({
                 oldPath={inPlace.file.oldPath}
                 mode={inPlace.mode}
                 refreshKey={refreshKey}
+                showWhitespace={showWhitespace}
                 comments={inPlaceComments}
                 composer={composer?.filePath === inPlace.file.path ? composer : null}
                 commentCallbacks={{
@@ -1426,6 +1518,11 @@ function WorkingDiffPanel({
                 }
                 editorHandleRef={cmHandleRef}
                 onSaved={finishCmSave}
+                onOpenAtLine={
+                  onOpenFile
+                    ? (line) => onOpenFile({ path: inPlace.file.path, ref: null, line })
+                    : undefined
+                }
                 onUnsupported={(_code, message) => {
                   if (targetFileKey !== null) setUnsupportedNotice({ key: targetFileKey, message });
                 }}
@@ -1496,7 +1593,14 @@ function WorkingDiffPanel({
             </div>
 
             <DiffOverview rows={rows} onJump={jumpToChange} />
-            {stickyFile ? <DiffFileHeader file={stickyFile} mode={mode} sticky /> : null}
+            {stickyFile ? (
+              <DiffFileHeader
+                file={stickyFile}
+                mode={mode}
+                sticky
+                onOpenFile={openDiffFile(stickyFile, firstDiffLine(stickyFile))}
+              />
+            ) : null}
           </>
         )}
       </div>
@@ -1526,6 +1630,8 @@ function DiffHead({
   counts,
   target = null,
   loading,
+  showWhitespace,
+  onToggleWhitespace,
   onMode,
   onRefresh,
   onShowAll,
@@ -1539,6 +1645,8 @@ function DiffHead({
   counts: SideCounts;
   target?: GitSelection | null;
   loading: boolean;
+  showWhitespace: boolean;
+  onToggleWhitespace: () => void;
   onMode: (mode: DiffMode) => void;
   onRefresh: () => void;
   /** Drops the single-file filter; absent while the whole patch is shown. */
@@ -1605,6 +1713,17 @@ function DiffHead({
         ) : null}
         <button
           type="button"
+          className={`icon-btn tiny${showWhitespace ? ' active' : ''}`}
+          data-testid="diff-whitespace-toggle"
+          title={showWhitespace ? 'Hide whitespace' : 'Show whitespace'}
+          aria-label="Show whitespace"
+          aria-pressed={showWhitespace}
+          onClick={onToggleWhitespace}
+        >
+          <WhitespaceIcon size={13} />
+        </button>
+        <button
+          type="button"
           className="icon-btn tiny diff-previous-change"
           title="Previous change"
           aria-label="Previous change"
@@ -1638,21 +1757,46 @@ function DiffHead({
   );
 }
 
-function DiffLineContent({
+export function DiffLineContent({
   line,
   tokens,
+  showWhitespace = false,
+  onOpenLine,
 }: {
   line: DiffLine;
   tokens: HunkHighlight['lines'][number];
+  showWhitespace?: boolean;
+  /** Opens the file at this line and reveals it in the Files tree. */
+  onOpenLine?: ((lineNumber: number) => void) | undefined;
 }) {
+  const displayNumber = line.newLine ?? line.oldLine;
+  const jumpLine = line.newLine ?? line.oldLine;
   return (
     <>
-      <span
-        className="diff-num"
-        title={line.oldLine !== null ? `Old line ${line.oldLine}` : undefined}
-      >
-        {line.newLine ?? line.oldLine ?? ''}
-      </span>
+      {onOpenLine && jumpLine !== null ? (
+        <button
+          type="button"
+          className="diff-num diff-num-btn"
+          data-testid="diff-line-open-file"
+          data-line={jumpLine}
+          title={
+            line.oldLine !== null && line.newLine === null
+              ? `Open file near line ${jumpLine} (removed line ${line.oldLine})`
+              : `Open file at line ${jumpLine}`
+          }
+          aria-label={`Open file at line ${jumpLine}`}
+          onClick={() => onOpenLine(jumpLine)}
+        >
+          {displayNumber}
+        </button>
+      ) : (
+        <span
+          className="diff-num"
+          title={line.oldLine !== null ? `Old line ${line.oldLine}` : undefined}
+        >
+          {displayNumber ?? ''}
+        </span>
+      )}
       <span className="diff-sign">
         {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
       </span>
@@ -1660,13 +1804,54 @@ function DiffLineContent({
         {tokens?.length
           ? tokens.map((token, index) => (
               <span key={index} style={tokenStyle(token)}>
-                {token.content}
+                {showWhitespace ? renderVisibleWhitespace(token.content) : token.content}
               </span>
             ))
-          : line.text || ' '}
+          : line.text
+            ? showWhitespace
+              ? renderVisibleWhitespace(line.text)
+              : line.text
+            : ' '}
       </div>
     </>
   );
+}
+
+function renderVisibleWhitespace(text: string) {
+  return splitWhitespaceSegments(text).map((segment, index) => {
+    if (segment.kind === 'space') {
+      return (
+        <span key={index} className="diff-ws-space">
+          {segment.text}
+        </span>
+      );
+    }
+    if (segment.kind === 'tab') {
+      return (
+        <span key={index} className="diff-ws-tab">
+          {segment.text}
+        </span>
+      );
+    }
+    return segment.text;
+  });
+}
+
+/** First relevant 1-based line number of a diff file, or `null` if none. */
+export function firstDiffLine(file: DiffFile): number | null {
+  for (const hunk of file.hunks) {
+    for (const line of hunk.lines) {
+      if ((line.type === 'add' || line.type === 'del') && (line.newLine ?? line.oldLine) !== null) {
+        return line.newLine ?? line.oldLine;
+      }
+    }
+  }
+  for (const hunk of file.hunks) {
+    for (const line of hunk.lines) {
+      if ((line.newLine ?? line.oldLine) !== null) return line.newLine ?? line.oldLine;
+    }
+  }
+  return null;
 }
 
 function emptyDiffLabel(file: DiffFile): string {
@@ -1675,13 +1860,14 @@ function emptyDiffLabel(file: DiffFile): string {
   return 'No textual hunks';
 }
 
-function DiffFileHeader({
+export function DiffFileHeader({
   file,
   mode,
   busy = false,
   sticky = false,
   onStage,
   onAskAgent,
+  onOpenFile,
   editToggle,
 }: {
   file: DiffFile;
@@ -1691,6 +1877,8 @@ function DiffFileHeader({
   onStage?: (action: 'stage' | 'unstage') => void;
   /** Read-only views hand the file to an agent session instead of staging it. */
   onAskAgent?: (() => void) | undefined;
+  /** Opens this file and positions the Files tree on it. */
+  onOpenFile?: (() => void) | undefined;
   /**
    * A large editable file of the `All files` list: the header is the only place
    * that says whether its in-place editor or the plain diff is drawn.
@@ -1721,6 +1909,19 @@ function DiffFileHeader({
       <span className="diff-stat">
         <em>+{file.additions}</em> <del>-{file.deletions}</del>
       </span>
+      {onOpenFile ? (
+        <button
+          type="button"
+          className="mini-btn diff-open-file-btn"
+          data-testid="diff-open-file"
+          data-path={file.path}
+          title={`Open ${file.path} and reveal in Files`}
+          aria-label={`Open ${file.path} in Files`}
+          onClick={onOpenFile}
+        >
+          <FileTextIcon size={11} /> Open file
+        </button>
+      ) : null}
       {action && onStage ? (
         <button
           className="mini-btn"
@@ -2457,6 +2658,9 @@ function HistoryDiffPanel({
   returnToGraph,
   onBackToGraph,
   onOpenTarget,
+  onOpenFile,
+  showWhitespace,
+  onToggleWhitespace,
 }: {
   client: NestClient;
   task: Task | null;
@@ -2469,6 +2673,9 @@ function HistoryDiffPanel({
   returnToGraph: boolean;
   onBackToGraph?: (() => void) | undefined;
   onOpenTarget?: ((target: HistoryDiffTarget) => void) | undefined;
+  onOpenFile?: ((target: FilePreviewTarget) => void) | undefined;
+  showWhitespace: boolean;
+  onToggleWhitespace: () => void;
 }) {
   const { hash, path, oldPath = null } = historyTarget;
   const taskId = task?.id ?? null;
@@ -2704,6 +2911,17 @@ function HistoryDiffPanel({
               ← Back to graph
             </button>
           ) : null}
+          <button
+            type="button"
+            className={`icon-btn tiny${showWhitespace ? ' active' : ''}`}
+            data-testid="diff-whitespace-toggle"
+            title={showWhitespace ? 'Hide whitespace' : 'Show whitespace'}
+            aria-label="Show whitespace"
+            aria-pressed={showWhitespace}
+            onClick={onToggleWhitespace}
+          >
+            <WhitespaceIcon size={13} />
+          </button>
           <button className="mini-btn" onClick={() => void load()} disabled={loading}>
             {loading ? 'Loading…' : 'Refresh'}
           </button>
@@ -2795,7 +3013,24 @@ function HistoryDiffPanel({
                   className="diff-row"
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
-                  {renderCompareRow(row, highlights, askTargets, hunkFiles)}
+                  {renderCompareRow(
+                    row,
+                    highlights,
+                    showWhitespace,
+                    askTargets,
+                    hunkFiles,
+                    onOpenFile
+                      ? (file, line) =>
+                          file.status === 'deleted'
+                            ? undefined
+                            : () =>
+                                onOpenFile({
+                                  path: file.path,
+                                  ref: hash,
+                                  ...(line !== undefined && line !== null ? { line } : {}),
+                                })
+                      : undefined,
+                  )}
                 </div>
               );
             })}
@@ -2823,12 +3058,18 @@ function CompareDiffPanel({
   compareTarget,
   refreshKey,
   onNotify,
+  onOpenFile,
+  showWhitespace,
+  onToggleWhitespace,
 }: {
   client: NestClient;
   task: Task | null;
   compareTarget: CompareDiffTarget;
   refreshKey: number;
   onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
+  onOpenFile?: ((target: FilePreviewTarget) => void) | undefined;
+  showWhitespace: boolean;
+  onToggleWhitespace: () => void;
 }) {
   const { base, head, path } = compareTarget;
   const taskId = task?.id ?? null;
@@ -2949,9 +3190,22 @@ function CompareDiffPanel({
           Diff
           {diff ? ` · ${diff.files.length} file${diff.files.length === 1 ? '' : 's'}` : ''}
         </span>
-        <button className="mini-btn" onClick={() => void load()} disabled={loading}>
-          {loading ? 'Loading…' : 'Refresh'}
-        </button>
+        <div className="diff-head-actions">
+          <button
+            type="button"
+            className={`icon-btn tiny${showWhitespace ? ' active' : ''}`}
+            data-testid="diff-whitespace-toggle"
+            title={showWhitespace ? 'Hide whitespace' : 'Show whitespace'}
+            aria-label="Show whitespace"
+            aria-pressed={showWhitespace}
+            onClick={onToggleWhitespace}
+          >
+            <WhitespaceIcon size={13} />
+          </button>
+          <button className="mini-btn" onClick={() => void load()} disabled={loading}>
+            {loading ? 'Loading…' : 'Refresh'}
+          </button>
+        </div>
       </div>
       <div className="diff-compare-bar" data-testid="diff-compare-banner">
         <span className="diff-compare-label">Comparing</span>
@@ -3008,7 +3262,24 @@ function CompareDiffPanel({
                   className="diff-row"
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
-                  {renderCompareRow(row, highlights)}
+                  {renderCompareRow(
+                    row,
+                    highlights,
+                    showWhitespace,
+                    null,
+                    undefined,
+                    onOpenFile
+                      ? (file, line) =>
+                          file.status === 'deleted'
+                            ? undefined
+                            : () =>
+                                onOpenFile({
+                                  path: file.path,
+                                  ref: head,
+                                  ...(line !== undefined && line !== null ? { line } : {}),
+                                })
+                      : undefined,
+                  )}
                 </div>
               );
             })}
@@ -3037,8 +3308,10 @@ interface HistoryAskTargets {
 function renderCompareRow(
   row: DiffRow,
   highlights: Map<DiffHunk, HunkHighlight>,
+  showWhitespace: boolean,
   ask?: HistoryAskTargets | null,
   hunkFiles?: Map<DiffHunk, DiffFile>,
+  openFileFor?: (file: DiffFile, line?: number | null) => (() => void) | undefined,
 ) {
   switch (row.kind) {
     case 'file':
@@ -3046,6 +3319,7 @@ function renderCompareRow(
         <DiffFileHeader
           file={row.file}
           mode="base"
+          onOpenFile={openFileFor?.(row.file, firstDiffLine(row.file))}
           onAskAgent={ask ? () => ask.onFile(row.file) : undefined}
         />
       );
@@ -3075,7 +3349,16 @@ function renderCompareRow(
       const tokens = highlights.get(row.hunk)?.lines[row.lineIndex] ?? null;
       return (
         <div className={`diff-line diff-${row.line.type}`}>
-          <DiffLineContent line={row.line} tokens={tokens} />
+          <DiffLineContent
+            line={row.line}
+            tokens={tokens}
+            showWhitespace={showWhitespace}
+            onOpenLine={
+              openFileFor && row.file.status !== 'deleted'
+                ? (lineNumber) => openFileFor(row.file, lineNumber)?.()
+                : undefined
+            }
+          />
         </div>
       );
     }

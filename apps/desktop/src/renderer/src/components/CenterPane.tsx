@@ -23,6 +23,7 @@ import { diffDrafts } from '../state/diffDrafts';
 import type {
   CenterSurface,
   CenterTabId,
+  FilePreviewTarget,
   HistoryDiffTarget,
   TaskCenterState,
 } from '../state/centerTabs';
@@ -78,6 +79,8 @@ export interface CenterPaneProps {
   onBackToGraph?: () => void;
   /** File-to-file navigation inside a historical commit diff. */
   onOpenHistoryDiff?: (target: HistoryDiffTarget) => void;
+  /** Opens a file from a diff view and positions the Files tree on it. */
+  onOpenFile?: (target: FilePreviewTarget) => void;
   /**
    * The start screen reopens a saved conversation. Optional: the app wires it
    * once the session slice is in place, and the screen simply omits the list
@@ -293,6 +296,7 @@ export function CenterPane(props: CenterPaneProps) {
               returnToGraph={center.diffReturnToGraph}
               onBackToGraph={props.onBackToGraph}
               onOpenHistoryDiff={props.onOpenHistoryDiff}
+              onOpenFile={props.onOpenFile}
               askAgent={{
                 harnesses: props.harnesses,
                 newSessionDefault: props.newSessionDefault,

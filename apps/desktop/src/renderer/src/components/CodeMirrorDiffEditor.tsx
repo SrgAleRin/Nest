@@ -7,6 +7,7 @@ import {
   drawSelection,
   highlightActiveLine,
   highlightActiveLineGutter,
+  highlightWhitespace,
   keymap,
   lineNumbers,
 } from '@codemirror/view';
@@ -56,6 +57,8 @@ export interface CodeMirrorDiffHandle {
   nextChange(): boolean;
   /** Scrolls the first visible line of `lineNumber` into view. */
   scrollToLine(lineNumber: number): void;
+  /** 1-based line number of the editor cursor, or `null` when unmounted. */
+  currentLine(): number | null;
   /** `Ctrl+S`: writes the draft, honouring `expectedHash`. */
   save(): Promise<void>;
   focus(): void;
@@ -178,6 +181,7 @@ export interface CodeMirrorDiffEditorProps {
   refreshKey: number;
   readOnly?: boolean;
   wordWrap?: boolean;
+  showWhitespace?: boolean;
   collapseUnchanged?: boolean;
   /**
    * One section of a list of files: sizes itself to its content, leaves the
@@ -201,6 +205,8 @@ export interface CodeMirrorDiffEditorProps {
   /** Notes whose anchored text is gone, drawn above the editor by the panel. */
   renderStaleComments?: (stale: readonly CommentView[]) => ReactNode;
   onSaved?: () => void;
+  /** Opens this file at `lineNumber` and reveals it in the Files tree. */
+  onOpenAtLine?: (lineNumber: number) => void;
   /** The file cannot be edited in place: the panel falls back to a plain diff. */
   onUnsupported?: (code: string | null, message: string) => void;
   onChunksChange?: (info: CodeMirrorDiffChunksInfo) => void;
@@ -215,6 +221,7 @@ export function CodeMirrorDiffEditor({
   refreshKey,
   readOnly = false,
   wordWrap = false,
+  showWhitespace = false,
   collapseUnchanged = true,
   embedded = false,
   showPath = !embedded,
@@ -225,6 +232,7 @@ export function CodeMirrorDiffEditor({
   commentCallbacks,
   renderStaleComments,
   onSaved,
+  onOpenAtLine,
   onUnsupported,
   onChunksChange,
 }: CodeMirrorDiffEditorProps) {
@@ -242,9 +250,15 @@ export function CodeMirrorDiffEditor({
   const originalRef = useRef('');
   const mergeOptionsRef = useRef({ collapseUnchanged, readOnly });
   /** What the view was built with, so a reconfiguration only runs on a change. */
-  const appliedRef = useRef<{ readOnly: boolean; wordWrap: boolean; extra: readonly Extension[] }>({
+  const appliedRef = useRef<{
+    readOnly: boolean;
+    wordWrap: boolean;
+    showWhitespace: boolean;
+    extra: readonly Extension[];
+  }>({
     readOnly,
     wordWrap,
+    showWhitespace,
     extra: [],
   });
   const [discard, setDiscard] = useState(false);
@@ -252,6 +266,7 @@ export function CodeMirrorDiffEditor({
   const saveRef = useRef<(overwrite: boolean) => Promise<void>>(async () => {});
   const chunksListenerRef = useRef(onChunksChange);
   const savedListenerRef = useRef(onSaved);
+  const openAtLineRef = useRef(onOpenAtLine);
   const unsupportedRef = useRef(onUnsupported);
   /** Line numbers of a note must match the disk, so a dirty file has no `+`. */
   const canComment = !entry.dirty && !readOnly;
@@ -269,6 +284,7 @@ export function CodeMirrorDiffEditor({
   useEffect(() => {
     chunksListenerRef.current = onChunksChange;
     savedListenerRef.current = onSaved;
+    openAtLineRef.current = onOpenAtLine;
     unsupportedRef.current = onUnsupported;
   });
 
@@ -278,6 +294,7 @@ export function CodeMirrorDiffEditor({
   const mergeCompartment = useMemo(() => new Compartment(), []);
   const readOnlyCompartment = useMemo(() => new Compartment(), []);
   const wrapCompartment = useMemo(() => new Compartment(), []);
+  const whitespaceCompartment = useMemo(() => new Compartment(), []);
   const extraCompartment = useMemo(() => new Compartment(), []);
 
   // Notes of this file, split once: the editor draws the inline ones as block
@@ -406,6 +423,11 @@ export function CodeMirrorDiffEditor({
           effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 40 }),
         });
       },
+      currentLine() {
+        const view = viewRef.current;
+        if (view === null) return null;
+        return view.state.doc.lineAt(view.state.selection.main.head).number;
+      },
       save: () => saveRef.current(false),
       focus() {
         viewRef.current?.focus();
@@ -470,12 +492,22 @@ export function CodeMirrorDiffEditor({
     const initial = diffDrafts.getEntry(taskId, path, mode);
     originalRef.current = initial.originalText;
     mergeOptionsRef.current = { collapseUnchanged, readOnly };
-    appliedRef.current = { readOnly, wordWrap, extra };
+    appliedRef.current = { readOnly, wordWrap, showWhitespace, extra };
 
     const state = EditorState.create({
       doc: initial.draftText,
       extensions: [
-        lineNumbers(),
+        lineNumbers({
+          domEventHandlers: {
+            click: (view, line) => {
+              const open = openAtLineRef.current;
+              if (!open) return false;
+              const lineNumber = view.state.doc.lineAt(line.from).number;
+              open(lineNumber);
+              return true;
+            },
+          },
+        }),
         highlightActiveLineGutter(),
         highlightActiveLine(),
         history(),
@@ -487,6 +519,7 @@ export function CodeMirrorDiffEditor({
         mergeCompartment.of(buildMergeExtension(initial.originalText, collapseUnchanged, readOnly)),
         readOnlyCompartment.of(readOnlyExtension(readOnly)),
         wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
+        whitespaceCompartment.of(showWhitespace ? highlightWhitespace() : []),
         extraCompartment.of([...extra]),
         keymap.of([
           {
@@ -569,6 +602,7 @@ export function CodeMirrorDiffEditor({
     mergeCompartment,
     readOnlyCompartment,
     wrapCompartment,
+    whitespaceCompartment,
     extraCompartment,
     publishChunks,
   ]);
@@ -628,6 +662,16 @@ export function CodeMirrorDiffEditor({
   }, [wordWrap, wrapCompartment]);
 
   useEffect(() => {
+    if (appliedRef.current.showWhitespace === showWhitespace) return;
+    appliedRef.current = { ...appliedRef.current, showWhitespace };
+    const view = viewRef.current;
+    if (view === null) return;
+    view.dispatch({
+      effects: whitespaceCompartment.reconfigure(showWhitespace ? highlightWhitespace() : []),
+    });
+  }, [showWhitespace, whitespaceCompartment]);
+
+  useEffect(() => {
     if (appliedRef.current.extra === extra) return;
     appliedRef.current = { ...appliedRef.current, extra };
     const view = viewRef.current;
@@ -669,6 +713,16 @@ export function CodeMirrorDiffEditor({
           {mounted ? status : entry.error === null ? '' : 'Not editable'}
         </span>
         <div className="diff-cm-actions">
+          {!discard && onOpenAtLine !== undefined && mounted ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              title="Open file at cursor line and reveal in Files"
+              onClick={() => onOpenAtLine(handle.currentLine() ?? 1)}
+            >
+              Open at line
+            </Button>
+          ) : null}
           {discard ? (
             <>
               <span role="status">Discard unsaved changes?</span>

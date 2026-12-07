@@ -40,6 +40,11 @@ export const diffEditorTheme: Extension = EditorView.theme({
   },
   '.cm-lineNumbers .cm-gutterElement': {
     padding: '0 8px 0 6px',
+    cursor: 'pointer',
+  },
+  '.cm-lineNumbers .cm-gutterElement:hover': {
+    color: 'var(--blue)',
+    textDecoration: 'underline',
   },
   '.cm-activeLine': {
     backgroundColor: 'color-mix(in srgb, var(--blue) 7%, transparent)',

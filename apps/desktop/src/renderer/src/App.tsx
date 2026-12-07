@@ -397,6 +397,30 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     [centerTabs, selectedTaskId, showCenterTool],
   );
 
+  /** Stamps repeated jumps to the same file and line so the preview re-scrolls. */
+  const fileJumpNonce = useRef(0);
+
+  /**
+   * Opens a file from a diff view and positions the right `Files` tree on it.
+   * When the right panel is a narrow drawer it stays closed so the opened file
+   * stays visible; when it is a docked column it switches to `Files` and opens.
+   */
+  const openFileFromDiff = useCallback(
+    (target: FilePreviewTarget) => {
+      if (!selectedTaskId) return;
+      filesViewActions.revealFile(selectedTaskId, target.path, target.ref ?? null);
+      setRightTab('files');
+      if (!rightLayout.narrow) rightLayout.openPanel();
+      const nextTarget: FilePreviewTarget =
+        target.line !== undefined && target.line !== null
+          ? { ...target, lineNonce: (fileJumpNonce.current += 1) }
+          : target;
+      centerTabs.openFilePreview(selectedTaskId, nextTarget);
+      showCenterTool();
+    },
+    [centerTabs, rightLayout, selectedTaskId, showCenterTool],
+  );
+
   /**
    * A conflict row of `Source Control` opens its own editor, never the unstaged
    * patch: the patch would show markers as text with no way to resolve them.
@@ -913,6 +937,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           }}
           onBackToGraph={backToGraph}
           onOpenHistoryDiff={openHistoryDiff}
+          onOpenFile={openFileFromDiff}
           onOpenConversation={(taskId, conversation) => void openConversation(taskId, conversation)}
           onOpenDiff={openWholeDiff}
           onOpenGraph={() => openGraph()}

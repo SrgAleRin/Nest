@@ -335,6 +335,14 @@ describe('center tabs', () => {
       store.openFilePreview('a', workingFile);
       expect(store.getTask('a').fileTarget).toEqual(workingFile);
 
+      // Jumping to a specific line on the already-open file updates the target.
+      const atLine = { path: 'src/index.ts', ref: null, line: 42, lineNonce: 1 };
+      store.openFilePreview('a', atLine);
+      expect(store.getTask('a').fileTarget).toEqual(atLine);
+      const repeatLine = { path: 'src/index.ts', ref: null, line: 42, lineNonce: 2 };
+      store.openFilePreview('a', repeatLine);
+      expect(store.getTask('a').fileTarget).toEqual(repeatLine);
+
       store.closeCenterTab('a', 'file');
       store.activateCenterSurface('a', 'file');
       expect(store.getTask('a')).toMatchObject({

@@ -12,6 +12,8 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   buildFileTree,
   collectDirectoryPaths,
+  findFileAncestorPaths,
+  findFlatFileIndex,
   flattenFileTree,
   readCollapsedDirectories,
   virtualListHeight,
@@ -50,6 +52,13 @@ interface FileTreeProps<T extends { path: string }> {
   forceExpand?: boolean;
   /** Bumped by `Collapse all`; every time it grows the tree collapses fully. */
   collapseAllNonce?: number;
+  /**
+   * One-shot request to expand ancestors of `path` and scroll it into view.
+   * `nonce` distinguishes repeated reveals of the same path.
+   */
+  revealTarget?: { nonce: number; path: string } | null;
+  /** Called once `revealTarget` has been positioned (or found absent). */
+  onRevealHandled?: (nonce: number) => void;
   /** Directories holding a changed file, dotted in the tree's rollup. */
   dirtyDirs?: ReadonlySet<string>;
   /**
@@ -75,6 +84,8 @@ export function FileTree<T extends { path: string }>({
   storageKey,
   forceExpand = false,
   collapseAllNonce = 0,
+  revealTarget = null,
+  onRevealHandled,
   dirtyDirs,
   scrollRef,
   virtualizeAt = VIRTUALIZE_AT,
@@ -85,6 +96,9 @@ export function FileTree<T extends { path: string }>({
   // Seeded with the nonce the tree mounted with, so a remount (a task or ref
   // switch) never collapses by itself; only a later bump does.
   const seenNonce = useRef(collapseAllNonce);
+  const treeRef = useRef<HTMLDivElement | null>(null);
+  const handledRevealNonce = useRef<number | null>(null);
+  const [pendingScroll, setPendingScroll] = useState<{ nonce: number; path: string } | null>(null);
 
   // A tree can only add rows, so the entry count decides on its own whether the
   // flattening (and the virtualizer) is worth it at all.
@@ -101,6 +115,55 @@ export function FileTree<T extends { path: string }>({
     setCollapsed(next);
     writeCollapsedDirectories(storageKey, next);
   }, [collapseAllNonce, storageKey, tree]);
+
+  // Expanding ancestors for a reveal request runs once per nonce; once the
+  // target's directory chain is open, `pendingScroll` scrolls the row into view.
+  useEffect(() => {
+    if (!revealTarget || handledRevealNonce.current === revealTarget.nonce) return;
+    if (entries.length === 0) return;
+    const ancestors = findFileAncestorPaths(tree, revealTarget.path);
+    handledRevealNonce.current = revealTarget.nonce;
+    if (ancestors === null) {
+      onRevealHandled?.(revealTarget.nonce);
+      return;
+    }
+    if (ancestors.length > 0) {
+      setCollapsed((current) => {
+        let changed = false;
+        for (const dir of ancestors) {
+          if (current.has(dir)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return current;
+        const next = new Set(current);
+        for (const dir of ancestors) next.delete(dir);
+        writeCollapsedDirectories(storageKey, next);
+        return next;
+      });
+    }
+    setPendingScroll(revealTarget);
+  }, [entries.length, onRevealHandled, revealTarget, storageKey, tree]);
+
+  // Non-virtualized tree: scroll the rendered file wrapper into view after the
+  // ancestors have expanded.
+  useEffect(() => {
+    if (virtualized || !pendingScroll) return;
+    const root = treeRef.current;
+    if (!root) return;
+    const normalized = pendingScroll.path.replace(/\\/g, '/');
+    const nodes = root.querySelectorAll<HTMLElement>('.tree-file[data-file-path]');
+    for (const node of nodes) {
+      if (node.dataset.filePath === normalized) {
+        node.scrollIntoView({ block: 'center' });
+        break;
+      }
+    }
+    const nonce = pendingScroll.nonce;
+    setPendingScroll(null);
+    onRevealHandled?.(nonce);
+  }, [onRevealHandled, pendingScroll, virtualized]);
 
   if (entries.length === 0) {
     return <div className="panel-empty">{emptyLabel}</div>;
@@ -121,7 +184,11 @@ export function FileTree<T extends { path: string }>({
     nodes.map((node) => {
       if (node.kind === 'file') {
         return (
-          <div key={`file:${node.path}`} className="tree-file">
+          <div
+            key={`file:${node.path}`}
+            className="tree-file"
+            data-file-path={node.path.replace(/\\/g, '/')}
+          >
             {renderFile(node.entry, depth)}
           </div>
         );
@@ -148,7 +215,7 @@ export function FileTree<T extends { path: string }>({
 
   if (virtualized && scrollRef) {
     return (
-      <div className="file-tree">
+      <div className="file-tree" ref={treeRef}>
         <VirtualTreeRows
           rows={flatRows}
           scrollRef={scrollRef}
@@ -156,12 +223,21 @@ export function FileTree<T extends { path: string }>({
           dirtyDirs={dirtyDirs}
           renderFile={renderFile}
           onToggle={toggle}
+          pendingScroll={pendingScroll}
+          onScrollDone={(nonce) => {
+            setPendingScroll((current) => (current?.nonce === nonce ? null : current));
+            onRevealHandled?.(nonce);
+          }}
         />
       </div>
     );
   }
 
-  return <div className="file-tree">{renderNodes(tree, 0)}</div>;
+  return (
+    <div className="file-tree" ref={treeRef}>
+      {renderNodes(tree, 0)}
+    </div>
+  );
 }
 
 /** One directory row; the nested and the virtualized tree draw the same markup. */
@@ -280,6 +356,8 @@ function VirtualTreeRows<T extends { path: string }>({
   dirtyDirs,
   renderFile,
   onToggle,
+  pendingScroll,
+  onScrollDone,
 }: {
   rows: readonly FlatTreeRow<T>[];
   scrollRef: RefObject<HTMLElement | null>;
@@ -287,6 +365,8 @@ function VirtualTreeRows<T extends { path: string }>({
   dirtyDirs: ReadonlySet<string> | undefined;
   renderFile: (entry: T, depth: number) => ReactNode;
   onToggle: (path: string) => void;
+  pendingScroll: { nonce: number; path: string } | null;
+  onScrollDone: (nonce: number) => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const scrollElement = useScrollElement(scrollRef);
@@ -300,6 +380,14 @@ function VirtualTreeRows<T extends { path: string }>({
     scrollMargin,
     overscan: OVERSCAN,
   });
+
+  useEffect(() => {
+    if (!pendingScroll || !scrollElement) return;
+    const index = findFlatFileIndex(rows, pendingScroll.path);
+    if (index < 0) return;
+    virtualizer.scrollToIndex(index, { align: 'center' });
+    onScrollDone(pendingScroll.nonce);
+  }, [onScrollDone, pendingScroll, rows, scrollElement, virtualizer]);
 
   return (
     <div

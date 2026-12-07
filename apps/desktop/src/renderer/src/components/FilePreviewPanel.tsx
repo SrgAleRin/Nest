@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
 import type { FileBlameRange, FileContent, NestClient } from '@nest/shared';
 import { ErrorState } from '@nest/ui';
@@ -6,6 +6,17 @@ import type { ThemedToken } from 'shiki/core';
 import { highlightLines, tokenStyle } from '../highlight';
 import type { FilePreviewTarget } from '../state/centerTabs';
 import { errorMessage } from '../utils';
+
+/** Clamps a 1-based jump line to `[1, totalLines]`, or `null` when absent. */
+export function clampPreviewLine(
+  line: number | null | undefined,
+  totalLines: number,
+): number | null {
+  if (line === null || line === undefined || !Number.isFinite(line) || totalLines <= 0) {
+    return null;
+  }
+  return Math.min(Math.max(1, Math.round(line)), totalLines);
+}
 
 const MAX_HIGHLIGHT_LINES = 4000;
 
@@ -24,7 +35,7 @@ export function FilePreviewPanel({
   target: FilePreviewTarget;
   refreshKey: number;
 }) {
-  const { path, ref } = target;
+  const { path, ref, line: targetLine = null, lineNonce = 0 } = target;
   const [content, setContent] = useState<FileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [readVersion, setReadVersion] = useState(0);
@@ -114,7 +125,13 @@ export function FilePreviewPanel({
           {error}
         </ErrorState>
       ) : content ? (
-        <FilePreview content={content} path={path} blame={blame?.ranges} />
+        <FilePreview
+          content={content}
+          path={path}
+          blame={blame?.ranges}
+          targetLine={targetLine}
+          lineNonce={lineNonce}
+        />
       ) : (
         <div className="files-preview">
           <div className="panel-loading">Loading…</div>
@@ -124,15 +141,20 @@ export function FilePreviewPanel({
   );
 }
 
-function FilePreview({
+export function FilePreview({
   content,
   path,
   blame,
+  targetLine = null,
+  lineNonce = 0,
 }: {
   content: FileContent;
   path: string;
   blame: FileBlameRange[] | undefined;
+  targetLine?: number | null;
+  lineNonce?: number;
 }) {
+  const previewRef = useRef<HTMLDivElement | null>(null);
   const { lines, truncated } = useMemo(() => {
     if (content.binary) return { lines: [], truncated: false };
     const text = content.text.replace(/\r\n/g, '\n');
@@ -143,6 +165,15 @@ function FilePreview({
       truncated: all.length > MAX_FILE_PREVIEW_LINES,
     };
   }, [content]);
+  const activeLine = clampPreviewLine(targetLine, lines.length);
+
+  useEffect(() => {
+    if (activeLine === null) return;
+    const container = previewRef.current;
+    if (!container) return;
+    const row = container.querySelector<HTMLElement>(`.code-line[data-line="${activeLine}"]`);
+    row?.scrollIntoView({ block: 'center' });
+  }, [activeLine, lineNonce]);
   const attribution = useMemo(() => {
     if (!blame?.length) return null;
     const rows: (FileBlameRange | undefined)[] = Array(lines.length);
@@ -188,23 +219,31 @@ function FilePreview({
   const tokenLines = tokens && tokens.length === lines.length ? tokens : null;
 
   return (
-    <div className="files-preview">
+    <div className="files-preview" ref={previewRef}>
       <div className="code-lines">
-        {lines.map((line, index) => (
-          <div className="code-line" key={index}>
-            {attribution ? <BlameLabel range={attribution[index]} /> : null}
-            <span className="code-num">{index + 1}</span>
-            <span className="code-text">
-              {tokenLines
-                ? (tokenLines[index] ?? []).map((token, tokenIndex) => (
-                    <span key={tokenIndex} style={tokenStyle(token)}>
-                      {token.content}
-                    </span>
-                  ))
-                : line || ' '}
-            </span>
-          </div>
-        ))}
+        {lines.map((line, index) => {
+          const lineNumber = index + 1;
+          const highlightedLine = activeLine === lineNumber;
+          return (
+            <div
+              className={`code-line${highlightedLine ? ' code-line-target' : ''}`}
+              data-line={lineNumber}
+              key={index}
+            >
+              {attribution ? <BlameLabel range={attribution[index]} /> : null}
+              <span className="code-num">{lineNumber}</span>
+              <span className="code-text">
+                {tokenLines
+                  ? (tokenLines[index] ?? []).map((token, tokenIndex) => (
+                      <span key={tokenIndex} style={tokenStyle(token)}>
+                        {token.content}
+                      </span>
+                    ))
+                  : line || ' '}
+              </span>
+            </div>
+          );
+        })}
       </div>
       {content.truncated ? <div className="files-note">Preview truncated.</div> : null}
       {truncated ? (
