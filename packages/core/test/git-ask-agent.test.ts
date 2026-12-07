@@ -102,6 +102,8 @@ describe('sessions.askAgent', () => {
       dbPath: path.join(tempRoot, 'nest.db'),
       worktreesRoot: path.join(tempRoot, 'worktrees'),
       fakeHarnessScript,
+      // The custom profile is the plain-line harness (no bracketed paste).
+      customCommand: process.env.NEST_NODE ?? 'node',
       sessions: {
         snapshotIntervalMs: 0,
         spawnPty: () => {
@@ -137,17 +139,48 @@ describe('sessions.askAgent', () => {
       await core.sessions.askAgent({ taskId: checkout.id, sessionId: session.id, prompt }),
     ).toEqual({ delivered: true });
 
-    // The whole prompt reached the PTY as one bracketed paste plus one Enter.
-    expect(pty.written).toHaveLength(1);
-    const sent = pty.written[0] ?? '';
-    expect(sent).toContain('Why was the retry loop added?');
-    expect(sent).toContain('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678');
-    expect(sent.startsWith('\u001b[200~')).toBe(true);
-    expect(sent.endsWith('\u001b[201~\r')).toBe(true);
+    // The whole prompt reached the PTY as one bracketed paste plus one Enter,
+    // and the Enter is a separate write so no TUI can swallow it.
+    expect(pty.written).toHaveLength(2);
+    const [body = '', submit] = pty.written;
+    expect(submit).toBe('\r');
+    expect(body).toContain('Why was the retry loop added?');
+    expect(body).toContain('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678');
+    expect(body.startsWith('\u001b[200~')).toBe(true);
+    expect(body.endsWith('\u001b[201~')).toBe(true);
+    expect(pty.written.join('').startsWith('\u001b[200~')).toBe(true);
+    expect(pty.written.join('').endsWith('\u001b[201~\r')).toBe(true);
 
     // Nothing in the workspace moved: asking is a read plus one PTY write.
     expect(git(['status', '--porcelain'], repoPath)).toBe('');
     expect(git(['rev-parse', 'HEAD'], repoPath)).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('submits a plain-line harness prompt once instead of line by line', async () => {
+    if (!core) throw new Error('core was not created');
+    const project = core.projects.list()[0];
+    if (!project) throw new Error('project missing');
+    const checkout = core.tasks.list(project.id).find((task) => task.kind === 'checkout');
+    if (!checkout) throw new Error('checkout missing');
+
+    const session = await core.sessions.start({
+      taskId: checkout.id,
+      harnessId: 'custom',
+      cols: 80,
+      rows: 24,
+    });
+    const pty = ptys[ptys.length - 1];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    pty.written.length = 0;
+
+    await core.sessions.askAgent({
+      taskId: checkout.id,
+      sessionId: session.id,
+      prompt: 'Question:\nWhy was the retry loop added?',
+    });
+
+    // One submission: the newline is text, and one Enter as its own write.
+    expect(pty.written).toEqual(['Question:\\nWhy was the retry loop added?', '\r']);
   });
 
   it('refuses a session of another task', async () => {

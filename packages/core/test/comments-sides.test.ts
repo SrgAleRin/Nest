@@ -69,6 +69,8 @@ function openCore(): Core {
     fakeHarnessScript,
     sessions: {
       snapshotIntervalMs: 0,
+      // `comments.send` is synchronous, so the submit keypress must be too.
+      pasteSubmitDelayMs: 0,
       spawnPty: () => {
         const pty = new FakePty();
         ptys.push(pty);
@@ -218,8 +220,8 @@ describe('A7 · a note outside the current patch stays live and sendable', () =>
     expect(result.sent).toBe(true);
     expect(result.text).toContain('Review comment — src/notes.txt');
     expect(result.text).toContain('Should delta be covered by a test?');
-    // Bracketed paste plus one Enter, the documented sequence for this profile.
-    expect(ptys.at(-1)?.written.join('')).toBe(`\x1b[200~${result.text}\x1b[201~\r`);
+    // Bracketed paste, then one Enter as its own write.
+    expect(ptys.at(-1)?.written).toEqual([`\x1b[200~${result.text}\x1b[201~`, '\r']);
   });
 
   it('reports a missing live session instead of dropping the note', () => {
@@ -272,7 +274,7 @@ describe('A7 · a note outside the current patch stays live and sendable', () =>
     expect(result.text).toContain(`${otherPath}:1-2 (new)\n\nReview both lines`);
     expect(result.text).toContain('Should delta be covered by a test?');
     expect(result.text).not.toContain('Already handled');
-    expect(ptys.at(-1)?.written).toEqual([`\x1b[200~${result.text}\x1b[201~\r`]);
+    expect(ptys.at(-1)?.written).toEqual([`\x1b[200~${result.text}\x1b[201~`, '\r']);
 
     const unavailable = await core!.comments.sendAll(taskId, 'closed-session');
     expect(unavailable).toEqual({ ...result, sent: false, reason: 'session_not_running' });

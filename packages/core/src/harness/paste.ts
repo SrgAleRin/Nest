@@ -14,6 +14,22 @@ const PASTE_END = '\x1b[201~';
 const STRAY_END = PASTE_END;
 
 /**
+ * A block split into the bytes that go into the input and the keypress that
+ * submits it.
+ *
+ * The two parts are written by separate `pty.write` calls with a short pause
+ * between them. On Windows ConPTY and in Ink-style TUIs a `\r` that arrives in
+ * the same chunk as `CSI 201~` is swallowed while bracketed-paste mode closes,
+ * so the prompt would sit in the input box instead of being submitted.
+ */
+export interface PasteChunks {
+  /** Text as it enters the input, without the submit keypress. */
+  body: string;
+  /** Bytes that submit the block, or null when the body already does. */
+  submit: string | null;
+}
+
+/**
  * The exact bytes written for a block of text.
  *
  * - `bracketed-paste`: `CSI 200~` + text (`\n` newlines) + `CSI 201~` + `\r`.
@@ -29,17 +45,38 @@ export function buildPaste(
   mode: PasteInputMode,
   options: { singleSubmission?: boolean } = {},
 ): string {
-  const normalized = text.split(STRAY_END).join('').replace(/\r\n/g, '\n');
+  const { body, submit } = buildPasteChunks(text, mode, options);
+  return submit === null ? body : `${body}${submit}`;
+}
+
+/**
+ * Same content as `buildPaste`, split into the input body and its submit
+ * keypress so a caller can write them as two separate PTY writes.
+ */
+export function buildPasteChunks(
+  text: string,
+  mode: PasteInputMode,
+  options: { singleSubmission?: boolean } = {},
+): PasteChunks {
+  const normalized = normalize(text);
   if (mode === 'bracketed-paste') {
-    return `${PASTE_START}${normalized}${PASTE_END}\r`;
+    return { body: `${PASTE_START}${normalized}${PASTE_END}`, submit: '\r' };
   }
   if (options.singleSubmission) {
     // A line-mode harness treats literal newline or tab as a keypress.
-    return `${normalized
-      .trimEnd()
-      .replace(/\r?\n|\r/g, '\\n')
-      .replace(/\t/g, ' ')}\r`;
+    return {
+      body: normalized
+        .trimEnd()
+        .replace(/\r?\n|\r/g, '\\n')
+        .replace(/\t/g, ' '),
+      submit: '\r',
+    };
   }
   const lines = normalized.split('\n').filter((line) => line.length > 0);
-  return lines.map((line) => `${line}\r`).join('');
+  return { body: lines.map((line) => `${line}\r`).join(''), submit: null };
+}
+
+/** A stray terminator would end the paste early; CRLF is not a keypress. */
+function normalize(text: string): string {
+  return text.split(STRAY_END).join('').replace(/\r\n/g, '\n');
 }

@@ -52,7 +52,7 @@ in the registry (`HarnessRegistry.inputMode`, `packages/core/src/harness/paste.t
 
 | Mode | Profiles | What is written |
 |---|---|---|
-| `bracketed-paste` | `claude`, `codex`, `opencode`, `pi`, `copilot`, `zcode`, `qwen`, `fake` | `ESC[200~` + text (line breaks as `\n`) + `ESC[201~` + one `\r` |
+| `bracketed-paste` | `claude`, `codex`, `opencode`, `pi`, `copilot`, `zcode`, `qwen`, `fake` | `ESC[200~` + text (line breaks as `\n`) + `ESC[201~`, then one `\r` as a separate write |
 | `line` | `shell`, `dsh`, `custom` | no escape sequences: every non-empty line + `\r`, so each is sent separately |
 
 Why: agent TUIs enable bracketed paste and treat the whole block as one input — a single `Enter` sends
@@ -60,6 +60,10 @@ the note as a whole. `shell` (especially `cmd.exe`), `dsh` and an arbitrary `cus
 confirm that mode: a literal `ESC[200~` would land in the transcript, so they get the text without
 escape sequences. A profile that is not registered gets `bracketed-paste` — the common case does not
 regress.
+
+The submit `\r` always follows the body as its own PTY write after a short pause
+(`pasteSubmitDelayMs`, 50 ms): ConPTY and Ink-style TUIs swallow a `\r` that arrives in the same chunk
+as `ESC[201~` while they close bracketed-paste mode, which left prompts waiting in the input box.
 
 Verification: `packages/core/test/paste.test.ts` pins the exact bytes for both modes and the mode choice
 by `harnessId`. Use the protocol below to verify input against a real CLI and record its version.

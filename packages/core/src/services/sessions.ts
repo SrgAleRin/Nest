@@ -19,7 +19,7 @@ import {
   samePath,
   type DiscoveryResult,
 } from '../harness/discovery.js';
-import { buildPaste } from '../harness/paste.js';
+import { buildPasteChunks } from '../harness/paste.js';
 import { HarnessRegistry } from '../harness/registry.js';
 import { TerminalAttention } from '../harness/terminalAttention.js';
 import { stopSessionsAndWait, type SessionStopper, type StopSessionsOptions } from './lifecycle.js';
@@ -39,6 +39,12 @@ const IDLE_AFTER_MS = 2000;
 const DISCOVERY_DELAYS = [1000, 2500, 5000, 10_000];
 const DISCOVERY_NUDGE_MS = 1500;
 const EXACT_RESUME_GRACE_MS = 20_000;
+/**
+ * A `\r` in the same chunk as `CSI 201~` is swallowed by ConPTY and by Ink
+ * TUIs while they close bracketed-paste mode, so the submit follows the body
+ * as its own write after this pause.
+ */
+export const DEFAULT_PASTE_SUBMIT_DELAY_MS = 50;
 
 /**
  * Output batching. TUI agents emit many tiny escape sequences, so one IPC
@@ -96,6 +102,11 @@ export interface SessionServiceOptions {
   snapshotIntervalMs?: number;
   /** Upper bound of the periodically persisted snapshot, in UTF-16 units. */
   snapshotBytes?: number;
+  /**
+   * Pause between the pasted body and its submit keypress, in milliseconds.
+   * 0 writes the keypress immediately, which tests use for determinism.
+   */
+  pasteSubmitDelayMs?: number;
 }
 
 interface DiscoveryState {
@@ -140,6 +151,11 @@ interface Runtime {
   exactResume: boolean;
   keepExactId: boolean;
   startedAt: number;
+  /**
+   * Delayed submit keypresses waiting for their timer, each with the callback
+   * that settles the caller once the write is done or was cancelled.
+   */
+  pasteTimers: Map<NodeJS.Timeout, () => void>;
 }
 
 type BindOutcome = 'bound' | 'kept' | 'claimed';
@@ -163,6 +179,7 @@ export class SessionService {
   private readonly spawnPty: SpawnPty;
   private readonly snapshotIntervalMs: number;
   private readonly snapshotBytes: number;
+  private readonly pasteSubmitDelayMs: number;
 
   constructor(
     private readonly db: Db,
@@ -175,6 +192,7 @@ export class SessionService {
     this.spawnPty = options.spawnPty ?? spawnHarness;
     this.snapshotIntervalMs = options.snapshotIntervalMs ?? DEFAULT_SNAPSHOT_INTERVAL_MS;
     this.snapshotBytes = options.snapshotBytes ?? DEFAULT_SNAPSHOT_BYTES;
+    this.pasteSubmitDelayMs = options.pasteSubmitDelayMs ?? DEFAULT_PASTE_SUBMIT_DELAY_MS;
   }
 
   list(taskId?: string): Session[] {
@@ -636,6 +654,7 @@ export class SessionService {
       exactResume: input.exactResume,
       keepExactId: input.keepExactId ?? false,
       startedAt: Date.now(),
+      pasteTimers: new Map(),
     };
     this.runtimes.set(sessionId, runtime);
     this.startSnapshotTimer(sessionId, runtime);
@@ -725,13 +744,47 @@ export class SessionService {
   /**
    * Writes a composed block (a review note) into the PTY. Bracketed paste plus
    * one Enter when the profile understands it; otherwise plain submitted lines.
-   * See `buildPaste` and `HarnessRegistry.inputMode` for the choice per profile.
+   * See `buildPasteChunks` and `HarnessRegistry.inputMode` for the choice per
+   * profile. The Enter is its own write after `pasteSubmitDelayMs`, so a TUI
+   * cannot swallow it while closing bracketed-paste mode.
    */
   writeText(sessionId: string, text: string, options: { singleSubmission?: boolean } = {}): void {
+    void this.writeTextAndSettle(sessionId, text, options);
+  }
+
+  /**
+   * `writeText` plus the promise that settles once the submit keypress was
+   * written, so a caller can report the prompt as delivered only after the
+   * agent actually received its Enter.
+   */
+  private writeTextAndSettle(
+    sessionId: string,
+    text: string,
+    options: { singleSubmission?: boolean } = {},
+  ): Promise<void> {
     const runtime = this.runtime(sessionId);
     const mode = this.harnesses.inputMode(this.get(sessionId).harnessId);
-    runtime.pty.write(buildPaste(text, mode, options));
+    const chunks = buildPasteChunks(text, mode, options);
+    runtime.pty.write(chunks.body);
     this.nudgeDiscovery(sessionId);
+    const submit = chunks.submit;
+    if (submit === null) return Promise.resolve();
+    if (this.pasteSubmitDelayMs <= 0) {
+      runtime.pty.write(submit);
+      return Promise.resolve();
+    }
+
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        runtime.pasteTimers.delete(timer);
+        const active = this.runtimes.get(sessionId);
+        if (active === runtime && !runtime.stopping) runtime.pty.write(submit);
+        resolve();
+      }, this.pasteSubmitDelayMs);
+      // A pending Enter must never keep the process alive on its own.
+      timer.unref();
+      runtime.pasteTimers.set(timer, resolve);
+    });
   }
 
   /**
@@ -774,7 +827,10 @@ export class SessionService {
     if (text.trim().length === 0) {
       throw new NestError('empty_prompt', 'The prompt is empty after sanitizing');
     }
-    this.writeText(session.id, text);
+    // The prompt is one submission for line-mode profiles too, and awaiting
+    // the short pause guarantees the Enter already reached the agent before
+    // the UI reports the prompt as sent.
+    await this.writeTextAndSettle(session.id, text, { singleSubmission: true });
     return { delivered: true };
   }
 
@@ -799,6 +855,7 @@ export class SessionService {
     const runtime = this.runtimes.get(sessionId);
     if (!runtime) return;
     runtime.stopping = true;
+    this.clearPasteTimers(runtime);
     this.stopDiscovery(runtime);
     try {
       runtime.pty.kill();
@@ -1247,7 +1304,21 @@ export class SessionService {
     this.emit({ type: 'session:data', sessionId, data, start, end });
   }
 
+  /**
+   * Drops delayed submit keypresses of a session that is going away: a stray
+   * `\r` must never reach a PTY that already exited, and the callers waiting
+   * on those writes are settled instead of hanging.
+   */
+  private clearPasteTimers(runtime: Runtime): void {
+    for (const [timer, settle] of runtime.pasteTimers) {
+      clearTimeout(timer);
+      settle();
+    }
+    runtime.pasteTimers.clear();
+  }
+
   private clearOutputTimers(runtime: Runtime): void {
+    this.clearPasteTimers(runtime);
     if (runtime.flushTimer) {
       clearTimeout(runtime.flushTimer);
       runtime.flushTimer = null;

@@ -1220,6 +1220,13 @@ The insertion mode comes from the registry: `HarnessRegistry.inputMode(harnessId
 - `line` (shell, dsh, custom — profiles without confirmed bracketed paste support) — no escape
   sequences, every non-empty line ends with `\r`, so it is sent separately.
 
+The submit `\r` is not part of the same PTY write as the block: `buildPasteChunks` returns the body and
+the submit keypress separately, and `SessionService` writes the keypress after
+`pasteSubmitDelayMs` (default 50 ms). On Windows ConPTY and in Ink-style TUIs a `\r` that arrives in the
+same chunk as `ESC[201~` is swallowed while bracketed-paste mode closes, so the note would sit in the
+agent's input box instead of being submitted. Pending keypresses are dropped when the session stops,
+closes or shuts down, and `askAgent` resolves only after the keypress was written.
+
 If there is no live session, `comments.send` returns `sent: false` with the reason and the ready text:
 the panel shows the message and copies the note to the clipboard, losing nothing.
 

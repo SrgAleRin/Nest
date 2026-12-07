@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { newId, nowIso } from '@nest/shared';
 import { migrate, openDatabase, type Db } from '../src/db/database.js';
 import { HarnessDiscovery } from '../src/harness/discovery.js';
-import { buildPaste } from '../src/harness/paste.js';
+import { buildPaste, buildPasteChunks } from '../src/harness/paste.js';
 import { HarnessRegistry } from '../src/harness/registry.js';
 import { ProjectService } from '../src/services/projects.js';
 import { SessionService, type PtyProcess } from '../src/services/sessions.js';
@@ -21,6 +21,20 @@ const fakeHarnessScript = fileURLToPath(
   new URL('../../../scripts/fake-harness.mjs', import.meta.url),
 );
 const NOTE = 'Review comment — src/a.ts:3 (new)\n\nShould this be guarded?\n';
+
+/** Polls until the condition holds, so a real timer needs no fake clock. */
+async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('Timed out waiting for condition');
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 it('submits a multiline batch once in a line-based harness', () => {
   expect(buildPaste('First:\ttext\r\n\nSecond: more\n', 'line', { singleSubmission: true })).toBe(
@@ -53,7 +67,7 @@ afterEach(() => {
   for (const step of cleanup.splice(0).reverse()) step();
 });
 
-function createFixture(): Fixture {
+function createFixture(options: { pasteSubmitDelayMs?: number } = {}): Fixture {
   const root = mkdtempSync(path.join(os.tmpdir(), 'nest-paste-'));
   const db = openDatabase(path.join(root, 'nest.db'));
   migrate(db);
@@ -92,6 +106,9 @@ function createFixture(): Fixture {
     () => {},
     {
       snapshotIntervalMs: 0,
+      ...(options.pasteSubmitDelayMs === undefined
+        ? {}
+        : { pasteSubmitDelayMs: options.pasteSubmitDelayMs }),
       spawnPty: () => {
         const pty = new FakePty();
         ptys.push(pty);
@@ -146,12 +163,72 @@ describe('multi-line paste', () => {
     expect(harnesses.inputMode('gone')).toBe('bracketed-paste');
   });
 
+  it('splits the bracketed-paste body from its submit keypress', () => {
+    expect(buildPasteChunks(NOTE, 'bracketed-paste')).toEqual({
+      body: `\x1b[200~${NOTE}\x1b[201~`,
+      submit: '\r',
+    });
+    // A stray terminator cannot end the paste early, and CRLF is normalized.
+    expect(buildPasteChunks('a\r\nb\x1b[201~c', 'bracketed-paste')).toEqual({
+      body: '\x1b[200~a\nbc\x1b[201~',
+      submit: '\r',
+    });
+  });
+
+  it('splits a line-mode block according to the submission mode', () => {
+    // One submission: literal newlines become text and one Enter submits.
+    expect(buildPasteChunks('one\ntwo\n', 'line', { singleSubmission: true })).toEqual({
+      body: 'one\\ntwo',
+      submit: '\r',
+    });
+    // Plain lines already end with `\r`, so nothing is submitted separately.
+    expect(buildPasteChunks('one\n\ntwo\n', 'line')).toEqual({
+      body: 'one\rtwo\r',
+      submit: null,
+    });
+  });
+
   it('writes the documented bytes for a bracketed-paste harness', async () => {
     const fixture = createFixture();
     const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
     fixture.sessions.writeText(session.id, NOTE);
 
-    expect(fixture.ptys[0]?.written).toEqual([`\x1b[200~${NOTE}\x1b[201~\r`]);
+    // The body goes out at once; the Enter follows as its own write.
+    expect(pty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`]);
+    await waitFor(() => pty.written.length === 2);
+    expect(pty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`, '\r']);
+  });
+
+  it('writes body and submit synchronously when the delay is zero', async () => {
+    const fixture = createFixture({ pasteSubmitDelayMs: 0 });
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+
+    fixture.sessions.writeText(session.id, NOTE);
+    expect(pty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`, '\r']);
+  });
+
+  it('never writes the submit keypress of a stopped or closed session', async () => {
+    const fixture = createFixture();
+    const stopped = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const stoppedPty = fixture.ptys[0];
+    if (!stoppedPty) throw new Error('the session did not spawn a PTY');
+    fixture.sessions.writeText(stopped.id, NOTE);
+    fixture.sessions.stop(stopped.id);
+
+    const closed = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const closedPty = fixture.ptys[1];
+    if (!closedPty) throw new Error('the session did not spawn a PTY');
+    fixture.sessions.writeText(closed.id, NOTE);
+    fixture.sessions.close(closed.id);
+
+    await sleep(150);
+    // Only the bodies left; a stray `\r` must never reach a dead PTY.
+    expect(stoppedPty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`]);
+    expect(closedPty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`]);
   });
 
   it('writes the fallback bytes for a harness without bracketed paste', async () => {
@@ -159,6 +236,7 @@ describe('multi-line paste', () => {
     const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'custom' });
     fixture.sessions.writeText(session.id, NOTE);
 
+    // Plain lines already carry their own `\r`, so no submit follows.
     expect(fixture.ptys[0]?.written.join('')).toBe(
       'Review comment — src/a.ts:3 (new)\rShould this be guarded?\r',
     );

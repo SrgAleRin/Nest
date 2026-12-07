@@ -186,6 +186,7 @@ describe('project removal', () => {
       stopping: false,
       discovery: null,
       idleTimer: null,
+      pasteTimers: new Map(),
       pty: { kill: () => {} },
     });
 
