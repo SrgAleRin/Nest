@@ -168,6 +168,28 @@ describe('ref badges', () => {
     expect(badge(html, 'local')).toContain('main');
     expect(renderRow(['main', 'origin/main', 'tag: v1.0'])).toContain('Show all 3 refs');
   });
+
+  it('wraps the lanes in the cell that clips a narrowed Graph column', () => {
+    const tip: GitCommit = { ...commit('a'), refs: ['main'] };
+    const [node] = buildGitGraph([tip], { headHash: null, hasMore: false });
+    if (!node) throw new Error('expected one row');
+    const html = renderToStaticMarkup(
+      createElement(GraphRow, {
+        node,
+        commit: tip,
+        width: 60,
+        selected: false,
+        onSelect: () => {},
+        onOpenRef: () => {},
+      }),
+    );
+
+    const cell = html.match(/<div class="graph-lanes-cell">[\s\S]*?<\/div>/)?.[0] ?? '';
+    expect(cell).toContain('class="graph-lanes"');
+    // The wrapper sits between the refs and the subject, never around them.
+    expect(html.indexOf('graph-lanes-cell')).toBeGreaterThan(html.indexOf('graph-refs'));
+    expect(html.indexOf('graph-lanes-cell')).toBeLessThan(html.indexOf('graph-subject'));
+  });
 });
 
 describe('ref picker', () => {

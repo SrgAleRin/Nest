@@ -6861,20 +6861,24 @@ code,
 }
 
 .graph-scroll {
-  --graph-min-width: calc(459px + max(64px, var(--graph-lanes-width)));
   flex: 1;
   min-height: 0;
   overflow: auto;
 }
 
+/*
+ * The template is written by the panel from the column widths, so a drag and
+ * the drawn grid cannot disagree. The fallback is the layout of a graph nobody
+ * has resized yet; `Message` is the flexible column, so a wide list gives the
+ * extra room to the subjects instead of leaving a blank strip on the right.
+ */
 .graph-columns {
   display: grid;
-  grid-template-columns:
-    minmax(100px, 1fr)
-    minmax(max(64px, var(--graph-lanes-width)), 0.8fr)
-    minmax(145px, 1.5fr)
-    minmax(78px, 0.74fr)
-    minmax(86px, 0.63fr);
+  grid-template-columns: var(
+    --graph-grid-columns,
+    minmax(100px, 1fr) minmax(max(64px, var(--graph-lanes-width)), 0.8fr) minmax(145px, 1.5fr)
+      minmax(78px, 0.74fr) minmax(86px, 0.63fr)
+  );
   align-items: center;
   column-gap: 8px;
   padding: 0 8px 0 10px;
@@ -6884,8 +6888,8 @@ code,
   position: sticky;
   z-index: 1;
   top: 0;
-  min-width: var(--graph-min-width);
-  height: var(--graph-header-height);
+  min-width: var(--graph-min-width, 0);
+  height: var(--graph-header-height, 28px);
   border-bottom: 1px solid var(--border);
   background: var(--panel);
   color: var(--muted);
@@ -6893,9 +6897,57 @@ code,
   white-space: nowrap;
 }
 
+/* One header label and the divider that resizes its column. */
+.graph-col-head-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+}
+
+.graph-col-head-cell > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A 7 px hit target straddling the gap; the hairline shows on hover or focus. */
+.graph-col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -4px;
+  z-index: 2;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.graph-col-resizer::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 3px;
+  width: 1px;
+  background: transparent;
+}
+
+.graph-col-resizer:hover::after,
+.graph-col-resizer:active::after,
+.graph-col-resizer:focus-visible::after {
+  background: var(--blue);
+}
+
+.graph-col-resizer:focus-visible {
+  outline: none;
+}
+
 .graph-rows {
   position: relative;
-  min-width: var(--graph-min-width);
+  min-width: var(--graph-min-width, 0);
 }
 
 .graph-row {
@@ -6924,9 +6976,18 @@ code,
   background: color-mix(in srgb, var(--blue) 11%, var(--bg));
 }
 
+/*
+ * The lanes are drawn for the whole graph, so a `Graph` column the user
+ * narrowed clips them instead of painting over the commit subjects.
+ */
+.graph-lanes-cell {
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
 .graph-lanes {
-  align-self: stretch;
-  overflow: visible;
+  display: block;
 }
 
 .graph-subject,
@@ -7357,12 +7418,41 @@ code,
 /* ---------- commit detail inside the graph ---------- */
 
 .graph-detail {
-  flex: 0 0 clamp(264px, 32%, 420px);
+  /* The divider owns the edge and its line, so the pane adds no second border. */
+  flex: 0 0 var(--graph-detail-width, clamp(264px, 32%, 420px));
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--border);
+}
+
+/* Straddles the edge between the commit list and the detail pane. */
+.graph-split-resizer {
+  position: relative;
+  z-index: 3;
+  flex: 0 0 5px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.graph-split-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--border);
+}
+
+.graph-split-resizer:hover::after,
+.graph-split-resizer:active::after,
+.graph-split-resizer:focus-visible::after {
+  background: var(--blue);
+}
+
+.graph-split-resizer:focus-visible {
+  outline: none;
 }
 
 .graph-inspector {
@@ -7518,6 +7608,11 @@ code,
     flex: 0 1 45%;
     border-top: 1px solid var(--border);
     border-left: 0;
+  }
+
+  /* The split is fixed while the two panes are stacked, so it is not offered. */
+  .graph-split-resizer {
+    display: none;
   }
 
   .graph-detail-empty {

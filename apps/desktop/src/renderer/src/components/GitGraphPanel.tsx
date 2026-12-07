@@ -7,7 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { CSSProperties, KeyboardEvent } from 'react';
+import type { CSSProperties, KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type {
   GitBranch,
@@ -55,6 +55,24 @@ import {
   type GraphScrollAnchor,
   type ResolvedGraphScroll,
 } from '../gitGraphScroll';
+import {
+  GRAPH_COLUMN_IDS,
+  GRAPH_COLUMN_LABELS,
+  GRAPH_COLUMN_MIN_WIDTHS,
+  GRAPH_DETAIL_DEFAULT_WIDTH,
+  GRAPH_DETAIL_MIN_WIDTH,
+  clampGraphColumnWidth,
+  clampGraphDetailWidth,
+  effectiveGraphColumns,
+  graphColumnMaxWidth,
+  graphColumnWidthForKey,
+  graphDetailMaxWidth,
+  graphDetailWidthForKey,
+  graphDetailWidthFromPointer,
+  graphGridTemplate,
+  useGraphLayout,
+  type GraphColumnId,
+} from '../gitGraphLayout';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import { graphMemory, graphMemoryKey } from '../state/graphMemory';
 import {
@@ -590,6 +608,103 @@ export function GitGraphPanel({
   );
   const lanesWidth = laneCount * LANE_WIDTH + LANE_PADDING;
 
+  /** Detail width and column widths: a local preference, never a database row. */
+  const layout = useGraphLayout();
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [bodyWidth, setBodyWidth] = useState(0);
+
+  // The body decides both the ceiling of the detail pane and the reach of the
+  // keyboard step, so its width is measured before the first paint and kept in
+  // sync while the window or the right panel changes size.
+  useLayoutEffect(() => {
+    const element = bodyRef.current;
+    if (!element) return;
+    const measure = (): void => setBodyWidth(element.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+    // A panel that starts without a task draws no body; opening one measures it.
+  }, [taskId]);
+
+  const detailWidth = clampGraphDetailWidth(layout.detailWidth, bodyWidth);
+  const detailMaxWidth = graphDetailMaxWidth(bodyWidth);
+  const columns = useMemo(
+    () => effectiveGraphColumns(layout.columns, layout.graphAuto, lanesWidth),
+    [lanesWidth, layout.columns, layout.graphAuto],
+  );
+  const grid = useMemo(() => graphGridTemplate(columns, columns.graph), [columns]);
+
+  /** Drag the divider between the list and the detail pane. */
+  function startDetailDrag(event: ReactPointerEvent<HTMLDivElement>): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const body = bodyRef.current;
+    if (!body) return;
+    const target = event.currentTarget;
+    target.setPointerCapture(event.pointerId);
+    const move = (moveEvent: PointerEvent): void => {
+      layout.setDetailWidth(
+        graphDetailWidthFromPointer(moveEvent.clientX, body.getBoundingClientRect()),
+      );
+    };
+    const stop = (): void => {
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', stop);
+      target.removeEventListener('pointercancel', stop);
+    };
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerup', stop);
+    target.addEventListener('pointercancel', stop);
+  }
+
+  function onDetailResizeKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    const next = graphDetailWidthForKey(detailWidth, event.key, bodyWidth);
+    if (next === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    layout.setDetailWidth(next);
+  }
+
+  /** Drag the right edge of one column; `Graph` leaves its auto-fit for good. */
+  function startColumnDrag(event: ReactPointerEvent<HTMLDivElement>, column: GraphColumnId): void {
+    if (event.button !== 0) return;
+    // The header sits inside the list, so a drag is never a row selection.
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.currentTarget;
+    const startX = event.clientX;
+    const startWidth = columns[column];
+    target.setPointerCapture(event.pointerId);
+    const move = (moveEvent: PointerEvent): void => {
+      layout.setColumnWidth(
+        column,
+        clampGraphColumnWidth(column, startWidth + (moveEvent.clientX - startX), lanesWidth),
+      );
+    };
+    const stop = (): void => {
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', stop);
+      target.removeEventListener('pointercancel', stop);
+    };
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerup', stop);
+    target.addEventListener('pointercancel', stop);
+  }
+
+  function onColumnResizeKeyDown(
+    event: KeyboardEvent<HTMLDivElement>,
+    column: GraphColumnId,
+  ): void {
+    const next = graphColumnWidthForKey(column, columns[column], event.key, lanesWidth);
+    if (next === null) return;
+    event.preventDefault();
+    // The list itself owns Arrow and Space; a column divider keeps its own keys.
+    event.stopPropagation();
+    layout.setColumnWidth(column, next);
+  }
+
   const virtualizer = useVirtualizer({
     count: nodes.length,
     getScrollElement: () => scrollRef.current,
@@ -1011,6 +1126,8 @@ export function GitGraphPanel({
 
   const totalSize = virtualizer.getTotalSize();
   const virtualItems = virtualizer.getVirtualItems();
+  /** The detail pane takes its width from the divider, in the wide layout only. */
+  const bodyStyle = { '--graph-detail-width': `${detailWidth}px` } as CSSProperties;
 
   if (!task) {
     return (
@@ -1253,7 +1370,7 @@ export function GitGraphPanel({
         <div className="graph-note">Branches could not be read: {branchesError}</div>
       ) : null}
 
-      <div className="graph-body">
+      <div className="graph-body" ref={bodyRef} style={bodyStyle}>
         <div className="graph-list">
           {error !== null && page === null ? (
             <ErrorState title="History unavailable" onRetry={() => void loadPage(true)}>
@@ -1279,17 +1396,43 @@ export function GitGraphPanel({
             onKeyDown={onListKeyDown}
             style={
               {
+                '--graph-grid-columns': grid.gridTemplateColumns,
+                '--graph-min-width': `${grid.minWidth}px`,
                 '--graph-lanes-width': `${lanesWidth}px`,
                 '--graph-header-height': `${HEADER_HEIGHT}px`,
               } as CSSProperties
             }
           >
-            <div className="graph-columns graph-column-head" aria-hidden="true">
-              <span>Branch / Tag</span>
-              <span>Graph</span>
-              <span>Message</span>
-              <span>Author</span>
-              <span>Date</span>
+            <div className="graph-columns graph-column-head" role="presentation">
+              {GRAPH_COLUMN_IDS.map((column) => {
+                const label = GRAPH_COLUMN_LABELS[column];
+                return (
+                  <div key={column} className="graph-col-head-cell" data-column={column}>
+                    <span>{label}</span>
+                    <div
+                      className="graph-col-resizer"
+                      data-testid={`graph-col-resizer-${column}`}
+                      role="separator"
+                      tabIndex={0}
+                      aria-orientation="vertical"
+                      aria-label={`Resize ${label} column`}
+                      aria-valuenow={columns[column]}
+                      aria-valuemin={GRAPH_COLUMN_MIN_WIDTHS[column]}
+                      aria-valuemax={graphColumnMaxWidth(column, lanesWidth)}
+                      title="Drag or use arrow keys to resize; double-click to reset"
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onClick={(event) => event.stopPropagation()}
+                      onPointerDown={(event) => startColumnDrag(event, column)}
+                      onKeyDown={(event) => onColumnResizeKeyDown(event, column)}
+                      onDoubleClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        layout.resetColumnWidth(column);
+                      }}
+                    />
+                  </div>
+                );
+              })}
             </div>
             <div className="graph-rows" style={{ height: totalSize }}>
               {virtualItems.map((item) => {
@@ -1335,6 +1478,25 @@ export function GitGraphPanel({
             </button>
           ) : null}
         </div>
+
+        <div
+          className="graph-split-resizer"
+          data-testid="graph-split-resizer"
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label="Resize commit detail panel"
+          aria-valuenow={detailWidth}
+          aria-valuemin={GRAPH_DETAIL_MIN_WIDTH}
+          aria-valuemax={Number.isFinite(detailMaxWidth) ? detailMaxWidth : undefined}
+          title="Drag or use arrow keys to resize; double-click to reset"
+          onPointerDown={startDetailDrag}
+          onKeyDown={onDetailResizeKeyDown}
+          onDoubleClick={(event) => {
+            event.preventDefault();
+            layout.setDetailWidth(clampGraphDetailWidth(GRAPH_DETAIL_DEFAULT_WIDTH, bodyWidth));
+          }}
+        />
 
         {selection.selectedHashes.length > 1 ? (
           <div className="graph-detail" data-testid="graph-selection-summary">
@@ -1963,7 +2125,9 @@ export function GraphRow({
           </button>
         ) : null}
       </span>
-      <GraphLanes node={node} width={width} merge={commit.parents.length > 1} />
+      <div className="graph-lanes-cell">
+        <GraphLanes node={node} width={width} merge={commit.parents.length > 1} />
+      </div>
       <span className="graph-subject">{commit.subject || '(no message)'}</span>
       <span className="graph-author" title={`${commit.authorName} <${commit.authorEmail}>`}>
         {commit.authorName}
