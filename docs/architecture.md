@@ -284,6 +284,12 @@ export const rpcContract = {
       projectId: z.string(),
       title: z.string().min(1),
       baseRef: z.string().optional(),
+      /** Overrides the worktree parent for this task only. */
+      parentDir: z.string().optional(),
+      /** Worktree folder name, defaulted from the title slug. */
+      folderName: z.string().optional(),
+      /** Branch to create, defaulted from the title slug. */
+      branch: z.string().optional(),
       setupScript: z.string().nullable().optional(),
       operationId: z.string(),
     }),
@@ -753,11 +759,11 @@ On Windows toasts require an AppUserModelID; main sets `dev.nest.desktop` (it ma
 state `done | failed | aborted` (with a `taskId` or a message). The tree shows a pending row by
 `operationId`, so progress is visible even with the modal closed.
 
-`tasks.preview` is read-only: it computes the slug, branch, path and effective base without creating
-anything and without network calls. `tasks.abort` clears the operation flag; `create` checks it between
-steps (`throwIfAborted`) and rolls back only its own artifacts (worktree, branch, task row) — foreign
-worktrees are not touched and the session does not start. `Cancel` in the modal calls `abort`, `Close`
-just closes the window.
+`tasks.preview` is read-only: it computes the slug, folder name, branch, path and effective base and
+runs the same name and path checks as `create`, without creating anything and without network calls.
+`tasks.abort` clears the operation flag; `create` checks it between steps (`throwIfAborted`) and
+rolls back only its own artifacts (worktree, branch, task row) — foreign worktrees are not touched
+and the session does not start. `Cancel` in the modal calls `abort`, `Close` just closes the window.
 
 The task base: an explicit `baseRef` → the saved `projects.default_base_ref` (migration 12, filled
 lazily for old rows through `ensureDefaultBase`) → the current branch. The default when a project is
@@ -824,10 +830,10 @@ kill them. Skeletons respect `prefers-reduced-motion`.
 
 ### 7.0 Two kinds of workspace
 
-| kind       | path                                      | branch             | setup | delete                             |
-| ---------- | ----------------------------------------- | ------------------ | ----- | ---------------------------------- |
-| `worktree` | `~/Nest/worktrees/<project>-<id8>/<task>` | `nest/<slug>`      | yes   | yes, with a dirty check            |
-| `checkout` | the project root                          | the current branch | no    | no, only together with the project |
+| kind       | path                                    | branch             | setup | delete                             |
+| ---------- | --------------------------------------- | ------------------ | ----- | ---------------------------------- |
+| `worktree` | `<parent>/<folder>`, sibling by default | `nest/<slug>`      | yes   | yes, with a dirty check            |
+| `checkout` | the project root                        | the current branch | no    | no, only together with the project |
 
 `checkout` is a singleton: one per project. It is created automatically when a project is added and does
 not take part in `git worktree add/remove`. All git operations for it run in the project root.
@@ -848,6 +854,20 @@ For a `worktree`:
 7. on setup failure: tasks.setup_error = the reason, the task and the worktree stay
 8. start session (optional)
 ```
+
+The worktree parent takes the first value that exists: the `parentDir` the dialog passed, the saved
+`worktreeRoot` in settings, the `NEST_WORKTREES_ROOT` environment override, the repository's own
+parent (`path.dirname(project.path)`). With no configured root a worktree is a sibling of the
+repository and the folder defaults to `<repo-dir>-<slug>`. A centralized root (settings or env)
+keeps the container layout `<root>/<project>-<id8>/<folder>`, the suffix being the first 8 hex
+digits of the project id.
+
+Folder and branch are separate: `tasks.preview` and `tasks.create` take `folderName` and `branch`,
+both defaulted from the title slug, so a worktree can sit in `fix-login` on `nest/login`. Before the
+fetch and the creation both check that the resolved path stays inside the chosen parent, that folder
+and branch collide with nothing (task, worktree, directory, ref), that the folder name is usable on
+the platform and that the branch is a valid git ref name; `create` repeats them against the state
+it sees.
 
 `base` is a local branch (`main`) or a remote-tracking one (`origin/main`); the latter is resolved after
 `git fetch`, so a task can start from a fresh upstream. The setup script lives in
@@ -1304,6 +1324,9 @@ Settings are a single JSON string in the `settings` table (key `app`):
 }
 ```
 
+`worktreeRoot` is the saved worktree parent: empty falls back to `NEST_WORKTREES_ROOT`, and without
+either a new worktree goes next to the repository (7.1).
+
 `terminal` sets the font, size, line height, scrollback, cursor and palette of every xterm instance;
 changes apply to already open tabs without restarting a session. `harnessArgs` holds extra CLI arguments
 for a specific profile (split into words with quote support, Windows paths preserved); they are added
@@ -1359,14 +1382,14 @@ For Codex — `notify`. For the rest — generic idle.
 
 ### 9.1 Paths
 
-| What          | Where                                                                                                                                                                                                                                                                                                                        |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DB            | `app.getPath('userData')/nest.db`                                                                                                                                                                                                                                                                                            |
-| Worktrees     | `worktreeRoot` from settings, `~/Nest/worktrees` by default (`NEST_WORKTREES_ROOT` overrides the default path); `/<project>-<id8>/<task-slug>`, the suffix being the first 8 hex digits of the project id. A new root applies to new tasks, old paths are not migrated, an unusable directory gives `worktree_root_unusable` |
-| Main checkout | the path of the project itself (no copy)                                                                                                                                                                                                                                                                                     |
-| Session logs  | `userData/sessions/<session-id>.log`                                                                                                                                                                                                                                                                                         |
-| Snapshots     | `userData/sessions/<session-id>.snapshot`                                                                                                                                                                                                                                                                                    |
-| Settings      | the `settings` table in the database                                                                                                                                                                                                                                                                                         |
+| What          | Where                                                                                                                                                                                                                                                                                                                |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DB            | `app.getPath('userData')/nest.db`                                                                                                                                                                                                                                                                                    |
+| Worktrees     | `parentDir` (dialog) → `worktreeRoot` (settings) → `NEST_WORKTREES_ROOT` → `path.dirname(project.path)`, folder `<repo-dir>-<slug>` by default; centralized roots keep `<root>/<project>-<id8>/<folder>`. New roots apply to new tasks, old paths are not migrated, an unusable directory → `worktree_root_unusable` |
+| Main checkout | the path of the project itself (no copy)                                                                                                                                                                                                                                                                             |
+| Session logs  | `userData/sessions/<session-id>.log`                                                                                                                                                                                                                                                                                 |
+| Snapshots     | `userData/sessions/<session-id>.snapshot`                                                                                                                                                                                                                                                                            |
+| Settings      | the `settings` table in the database                                                                                                                                                                                                                                                                                 |
 
 ### 9.2 Schema
 
