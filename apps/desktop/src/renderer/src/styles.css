@@ -3391,6 +3391,33 @@ code,
   font: calc(11px * var(--density)) / 1.55 var(--mono);
 }
 
+/*
+ * A `+` in the gutter of a preview line opens `Ask Agent` on that line. The
+ * button lives in its own 20px column so the line numbers never shift, and it
+ * only appears on hover or focus, exactly like the diff's comment button.
+ */
+.code-ask-btn {
+  flex: 0 0 calc(20px * var(--density));
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font: inherit;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.code-line:hover .code-ask-btn,
+.code-line:focus-within .code-ask-btn {
+  opacity: 1;
+}
+
+.code-line.code-line-ask-range {
+  background: color-mix(in srgb, var(--blue) 9%, transparent);
+}
+
 .code-line {
   display: flex;
 }
@@ -3695,6 +3722,19 @@ code,
 }
 
 .diff-line-reviewable .diff-num {
+  grid-column: 2;
+}
+
+/*
+ * A read-only line that can be asked about: one 20px `+` gutter on the left,
+ * then the same number/sign/text columns as every other diff line, so a line
+ * of a commit keeps the alignment of the working diff beside it.
+ */
+.diff-line-askable {
+  grid-template-columns: [comment-left] 20px 6ch 2ch minmax(0, 1fr);
+}
+
+.diff-line-askable .diff-num {
   grid-column: 2;
 }
 
@@ -6653,6 +6693,31 @@ code,
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* The session selector and the new-session control share one row, so starting
+   a fresh agent stays reachable while other sessions are open. */
+.ask-agent-session-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ask-agent-session-row > .conflict-dialog-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.ask-agent-new-session {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.ask-agent-harness-select {
+  max-width: calc(120px * var(--density));
+  font: calc(10.5px * var(--density)) var(--sans);
 }
 
 /*

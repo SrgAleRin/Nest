@@ -408,3 +408,183 @@ describe('ask agent draft preservation', () => {
     expect(askAgentFailureMessage('send_failed')).toContain('not sent');
   });
 });
+
+describe('ask agent about lines of a historical diff', () => {
+  const lines = {
+    side: 'new' as const,
+    startLine: 13,
+    endLine: 14,
+    excerpt: '+  return attempt(1, backoff);\n+  // second attempt',
+  };
+
+  function historyLinesTarget(
+    patch: Partial<{ side: 'old' | 'new'; startLine: number; endLine: number; excerpt: string }> = {},
+  ): AskAgentTarget {
+    return {
+      kind: 'history-lines',
+      commit: commitContext(),
+      file: fileContext(),
+      lines: { ...lines, ...patch },
+    };
+  }
+
+  it('names the commit, the file, the side and the selected lines', () => {
+    const prompt = askAgentPrompt({
+      target: historyLinesTarget(),
+      intent: 'question',
+      instruction: 'Why two attempts?',
+    });
+
+    expect(prompt).toContain('You are helping with the history of a Git repository');
+    expect(prompt).toContain(`Commit: ${COMMIT.hash}`);
+    expect(prompt).toContain('Path: src/server.ts');
+    expect(prompt).toContain('Status: modified');
+    expect(prompt).toContain('Changes: +3 -1');
+    expect(prompt).toContain('Side: new');
+    expect(prompt).toContain('Lines: 13..14');
+    expect(prompt).toContain('Excerpt:');
+    expect(prompt).toContain('+  return attempt(1, backoff);');
+    // The selection is the only patch a line target carries.
+    expect(prompt).not.toContain('Hunk header:');
+    expect(prompt).toContain('Why two attempts?');
+  });
+
+  it('writes a single line without a range and keeps the old side', () => {
+    const prompt = askAgentPrompt({
+      target: historyLinesTarget({ side: 'old', startLine: 42, endLine: 42, excerpt: '-old' }),
+      intent: 'task',
+      instruction: 'Restore this line.',
+    });
+    expect(prompt).toContain('Side: old');
+    expect(prompt).toContain('Lines: 42');
+    expect(prompt).not.toContain('Lines: 42..42');
+    expect(prompt).toContain('-old');
+    expect(prompt).toContain('Task:');
+  });
+
+  it('titles and keys a line selection uniquely', () => {
+    expect(askAgentTitle(historyLinesTarget())).toBe(
+      'Ask an agent about lines 13..14 of src/server.ts',
+    );
+    expect(askAgentTitle(historyLinesTarget({ startLine: 42, endLine: 42 }))).toBe(
+      'Ask an agent about line 42 of src/server.ts',
+    );
+    expect(askAgentTargetKey(historyLinesTarget())).toBe(
+      `history-lines:${COMMIT.hash}:src/server.ts:new:13..14`,
+    );
+    expect(askAgentTargetKey(historyLinesTarget({ side: 'old' }))).toContain(':old:13..14');
+    // Two ranges of the same file never share a key.
+    expect(askAgentTargetKey(historyLinesTarget())).not.toBe(
+      askAgentTargetKey(historyLinesTarget({ startLine: 20, endLine: 21 })),
+    );
+  });
+});
+
+describe('ask agent about a workspace file', () => {
+  function workspaceFile(
+    patch: Partial<{
+      ref: string | null;
+      startLine: number | null;
+      endLine: number | null;
+      excerpt: string | null;
+    }> = {},
+  ): AskAgentTarget {
+    return {
+      kind: 'workspace-file',
+      file: {
+        path: 'src/app.ts',
+        ref: null,
+        startLine: null,
+        endLine: null,
+        excerpt: null,
+        ...patch,
+      },
+    };
+  }
+
+  it('describes the whole working-tree file without its contents', () => {
+    const prompt = askAgentPrompt({
+      target: workspaceFile(),
+      intent: 'question',
+      instruction: 'What does this module own?',
+    });
+
+    expect(prompt).toContain('You are helping with a file in a Nest workspace.');
+    expect(prompt).toContain('Do NOT edit, create, delete or rename any file');
+    expect(prompt).toContain('Path: src/app.ts');
+    expect(prompt).not.toContain('Ref:');
+    expect(prompt).not.toContain('Lines:');
+    expect(prompt).toContain('read the file in the workspace');
+    expect(prompt).toContain('Question:');
+    expect(prompt).toContain('What does this module own?');
+    // A working-tree question is not a history question.
+    expect(prompt).not.toContain('You are helping with the history');
+  });
+
+  it('sends the selected lines of a working-tree file', () => {
+    const prompt = askAgentPrompt({
+      target: workspaceFile({
+        startLine: 10,
+        endLine: 14,
+        excerpt: 'one\ntwo\nthree\nfour\nfive',
+      }),
+      intent: 'question',
+      instruction: 'What do these lines do?',
+    });
+
+    expect(prompt).toContain('Lines: 10..14');
+    expect(prompt).toContain('Excerpt:');
+    expect(prompt).toContain('three');
+    expect(prompt).not.toContain('read the file in the workspace');
+  });
+
+  it('writes a single line as one number', () => {
+    const prompt = askAgentPrompt({
+      target: workspaceFile({ startLine: 10, endLine: 10, excerpt: 'const x = 1;' }),
+      intent: 'question',
+      instruction: '',
+    });
+    expect(prompt).toContain('Lines: 10');
+    expect(prompt).not.toContain('Lines: 10..10');
+  });
+
+  it('marks a historical ref as read-only context', () => {
+    const question = askAgentPrompt({
+      target: workspaceFile({ ref: 'abc123', startLine: 3, endLine: 3, excerpt: 'x' }),
+      intent: 'question',
+      instruction: 'What changed here?',
+    });
+    expect(question).toContain('You are helping with a file from Git history in a Nest workspace.');
+    expect(question).toContain('Ref: abc123');
+    expect(question).toContain('read-only context');
+    expect(question).toContain('Lines: 3');
+
+    const task = askAgentPrompt({
+      target: workspaceFile({ ref: 'abc123' }),
+      intent: 'task',
+      instruction: 'Port it.',
+    });
+    expect(task).toContain('Intent: carry out the task below in the current working tree.');
+    expect(task).toContain('read the file at that ref with git');
+    expect(task).toContain('Task:');
+    expect(task).not.toContain('Do NOT edit');
+  });
+
+  it('titles and keys a workspace file selection', () => {
+    expect(askAgentTitle(workspaceFile())).toBe('Ask an agent about src/app.ts');
+    expect(askAgentTitle(workspaceFile({ startLine: 10, endLine: 10 }))).toBe(
+      'Ask an agent about line 10 of src/app.ts',
+    );
+    expect(askAgentTitle(workspaceFile({ startLine: 10, endLine: 14 }))).toBe(
+      'Ask an agent about lines 10..14 of src/app.ts',
+    );
+    expect(askAgentTargetKey(workspaceFile())).toBe('workspace-file:worktree:src/app.ts:file');
+    expect(askAgentTargetKey(workspaceFile({ ref: 'abc123', startLine: 2, endLine: 3 }))).toBe(
+      'workspace-file:abc123:src/app.ts:2..3',
+    );
+    // The same range at a ref is a different selection than in the worktree.
+    expect(askAgentTargetKey(workspaceFile({ startLine: 2, endLine: 3 }))).not.toBe(
+      askAgentTargetKey(workspaceFile({ ref: 'abc123', startLine: 2, endLine: 3 })),
+    );
+  });
+});

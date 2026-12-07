@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { HarnessProfile, NestClient, Session } from '@nest/shared';
 import type { CenterSurface } from '../state/centerTabs';
 import {
@@ -17,17 +17,17 @@ import type { AskAgentDialogProps } from './AskAgentDialog';
 import { errorMessage } from '../utils';
 
 /**
- * The state behind one `Ask Agent` dialog, shared by the graph and the
- * historical diff.
+ * The state behind one `Ask Agent` dialog, shared by the graph, the historical
+ * diff and the file preview.
  *
- * Both places open the same composer over the same task, so the rules live
- * here once: which sessions may answer, what the preview is, what a refusal
- * keeps, and what `Open session` does. The panels only render `dialog` and
- * call `open` with the selection the user asked about.
+ * All places open the same composer over the same task, so the rules live here
+ * once: which sessions may answer, what the preview is, what a refusal keeps,
+ * which agent a new session launches, and what `Open session` does. The panels
+ * only render `dialog` and call `open` with the selection the user asked about.
  *
  * A send never moves the workspace: it reaches a session PTY through
- * `sessions.askAgent` and nothing else, so the caller can leave the diff or the
- * graph exactly where the user left it.
+ * `sessions.askAgent` and nothing else, so the caller can leave the diff, the
+ * graph or the preview exactly where the user left it.
  */
 export interface UseAskAgentInput {
   client: NestClient;
@@ -73,14 +73,37 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
     [sessions, taskId],
   );
 
-  /** The profile the "start a session" button launches; shell is never one. */
-  const startProfile = useMemo(() => {
+  /**
+   * Every agent profile a new session may launch; a plain shell is never one.
+   * The dialog shows the list only when there is a choice to make.
+   */
+  const agentHarnesses = useMemo(() => {
     const agents = harnesses.filter((harness) => harness.id !== 'shell');
     const available = agents.filter((harness) => harness.available);
+    return available.length > 0 ? available : agents;
+  }, [harnesses]);
+
+  /** The profile the "start a session" button launches. */
+  const startProfile = useMemo(() => {
     // The configured default while it names an available agent, else the first.
-    const preferred = available.find((harness) => harness.id === newSessionDefault);
-    return preferred ?? available[0] ?? agents[0] ?? null;
-  }, [harnesses, newSessionDefault]);
+    const preferred = agentHarnesses.find((harness) => harness.id === newSessionDefault);
+    return preferred ?? agentHarnesses[0] ?? null;
+  }, [agentHarnesses, newSessionDefault]);
+
+  /** The harness the user picked in the dialog's harness selector. */
+  const [pickedHarnessId, setPickedHarnessId] = useState<string | null>(null);
+  const chosenHarness = useMemo(() => {
+    const picked = agentHarnesses.find((harness) => harness.id === pickedHarnessId);
+    return picked ?? startProfile;
+  }, [agentHarnesses, pickedHarnessId, startProfile]);
+
+  /**
+   * The user asked for a new session while other sessions were already open,
+   * so nothing would otherwise select it: as soon as the new one appears in
+   * `eligible`, the draft switches to it.
+   */
+  const pendingNewSession = useRef<boolean>(false);
+  const previousEligibleIds = useRef<ReadonlySet<string>>(new Set());
 
   /** The exact text the dialog shows and the send hands to the session. */
   const prompt = useMemo(
@@ -96,27 +119,51 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
   );
 
   // A session started from the dialog joins the draft without sending it: the
-  // prompt still leaves only when the user clicks Send.
+  // prompt still leaves only when the user clicks Send. The first eligible
+  // session fills an empty draft; after `Start new session` the newest one
+  // wins, even when the draft already pointed at an older session.
   useEffect(() => {
-    if (state === null || state.draft.sessionId !== null) return;
+    const current = new Set(eligible.map((session) => session.id));
+    const appeared = eligible.filter((session) => !previousEligibleIds.current.has(session.id));
+    previousEligibleIds.current = current;
+    if (state === null) {
+      pendingNewSession.current = false;
+      return;
+    }
+    if (pendingNewSession.current) {
+      const started = appeared[appeared.length - 1];
+      if (started !== undefined) {
+        pendingNewSession.current = false;
+        setState((latest) =>
+          latest === null ? latest : askAgentDraftChanged(latest, { sessionId: started.id }),
+        );
+      }
+      return;
+    }
+    if (state.draft.sessionId !== null) return;
     const first = eligible[0];
     if (first === undefined) return;
-    setState((current) =>
-      current === null || current.draft.sessionId !== null
-        ? current
-        : askAgentDraftChanged(current, { sessionId: first.id }),
+    setState((latest) =>
+      latest === null || latest.draft.sessionId !== null
+        ? latest
+        : askAgentDraftChanged(latest, { sessionId: first.id }),
     );
-  }, [state, eligible]);
+  }, [eligible, state]);
 
   const open = useCallback(
     (target: AskAgentTarget): void => {
       if (taskId === null) return;
+      // Opening a new selection is not "start a new session": forget the wish.
+      pendingNewSession.current = false;
       setState(openAskAgent({ target, sessions, taskId, selectedSessionId }));
     },
     [selectedSessionId, sessions, taskId],
   );
 
-  const close = useCallback((): void => setState(null), []);
+  const close = useCallback((): void => {
+    pendingNewSession.current = false;
+    setState(null);
+  }, []);
 
   const send = useCallback((): void => {
     if (state === null || taskId === null) return;
@@ -164,6 +211,18 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
     setState(null);
   }, [onActivateSurface, onSelectSession, state]);
 
+  /** Starts a session of the chosen agent; the prompt waits for `Send`. */
+  const startSession = useCallback(
+    (harnessId?: string): void => {
+      const id = harnessId ?? chosenHarness?.id;
+      if (id === undefined) return;
+      // A session that already exists needs no promotion: only a new one does.
+      pendingNewSession.current = eligible.length > 0;
+      onStartSession(id);
+    },
+    [chosenHarness, eligible.length, onStartSession],
+  );
+
   const dialog = useMemo<AskAgentDialogProps | null>(
     () =>
       state === null
@@ -172,12 +231,14 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
             state,
             sessions: eligible,
             prompt,
-            startHarnessId: startProfile?.id ?? null,
-            startHarnessLabel: startProfile?.label ?? null,
+            startHarnessId: chosenHarness?.id ?? null,
+            startHarnessLabel: chosenHarness?.label ?? null,
+            agentHarnesses,
             onSelectSession: (sessionId) =>
               setState((current) =>
                 current === null ? current : askAgentDraftChanged(current, { sessionId }),
               ),
+            onPickHarness: (harnessId) => setPickedHarnessId(harnessId),
             onIntent: (intent: AskAgentIntent) =>
               setState((current) =>
                 current === null ? current : askAgentDraftChanged(current, { intent }),
@@ -186,15 +247,24 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
               setState((current) =>
                 current === null ? current : askAgentDraftChanged(current, { instruction }),
               ),
-            onStartSession: () => {
-              if (startProfile !== null) onStartSession(startProfile.id);
-            },
+            onStartSession: startSession,
             onSend: send,
             onCopyPrompt: copyPrompt,
             onOpenSession: openSession,
             onClose: close,
           },
-    [close, copyPrompt, eligible, openSession, prompt, send, startProfile, state],
+    [
+      agentHarnesses,
+      chosenHarness,
+      close,
+      copyPrompt,
+      eligible,
+      openSession,
+      prompt,
+      send,
+      startSession,
+      state,
+    ],
   );
 
   return { dialog, prompt, sessions: eligible, open, close };

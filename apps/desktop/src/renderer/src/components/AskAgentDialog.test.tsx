@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { Session } from '@nest/shared';
+import type { HarnessProfile, Session } from '@nest/shared';
 import { AskAgentDialog, type AskAgentDialogProps } from './AskAgentDialog';
 import {
   askAgentDelivered,
@@ -166,5 +166,62 @@ describe('ask agent dialog', () => {
     expect(html).toContain('data-testid="ask-agent-open-session"');
     expect(html).toContain('the model');
     expect(tag(html, 'ask-agent-send-btn')).toContain('disabled');
+  });
+});
+
+describe('ask agent dialog new session', () => {
+  const harness = (
+    patch: Partial<HarnessProfile> & { id: HarnessProfile['id'] },
+  ): HarnessProfile => ({
+    label: patch.id,
+    description: '',
+    command: patch.id,
+    args: [],
+    resumeArgs: [],
+    available: true,
+    source: 'builtin',
+    ...patch,
+  });
+
+  it('offers Start new session while sessions are already open', () => {
+    const html = render();
+    expect(html).toContain('data-testid="ask-agent-session"');
+    expect(html).toContain('data-testid="ask-agent-start-session"');
+    expect(html).toContain('Start [CC]');
+    // The session selector and the new-session control share one row.
+    expect(html).toContain('class="ask-agent-session-row"');
+  });
+
+  it('shows a harness picker only when more than one agent is available', () => {
+    const single = render({
+      agentHarnesses: [harness({ id: 'claude', label: '[CC]' })],
+    });
+    expect(single).not.toContain('data-testid="ask-agent-harness-select"');
+
+    const several = render({
+      agentHarnesses: [
+        harness({ id: 'claude', label: '[CC]' }),
+        harness({ id: 'codex', label: '[CX]' }),
+      ],
+    });
+    expect(several).toContain('data-testid="ask-agent-harness-select"');
+    expect(several).toContain('aria-label="Agent profile for new session"');
+    expect(several).toContain('<option value="claude" selected="">[CC]</option>');
+    expect(several).toContain('<option value="codex">[CX]</option>');
+    expect(several).toContain('data-testid="ask-agent-start-session"');
+  });
+
+  it('keeps the start action in the empty state as well', () => {
+    const html = render({
+      sessions: [],
+      state: { ...state(), draft: { ...state().draft, sessionId: null } },
+      agentHarnesses: [
+        harness({ id: 'claude', label: '[CC]' }),
+        harness({ id: 'codex', label: '[CX]' }),
+      ],
+    });
+    expect(html).toContain('data-testid="ask-agent-no-session"');
+    expect(html).toContain('data-testid="ask-agent-harness-select"');
+    expect(html).toContain('data-testid="ask-agent-start-session"');
   });
 });

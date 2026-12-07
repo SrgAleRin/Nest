@@ -1,9 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DiffFile, DiffLine } from '@nest/shared';
-import { clearDiffSelection, DiffFileHeader, DiffLineContent, firstDiffLine } from './DiffPanel';
-import { clampPreviewLine, FilePreview } from './FilePreviewPanel';
+import type { DiffFile, DiffHunk, DiffLine } from '@nest/shared';
+import {
+  clearDiffSelection,
+  DiffFileHeader,
+  DiffLineContent,
+  extractHistoryLineExcerpt,
+  firstDiffLine,
+  renderCompareRow,
+  type DiffRow,
+  type HistoryAskTargets,
+} from './DiffPanel';
+import {
+  clampPreviewLine,
+  FilePreview,
+  MAX_ASK_EXCERPT_LINES,
+  previewLineExcerpt,
+} from './FilePreviewPanel';
 import { createGitSnapshotStore } from '../state/gitSnapshot';
 
 function store() {
@@ -176,5 +190,153 @@ describe('DiffFileHeader open file action', () => {
     expect(withAction).toContain('data-testid="diff-open-file"');
     expect(withAction).toContain('data-path="src/app.ts"');
     expect(withAction).toContain('Open file');
+  });
+});
+
+describe('extractHistoryLineExcerpt', () => {
+  const hunk: DiffHunk = {
+    header: '@@ -10,4 +10,5 @@',
+    section: '',
+    lines: [
+      { type: 'context', oldLine: 10, newLine: 10, text: 'context' },
+      { type: 'del', oldLine: 11, newLine: null, text: 'old line' },
+      { type: 'add', oldLine: null, newLine: 11, text: 'new line' },
+      { type: 'context', oldLine: 12, newLine: 12, text: 'tail' },
+    ],
+  };
+  const file: DiffFile = {
+    path: 'src/app.ts',
+    oldPath: null,
+    status: 'modified',
+    staged: false,
+    hunks: [hunk],
+    additions: 1,
+    deletions: 1,
+    raw: '',
+  };
+
+  it('quotes the new side with the prefix git printed', () => {
+    expect(extractHistoryLineExcerpt(file, 'new', 11, 12)).toBe('+new line\n tail');
+    expect(extractHistoryLineExcerpt(file, 'new', 10, 10)).toBe(' context');
+  });
+
+  it('quotes the old side, deleted lines included', () => {
+    expect(extractHistoryLineExcerpt(file, 'old', 11, 12)).toBe('-old line\n tail');
+  });
+
+  it('accepts a reversed range and returns nothing outside the hunks', () => {
+    expect(extractHistoryLineExcerpt(file, 'new', 12, 11)).toBe('+new line\n tail');
+    expect(extractHistoryLineExcerpt(file, 'new', 100, 120)).toBe('');
+  });
+});
+
+describe('FilePreview line ask', () => {
+  const content = {
+    path: 'src/app.ts',
+    text: 'one\ntwo\nthree\n',
+    size: 14,
+    binary: false,
+    truncated: false,
+  };
+
+  it('renders a per-line ask button only when onAskLine is provided', () => {
+    const without = renderToStaticMarkup(
+      createElement(FilePreview, { content, path: 'src/app.ts', blame: undefined }),
+    );
+    expect(without).not.toContain('data-testid="file-line-ask"');
+
+    const withAsk = renderToStaticMarkup(
+      createElement(FilePreview, {
+        content,
+        path: 'src/app.ts',
+        blame: undefined,
+        onAskLine: () => undefined,
+      }),
+    );
+    expect(withAsk).toContain('data-testid="file-line-ask"');
+    expect(withAsk).toContain('data-line="2"');
+    expect(withAsk).toContain('Ask agent about line 2');
+    expect(withAsk).toContain('class="code-ask-btn"');
+  });
+
+  it('marks the selected line range and caps a long excerpt', () => {
+    const html = renderToStaticMarkup(
+      createElement(FilePreview, {
+        content,
+        path: 'src/app.ts',
+        blame: undefined,
+        onAskLine: () => undefined,
+        selectedRange: { start: 2, end: 3 },
+      }),
+    );
+    expect(html).toContain('code-line-ask-range');
+
+    const lines = Array.from({ length: 250 }, (_value, index) => `line ${index + 1}`);
+    const excerpt = previewLineExcerpt(lines, 1, 250);
+    expect(excerpt.split('\n')).toHaveLength(MAX_ASK_EXCERPT_LINES + 1);
+    expect(excerpt).toContain('50 more lines not included');
+    expect(previewLineExcerpt(lines, 3, 4)).toBe('line 3\nline 4');
+  });
+});
+
+describe('historical diff line ask', () => {
+  const hunk: DiffHunk = {
+    header: '@@ -10,2 +10,2 @@',
+    section: '',
+    lines: [
+      { type: 'context', oldLine: 10, newLine: 10, text: 'context' },
+      { type: 'add', oldLine: null, newLine: 11, text: 'added' },
+    ],
+  };
+  const file: DiffFile = {
+    path: 'src/app.ts',
+    oldPath: null,
+    status: 'modified',
+    staged: false,
+    hunks: [hunk],
+    additions: 1,
+    deletions: 0,
+    raw: '',
+  };
+  const row: DiffRow = {
+    kind: 'line',
+    key: 'line-11',
+    file,
+    hunk,
+    line: hunk.lines[1]!,
+    lineIndex: 1,
+    side: 'new',
+    anchor: 11,
+    comments: [],
+  };
+  const ask: HistoryAskTargets = {
+    onFile: () => undefined,
+    onHunk: () => undefined,
+    onLine: () => undefined,
+  };
+
+  it('renders the ask button only when the history asks for it', () => {
+    const without = renderToStaticMarkup(renderCompareRow(row, new Map(), false, null));
+    expect(without).not.toContain('data-testid="history-line-ask"');
+    expect(without).toContain('class="diff-line diff-add"');
+
+    const withAsk = renderToStaticMarkup(renderCompareRow(row, new Map(), false, ask));
+    expect(withAsk).toContain('data-testid="history-line-ask"');
+    expect(withAsk).toContain('data-line="11"');
+    expect(withAsk).toContain('data-side="new"');
+    expect(withAsk).toContain('Ask agent about new line 11');
+    expect(withAsk).toContain('diff-line-askable');
+  });
+
+  it('leaves a hunk meta line without an ask button', () => {
+    const metaRow: DiffRow = {
+      ...row,
+      key: 'meta',
+      line: { type: 'meta', oldLine: null, newLine: null, text: 'no newline at end of file' },
+      lineIndex: 2,
+      anchor: null,
+    };
+    const html = renderToStaticMarkup(renderCompareRow(metaRow, new Map(), false, ask));
+    expect(html).not.toContain('data-testid="history-line-ask"');
   });
 });

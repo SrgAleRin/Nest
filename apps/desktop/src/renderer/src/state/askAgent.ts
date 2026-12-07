@@ -1,7 +1,9 @@
 import {
   sanitizeTerminalText,
+  type CommentSide,
   type DiffFileStatus,
   type DiffHunk,
+  type DiffLine,
   type GitCommit,
   type Session,
 } from '@nest/shared';
@@ -21,8 +23,11 @@ import {
 /** What the agent is expected to do with the selection. */
 export type AskAgentIntent = 'question' | 'task';
 
-/** The three selections the graph, the historical file view and a hunk offer. */
-export type AskAgentKind = 'commits' | 'file' | 'hunk';
+/**
+ * Every selection the graph, the historical diff and the file preview offer:
+ * commits, a file, a hunk, a line range of a commit, or a file of the workspace.
+ */
+export type AskAgentKind = 'commits' | 'file' | 'hunk' | 'history-lines' | 'workspace-file';
 
 /**
  * One changed file of a commit, as a summary and never as a patch.
@@ -66,10 +71,43 @@ export interface AskHunkContext {
   patch: string;
 }
 
+/**
+ * One line range of a historical diff, with the exact diff lines selected.
+ *
+ * `excerpt` keeps the `+`/`-`/space prefixes git printed, so the agent reads the
+ * same text the user sees instead of a reconstruction of it.
+ */
+export interface AskHistoryLinesContext {
+  side: CommentSide;
+  startLine: number;
+  endLine: number;
+  /** Exact diff lines selected (formatted with +/-/space prefix). */
+  excerpt: string;
+}
+
+/** One file of the workspace, whole or a line range of it. */
+export interface AskWorkspaceFileContext {
+  path: string;
+  /** Git ref when previewing a historical revision; null for the current working tree. */
+  ref: string | null;
+  /** Optional 1-based line range when asking about specific line(s). */
+  startLine: number | null;
+  endLine: number | null;
+  /** Excerpt of the selected line(s); omitted/empty when asking about the whole file. */
+  excerpt: string | null;
+}
+
 export type AskAgentTarget =
   | { kind: 'commits'; commits: AskCommitContext[] }
   | { kind: 'file'; commit: AskCommitContext; file: AskFileContext }
-  | { kind: 'hunk'; commit: AskCommitContext; file: AskFileContext; hunk: AskHunkContext };
+  | { kind: 'hunk'; commit: AskCommitContext; file: AskFileContext; hunk: AskHunkContext }
+  | {
+      kind: 'history-lines';
+      commit: AskCommitContext;
+      file: AskFileContext;
+      lines: AskHistoryLinesContext;
+    }
+  | { kind: 'workspace-file'; file: AskWorkspaceFileContext };
 
 /** The part of the dialog the user controls; a refusal never resets it. */
 export interface AskAgentDraft {
@@ -225,16 +263,17 @@ export function askHunkRanges(hunk: DiffHunk): {
   };
 }
 
+/** One diff line as git printed it: a `+`, a `-`, a space, or a meta line. */
+export function askDiffLineText(line: DiffLine): string {
+  if (line.type === 'add') return `+${line.text}`;
+  if (line.type === 'del') return `-${line.text}`;
+  if (line.type === 'meta') return line.text;
+  return ` ${line.text}`;
+}
+
 /** The patch text of one hunk: the lines as git printed them, `+`/`-`/space. */
 export function askHunkPatch(hunk: DiffHunk): string {
-  return hunk.lines
-    .map((line) => {
-      if (line.type === 'add') return `+${line.text}`;
-      if (line.type === 'del') return `-${line.text}`;
-      if (line.type === 'meta') return line.text;
-      return ` ${line.text}`;
-    })
-    .join('\n');
+  return hunk.lines.map(askDiffLineText).join('\n');
 }
 
 /** One hunk as the prompt names it: both sides, the header and the patch. */
@@ -265,10 +304,83 @@ function fenced(text: string): string[] {
   return ['```text', safe.replace(/\n$/, ''), '```'];
 }
 
+/** `42` for one line, `42..45` for a range. */
+export function askLineRange(startLine: number, endLine: number): string {
+  return startLine === endLine ? String(startLine) : `${startLine}..${endLine}`;
+}
+
+/** `line 42` for one line, `lines 42..45` for a range. */
+function askLineLabel(startLine: number, endLine: number): string {
+  return `${startLine === endLine ? 'line' : 'lines'} ${askLineRange(startLine, endLine)}`;
+}
+
 export interface AskAgentPromptInput {
   target: AskAgentTarget;
   intent: AskAgentIntent;
   instruction: string;
+}
+
+/**
+ * The prompt of one workspace file. A working-tree file and a historical file
+ * differ in what the agent may do: only the first is a file it could edit, and
+ * only the second needs a ref it reads instead of checking out.
+ */
+function workspaceFilePrompt(
+  file: AskWorkspaceFileContext,
+  intent: AskAgentIntent,
+  instruction: string,
+): string {
+  const historical = file.ref !== null;
+  const lines: string[] = [];
+
+  lines.push(
+    historical
+      ? 'You are helping with a file from Git history in a Nest workspace.'
+      : 'You are helping with a file in a Nest workspace.',
+  );
+  lines.push('');
+  lines.push(
+    intent === 'question'
+      ? 'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.'
+      : 'Intent: carry out the task below in the current working tree.',
+  );
+  lines.push('');
+  lines.push('Rules:');
+  if (historical) {
+    lines.push(
+      `- The ref ${sanitizeTerminalText(file.ref ?? '')} is read-only context; this workspace is not checked out at that revision.`,
+    );
+  }
+  lines.push(
+    intent === 'question'
+      ? '- An answer in the chat is the whole deliverable: no file may be written.'
+      : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
+  );
+  lines.push('');
+
+  lines.push(`Path: ${sanitizeTerminalText(file.path)}`);
+  if (historical) lines.push(`Ref: ${sanitizeTerminalText(file.ref ?? '')}`);
+  if (file.startLine !== null) {
+    const endLine = file.endLine ?? file.startLine;
+    lines.push(`Lines: ${askLineRange(file.startLine, endLine)}`);
+    if (file.excerpt !== null && file.excerpt !== '') {
+      lines.push('Excerpt:');
+      lines.push(...fenced(file.excerpt));
+    }
+  } else {
+    lines.push(
+      historical
+        ? 'The file contents are not included: read the file at that ref with git if you need it.'
+        : 'The file contents are not included: read the file in the workspace if you need it.',
+    );
+  }
+  lines.push('');
+
+  const instructionText = sanitizeTerminalText(instruction).trim();
+  lines.push(intent === 'question' ? 'Question:' : 'Task:');
+  lines.push(instructionText.length === 0 ? '(none given)' : instructionText);
+
+  return lines.join('\n');
 }
 
 /**
@@ -278,11 +390,16 @@ export interface AskAgentPromptInput {
  *
  * The default carries a Git object ref and a summary, never a patch. A commit
  * target sends no diff at all, a file target sends its status and counts, and
- * only a hunk target sends the hunk itself.
+ * only a hunk target or a line range sends the selected diff lines themselves.
  */
 export function askAgentPrompt(input: AskAgentPromptInput): string {
   const { target } = input;
   const lines: string[] = [];
+
+  // A workspace file is not history: it has its own intro and its own rules.
+  if (target.kind === 'workspace-file') {
+    return workspaceFilePrompt(target.file, input.intent, input.instruction);
+  }
 
   lines.push('You are helping with the history of a Git repository in a Nest workspace.');
   lines.push('');
@@ -326,7 +443,7 @@ export function askAgentPrompt(input: AskAgentPromptInput): string {
     }
   }
 
-  if (target.kind === 'file' || target.kind === 'hunk') {
+  if (target.kind === 'file' || target.kind === 'hunk' || target.kind === 'history-lines') {
     const file = target.file;
     lines.push(`Path: ${sanitizeTerminalText(file.path)}`);
     if (file.oldPath !== null && file.oldPath !== file.path) {
@@ -350,6 +467,15 @@ export function askAgentPrompt(input: AskAgentPromptInput): string {
     lines.push('');
   }
 
+  if (target.kind === 'history-lines') {
+    const { lines: selection } = target;
+    lines.push(`Side: ${selection.side}`);
+    lines.push(`Lines: ${askLineRange(selection.startLine, selection.endLine)}`);
+    lines.push('Excerpt:');
+    lines.push(...fenced(selection.excerpt));
+    lines.push('');
+  }
+
   const instruction = sanitizeTerminalText(input.instruction).trim();
   lines.push(input.intent === 'question' ? 'Question:' : 'Task:');
   lines.push(instruction.length === 0 ? '(none given)' : instruction);
@@ -363,8 +489,18 @@ export function askAgentTitle(target: AskAgentTarget): string {
     const count = target.commits.length;
     return `Ask an agent about ${count} commit${count === 1 ? '' : 's'}`;
   }
+  if (target.kind === 'workspace-file') {
+    const { path, startLine, endLine } = target.file;
+    return startLine === null
+      ? `Ask an agent about ${path}`
+      : `Ask an agent about ${askLineLabel(startLine, endLine ?? startLine)} of ${path}`;
+  }
   const file = askFilePath(target.file);
   if (target.kind === 'file') return `Ask an agent about ${file}`;
+  if (target.kind === 'history-lines') {
+    const { startLine, endLine } = target.lines;
+    return `Ask an agent about ${askLineLabel(startLine, endLine)} of ${file}`;
+  }
   return `Ask an agent about lines ${target.hunk.oldStart}..${target.hunk.oldEnd} of ${file}`;
 }
 
@@ -373,8 +509,18 @@ export function askAgentTargetKey(target: AskAgentTarget): string {
   if (target.kind === 'commits') {
     return `commits:${target.commits.map((commit) => commit.hash).join(',')}`;
   }
+  if (target.kind === 'workspace-file') {
+    const { path, ref, startLine, endLine } = target.file;
+    const range = startLine === null ? 'file' : askLineRange(startLine, endLine ?? startLine);
+    return `workspace-file:${ref ?? 'worktree'}:${path}:${range}`;
+  }
   const base = `${target.kind}:${target.commit.hash}:${target.file.path}`;
-  return target.kind === 'hunk' ? `${base}:${target.hunk.header}` : base;
+  if (target.kind === 'hunk') return `${base}:${target.hunk.header}`;
+  if (target.kind === 'history-lines') {
+    const { side, startLine, endLine } = target.lines;
+    return `${base}:${side}:${askLineRange(startLine, endLine)}`;
+  }
+  return base;
 }
 
 /** Opens the dialog on one selection, with the remembered session pre-picked. */

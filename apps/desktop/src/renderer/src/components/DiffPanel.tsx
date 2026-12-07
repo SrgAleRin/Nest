@@ -96,6 +96,7 @@ import {
 import { diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
 import {
   askCommitContext,
+  askDiffLineText,
   askFileContext,
   askHunkContext,
   type AskCommitContext,
@@ -203,7 +204,7 @@ interface ComposerState {
   staged: boolean;
 }
 
-type DiffRow =
+export type DiffRow =
   | { kind: 'file'; key: string; file: DiffFile }
   | { kind: 'empty'; key: string; file: DiffFile }
   | { kind: 'stale-file'; key: string; filePath: string }
@@ -2772,7 +2773,12 @@ function HistoryDiffPanel({
   }, [diff]);
 
   const openAsk = ask.open;
-  const askTargets = useMemo(() => {
+  /**
+   * The line the last `+` of this panel clicked, so a `Shift+click` on another
+   * line of the same file and side asks about the range between the two.
+   */
+  const askAnchor = useRef<{ filePath: string; side: CommentSide; line: number } | null>(null);
+  const askTargets = useMemo<HistoryAskTargets | null>(() => {
     if (askAgent === null || commitContext === null) return null;
     return {
       onFile: (file: DiffFile) =>
@@ -2784,6 +2790,27 @@ function HistoryDiffPanel({
           file: askFileContext(file),
           hunk: askHunkContext(hunk),
         }),
+      onLine: (file: DiffFile, side: CommentSide, line: number, extend: boolean) => {
+        const anchor = askAnchor.current;
+        const from =
+          extend && anchor !== null && anchor.filePath === file.path && anchor.side === side
+            ? anchor.line
+            : line;
+        const startLine = Math.min(from, line);
+        const endLine = Math.max(from, line);
+        askAnchor.current = { filePath: file.path, side, line };
+        openAsk({
+          kind: 'history-lines',
+          commit: commitContext,
+          file: askFileContext(file),
+          lines: {
+            side,
+            startLine,
+            endLine,
+            excerpt: extractHistoryLineExcerpt(file, side, startLine, endLine),
+          },
+        });
+      },
     };
   }, [askAgent, commitContext, openAsk]);
 
@@ -3295,17 +3322,46 @@ function CompareDiffPanel({
 }
 
 /** Where the historical diff sends its `Ask Agent` requests. */
-interface HistoryAskTargets {
+export interface HistoryAskTargets {
   onFile: (file: DiffFile) => void;
   onHunk: (file: DiffFile, hunk: DiffHunk) => void;
+  /**
+   * One line of a historical diff; `extend` is the `Shift` of a range request,
+   * measured from the line of the previous click on the same file and side.
+   */
+  onLine: (file: DiffFile, side: CommentSide, line: number, extend: boolean) => void;
+}
+
+/**
+ * The exact diff lines a historical line range covers, formatted the way git
+ * printed them (`+`, `-` or a leading space). The prompt shows this text, so a
+ * selection of deleted lines keeps its `-` and a rename keeps both sides apart.
+ */
+export function extractHistoryLineExcerpt(
+  file: DiffFile,
+  side: CommentSide,
+  startLine: number,
+  endLine: number,
+): string {
+  const from = Math.min(startLine, endLine);
+  const to = Math.max(startLine, endLine);
+  const picked: string[] = [];
+  for (const hunk of file.hunks) {
+    for (const line of hunk.lines) {
+      const number = side === 'old' ? line.oldLine : line.newLine;
+      if (number === null || number < from || number > to) continue;
+      picked.push(askDiffLineText(line));
+    }
+  }
+  return picked.join('\n');
 }
 
 /**
  * One row of the read-only comparison: no notes, no stage, no composer. The
- * historical diff passes the `Ask Agent` targets, so its file headers and hunk
- * headers carry the action; the compare view passes nothing.
+ * historical diff passes the `Ask Agent` targets, so its file headers, hunk
+ * headers and lines carry the action; the compare view passes nothing.
  */
-function renderCompareRow(
+export function renderCompareRow(
   row: DiffRow,
   highlights: Map<DiffHunk, HunkHighlight>,
   showWhitespace: boolean,
@@ -3347,8 +3403,27 @@ function renderCompareRow(
     }
     case 'line': {
       const tokens = highlights.get(row.hunk)?.lines[row.lineIndex] ?? null;
+      // A hunk meta line has no line number of either side, so it has no range.
+      const anchor = row.anchor;
+      const askLine = ask != null && anchor !== null ? { ask, line: anchor } : null;
       return (
-        <div className={`diff-line diff-${row.line.type}`}>
+        <div className={`diff-line${askLine ? ' diff-line-askable' : ''} diff-${row.line.type}`}>
+          {askLine ? (
+            <button
+              type="button"
+              className="diff-comment-btn diff-comment-btn-left"
+              data-testid="history-line-ask"
+              data-line={askLine.line}
+              data-side={row.side}
+              aria-label={`Ask agent about ${row.side} line ${askLine.line}`}
+              title="Ask agent about this line (Shift+click to ask about a range)"
+              onClick={(event) =>
+                askLine.ask.onLine(row.file, row.side, askLine.line, event.shiftKey)
+              }
+            >
+              <PlusIcon size={12} />
+            </button>
+          ) : null}
           <DiffLineContent
             line={row.line}
             tokens={tokens}

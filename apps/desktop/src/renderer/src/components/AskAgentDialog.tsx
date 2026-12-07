@@ -1,4 +1,4 @@
-import type { Session } from '@nest/shared';
+import type { HarnessProfile, Session } from '@nest/shared';
 import {
   ASK_AGENT_INTENTS,
   askAgentDeliveryNotice,
@@ -25,10 +25,21 @@ export interface AskAgentDialogProps {
   /** Harness the "start a session" button launches; null when none exists. */
   startHarnessId: string | null;
   startHarnessLabel: string | null;
+  /**
+   * Every agent profile a new session may launch. Optional: a host that cannot
+   * list them only ever shows the single `Start <agent>` button.
+   */
+  agentHarnesses?: readonly HarnessProfile[];
   onSelectSession: (sessionId: string) => void;
+  /** Picks the agent the next `Start new session` launches. */
+  onPickHarness?: (harnessId: string) => void;
   onIntent: (intent: AskAgentIntent) => void;
   onInstruction: (value: string) => void;
-  onStartSession: () => void;
+  /**
+   * Starts a session of the given agent, or of the selected one when the
+   * caller omits it; the prompt still waits for `Send`.
+   */
+  onStartSession: (harnessId?: string) => void;
   onSend: () => void;
   onCopyPrompt: () => void;
   /** Closes the dialog and shows the terminal tab of the session that got it. */
@@ -44,27 +55,55 @@ const STATUS_LABEL: Record<Session['status'], string> = {
   failed: 'failed',
 };
 
-/** One `Start <agent>` button, shown when a refusal means nobody can answer. */
-function StartSessionButton({
+/**
+ * The agent picker plus the `Start <agent>` button. It is shown when nobody can
+ * answer yet, and again next to the session selector so a brand new agent
+ * session is always one click away, even while other sessions are open.
+ */
+function NewSessionControl({
   startHarnessId,
   startHarnessLabel,
+  agentHarnesses,
+  onPickHarness,
   onStartSession,
-}: Pick<AskAgentDialogProps, 'startHarnessId' | 'startHarnessLabel' | 'onStartSession'>) {
+}: Pick<
+  AskAgentDialogProps,
+  'startHarnessId' | 'startHarnessLabel' | 'agentHarnesses' | 'onPickHarness' | 'onStartSession'
+>) {
+  // Only a real choice is worth a control of its own.
+  const choices = agentHarnesses ?? [];
   return (
-    <button
-      type="button"
-      className="mini-btn"
-      data-testid="ask-agent-start-session"
-      disabled={startHarnessId === null}
-      title={
-        startHarnessId === null
-          ? 'No agent profile is available on this machine'
-          : 'Start a session of this task; the prompt is only sent when you click Send'
-      }
-      onClick={onStartSession}
-    >
-      {startHarnessLabel === null ? 'Start new agent session' : `Start ${startHarnessLabel}`}
-    </button>
+    <div className="ask-agent-new-session">
+      {choices.length > 1 ? (
+        <select
+          className="conflict-dialog-select ask-agent-harness-select"
+          data-testid="ask-agent-harness-select"
+          aria-label="Agent profile for new session"
+          value={startHarnessId ?? ''}
+          onChange={(event) => onPickHarness?.(event.target.value)}
+        >
+          {choices.map((harness) => (
+            <option key={harness.id} value={harness.id}>
+              {harness.label}
+            </option>
+          ))}
+        </select>
+      ) : null}
+      <button
+        type="button"
+        className="mini-btn"
+        data-testid="ask-agent-start-session"
+        disabled={startHarnessId === null}
+        title={
+          startHarnessId === null
+            ? 'No agent profile is available on this machine'
+            : 'Start a new session of this task; the prompt is only sent when you click Send'
+        }
+        onClick={() => onStartSession(startHarnessId ?? undefined)}
+      >
+        {startHarnessLabel === null ? 'Start new agent session' : `Start ${startHarnessLabel}`}
+      </button>
+    </div>
   );
 }
 
@@ -74,7 +113,9 @@ export function AskAgentDialog({
   prompt,
   startHarnessId,
   startHarnessLabel,
+  agentHarnesses,
   onSelectSession,
+  onPickHarness,
   onIntent,
   onInstruction,
   onStartSession,
@@ -124,29 +165,41 @@ export function AskAgentDialog({
               >
                 Copy Prompt
               </button>
-              <StartSessionButton
+              <NewSessionControl
                 startHarnessId={startHarnessId}
                 startHarnessLabel={startHarnessLabel}
+                agentHarnesses={agentHarnesses}
+                onPickHarness={onPickHarness}
                 onStartSession={onStartSession}
               />
             </div>
           </div>
         ) : (
-          <label className="conflict-dialog-field">
+          <div className="conflict-dialog-field">
             <span className="section-label">Session</span>
-            <select
-              className="conflict-dialog-select"
-              data-testid="ask-agent-session"
-              value={chosen?.id ?? ''}
-              onChange={(event) => onSelectSession(event.target.value)}
-            >
-              {sessions.map((session) => (
-                <option key={session.id} value={session.id}>
-                  {session.title} ({STATUS_LABEL[session.status]})
-                </option>
-              ))}
-            </select>
-          </label>
+            <div className="ask-agent-session-row">
+              <select
+                className="conflict-dialog-select"
+                data-testid="ask-agent-session"
+                aria-label="Agent session"
+                value={chosen?.id ?? ''}
+                onChange={(event) => onSelectSession(event.target.value)}
+              >
+                {sessions.map((session) => (
+                  <option key={session.id} value={session.id}>
+                    {session.title} ({STATUS_LABEL[session.status]})
+                  </option>
+                ))}
+              </select>
+              <NewSessionControl
+                startHarnessId={startHarnessId}
+                startHarnessLabel={startHarnessLabel}
+                agentHarnesses={agentHarnesses}
+                onPickHarness={onPickHarness}
+                onStartSession={onStartSession}
+              />
+            </div>
+          </div>
         )}
 
         <div className="conflict-dialog-field">
@@ -230,11 +283,6 @@ export function AskAgentDialog({
             >
               Copy Prompt
             </button>
-            <StartSessionButton
-              startHarnessId={startHarnessId}
-              startHarnessLabel={startHarnessLabel}
-              onStartSession={onStartSession}
-            />
           </div>
         ) : null}
 

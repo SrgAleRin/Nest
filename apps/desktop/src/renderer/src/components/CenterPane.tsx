@@ -327,6 +327,15 @@ export function CenterPane(props: CenterPaneProps) {
               taskId={taskId}
               target={fileTarget}
               refreshKey={props.refreshKey}
+              sessions={props.sessions}
+              selectedSessionId={props.selectedSessionId}
+              askAgent={{
+                harnesses: props.harnesses,
+                newSessionDefault: props.newSessionDefault,
+                onSelectSession: props.onSelectSession,
+                onStartSession: props.onStart,
+                onActivateSurface: props.onActivateSurface,
+              }}
             />
           </div>
         ) : null}
