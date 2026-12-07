@@ -146,11 +146,12 @@ export function SessionTabStrip({
     <div
       className="terminal-tab-list"
       ref={tabListRef}
-      // Leaving the whole strip drops the indicator, leaving one tab for the
-      // next one does not: the target is replaced by its `dragover`.
+      // Leaving the whole strip only clears the indicator: the drag itself is
+      // still alive, because the pointer may come back over another tab. Only
+      // `dragend` (or a drop) ends it.
       onDragLeave={(event) => {
         if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-        clearDrag();
+        setDropTarget(null);
       }}
       // A vertical wheel is the only gesture most users try, and a horizontal
       // box ignores it; translate it instead of hiding the overflow behind an
@@ -191,7 +192,15 @@ export function SessionTabStrip({
             }${dragging ? ' is-dragging' : ''}${drop ? ` drop-${drop}` : ''}`}
             onClick={() => onSelect(session.id)}
             onDragStart={(event) => {
-              if (!canDrag) return;
+              // A disabled strip, a press that started on the close button, or a
+              // drag of the button itself must never move the tab.
+              const fromClose = Boolean(
+                (event.target as HTMLElement | null)?.closest('.terminal-tab-close'),
+              );
+              if (!canDrag || fromClose) {
+                event.preventDefault();
+                return;
+              }
               event.dataTransfer.effectAllowed = 'move';
               event.dataTransfer.setData('text/plain', session.id);
               setDraggedId(session.id);
