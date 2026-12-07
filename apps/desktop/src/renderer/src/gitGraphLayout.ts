@@ -200,6 +200,25 @@ export function graphAutoWidth(lanesWidth: number): number {
   );
 }
 
+/**
+ * The width a drag on a column divider starts from.
+ *
+ * `Message` is the flexible column, so on a wide list it renders wider than the
+ * width stored for it. Starting from the stored width would leave a dead zone:
+ * dragging right would do nothing until the pointer covered the difference.
+ * The drag therefore starts from the cell that is on screen, never from less.
+ */
+export function graphColumnDragStartWidth(
+  column: GraphColumnId,
+  storedWidth: number,
+  renderedWidth: number,
+  lanesWidth?: number,
+): number {
+  const stored = clampGraphColumnWidth(column, storedWidth, lanesWidth);
+  if (!Number.isFinite(renderedWidth) || renderedWidth <= 0) return stored;
+  return clampGraphColumnWidth(column, Math.max(stored, Math.round(renderedWidth)), lanesWidth);
+}
+
 /** The width the `Graph` column actually gets: its own, or the lane fit. */
 export function effectiveGraphWidth(
   columns: GraphColumnWidths,

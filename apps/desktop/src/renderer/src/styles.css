@@ -6925,6 +6925,8 @@ code,
   touch-action: none;
 }
 
+/* The divider is drawn even at rest, so the columns read as resizable before a
+ * hover; the last column has nothing to its right and gets no line. */
 .graph-col-resizer::after {
   content: '';
   position: absolute;
@@ -6932,6 +6934,10 @@ code,
   bottom: 5px;
   left: 3px;
   width: 1px;
+  background: var(--border-soft);
+}
+
+.graph-col-head-cell:last-child .graph-col-resizer::after {
   background: transparent;
 }
 

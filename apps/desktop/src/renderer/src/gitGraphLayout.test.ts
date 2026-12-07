@@ -13,6 +13,7 @@ import {
   effectiveGraphColumns,
   effectiveGraphWidth,
   graphAutoWidth,
+  graphColumnDragStartWidth,
   graphColumnMaxWidth,
   graphColumnWidthForKey,
   graphDetailMaxWidth,
@@ -129,6 +130,23 @@ describe('column widths', () => {
     expect(effectiveGraphWidth(columns({ graph: 420 }), false, 252)).toBe(420);
     expect(effectiveGraphColumns(columns({ graph: 420 }), true, 252).graph).toBe(240);
     expect(effectiveGraphColumns(columns({ graph: 420 }), false, 252).refs).toBe(150);
+  });
+
+  it('starts a drag from the rendered width, so a stretched message column has no dead zone', () => {
+    // A wide list renders `Message` at 418 px while 280 px is stored for it.
+    expect(graphColumnDragStartWidth('message', 280, 418)).toBe(418);
+    // Dragging right from there widens the column at once.
+    expect(graphColumnDragStartWidth('message', 280, 418) + 50).toBe(468);
+    // A narrow cell never pulls the stored width down.
+    expect(graphColumnDragStartWidth('message', 280, 0)).toBe(280);
+    expect(graphColumnDragStartWidth('message', 280, 200)).toBe(280);
+  });
+
+  it('keeps a drag start inside the bounds of its column', () => {
+    expect(graphColumnDragStartWidth('message', 280, Number.NaN)).toBe(280);
+    expect(graphColumnDragStartWidth('date', 104, 2000)).toBe(240);
+    expect(graphColumnDragStartWidth('graph', 108, 252, 252)).toBe(252);
+    expect(graphColumnDragStartWidth('graph', 900, 100, 900)).toBe(900);
   });
 
   it('resizes a column with arrows, Home and End', () => {

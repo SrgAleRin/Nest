@@ -64,6 +64,7 @@ import {
   clampGraphColumnWidth,
   clampGraphDetailWidth,
   effectiveGraphColumns,
+  graphColumnDragStartWidth,
   graphColumnMaxWidth,
   graphColumnWidthForKey,
   graphDetailMaxWidth,
@@ -621,15 +622,21 @@ export function GitGraphPanel({
     if (!element) return;
     const measure = (): void => setBodyWidth(element.getBoundingClientRect().width);
     measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(measure);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+    // Without a ResizeObserver the window is the only thing that resizes the body.
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
     // A panel that starts without a task draws no body; opening one measures it.
   }, [taskId]);
 
   const detailWidth = clampGraphDetailWidth(layout.detailWidth, bodyWidth);
-  const detailMaxWidth = graphDetailMaxWidth(bodyWidth);
+  // The ceiling is never below the width on screen, so `aria-valuemax` cannot
+  // contradict `aria-valuenow` in a body too narrow to honour the ratio.
+  const detailMaxWidth = Math.max(detailWidth, graphDetailMaxWidth(bodyWidth));
   const columns = useMemo(
     () => effectiveGraphColumns(layout.columns, layout.graphAuto, lanesWidth),
     [lanesWidth, layout.columns, layout.graphAuto],
@@ -675,7 +682,17 @@ export function GitGraphPanel({
     event.stopPropagation();
     const target = event.currentTarget;
     const startX = event.clientX;
-    const startWidth = columns[column];
+    // The flexible `Message` column renders wider than the width stored for it
+    // on a wide list, so the drag starts from the cell on screen: dragging right
+    // then widens it at once instead of first spending the stretch as dead drag.
+    const cell = target.parentElement;
+    const renderedWidth = cell === null ? 0 : Math.round(cell.getBoundingClientRect().width);
+    const startWidth = graphColumnDragStartWidth(
+      column,
+      columns[column],
+      renderedWidth,
+      lanesWidth,
+    );
     target.setPointerCapture(event.pointerId);
     const move = (moveEvent: PointerEvent): void => {
       layout.setColumnWidth(
