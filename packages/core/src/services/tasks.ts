@@ -107,6 +107,44 @@ const MAX_SETTLED_OPERATIONS = 20;
 
 const FETCH_TIMEOUT_MS = 10_000;
 
+/**
+ * Upper bound on the `rm` fallback of a worktree removal. `fs.rm` retries a
+ * locked directory, but on Windows a handle that is never released makes it
+ * stop settling at all, and the renderer's removal would wait forever.
+ */
+const REMOVE_FALLBACK_TIMEOUT_MS = 15_000;
+
+/**
+ * Removes a directory tree, but never longer than
+ * `REMOVE_FALLBACK_TIMEOUT_MS`: a stalled `rm` rejects with
+ * `worktree_remove_failed` naming the path so the caller's retry loop keeps
+ * moving and the user always gets an answer.
+ */
+export async function removeDirectoryBounded(dirPath: string): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new NestError(
+          'worktree_remove_failed',
+          `Could not remove worktree ${dirPath}`,
+          `Removing ${dirPath} did not finish within ${REMOVE_FALLBACK_TIMEOUT_MS / 1000} ` +
+            'seconds. Close anything using files in it and retry.',
+        ),
+      );
+    }, REMOVE_FALLBACK_TIMEOUT_MS);
+    timer.unref?.();
+  });
+  try {
+    await Promise.race([
+      rm(dirPath, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 }),
+      deadline,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** The settings that shape where and how a new worktree is created. */
 export interface TaskWorkspaceSettings {
   /** Saved worktree root; empty keeps the default root of this instance. */
@@ -1070,12 +1108,7 @@ export class TaskService {
         ) {
           await gitOrNull(project.path, ['worktree', 'prune']);
           try {
-            await rm(task.workspacePath, {
-              recursive: true,
-              force: true,
-              maxRetries: 8,
-              retryDelay: 300,
-            });
+            await removeDirectoryBounded(task.workspacePath);
             lastError = null;
             break;
           } catch {

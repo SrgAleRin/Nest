@@ -108,10 +108,14 @@ const sessions = { reorder: vi.fn(), rename: vi.fn() };
 /** Watcher reconciliation the router asks for after a mutation. */
 const tasksChanged = vi.fn();
 
+/** The watcher hook that lifts a removal marker once the removal is settled. */
+const afterRemoveTask = vi.fn();
+
 /** Task creation, preview, adoption and rescan; the router only forwards to it. */
 const tasks = {
   preview: vi.fn(),
   create: vi.fn(),
+  remove: vi.fn(),
   adoptWorktree: vi.fn(),
   syncWorktrees: vi.fn(),
 };
@@ -223,8 +227,10 @@ beforeEach(() => {
   sessions.reorder.mockReset();
   sessions.rename.mockReset();
   tasksChanged.mockReset();
+  afterRemoveTask.mockReset();
   tasks.preview.mockReset();
   tasks.create.mockReset();
+  tasks.remove.mockReset();
   tasks.adoptWorktree.mockReset();
   tasks.syncWorktrees.mockReset();
   usage.getSnapshot.mockReset();
@@ -239,6 +245,7 @@ beforeEach(() => {
     updates: {} as UpdateService,
     getWindow: () => window as never,
     onTasksChanged: tasksChanged,
+    afterRemoveTask,
     plugins: plugins as unknown as PluginRuntimeManager,
   });
 });
@@ -1025,5 +1032,35 @@ describe('nest:rpc worktree adoption and rescan', () => {
 
     expect(tasks.adoptWorktree).toHaveBeenCalledWith('/repos/plain');
     expect(tasksChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe('nest:rpc task removal', () => {
+  it('lifts the removal marker of a task that was removed', async () => {
+    tasks.remove.mockResolvedValue(undefined);
+
+    await expect(
+      router()(event(windowFrame), 'tasks.remove', { taskId: worktreeTask.id, force: true }),
+    ).resolves.toEqual({ ok: true, data: undefined });
+
+    expect(tasks.remove).toHaveBeenCalledWith(worktreeTask.id, {
+      force: true,
+      deleteBranch: undefined,
+    });
+    expect(afterRemoveTask).toHaveBeenCalledWith(worktreeTask.id);
+    expect(tasksChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('lifts the removal marker of a task whose removal failed', async () => {
+    // A failed removal keeps the task, so its watch has to come back on the
+    // reconciliation that follows: the marker must not outlive the attempt.
+    tasks.remove.mockRejectedValue(new Error('resource busy or locked'));
+
+    await expect(
+      router()(event(windowFrame), 'tasks.remove', { taskId: worktreeTask.id }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'internal_error' } });
+
+    expect(afterRemoveTask).toHaveBeenCalledWith(worktreeTask.id);
+    expect(tasksChanged).toHaveBeenCalledTimes(1);
   });
 });

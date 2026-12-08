@@ -346,6 +346,7 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       beforeRemoveTask: async (taskId) => {
         await watcher?.unwatchTask(taskId);
       },
+      afterRemoveTask: (taskId) => watcher?.releaseTask(taskId),
       showNotification: (input) =>
         showNotification(input, (sessionId) => {
           showWindow();
