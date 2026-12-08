@@ -247,10 +247,15 @@ export function useTaskLifecycle({
         if (discovery.rootIsLinkedWorktree === true) {
           if (discovery.enclosingProjectId) {
             const task = await client.invoke('tasks.adoptWorktree', { path: discovery.rootPath });
+            const alreadyInNest = tasksRef.current.some((candidate) => candidate.id === task.id);
             setTasks((prev) => upsert(prev, task));
             setSelectedTaskId(task.id);
             const project = projects.find((candidate) => candidate.id === task.projectId);
-            notify('info', `Added worktree ${task.title} to ${project?.name ?? 'the project'}`);
+            if (alreadyInNest) {
+              notify('info', 'That worktree is already in Nest');
+            } else {
+              notify('info', `Added worktree ${task.title} to ${project?.name ?? 'the project'}`);
+            }
             return;
           }
           setImportProjects({
@@ -315,7 +320,16 @@ export function useTaskLifecycle({
         notify('error', errorMessage(error));
       }
     },
-    [client, notify, projects, selectExistingCheckout, setProjects, setSelectedTaskId, setTasks],
+    [
+      client,
+      notify,
+      projects,
+      selectExistingCheckout,
+      setProjects,
+      setSelectedTaskId,
+      setTasks,
+      tasksRef,
+    ],
   );
 
   const addProject = useCallback(async () => {
@@ -623,11 +637,17 @@ export function useTaskLifecycle({
           ),
         );
         setSelectedTaskId((current) => taskToSelect(current, selectedAtSubmit, task.id));
-        if (task.setupError) {
-          notify('warn', `Created ${task.branch}, but setup failed: ${task.setupError}`);
-        } else {
-          notify('info', `Created ${task.branch} in ${shortPath(task.workspacePath, 48)}`);
-        }
+        // A dialog still open shows the outcome itself; a background creation
+        // gets an action so the user can jump to the task it just made.
+        notify(
+          task.setupError ? 'warn' : 'info',
+          task.setupError
+            ? `Created ${task.branch}, but setup failed: ${task.setupError}`
+            : `Created ${task.branch} in ${shortPath(task.workspacePath, 48)}`,
+          newTaskModalOpenRef.current
+            ? undefined
+            : { label: 'Open', onClick: () => setSelectedTaskId(task.id) },
+        );
 
         const harnessId = submission.harnessId;
         if (!submission.start || !harnessId) {
