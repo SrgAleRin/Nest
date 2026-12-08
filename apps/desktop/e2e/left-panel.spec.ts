@@ -362,6 +362,11 @@ test('covers cards, rename, pin, grouping, filters, archive/restore, delete dial
     await deleteModal.getByRole('button', { name: 'Force delete worktree' }).click();
     await expect(deleteModal).toHaveCount(0, { timeout: 30_000 });
     await expect(cleanupCard).toHaveCount(0);
+    // Deletion runs in the background: the card is replaced by a removing row
+    // before git has finished. Wait for that row to go away before touching disk.
+    await expect(page.locator('[data-testid="removing-task"]')).toHaveCount(0, {
+      timeout: 30_000,
+    });
     expect(existsSync(cleanupInfo.workspacePath)).toBe(false);
     const branches = git(['branch', '--list', cleanupInfo.branch], repo);
     expect(branches).toBe('');

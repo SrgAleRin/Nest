@@ -403,7 +403,7 @@ export function NewTaskDialog({
                   onChange={() => setBranchMode('new')}
                 />
                 <strong>New branch</strong>
-                <span>Created from the base branch</span>
+                <span>Created from the default branch</span>
               </label>
               <label className={`choice ${reuseBranch ? 'active' : ''}`}>
                 <input
