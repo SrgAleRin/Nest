@@ -33,6 +33,7 @@ they stay in the language they were written in.
 | [merge-conflicts-plan.md](merge-conflicts-plan.md) | Source Control conflict resolution and agent delegation |
 | [git-graph-plan.md](git-graph-plan.md) | commit diffs, graph navigation, history actions and agent requests |
 | [diff-editor-plan.md](diff-editor-plan.md) | in-place diff editing on `@codemirror/merge` without a separate editor panel |
+| [worktree-ux-plan.md](worktree-ux-plan.md) | showing externally created worktrees, worktrees on an existing branch, background creation and deletion |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.
