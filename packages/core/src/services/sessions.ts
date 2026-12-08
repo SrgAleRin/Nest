@@ -20,12 +20,22 @@ import {
   samePath,
   type DiscoveryResult,
 } from '../harness/discovery.js';
-import { buildPasteChunks } from '../harness/paste.js';
+import {
+  DEFAULT_PASTE_SUBMIT_DELAY_MS,
+  buildPasteChunks,
+  pasteSubmitDelayMs,
+} from '../harness/paste.js';
 import { HarnessRegistry } from '../harness/registry.js';
 import { TerminalAttention } from '../harness/terminalAttention.js';
 import { stopSessionsAndWait, type SessionStopper, type StopSessionsOptions } from './lifecycle.js';
 import { toSession, type SessionRow } from './rows.js';
 import type { TaskService } from './tasks.js';
+
+/**
+ * Re-exported so a caller that imported the pause from this module keeps
+ * working; the value and its measurements live in `harness/paste.ts`.
+ */
+export { DEFAULT_PASTE_SUBMIT_DELAY_MS };
 
 /** What `askAgent` needs: which session of which task, and the exact prompt. */
 export interface AskAgentInput {
@@ -42,14 +52,22 @@ const DISCOVERY_NUDGE_MS = 1500;
 const EXACT_RESUME_GRACE_MS = 20_000;
 /** Longest tab title a user or a discovered conversation may set. */
 const MAX_SESSION_TITLE = 160;
+
 /**
- * A `\r` in the same chunk as `CSI 201~` is swallowed by ConPTY and by Ink
- * TUIs while they close bracketed-paste mode, so the submit follows the body
- * as its own write after this pause. A few hundred bytes of multi-line text
- * make those TUIs re-render the whole block, so the pause is generous enough
- * to outlast one render: still far below anything a user can notice.
+ * Quiet window on the PTY output that marks the end of a TUI re-render of the
+ * pasted block. The Enter is written once the agent has been silent this long.
  */
-export const DEFAULT_PASTE_SUBMIT_DELAY_MS = 120;
+const PASTE_QUIET_MS = 80;
+
+/** How often the pending submit re-checks the settle conditions. */
+const PASTE_SETTLE_POLL_MS = 40;
+
+/**
+ * Upper bound of the extra wait for quiet output. An agent that keeps drawing
+ * (a spinner, a streaming status line) must never block the Enter forever, so
+ * past this point the keypress goes out regardless.
+ */
+const PASTE_QUIET_MAX_WAIT_MS = 900;
 
 /**
  * Output batching. TUI agents emit many tiny escape sequences, so one IPC
@@ -108,8 +126,9 @@ export interface SessionServiceOptions {
   /** Upper bound of the periodically persisted snapshot, in UTF-16 units. */
   snapshotBytes?: number;
   /**
-   * Pause between the pasted body and its submit keypress, in milliseconds.
-   * 0 writes the keypress immediately, which tests use for determinism.
+   * Floor of the pause between the pasted body and its submit keypress, in
+   * milliseconds; a larger body adds a little more on top. 0 writes the
+   * keypress immediately, which tests use for determinism.
    */
   pasteSubmitDelayMs?: number;
 }
@@ -161,11 +180,10 @@ interface Runtime {
   exactResume: boolean;
   keepExactId: boolean;
   startedAt: number;
-  /**
-   * Delayed submit keypresses waiting for their timer, each with the callback
-   * that reports whether the keypress reached the PTY.
-   */
+  /** Paste bodies written but not submitted yet, with their settle callback. */
   pasteTimers: Map<NodeJS.Timeout, (delivered: boolean) => void>;
+  /** Last time the PTY produced output, used as the settle signal. */
+  lastOutputAt: number;
 }
 
 type BindOutcome = 'bound' | 'kept' | 'claimed';
@@ -784,6 +802,7 @@ export class SessionService {
       keepExactId: input.keepExactId ?? false,
       startedAt: Date.now(),
       pasteTimers: new Map(),
+      lastOutputAt: Date.now(),
     };
     this.runtimes.set(sessionId, runtime);
     this.startSnapshotTimer(sessionId, runtime);
@@ -795,6 +814,7 @@ export class SessionService {
       // the confirmed stop that precedes row deletion.
       const active = this.runtimes.get(sessionId);
       if (active !== runtime) return;
+      active.lastOutputAt = Date.now();
       this.appendOutput(sessionId, active, data);
       if (!active.stopping && attention?.push(data)) {
         this.emit({ type: 'session:attention', sessionId });
@@ -874,8 +894,8 @@ export class SessionService {
    * Writes a composed block (a review note) into the PTY. Bracketed paste plus
    * one Enter when the profile understands it; otherwise plain submitted lines.
    * See `buildPasteChunks` and `HarnessRegistry.inputMode` for the choice per
-   * profile. The Enter is its own write after `pasteSubmitDelayMs`, so a TUI
-   * cannot swallow it while closing bracketed-paste mode.
+   * profile. The Enter is its own write once the block settled, so a TUI cannot
+   * swallow it while closing bracketed-paste mode.
    */
   writeText(sessionId: string, text: string, options: { singleSubmission?: boolean } = {}): void {
     void this.writeTextAndSettle(sessionId, text, options);
@@ -887,6 +907,16 @@ export class SessionService {
    * submits itself), false when the session stopped, closed or exited before
    * the keypress could be written. A caller that promises the user a delivered
    * prompt must not report success on `false`.
+   *
+   * The body goes out in one write. ConPTY delivers such a write intact (it
+   * hands the process 1024-character reads, nothing is dropped up to at least
+   * 16 KB, measured), so splitting the block into chunks would only make the
+   * paste visible to the TUI in pieces for no gain.
+   *
+   * A `\r` in the same chunk as `CSI 201~`, or inside the paste burst a TUI
+   * keeps open right after it, is absorbed as text instead of submitting the
+   * block, so the Enter waits for the minimum pause of
+   * `pasteSubmitDelayMs()` and then for the output of the session to go quiet.
    */
   private writeTextAndSettle(
     sessionId: string,
@@ -902,19 +932,38 @@ export class SessionService {
     if (submit === null) return Promise.resolve(true);
     if (this.pasteSubmitDelayMs <= 0) return Promise.resolve(this.writeSubmit(runtime, submit));
 
+    const floorMs = pasteSubmitDelayMs(chunks.body.length, this.pasteSubmitDelayMs);
     return new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
+      const startedAt = Date.now();
+      const deadline = startedAt + floorMs + PASTE_QUIET_MAX_WAIT_MS;
+      let done = false;
+
+      // Settles the caller once, whether the Enter was written or the session
+      // went away first, and drops the poll that owns this block.
+      const finish = (delivered: boolean): void => {
+        if (done) return;
+        done = true;
+        clearInterval(timer);
         runtime.pasteTimers.delete(timer);
+        resolve(delivered);
+      };
+
+      // One poll for both conditions: the minimum pause and the quiet window.
+      const timer = setInterval(() => {
         const active = this.runtimes.get(sessionId);
         if (active !== runtime || runtime.stopping) {
-          resolve(false);
+          finish(false);
           return;
         }
-        resolve(this.writeSubmit(runtime, submit));
-      }, this.pasteSubmitDelayMs);
+        const now = Date.now();
+        const quiet = now - runtime.lastOutputAt >= PASTE_QUIET_MS;
+        if (now - startedAt >= floorMs && (quiet || now >= deadline)) {
+          finish(this.writeSubmit(runtime, submit));
+        }
+      }, PASTE_SETTLE_POLL_MS);
       // A pending Enter must never keep the process alive on its own.
       timer.unref();
-      runtime.pasteTimers.set(timer, resolve);
+      runtime.pasteTimers.set(timer, finish);
     });
   }
 
@@ -1532,13 +1581,13 @@ export class SessionService {
   }
 
   /**
-   * Drops delayed submit keypresses of a session that is going away: a stray
+   * Drops pending submit keypresses of a session that is going away: a stray
    * `\r` must never reach a PTY that already exited, and the callers waiting
    * on those writes are told the keypress never left.
    */
   private clearPasteTimers(runtime: Runtime): void {
     for (const [timer, settle] of runtime.pasteTimers) {
-      clearTimeout(timer);
+      clearInterval(timer);
       settle(false);
     }
     runtime.pasteTimers.clear();

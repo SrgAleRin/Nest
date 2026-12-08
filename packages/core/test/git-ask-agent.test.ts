@@ -249,6 +249,44 @@ describe('sessions.askAgent', () => {
     expect(pty.written).toEqual(['\u001b[200~Why was the retry loop added?\u001b[201~', '\r']);
   });
 
+  it('delivers a large multi-line prompt as one paste plus one Enter', async () => {
+    if (!core) throw new Error('core was not created');
+    const project = core.projects.list()[0];
+    if (!project) throw new Error('project missing');
+    const checkout = core.tasks.list(project.id).find((task) => task.kind === 'checkout');
+    if (!checkout) throw new Error('checkout missing');
+
+    const session = await core.sessions.start({
+      taskId: checkout.id,
+      harnessId: 'fake',
+      cols: 80,
+      rows: 24,
+    });
+    const pty = ptys[ptys.length - 1];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    pty.written.length = 0;
+
+    // A 10 KB note is the case that used to leave the prompt in the input box:
+    // the block needs a longer settle before its Enter than a short one.
+    const prompt = Array.from(
+      { length: 160 },
+      (_, index) => `Line ${index} of the review note.`,
+    ).join('\n');
+    expect(prompt.length).toBeGreaterThan(4000);
+
+    const startedAt = Date.now();
+    expect(
+      await core.sessions.askAgent({ taskId: checkout.id, sessionId: session.id, prompt }),
+    ).toEqual({ delivered: true });
+
+    // One body write, then the Enter: a 10 KB block is not split up.
+    expect(pty.written).toHaveLength(2);
+    expect(pty.written[0]).toBe(`\u001b[200~${prompt}\u001b[201~`);
+    expect(pty.written[1]).toBe('\r');
+    // The Enter waited for the block to settle instead of following at once.
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(100);
+  });
+
   it('refuses a session of another task', async () => {
     if (!core) throw new Error('core was not created');
     const project = core.projects.list()[0];

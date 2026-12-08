@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { newId, nowIso } from '@nest/shared';
 import { migrate, openDatabase, type Db } from '../src/db/database.js';
 import { HarnessDiscovery } from '../src/harness/discovery.js';
-import { buildPaste, buildPasteChunks } from '../src/harness/paste.js';
+import { buildPaste, buildPasteChunks, pasteSubmitDelayMs } from '../src/harness/paste.js';
 import { HarnessRegistry } from '../src/harness/registry.js';
 import { ProjectService } from '../src/services/projects.js';
 import { SessionService, type PtyProcess } from '../src/services/sessions.js';
@@ -46,8 +46,15 @@ class FakePty implements PtyProcess {
   readonly written: string[] = [];
   /** Index of a write that throws, as a PTY that died at that edge would. */
   throwOnWriteIndex: number | null = null;
-  onData(): void {}
+  private readonly dataListeners: Array<(data: string) => void> = [];
+  onData(listener: (data: string) => void): void {
+    this.dataListeners.push(listener);
+  }
   onExit(): void {}
+  /** Simulates the agent re-rendering the pasted block. */
+  emit(data: string): void {
+    for (const listener of this.dataListeners) listener(data);
+  }
   write(data: string): void {
     this.written.push(data);
     if (this.throwOnWriteIndex !== null && this.written.length - 1 === this.throwOnWriteIndex) {
@@ -144,6 +151,18 @@ describe('multi-line paste', () => {
     expect(buildPaste('a\r\nb\x1b[201~c', 'bracketed-paste')).toBe('\x1b[200~a\nbc\x1b[201~\r');
   });
 
+  it('scales the submit pause with the size of the pasted body', () => {
+    // The floor clears the paste-burst window of codex and copilot on its own.
+    expect(pasteSubmitDelayMs(0, 300)).toBe(300);
+    expect(pasteSubmitDelayMs(7, 300)).toBe(301);
+    expect(pasteSubmitDelayMs(64 * 100, 300)).toBe(400);
+    // A very large prompt still submits, only a little later.
+    expect(pasteSubmitDelayMs(10 * 1024 * 1024, 300)).toBe(800);
+    // 0 keeps the write synchronous for tests.
+    expect(pasteSubmitDelayMs(5000, 0)).toBe(0);
+    expect(pasteSubmitDelayMs(5000, -1)).toBe(0);
+  });
+
   it('falls back to plain submitted lines without escape sequences', () => {
     expect(buildPaste('one\ntwo\n', 'line')).toBe('one\rtwo\r');
     // Blank lines would submit an empty input, so they are dropped.
@@ -201,9 +220,45 @@ describe('multi-line paste', () => {
     fixture.sessions.writeText(session.id, NOTE);
 
     // The body goes out at once; the Enter follows as its own write.
-    expect(pty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`]);
+    const body = `\x1b[200~${NOTE}\x1b[201~`;
+    expect(pty.written).toEqual([body]);
     await waitFor(() => pty.written.length === 2);
-    expect(pty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`, '\r']);
+    expect(pty.written).toEqual([body, '\r']);
+  });
+
+  it('holds the Enter while the agent keeps re-rendering the pasted block', async () => {
+    const fixture = createFixture({ pasteSubmitDelayMs: 30 });
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    fixture.sessions.writeText(session.id, NOTE);
+
+    // A TUI that paints the block in chunks: the Enter waits for silence.
+    const repaint = setInterval(() => pty.emit('\x1b[2Krepaint'), 20);
+    await sleep(150);
+    expect(pty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`]);
+    clearInterval(repaint);
+
+    // Once the output settles, the minimum pause is already behind it.
+    await waitFor(() => pty.written.length === 2, 2000);
+    expect(pty.written[1]).toBe('\r');
+  });
+
+  it('still submits while the agent never stops drawing', async () => {
+    const fixture = createFixture({ pasteSubmitDelayMs: 30 });
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+
+    const spinner = setInterval(() => pty.emit('\u280b'), 20);
+    try {
+      fixture.sessions.writeText(session.id, NOTE);
+      // A spinner must not block the keypress past the bounded wait.
+      await waitFor(() => pty.written.length === 2, 3000);
+      expect(pty.written[1]).toBe('\r');
+    } finally {
+      clearInterval(spinner);
+    }
   });
 
   it('writes body and submit synchronously when the delay is zero', async () => {
@@ -230,10 +285,36 @@ describe('multi-line paste', () => {
     fixture.sessions.writeText(closed.id, NOTE);
     fixture.sessions.close(closed.id);
 
-    await sleep(300);
-    // Only the bodies left; a stray `\r` must never reach a dead PTY.
-    expect(stoppedPty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`]);
-    expect(closedPty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`]);
+    // Long enough to outlast the default settle window (300 ms floor, the
+    // quiet window and one poll), so a timer that was not cancelled would have
+    // written its `\r` by now: only the bodies may be there.
+    await sleep(500);
+    const body = `\x1b[200~${NOTE}\x1b[201~`;
+    expect(stoppedPty.written).toEqual([body]);
+    expect(closedPty.written).toEqual([body]);
+  });
+
+  it('settles a pending submit as failed when the session stops mid-wait', async () => {
+    const fixture = createFixture({ pasteSubmitDelayMs: 30 });
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+
+    // Keep the agent busy so the Enter is still pending when the stop lands.
+    const repaint = setInterval(() => pty.emit('repaint'), 20);
+    try {
+      const delivered = fixture.sessions.askAgent({
+        taskId: fixture.taskId,
+        sessionId: session.id,
+        prompt: 'Why was the retry loop added?',
+      });
+      await sleep(60);
+      fixture.sessions.stop(session.id);
+      await expect(delivered).rejects.toMatchObject({ code: 'session_not_alive' });
+      expect(pty.written).toEqual(['\x1b[200~Why was the retry loop added?\x1b[201~']);
+    } finally {
+      clearInterval(repaint);
+    }
   });
 
   it('survives a PTY that dies exactly at the submit write', async () => {

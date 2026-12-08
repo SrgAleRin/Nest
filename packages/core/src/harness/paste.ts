@@ -14,13 +14,58 @@ const PASTE_END = '\x1b[201~';
 const STRAY_END = PASTE_END;
 
 /**
+ * Pause between the pasted body and its submit keypress, in milliseconds.
+ *
+ * Both agent TUIs keep a paste burst open for a moment after the last byte and
+ * absorb an Enter that arrives inside that window as one more newline of the
+ * pasted text: the prompt then sits in the input box and never runs. Measured
+ * on Windows ConPTY with codex-cli 0.174.0 (Rust/ratatui, bracketed paste on,
+ * no Kitty keyboard protocol) a 60 ms pause is swallowed and 100 ms already
+ * works, so the boundary is near 100 ms; Copilot CLI 1.0.116 (Node/Ink,
+ * bracketed paste on, `CSI > 4 ; 2 m`, Kitty flags only queried) re-renders the
+ * block asynchronously on top of that. 300 ms clears the window with room for
+ * one slow re-render and is still below what a user notices.
+ */
+export const DEFAULT_PASTE_SUBMIT_DELAY_MS = 300;
+
+/** UTF-16 units of pasted body that one extra millisecond of pause covers. */
+const PASTE_BYTES_PER_DELAY_MS = 64;
+
+/** Cap of the size-dependent part of the pause, so a huge prompt still submits. */
+const PASTE_SIZE_DELAY_CAP_MS = 500;
+
+/**
+ * Pause to use before the submit keypress of a block whose body is
+ * `bodyLength` UTF-16 units long.
+ *
+ * The window a TUI needs before it accepts a keypress starts after the last
+ * byte it consumed, not after the write, so a block of many kilobytes buys
+ * itself extra time on top of the floor. The extra part is capped: a very large
+ * prompt must still submit, only a little later.
+ *
+ * `floorMs <= 0` returns 0, which callers use to keep the write synchronous.
+ */
+export function pasteSubmitDelayMs(
+  bodyLength: number,
+  floorMs: number = DEFAULT_PASTE_SUBMIT_DELAY_MS,
+): number {
+  if (floorMs <= 0) return 0;
+  const extra = Math.min(
+    Math.ceil(Math.max(0, bodyLength) / PASTE_BYTES_PER_DELAY_MS),
+    PASTE_SIZE_DELAY_CAP_MS,
+  );
+  return floorMs + extra;
+}
+
+/**
  * A block split into the bytes that go into the input and the keypress that
  * submits it.
  *
- * The two parts are written by separate `pty.write` calls with a short pause
- * between them. On Windows ConPTY and in Ink-style TUIs a `\r` that arrives in
- * the same chunk as `CSI 201~` is swallowed while bracketed-paste mode closes,
- * so the prompt would sit in the input box instead of being submitted.
+ * The two parts are written by separate `pty.write` calls with a pause between
+ * them (`pasteSubmitDelayMs`). On Windows ConPTY and in Ink-style TUIs a `\r`
+ * that arrives in the same chunk as `CSI 201~`, or inside the paste-burst
+ * window right after it, is swallowed while bracketed-paste mode closes, so the
+ * prompt would sit in the input box instead of being submitted.
  */
 export interface PasteChunks {
   /** Text as it enters the input, without the submit keypress. */
@@ -60,6 +105,10 @@ export function buildPasteChunks(
 ): PasteChunks {
   const normalized = normalize(text);
   if (mode === 'bracketed-paste') {
+    // A trailing line break stays part of the block: measured on codex-cli
+    // 0.174.0 and Copilot CLI 1.0.116, a pasted `\n` does not continue the
+    // prompt past the Enter, both CLIs trim it themselves, so the bytes the
+    // caller composed are written unchanged.
     return { body: `${PASTE_START}${normalized}${PASTE_END}`, submit: '\r' };
   }
   if (options.singleSubmission) {

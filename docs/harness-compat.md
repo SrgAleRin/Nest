@@ -61,14 +61,34 @@ confirm that mode: a literal `ESC[200~` would land in the transcript, so they ge
 escape sequences. A profile that is not registered gets `bracketed-paste` — the common case does not
 regress.
 
-The submit `\r` always follows the body as its own PTY write after a short pause
-(`pasteSubmitDelayMs`, 120 ms): ConPTY and Ink-style TUIs swallow a `\r` that arrives in the same chunk
-as `ESC[201~` while they close bracketed-paste mode, which left prompts waiting in the input box. The
-pause also covers the re-render of a multi-line block of a few kilobytes, and a keypress whose session
-ends inside that window is dropped instead of written.
+The submit `\r` always follows the body as its own PTY write, never in the same chunk as `ESC[201~`, and
+not before the block has settled. A TUI keeps a paste burst open for a moment after the last byte it
+consumed and absorbs an Enter that arrives inside that window as one more newline of the pasted text,
+which is why the prompt used to sit in the input box until the user pressed Enter by hand. Measured on
+Windows ConPTY with codex-cli 0.174.0 (Rust/ratatui, `ESC[?2004h`, no Kitty keyboard protocol and no
+`ESC[>4;2m`, so a plain `\r` is the Enter it expects): a 60 ms pause is swallowed and 100 ms already
+submits. Copilot CLI 1.0.116 (Node/Ink, `ESC[?2004h`, `ESC[>4;2m`, Kitty flags only queried with
+`ESC[?u`) re-renders the block asynchronously on top of that window.
 
-Verification: `packages/core/test/paste.test.ts` pins the exact bytes for both modes and the mode choice
-by `harnessId`. Use the protocol below to verify input against a real CLI and record its version.
+The Enter therefore waits for two things (`writeTextAndSettle` in
+`packages/core/src/services/sessions.ts`):
+
+1. A minimum pause from `pasteSubmitDelayMs()` in `packages/core/src/harness/paste.ts` — 300 ms by
+default, plus one millisecond per 64 characters of body (capped at 500 ms), because the window starts
+after the last byte the TUI consumed and a large block takes longer to arrive.
+2. A quiet window of 80 ms on the PTY output, polled every 40 ms, so a re-render that is still in
+flight delays the keypress instead of swallowing it. The wait is bounded: after a further 900 ms the
+`\r` goes out regardless, so a spinner or a streaming status line can never block submission.
+
+ConPTY delivers a large write intact (1024-character reads, nothing dropped up to at least 16 KB,
+measured), so the body is written in one call. A keypress whose session stops, closes or exits inside
+the settle window is dropped instead of written, and `askAgent` reports `session_not_alive` rather than
+a delivered prompt.
+
+Verification: `packages/core/test/paste.test.ts` pins the exact bytes for both modes, the mode choice
+by `harnessId`, the size-dependent pause and the settle behaviour (output that keeps arriving holds the
+Enter, output that never stops still releases it). Use the protocol below to verify input against a
+real CLI and record its version.
 
 ## Conversation history
 
