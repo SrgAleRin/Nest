@@ -5,7 +5,7 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { centerTab, pinWideWindow, removeTempRoot } from './helpers';
+import { centerTab, electronArgs, pinWideWindow, removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -44,7 +44,7 @@ test('navigates tasks, actions and starts a harness from the palette', async () 
   delete env.ELECTRON_RUN_AS_NODE;
 
   const app: ElectronApplication = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { removeTempRoot } from './helpers';
+import { electronArgs, removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -58,7 +58,7 @@ async function launch(profile: string): Promise<ElectronApplication> {
   delete env.ELECTRON_RUN_AS_NODE;
   const root = path.join(tempRoot, profile);
   return electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,

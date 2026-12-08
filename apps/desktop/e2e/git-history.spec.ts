@@ -4,7 +4,14 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { centerTab, git, openPanelMenu, pinWideWindow, removeTempRoot } from './helpers';
+import {
+  centerTab,
+  electronArgs,
+  git,
+  openPanelMenu,
+  pinWideWindow,
+  removeTempRoot,
+} from './helpers';
 
 declare global {
   interface Window {
@@ -90,7 +97,7 @@ test('reads the graph, a commit and another branch without leaving main', async 
   delete env.ELECTRON_RUN_AS_NODE;
 
   app = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,
