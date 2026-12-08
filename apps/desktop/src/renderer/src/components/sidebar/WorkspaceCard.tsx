@@ -314,7 +314,7 @@ export function WorkspaceCard({
   const isCheckout = task.kind === 'checkout';
   const [workflowPickerOpen, setWorkflowPickerOpen] = useState(false);
   /** Fallback for a standalone card; the sidebar passes the lifted flag instead. */
-  const [localSessionsOpen, setLocalSessionsOpen] = useState(false);
+  const [localSessionsOpen, setLocalSessionsOpen] = useState(true);
   const liveSessionsOpen = sessionsExpanded ?? localSessionsOpen;
   const workflowRef = useRef<HTMLSpanElement | null>(null);
 

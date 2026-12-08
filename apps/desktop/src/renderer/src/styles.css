@@ -8273,7 +8273,8 @@ code,
   width: 100%;
 }
 
-.ws-virtual-row:focus {
+.ws-virtual-row:focus,
+.ws-virtual-row:focus-visible {
   outline: none;
 }
 
@@ -8303,9 +8304,10 @@ code,
   color: var(--text);
 }
 
-.ws-group-header.focused {
-  outline: 2px solid var(--blue);
-  outline-offset: -2px;
+.ws-group-header:focus-visible,
+.ws-virtual-row:focus-visible > .ws-group-header.focused {
+  outline: 1.5px solid color-mix(in srgb, var(--blue) 75%, transparent);
+  outline-offset: -1.5px;
 }
 
 .ws-group-header.drag-over {
@@ -8414,7 +8416,8 @@ code,
   box-shadow: inset 2px 0 0 var(--blue);
 }
 
-.ws-card.focused:focus-visible {
+.ws-card:focus-visible,
+.ws-virtual-row:focus-visible > .ws-card.focused {
   outline: 1.5px solid color-mix(in srgb, var(--blue) 75%, transparent);
   outline-offset: -1.5px;
 }
@@ -10181,6 +10184,23 @@ button.status-plugin-item:hover {
   pointer-events: none;
 }
 
+/* Nested sibling headers after an expanded sibling's cards get matching
+   breathing room, with the divider inset past the vertical tree guides. */
+.ws-group-header.ws-subgroup-separated {
+  padding-top: 9px;
+}
+
+.ws-group-header.ws-subgroup-separated::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 8px;
+  left: calc(8px + var(--tree-depth, 0) * 14px);
+  height: 1px;
+  background: var(--border-soft);
+  pointer-events: none;
+}
+
 .ws-folder-header {
   color: var(--dim);
   font-size: calc(10.5px * var(--density));
@@ -10457,9 +10477,10 @@ button.status-plugin-item:hover {
   color: var(--text);
 }
 
-.ws-inactive-toggle.focused {
-  outline: 2px solid var(--blue);
-  outline-offset: -2px;
+.ws-inactive-toggle:focus-visible,
+.ws-virtual-row:focus-visible > .ws-inactive-toggle.focused {
+  outline: 1.5px solid color-mix(in srgb, var(--blue) 75%, transparent);
+  outline-offset: -1.5px;
 }
 
 .ws-bulk-bar {

@@ -59,6 +59,11 @@ export interface SidebarViewState {
    * again; a missing key means the smart folding still applies.
    */
   expandedInactiveGroups: Record<string, boolean>;
+  /**
+   * Task ids whose inline live-session list the user collapsed; a missing key
+   * means the list starts expanded.
+   */
+  collapsedSessionTasks: Record<string, boolean>;
   filters: SidebarFilters;
 }
 
@@ -86,6 +91,7 @@ export const DEFAULT_SIDEBAR_VIEW: SidebarViewState = {
   shownProperties: DEFAULT_SIDEBAR_SHOWN_PROPERTIES,
   collapsedGroups: {},
   expandedInactiveGroups: {},
+  collapsedSessionTasks: {},
   filters: DEFAULT_SIDEBAR_FILTERS,
 };
 
@@ -109,6 +115,7 @@ interface SidebarViewShape {
   shownProperties: SidebarShownProperties;
   collapsedGroups: Record<string, boolean>;
   expandedInactiveGroups: Record<string, boolean>;
+  collapsedSessionTasks: Record<string, boolean>;
   filters: SidebarFilters;
 }
 
@@ -141,8 +148,9 @@ export function parseSidebarView(raw: string | null): SidebarViewState | null {
     ),
     cardLayout: asEnum(record.cardLayout, CARD_LAYOUT_VALUES, DEFAULT_SIDEBAR_VIEW.cardLayout),
     shownProperties: parseShownProperties(shownProperties),
-    collapsedGroups: parseCollapsedGroups(record.collapsedGroups),
-    expandedInactiveGroups: parseCollapsedGroups(record.expandedInactiveGroups),
+    collapsedGroups: parseBooleanMap(record.collapsedGroups),
+    expandedInactiveGroups: parseBooleanMap(record.expandedInactiveGroups),
+    collapsedSessionTasks: parseBooleanMap(record.collapsedSessionTasks),
     filters: parseFilters(filters),
   };
 }
@@ -162,6 +170,7 @@ export function serializeSidebarView(view: SidebarViewState): string {
     },
     collapsedGroups: { ...view.collapsedGroups },
     expandedInactiveGroups: { ...view.expandedInactiveGroups },
+    collapsedSessionTasks: { ...view.collapsedSessionTasks },
     filters: {
       projectIds: [...view.filters.projectIds],
       hideInactive: view.filters.hideInactive,
@@ -293,6 +302,29 @@ export function toggleInactiveGroupExpanded(
   return setInactiveGroupExpanded(view, groupKey, view.expandedInactiveGroups[groupKey] !== true);
 }
 
+/**
+ * Collapses or re-expands a workspace's inline live-session list. Live
+ * sessions start expanded, so only an explicit collapse is persisted.
+ */
+export function setTaskSessionsCollapsed(
+  view: SidebarViewState,
+  taskId: string,
+  collapsed: boolean,
+): SidebarViewState {
+  if ((view.collapsedSessionTasks[taskId] === true) === collapsed) return view;
+  const collapsedSessionTasks = { ...view.collapsedSessionTasks };
+  if (collapsed) collapsedSessionTasks[taskId] = true;
+  else delete collapsedSessionTasks[taskId];
+  return { ...view, collapsedSessionTasks };
+}
+
+export function toggleTaskSessionsCollapsed(
+  view: SidebarViewState,
+  taskId: string,
+): SidebarViewState {
+  return setTaskSessionsCollapsed(view, taskId, view.collapsedSessionTasks[taskId] !== true);
+}
+
 function safeGet(storage: SidebarStorage): string | null {
   try {
     return storage.getItem(SIDEBAR_VIEW_STORAGE_KEY);
@@ -328,13 +360,13 @@ function parseShownProperties(value: unknown): SidebarShownProperties {
   };
 }
 
-function parseCollapsedGroups(value: unknown): Record<string, boolean> {
+function parseBooleanMap(value: unknown): Record<string, boolean> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
-  const groups: Record<string, boolean> = {};
-  for (const [key, collapsed] of Object.entries(value as Record<string, unknown>)) {
-    if (collapsed === true) groups[key] = true;
+  const entries: Record<string, boolean> = {};
+  for (const [key, flag] of Object.entries(value as Record<string, unknown>)) {
+    if (flag === true) entries[key] = true;
   }
-  return groups;
+  return entries;
 }
 
 function parseFilters(value: unknown): SidebarFilters {

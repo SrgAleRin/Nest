@@ -301,7 +301,15 @@ describe('WorkspaceCard live sessions', () => {
     session({ id: 's3', title: 'Codex', harnessId: 'codex', status: 'starting' }),
   ];
 
-  it('keeps the list closed until the toggle says otherwise', () => {
+  it('starts expanded by default when uncontrolled', () => {
+    const html = renderCard({ item: item(task(), sessions) });
+
+    expect(html).toContain('aria-label="Toggle live sessions"');
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('ws-live-sessions');
+  });
+
+  it('keeps the list closed when collapsed explicitly', () => {
     const html = renderCard({ item: item(task(), sessions), sessionsExpanded: false });
 
     expect(html).not.toContain('ws-live-sessions');

@@ -11,8 +11,10 @@ import {
   serializeSidebarView,
   setGroupCollapsed,
   setInactiveGroupExpanded,
+  setTaskSessionsCollapsed,
   toggleCollapsedGroup,
   toggleInactiveGroupExpanded,
+  toggleTaskSessionsCollapsed,
   writeSidebarView,
   type SidebarFilters,
   type SidebarStorage,
@@ -51,6 +53,7 @@ describe('defaults', () => {
     expect(DEFAULT_SIDEBAR_VIEW.cardLayout).toBe('detailed');
     expect(DEFAULT_SIDEBAR_VIEW.collapsedGroups).toEqual({});
     expect(DEFAULT_SIDEBAR_VIEW.expandedInactiveGroups).toEqual({});
+    expect(DEFAULT_SIDEBAR_VIEW.collapsedSessionTasks).toEqual({});
     expect(DEFAULT_SIDEBAR_VIEW.shownProperties).toEqual({
       branch: true,
       gitChanges: true,
@@ -78,6 +81,7 @@ describe('persisted view', () => {
       cardLayout: 'compact',
       collapsedGroups: { 'status:active': true },
       expandedInactiveGroups: { 'project:p1': true },
+      collapsedSessionTasks: { 'task-1': true },
       filters: filters({ projectIds: ['p1'], hideInactive: true, quickFilter: 'attention' }),
       shownProperties: {
         branch: false,
@@ -116,6 +120,7 @@ describe('persisted view', () => {
         cardLayout: 'huge',
         shownProperties: { branch: false, gitChanges: 'yes' },
         collapsedGroups: { 'project:p1': true, 'project:p2': false },
+        collapsedSessionTasks: { 'task-1': true, 'task-2': false },
         filters: { projectIds: ['p1', 7, 'p1'], hideInactive: true, hideMainCheckout: 'no' },
       }),
     );
@@ -134,6 +139,7 @@ describe('persisted view', () => {
       },
       collapsedGroups: { 'project:p1': true },
       expandedInactiveGroups: {},
+      collapsedSessionTasks: { 'task-1': true },
       filters: {
         projectIds: ['p1'],
         hideInactive: true,
@@ -181,6 +187,7 @@ describe('persisted view', () => {
     expect(parsed?.filters.quickFilter).toBe('all');
     expect(parsed?.shownProperties.workflowStatus).toBe(false);
     expect(parsed?.expandedInactiveGroups).toEqual({});
+    expect(parsed?.collapsedSessionTasks).toEqual({});
   });
 
   it('parses a partial object without losing the rest of the defaults', () => {
@@ -343,5 +350,28 @@ describe('expanded inactive groups', () => {
     const expanded = toggleInactiveGroupExpanded(current, 'project:p1');
     expect(expanded.expandedInactiveGroups).toEqual({ 'project:p1': true });
     expect(toggleInactiveGroupExpanded(expanded, 'project:p1').expandedInactiveGroups).toEqual({});
+  });
+});
+
+describe('collapsed session lists', () => {
+  it('defaults to expanded and persists only explicit collapses', () => {
+    const current = view({});
+    expect(setTaskSessionsCollapsed(current, 'task-1', false)).toBe(current);
+
+    const collapsed = setTaskSessionsCollapsed(current, 'task-1', true);
+    expect(collapsed.collapsedSessionTasks).toEqual({ 'task-1': true });
+    expect(current.collapsedSessionTasks).toEqual({});
+    expect(setTaskSessionsCollapsed(collapsed, 'task-1', true)).toBe(collapsed);
+    expect(setTaskSessionsCollapsed(collapsed, 'task-1', false).collapsedSessionTasks).toEqual({});
+  });
+
+  it('toggles a workspace session list without touching other tasks', () => {
+    const current = view({ collapsedSessionTasks: { 'task-2': true } });
+    const collapsed = toggleTaskSessionsCollapsed(current, 'task-1');
+
+    expect(collapsed.collapsedSessionTasks).toEqual({ 'task-2': true, 'task-1': true });
+    expect(toggleTaskSessionsCollapsed(collapsed, 'task-1').collapsedSessionTasks).toEqual({
+      'task-2': true,
+    });
   });
 });

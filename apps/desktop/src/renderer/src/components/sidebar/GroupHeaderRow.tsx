@@ -61,6 +61,8 @@ export interface GroupHeaderRowProps {
   dragOver?: boolean;
   /** The first top-level header keeps its space; the following ones separate. */
   firstGroup?: boolean;
+  /** A nested header after an expanded sibling's rows gets its own inset divider. */
+  subgroupSeparated?: boolean;
   /** Worktrees folded away as already merged into the main checkout. */
   mergedCount?: number;
 }
@@ -85,6 +87,7 @@ export function GroupHeaderRow({
   onDragEndProject,
   dragOver = false,
   firstGroup = false,
+  subgroupSeparated = false,
   mergedCount = 0,
 }: GroupHeaderRowProps) {
   const kind = groupHeaderKind(row);
@@ -125,6 +128,7 @@ export function GroupHeaderRow({
     focused ? 'focused' : '',
     dragOver ? 'drag-over' : '',
     !firstGroup && row.depth === 0 ? 'ws-group-separated' : '',
+    subgroupSeparated && row.depth > 0 ? 'ws-subgroup-separated' : '',
   ]
     .filter(Boolean)
     .join(' ');
