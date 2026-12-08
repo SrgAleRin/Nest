@@ -823,6 +823,24 @@ code,
   font-size: calc(10.5px * var(--density));
 }
 
+/* The inline rename field of a tab: the same compact box as the sidebar's
+   `.ws-rename-input`, sized to sit inside the tab instead of a row. */
+.terminal-tab-rename {
+  width: 110px;
+  max-width: 160px;
+  min-width: 0;
+  padding: 0 4px;
+  border: 1px solid var(--blue);
+  border-radius: 4px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.5;
+  outline: none;
+  /* The tab itself has no text selection; the field keeps its own. */
+  user-select: text;
+}
+
 .terminal-tab-close {
   display: grid;
   place-items: center;

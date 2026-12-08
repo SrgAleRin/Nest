@@ -38,6 +38,7 @@ function renderStrip(
   selectedSessionId: string | null,
   terminalActive?: boolean,
   onReorder?: (sessionIds: string[]) => void,
+  rename?: { onRename?: (session: Session, title: string) => void; initialRenamingId?: string },
 ): string {
   return renderToStaticMarkup(
     <SessionTabStrip
@@ -48,6 +49,8 @@ function renderStrip(
       onSelect={noop}
       onClose={noop}
       onReorder={onReorder}
+      onRename={rename?.onRename}
+      initialRenamingId={rename?.initialRenamingId}
     />,
   );
 }
@@ -166,6 +169,59 @@ describe('SessionTabStrip', () => {
       session({ id: 'session-b', title: 'pi', harnessId: 'pi' }),
     ];
     expect(renderStrip(two, null, true)).not.toContain('draggable="true"');
+  });
+
+  it('shows no rename field unless one is opened', () => {
+    const html = renderStrip(
+      [session({ id: 'session-a', title: 'Terminal' })],
+      'session-a',
+      true,
+      noop,
+      { onRename: noop },
+    );
+    expect(html).not.toContain('terminal-tab-rename');
+    expect(html).toContain('terminal-tab-title');
+  });
+
+  it('replaces the title of the renaming tab with an input', () => {
+    const html = renderStrip(
+      [session({ id: 'session-a', title: 'Terminal' })],
+      'session-a',
+      true,
+      noop,
+      { onRename: noop, initialRenamingId: 'session-a' },
+    );
+    expect(html).toContain('data-testid="terminal-tab-rename"');
+    expect(html).toContain('aria-label="Rename session"');
+    expect(html).toContain('value="Terminal"');
+    // The title span is gone, so the input is genuinely in its place.
+    expect(html).not.toContain('terminal-tab-title');
+    // A press inside the field is a text selection, never a tab drag.
+    expect(tabClass(html, 'session-a')).toBe('terminal-tab selected is-renaming');
+    expect(html).toContain('data-session-id="session-a"');
+    expect(html).not.toContain('draggable="true"');
+  });
+
+  it('keeps the other tabs draggable while one is renaming', () => {
+    const html = renderStrip(
+      [
+        session({ id: 'session-a', title: 'Terminal' }),
+        session({ id: 'session-b', title: 'pi', harnessId: 'pi' }),
+      ],
+      'session-a',
+      true,
+      noop,
+      { onRename: noop, initialRenamingId: 'session-a' },
+    );
+    expect(html.match(/draggable="true"/g)).toHaveLength(1);
+  });
+
+  it('hints the double-click rename only when the strip can rename', () => {
+    const sessions = [session({ id: 'session-a', title: 'Terminal' })];
+    const plain = renderStrip(sessions, null, true);
+    expect(plain).toContain('title="fake · running · Ctrl+1"');
+    const renamable = renderStrip(sessions, null, true, undefined, { onRename: noop });
+    expect(renamable).toContain('title="fake · running · Ctrl+1 · Double-click to rename"');
   });
 });
 

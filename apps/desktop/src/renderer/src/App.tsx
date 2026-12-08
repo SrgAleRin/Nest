@@ -93,6 +93,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   const [archiveOpen, setArchiveOpen] = useState(false);
   /** Palette triggers: an inline rename, and showing the selected workspace. */
   const [renameNonce, setRenameNonce] = useState(0);
+  /** Palette trigger: the inline rename of the selected session tab. */
+  const [renameSessionNonce, setRenameSessionNonce] = useState(0);
   const [revealNonce, setRevealNonce] = useState(0);
   /** `Inspect branch…` from the palette focuses the graph's ref picker. */
   const [graphPickerNonce, setGraphPickerNonce] = useState(0);
@@ -186,6 +188,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     resumeSession,
     stopSession,
     closeSession,
+    renameSession,
     reorderSessions,
     selectSession,
     selectSessionTab,
@@ -519,6 +522,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     setSettingsOpen,
     setPaletteOpen,
     setRenameNonce,
+    setRenameSessionNonce,
     setRevealNonce,
     bumpGit,
     selectTask,
@@ -980,6 +984,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onSelectSession={selectSessionTab}
           onStart={(harnessId) => void startSession(harnessId)}
           onCloseSession={(session) => void closeSession(session)}
+          onRenameSession={(session, title) => void renameSession(session, title)}
+          renameSessionNonce={renameSessionNonce}
           onReorderSessions={(sessionIds) => void reorderSessions(sessionIds)}
           onResume={(session) => void resumeSession(session)}
           onNewSession={(session) => void restartSession(session)}

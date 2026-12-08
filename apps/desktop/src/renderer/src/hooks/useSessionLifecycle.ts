@@ -55,6 +55,8 @@ export interface SessionLifecycle {
   resumeSession: (session: Session) => Promise<void>;
   stopSession: (sessionId: string) => Promise<void>;
   closeSession: (session: Session) => Promise<void>;
+  /** Renames one tab; the title is the user's own from then on. */
+  renameSession: (session: Session, title: string) => Promise<void>;
   /** Stores a dragged tab order; the strip only sends the ids of one task. */
   reorderSessions: (sessionIds: string[]) => Promise<void>;
   selectSession: (sessionId: string) => void;
@@ -285,6 +287,27 @@ export function useSessionLifecycle({
   );
 
   /**
+   * Renames one tab. The title is collapsed to one line and trimmed before it
+   * leaves, so an empty field or a no-op rename never reaches the database.
+   */
+  const renameSession = useCallback(
+    async (session: Session, title: string) => {
+      const normalized = title.replace(/\s+/g, ' ').trim();
+      if (normalized.length === 0 || normalized === session.title) return;
+      try {
+        const renamed = await client.invoke('sessions.rename', {
+          sessionId: session.id,
+          title: normalized,
+        });
+        setSessionState((prev) => upsertSession(prev, renamed));
+      } catch (error) {
+        notify('error', errorMessage(error));
+      }
+    },
+    [client, notify, setSessionState],
+  );
+
+  /**
    * Stores a dragged tab order. The strip updates optimistically, so a failed
    * call puts the previous order back instead of leaving a lie on screen.
    */
@@ -379,6 +402,7 @@ export function useSessionLifecycle({
     resumeSession,
     stopSession,
     closeSession,
+    renameSession,
     reorderSessions,
     selectSession,
     selectSessionTab,

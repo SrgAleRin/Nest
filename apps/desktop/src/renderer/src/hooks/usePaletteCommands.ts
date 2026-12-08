@@ -42,6 +42,7 @@ export interface PaletteCommandDeps {
   setSettingsOpen: Dispatch<SetStateAction<boolean>>;
   setPaletteOpen: Dispatch<SetStateAction<boolean>>;
   setRenameNonce: Dispatch<SetStateAction<number>>;
+  setRenameSessionNonce: Dispatch<SetStateAction<number>>;
   setRevealNonce: Dispatch<SetStateAction<number>>;
   bumpGit: () => void;
   selectTask: (taskId: string) => void;
@@ -98,6 +99,7 @@ export function usePaletteCommands({
   setSettingsOpen,
   setPaletteOpen,
   setRenameNonce,
+  setRenameSessionNonce,
   setRevealNonce,
   bumpGit,
   selectTask,
@@ -177,6 +179,16 @@ export function usePaletteCommands({
           keywords: 'continue session',
           kind: 'action',
           run: () => void resumeSession(selectedSession),
+        });
+      }
+      if (selectedSession) {
+        paletteCommands.push({
+          id: 'session:rename',
+          title: 'Rename session tab',
+          detail: selectedSession.title,
+          keywords: 'rename tab session title',
+          kind: 'action',
+          run: () => setRenameSessionNonce((nonce) => nonce + 1),
         });
       }
       paletteCommands.push({
@@ -489,6 +501,7 @@ export function usePaletteCommands({
     setArchiveOpen,
     setPaletteOpen,
     setRenameNonce,
+    setRenameSessionNonce,
     setRevealNonce,
     setRightTab,
     setSettingsOpen,

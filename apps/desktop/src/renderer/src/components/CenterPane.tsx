@@ -73,6 +73,10 @@ export interface CenterPaneProps {
   onSelectSession: (sessionId: string) => void;
   onStart: (harnessId: string) => void;
   onCloseSession: (session: Session) => void;
+  /** Renames a tab from its inline field or from the palette command. */
+  onRenameSession?: (session: Session, title: string) => void;
+  /** Bumped by the palette command that renames the selected tab. */
+  renameSessionNonce?: number;
   /** Stores a dragged tab order; without it the strip is not draggable. */
   onReorderSessions?: (sessionIds: string[]) => void;
   onResume: (session: Session) => void;
@@ -216,6 +220,8 @@ export function CenterPane(props: CenterPaneProps) {
             terminalActive={surface === 'terminal'}
             onSelect={selectSession}
             onClose={props.onCloseSession}
+            onRename={props.onRenameSession}
+            renameSessionNonce={props.renameSessionNonce}
             onReorder={props.onReorderSessions}
           />
 

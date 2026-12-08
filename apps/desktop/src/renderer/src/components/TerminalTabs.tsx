@@ -39,10 +39,77 @@ function splitTabLabel(label: string): [string, string] {
   return [match[1] ?? label, match[2] ?? ''];
 }
 
-/** The tooltip of one tab: profile, status and the shortcut that reaches it. */
-function sessionTabTitle(session: Session, index: number): string {
+/**
+ * The tooltip of one tab: profile, status, the shortcut that reaches it and,
+ * when the strip can rename, the gesture that does it.
+ */
+function sessionTabTitle(session: Session, index: number, canRename: boolean): string {
   const shortcut = index < 9 ? ` · Ctrl+${index + 1}` : '';
-  return `${session.harnessId} · ${session.status}${shortcut}`;
+  const rename = canRename ? ' · Double-click to rename' : '';
+  return `${session.harnessId} · ${session.status}${shortcut}${rename}`;
+}
+
+/**
+ * In-place rename of one tab: selects the current title, settles exactly once
+ * (Enter, Escape or a blur that loses the focus), and keeps every keystroke
+ * inside the field instead of the tab that wraps it.
+ */
+interface TabRenameInputProps {
+  session: Session;
+  onCommit: (title: string) => void;
+  onCancel: () => void;
+}
+
+function TabRenameInput({ session, onCommit, onCancel }: TabRenameInputProps) {
+  const [value, setValue] = useState(session.title);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const settled = useRef(false);
+
+  useEffect(() => {
+    const node = inputRef.current;
+    if (!node) return;
+    node.focus();
+    node.select();
+  }, []);
+
+  const finish = (keep: boolean) => {
+    if (settled.current) return;
+    settled.current = true;
+    const title = value.replace(/\s+/g, ' ').trim();
+    if (keep && title.length > 0 && title !== session.title) onCommit(title);
+    else onCancel();
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      className="terminal-tab-rename"
+      data-testid="terminal-tab-rename"
+      aria-label="Rename session"
+      value={value}
+      spellCheck={false}
+      // The tab selects on click and drags on mousedown: neither may happen
+      // while the caret is being placed inside the field.
+      onClick={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onBlur={() => finish(true)}
+      onChange={(event) => setValue(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+          finish(true);
+          return;
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          finish(false);
+        }
+      }}
+    />
+  );
 }
 
 /**
@@ -63,6 +130,18 @@ export interface SessionTabStripProps {
   terminalActive?: boolean;
   onSelect: (sessionId: string) => void;
   onClose: (session: Session) => void;
+  /**
+   * Stores a new title. Optional: without it the tabs cannot be renamed, and a
+   * double-click on one selects it as before.
+   */
+  onRename?: (session: Session, title: string) => void;
+  /**
+   * Bumped by the `Rename session tab` palette command: the strip then opens
+   * its rename field on the selected tab.
+   */
+  renameSessionNonce?: number;
+  /** The tab that starts with its rename field open; the strip tests pin it. */
+  initialRenamingId?: string | null;
   /**
    * Stores a new tab order. Optional: without it (a single tab, a read-only
    * embed) the tabs are not draggable at all.
@@ -89,16 +168,41 @@ export function SessionTabStrip({
   terminalActive = true,
   onSelect,
   onClose,
+  onRename,
+  renameSessionNonce = 0,
+  initialRenamingId = null,
   onReorder,
 }: SessionTabStripProps) {
   const tabListRef = useRef<HTMLDivElement>(null);
   const labels = sessionTabLabels(sessions);
+  const canRename = Boolean(onRename);
   // A drag that is in flight: the tab that is moving and, once the pointer is
   // over another tab, where it would land. One state object, so a `dragover`
   // storm on the same edge does not re-render the strip.
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  /** The tab that shows its rename field; every other tab reads as usual. */
+  const [renamingId, setRenamingId] = useState<string | null>(initialRenamingId);
   const canDrag = Boolean(onReorder) && sessions.length > 1;
+
+  // The palette bumps the nonce; the previous value is remembered so a change
+  // of selection alone never opens a field nobody asked for.
+  const renameNonceRef = useRef(renameSessionNonce);
+  useEffect(() => {
+    if (renameNonceRef.current === renameSessionNonce) return;
+    renameNonceRef.current = renameSessionNonce;
+    if (canRename && selectedSessionId) setRenamingId(selectedSessionId);
+  }, [canRename, renameSessionNonce, selectedSessionId]);
+
+  // A renamed, closed or restarted tab may leave the strip while its field is
+  // open; the state then points at nothing and must not outlive the row.
+  useEffect(() => {
+    if (renamingId && !sessions.some((session) => session.id === renamingId)) {
+      setRenamingId(null);
+    }
+  }, [renamingId, sessions]);
+
+  const closeRename = (): void => setRenamingId(null);
 
   const clearDrag = (): void => {
     setDraggedId(null);
@@ -189,6 +293,7 @@ export function SessionTabStrip({
         const remembered = current && !terminalActive;
         const dragging = session.id === draggedId;
         const drop = dropTarget?.sessionId === session.id ? dropTarget.edge : null;
+        const renaming = session.id === renamingId;
         return (
           <div
             key={session.id}
@@ -197,11 +302,22 @@ export function SessionTabStrip({
             tabIndex={0}
             data-session-id={session.id}
             data-drop-edge={drop ?? undefined}
-            draggable={canDrag}
+            // A renaming tab must not drag: selecting the title with the mouse
+            // is a text gesture, not a tab gesture.
+            draggable={canDrag && !renaming}
             className={`terminal-tab${selected ? ' selected' : ''}${
               remembered ? ' remembered' : ''
-            }${dragging ? ' is-dragging' : ''}${drop ? ` drop-${drop}` : ''}`}
+            }${dragging ? ' is-dragging' : ''}${drop ? ` drop-${drop}` : ''}${
+              renaming ? ' is-renaming' : ''
+            }`}
             onClick={() => onSelect(session.id)}
+            onDoubleClick={(event) => {
+              // The close button keeps its own double-click; the strip can only
+              // rename when it was given a handler.
+              if (!canRename) return;
+              if ((event.target as HTMLElement | null)?.closest('.terminal-tab-close')) return;
+              setRenamingId(session.id);
+            }}
             onDragStart={(event) => {
               // A disabled strip, a press that started on the close button, or a
               // drag of the button itself must never move the tab.
@@ -231,6 +347,8 @@ export function SessionTabStrip({
             onDrop={(event) => dropOn(session, event)}
             onDragEnd={endDrag}
             onKeyDown={(event) => {
+              // The keys of the rename field belong to the field.
+              if (renaming) return;
               if (event.key === 'Enter' || event.key === ' ') {
                 event.preventDefault();
                 onSelect(session.id);
@@ -242,21 +360,32 @@ export function SessionTabStrip({
                 onClose(session);
               }
             }}
-            title={sessionTabTitle(session, index)}
+            title={sessionTabTitle(session, index, canRename)}
           >
             <span className={sessionDotClass(session.status, unread[session.id] ?? 0)} />
             <span className="terminal-tab-harness">
               <HarnessIcon id={session.harnessId} size={12} />
             </span>
-            <span className="terminal-tab-title">
-              {base}
-              {dupe ? (
-                <>
-                  {' '}
-                  <span className="terminal-tab-dupe">{dupe}</span>
-                </>
-              ) : null}
-            </span>
+            {renaming && onRename ? (
+              <TabRenameInput
+                session={session}
+                onCommit={(title) => {
+                  onRename(session, title);
+                  closeRename();
+                }}
+                onCancel={closeRename}
+              />
+            ) : (
+              <span className="terminal-tab-title">
+                {base}
+                {dupe ? (
+                  <>
+                    {' '}
+                    <span className="terminal-tab-dupe">{dupe}</span>
+                  </>
+                ) : null}
+              </span>
+            )}
             {unread[session.id] ? (
               <span className="unread-badge" title="Unread session activity">
                 {unread[session.id]}
