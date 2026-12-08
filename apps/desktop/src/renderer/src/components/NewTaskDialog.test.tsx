@@ -136,6 +136,20 @@ describe('new task dialog', () => {
     expect(html).not.toContain('>Reset<');
   });
 
+  it('offers a new branch or an existing one above the branch fields', () => {
+    const html = render();
+
+    expect(html).toContain('aria-label="Branch mode"');
+    expect(html).toContain('role="radiogroup"');
+    expect(html).toContain('name="branchMode"');
+    expect(html).toContain('New branch');
+    expect(html).toContain('Existing branch');
+    // `new` is the default, so the branch and base fields stay as they were.
+    expect(html).toContain('aria-label="Base branch"');
+    expect(tag(html, 'input-branch-name')).toContain('placeholder="nest/task-name"');
+    expect(tag(html, 'input-branch-name')).toContain('aria-label="Branch name"');
+  });
+
   it('keeps the existing accessible labels of the dialog', () => {
     const html = render();
     expect(html).toContain('aria-label="Title"');

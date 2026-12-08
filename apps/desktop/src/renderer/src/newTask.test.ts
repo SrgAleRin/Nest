@@ -116,6 +116,101 @@ describe('dialog summary', () => {
       blockedReason({ ...preview, branchAvailable: false, branchError: null }, null, 'Fix x'),
     ).toBe('Branch name is not available');
   });
+
+  it('offers reuse instead of blocking when a new branch name already exists', () => {
+    const taken = { ...preview, branchAvailable: false, branchExists: true };
+
+    expect(blockedReason({ ...taken, branchInUse: false }, null, 'Fix x')).toBeNull();
+    expect(
+      blockedReason(
+        { ...taken, branchInUse: true, branchError: 'Branch nest/fix-x already exists' },
+        null,
+        'Fix x',
+      ),
+    ).toBeNull();
+  });
+});
+
+describe('reusing an existing branch', () => {
+  const reusable: TaskPreview = {
+    branch: 'existing/parser-work',
+    slug: 'parser-work',
+    workspacePath: 'C:/worktrees/repo/parser-work',
+    // An existing branch carries its own history, so no base ref is needed.
+    baseRef: null,
+    baseSource: 'current',
+    baseAvailable: false,
+    folderName: 'parser-work',
+    parentDir: 'C:/worktrees/repo',
+    parentDirSource: 'sibling',
+    workspacePathAvailable: true,
+    workspacePathError: null,
+    branchAvailable: true,
+    branchError: null,
+    branchExists: true,
+    branchInUse: false,
+    branchWorktreePath: null,
+    branchReusable: true,
+  };
+
+  it('does not block a free existing branch on a missing base ref', () => {
+    expect(blockedReason(reusable, null, 'Fix x', true)).toBeNull();
+    // The title and the preview failure still decide first.
+    expect(blockedReason(reusable, null, ' ', true)).toBe('Give the task a title first');
+    expect(blockedReason(reusable, 'project not found', 'Fix x', true)).toBe('project not found');
+  });
+
+  it('blocks a branch that git does not know', () => {
+    expect(
+      blockedReason(
+        {
+          ...reusable,
+          branchAvailable: false,
+          branchError: 'Branch "existing/parser-work" does not exist',
+          branchExists: false,
+          branchReusable: false,
+        },
+        null,
+        'Fix x',
+        true,
+      ),
+    ).toBe('Branch "existing/parser-work" does not exist');
+    expect(
+      blockedReason(
+        { ...reusable, branchExists: false, branchAvailable: false, branchReusable: false },
+        null,
+        'Fix x',
+        true,
+      ),
+    ).toBe('Branch does not exist');
+  });
+
+  it('blocks a branch another worktree already holds, with or without a reason', () => {
+    expect(
+      blockedReason(
+        {
+          ...reusable,
+          branchAvailable: false,
+          branchError:
+            'Branch "existing/parser-work" is already checked out in another worktree or task',
+          branchInUse: true,
+          branchWorktreePath: 'C:/worktrees/repo/parser-work',
+          branchReusable: false,
+        },
+        null,
+        'Fix x',
+        true,
+      ),
+    ).toBe('Branch "existing/parser-work" is already checked out in another worktree or task');
+    expect(
+      blockedReason(
+        { ...reusable, branchInUse: true, branchAvailable: false, branchReusable: false },
+        null,
+        'Fix x',
+        true,
+      ),
+    ).toBe('Branch is already checked out in another worktree or task');
+  });
 });
 
 describe('worktree parent directory', () => {

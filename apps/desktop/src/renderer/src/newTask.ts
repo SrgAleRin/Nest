@@ -56,21 +56,43 @@ export function baseRefLabel(preview: TaskPreview | null): string {
 /**
  * Why the worktree cannot be created yet, or null when it can. The dialog
  * disables both submit buttons while this returns a message.
+ *
+ * With `reuseBranch` the worktree lands on an existing local branch, so that
+ * branch carries its own history and the base-ref checks do not apply: the
+ * branch has to exist and must not be checked out elsewhere already. Without
+ * it a name that git already knows only means the user has to pick another
+ * name (or switch to reuse), so it does not block the dialog either.
  */
 export function blockedReason(
   preview: TaskPreview | null,
   previewError: string | null,
   title: string,
+  reuseBranch = false,
 ): string | null {
   if (title.trim().length === 0) return 'Give the task a title first';
   if (previewError) return previewError;
   if (!preview) return null;
+  if (reuseBranch) {
+    if (preview.branchExists === false) {
+      return preview.branchError ?? 'Branch does not exist';
+    }
+    if (preview.branchInUse === true) {
+      return preview.branchError ?? 'Branch is already checked out in another worktree or task';
+    }
+    if (!preview.workspacePathAvailable) {
+      return preview.workspacePathError ?? 'Worktree path is not available';
+    }
+    return null;
+  }
   if (!preview.baseRef) return 'No base branch: check out a branch in the project first';
   if (!preview.baseAvailable) return `Base branch ${preview.baseRef} does not exist`;
   if (!preview.workspacePathAvailable) {
     return preview.workspacePathError ?? 'Worktree path is not available';
   }
-  if (!preview.branchAvailable) return preview.branchError ?? 'Branch name is not available';
+  // An existing branch is offered as reuse in the dialog, not as an error.
+  if (!preview.branchAvailable && preview.branchExists !== true) {
+    return preview.branchError ?? 'Branch name is not available';
+  }
   return null;
 }
 
