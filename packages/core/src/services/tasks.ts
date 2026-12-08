@@ -167,6 +167,12 @@ export class TaskService {
   private readonly creating = new Map<string, Promise<unknown>>();
   /** Live and recently finished creations, keyed by the renderer's operation id. */
   private readonly operations = new Map<string, Operation>();
+  /**
+   * Tasks whose removal is in flight. While a removal runs, nobody may spawn a
+   * child process with its working directory inside that workspace: on Windows
+   * such a process keeps the folder handle open and `rmdir` fails with `EBUSY`.
+   */
+  private readonly removing = new Set<string>();
 
   constructor(
     private readonly db: Db,
@@ -1039,9 +1045,26 @@ export class TaskService {
       .forEach(([key]) => this.operations.delete(key));
   }
 
+  /** True while the removal of this task is in flight; see `removing`. */
+  isRemoving(taskId: string): boolean {
+    return this.removing.has(taskId);
+  }
+
   async remove(
     taskId: string,
     options: { force?: boolean; deleteBranch?: boolean } = {},
+  ): Promise<void> {
+    this.removing.add(taskId);
+    try {
+      await this.removeTask(taskId, options);
+    } finally {
+      this.removing.delete(taskId);
+    }
+  }
+
+  private async removeTask(
+    taskId: string,
+    options: { force?: boolean; deleteBranch?: boolean },
   ): Promise<void> {
     const task = this.get(taskId);
     if (task.kind === 'checkout' || task.slug === MAIN_CHECKOUT_SLUG) {

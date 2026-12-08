@@ -157,6 +157,13 @@ export interface GitSnapshotStore {
    * tasks that already have a read in flight are skipped.
    */
   scheduleBackgroundRefresh(taskIds: readonly string[]): void;
+  /**
+   * Tasks whose removal is in flight. No read may run inside such a workspace:
+   * a `git status` child keeps the folder handle on Windows and makes the
+   * removal fail with `EBUSY`. A task that enters the set drops its snapshot and
+   * stops every read; one that leaves it (a failed removal) is reloaded.
+   */
+  setRemovingTasks(taskIds: readonly string[]): void;
   requestStatus(taskId: string): Promise<void>;
   requestBranches(taskId: string): Promise<void>;
   requestLog(taskId: string, limit?: number): Promise<void>;
@@ -242,6 +249,11 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     return (countsVisible.get(taskId) ?? 0) > 0;
   }
 
+  /** True while the task's workspace is being removed. */
+  function isRemoving(taskId: string): boolean {
+    return removingTasks.has(taskId);
+  }
+
   /** Invalidations that arrived while the task was hidden, coalesced. */
   const pendingReload = new Set<string>();
   /** The same burst, for the branch list: it has its own slice and its own read. */
@@ -279,6 +291,12 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   const backgroundInFlight = new Set<string>();
   const backgroundDebounceMs = deps.backgroundReloadDebounceMs ?? BACKGROUND_RELOAD_DEBOUNCE_MS;
   let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Tasks whose removal is in flight. Nothing may run inside such a workspace:
+   * a git child keeps the folder handle on Windows and the removal fails with
+   * `EBUSY`, so every read of these ids is skipped until the removal settles.
+   */
+  const removingTasks = new Set<string>();
 
   /** The backward-compatible `subscribe` surface: every change, both slices. */
   function emitAll(): void {
@@ -391,6 +409,9 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   }
 
   async function requestStatus(taskId: string): Promise<void> {
+    // A removal owns the workspace: a status child there keeps the folder busy
+    // on Windows and the removal loses its race against `rmdir`.
+    if (isRemoving(taskId)) return;
     pendingReload.delete(taskId);
     // The revision is bumped before the request: whoever invalidates or mutates
     // meanwhile wins, and this answer is dropped.
@@ -427,6 +448,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   }
 
   async function requestBranches(taskId: string): Promise<void> {
+    if (isRemoving(taskId)) return;
     write(taskId, (entry) => ({
       ...entry,
       branches: { ...entry.branches, loading: true, error: null },
@@ -449,6 +471,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   }
 
   async function requestLog(taskId: string, limit = 5): Promise<void> {
+    if (isRemoving(taskId)) return;
     write(taskId, (entry) => ({
       ...entry,
       log: { ...entry.log, loading: true, error: null },
@@ -570,6 +593,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
    * counted, or already being read is left alone: the foreground read owns it.
    */
   function enqueueBackground(taskId: string): void {
+    if (isRemoving(taskId)) return;
     if (!backgroundTasks.has(taskId)) return;
     if (isVisible(taskId) || hasCountsHolder(taskId)) return;
     if (hasStatusRead(taskId)) return;
@@ -626,7 +650,26 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     pumpBackground();
   }
 
+  /**
+   * Drops what the store holds for a task whose workspace is going away: the
+   * snapshot stops being shown and nothing queued for it can start a read.
+   */
+  function dropSnapshot(taskId: string): void {
+    pendingReload.delete(taskId);
+    pendingBranches.delete(taskId);
+    queuedReload.delete(taskId);
+    backgroundTasks.delete(taskId);
+    backgroundQueue.delete(taskId);
+    if (entryOf(taskId) === null) return;
+    const next: Record<string, GitSnapshot> = { ...state };
+    delete next[taskId];
+    state = next;
+    emitSnapshot(taskId);
+  }
+
   function invalidate(taskId: string): void {
+    // A removal in flight is not a change to reload: the task is leaving.
+    if (isRemoving(taskId)) return;
     if (entryOf(taskId)) {
       write(taskId, (entry) => ({
         ...entry,
@@ -765,7 +808,10 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     },
     setBackgroundTasks(taskIds) {
       backgroundTasks.clear();
-      for (const taskId of taskIds) backgroundTasks.add(taskId);
+      for (const taskId of taskIds) {
+        if (isRemoving(taskId)) continue;
+        backgroundTasks.add(taskId);
+      }
       // A card that scrolled out of the list, or a closed panel, must not keep
       // fetching: only the tasks still listed stay in the queue.
       for (const taskId of [...backgroundQueue]) {
@@ -781,6 +827,21 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     scheduleBackgroundRefresh(taskIds) {
       for (const taskId of taskIds) enqueueBackground(taskId);
       if (backgroundQueue.size > 0) scheduleBackgroundFlush();
+    },
+    setRemovingTasks(taskIds) {
+      const next = new Set(taskIds);
+      for (const taskId of [...removingTasks]) {
+        if (next.has(taskId)) continue;
+        removingTasks.delete(taskId);
+        // A removal that failed kept the workspace: the snapshot it dropped
+        // comes back with the next read.
+        invalidate(taskId);
+      }
+      for (const taskId of next) {
+        if (removingTasks.has(taskId)) continue;
+        removingTasks.add(taskId);
+        dropSnapshot(taskId);
+      }
     },
     requestStatus,
     requestBranches,
@@ -837,6 +898,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       backgroundInFlight.clear();
       visible.clear();
       countsVisible.clear();
+      removingTasks.clear();
       memories.clear();
       listeners.clear();
       snapshotListeners.clear();
