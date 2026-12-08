@@ -219,7 +219,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     newTaskWarning,
     deleteTaskTarget,
     setDeleteTaskTarget,
-    deleteTaskBusy,
+    removingTasks,
     removeProjectTarget,
     setRemoveProjectTarget,
     removeProjectBusy,
@@ -916,6 +916,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           selectedSessionId={selectedSessionId}
           unread={unread}
           operations={operations}
+          removingTasks={removingTasks}
           startFailures={startFailures}
           open={leftLayout.open}
           drawer={leftLayout.drawer}
@@ -1114,11 +1115,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           client={client}
           task={deleteTaskTarget}
           project={projects.find((project) => project.id === deleteTaskTarget.projectId) ?? null}
-          busy={deleteTaskBusy}
           onConfirm={(options) => void confirmDeleteTask(options)}
-          onCancel={() => {
-            if (!deleteTaskBusy) setDeleteTaskTarget(null);
-          }}
+          onCancel={() => setDeleteTaskTarget(null)}
         />
       ) : null}
 

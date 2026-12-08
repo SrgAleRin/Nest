@@ -23,6 +23,7 @@ import type { GitSnapshotStore } from '../state/gitSnapshot';
 import { rememberSession, type SessionTabs } from '../state/sessionTabs';
 import { upsertSession, type SessionsState } from '../state/sessions';
 import { settleOperation, startOperation, type TaskOperations } from '../state/taskOperations';
+import { finishRemoval, isRemoving, startRemoval, type TaskRemovals } from '../state/taskRemovals';
 import { errorMessage, shortPath, upsert } from '../utils';
 import type { Notify } from './useAppBootstrap';
 
@@ -85,7 +86,9 @@ export interface TaskLifecycle {
   newTaskWarning: string | null;
   deleteTaskTarget: Task | null;
   setDeleteTaskTarget: Dispatch<SetStateAction<Task | null>>;
-  deleteTaskBusy: boolean;
+  /** Worktree deletions in flight, keyed by task id; the tree shows a row. */
+  removingTasks: TaskRemovals;
+  setRemovingTasks: Dispatch<SetStateAction<TaskRemovals>>;
   removeProjectTarget: Project | null;
   setRemoveProjectTarget: Dispatch<SetStateAction<Project | null>>;
   removeProjectBusy: boolean;
@@ -194,7 +197,7 @@ export function useTaskLifecycle({
   /** Branch the `New task` dialog starts from, when a branch inspector opened it. */
   const [newTaskBaseRef, setNewTaskBaseRef] = useState<string | null>(null);
   const [deleteTaskTarget, setDeleteTaskTarget] = useState<Task | null>(null);
-  const [deleteTaskBusy, setDeleteTaskBusy] = useState(false);
+  const [removingTasks, setRemovingTasks] = useState<TaskRemovals>({});
   const [removeProjectTarget, setRemoveProjectTarget] = useState<Project | null>(null);
   const [removeProjectBusy, setRemoveProjectBusy] = useState(false);
   const [projectSettingsTarget, setProjectSettingsTarget] = useState<Project | null>(null);
@@ -680,17 +683,23 @@ export function useTaskLifecycle({
     [client, notify, setSelectedTaskId, setSessionState, setSessionTabs],
   );
 
-  /** The deletion dialog already named what would be lost; this runs it. */
+  /**
+   * The deletion dialog already named what would be lost; this runs it in the
+   * background. The dialog closes at once and the tree keeps a pending row for
+   * the task until the removal settles, because git and the PTYs take a while.
+   */
   const confirmDeleteTask = useCallback(
     async (options: DeleteTaskOptions) => {
       const task = deleteTaskTarget;
       if (!task) return;
-      setDeleteTaskBusy(true);
+      if (isRemoving(removingTasks, task.id)) return;
 
-      const remove = async (force: boolean) => {
+      setDeleteTaskTarget(null);
+      setRemovingTasks((prev) => startRemoval(prev, task.id));
+      try {
         await client.invoke('tasks.remove', {
           taskId: task.id,
-          force,
+          force: options.force,
           deleteBranch: options.deleteBranch,
         });
         setTasks((prev) => prev.filter((candidate) => candidate.id !== task.id));
@@ -705,29 +714,22 @@ export function useTaskLifecycle({
           delete next[task.id];
           return next;
         });
-        setDeleteTaskTarget(null);
         await refreshAll();
-      };
-
-      try {
-        await remove(options.force);
+        notify('info', `Deleted ${task.title}`);
       } catch (error) {
         // A change may have appeared between the dialog's status read and the
-        // removal; the user already agreed to lose the worktree.
+        // removal: the user decides again, with the force option spelled out.
         if (error instanceof Error && error.name === 'workspace_dirty') {
-          try {
-            await remove(true);
-          } catch (forceError) {
-            notify('error', errorMessage(forceError));
-          }
+          setDeleteTaskTarget(task);
+          notify('warn', 'The worktree changed since it was checked — confirm a force delete');
         } else {
           notify('error', errorMessage(error));
         }
       } finally {
-        setDeleteTaskBusy(false);
+        setRemovingTasks((prev) => finishRemoval(prev, task.id));
       }
     },
-    [centerTabs, client, deleteTaskTarget, gitStore, notify, refreshAll, setTasks],
+    [centerTabs, client, deleteTaskTarget, gitStore, notify, refreshAll, removingTasks, setTasks],
   );
 
   /** Selecting a workspace also clears the "new activity" flag it carries. */
@@ -1117,7 +1119,8 @@ export function useTaskLifecycle({
     newTaskWarning,
     deleteTaskTarget,
     setDeleteTaskTarget,
-    deleteTaskBusy,
+    removingTasks,
+    setRemovingTasks,
     removeProjectTarget,
     setRemoveProjectTarget,
     removeProjectBusy,
