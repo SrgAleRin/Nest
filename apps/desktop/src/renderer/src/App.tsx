@@ -278,6 +278,14 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     centerTabs,
   });
 
+  // A workspace that is being removed must not be polled: a `git status` child
+  // with its working directory inside the worktree keeps the folder handle open
+  // on Windows, so the removal would fail with `EBUSY`. The store drops the
+  // snapshot of a task that enters the set and skips every read of it.
+  useEffect(() => {
+    gitStore.setRemovingTasks(Object.keys(removingTasks));
+  }, [gitStore, removingTasks]);
+
   const selectedTask = tasks.find((task) => task.id === selectedTaskId) ?? null;
   const gitVersion = selectedTaskId ? (gitVersions[selectedTaskId] ?? 0) : 0;
   // Header badge and status bar read the store's snapshot; the persisted task

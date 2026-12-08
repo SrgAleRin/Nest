@@ -218,5 +218,52 @@ describe('task removal', () => {
     const failure = await failureOf(core.tasks.remove(checkout.id));
     expect(failure.code).toBe('checkout_immutable');
     expect(core.tasks.get(checkout.id).kind).toBe('checkout');
+    expect(core.tasks.isRemoving(checkout.id)).toBe(false);
+  });
+});
+
+describe('removal in flight', () => {
+  /**
+   * The flag is what keeps git out of a workspace that is being deleted, so it
+   * has to cover the whole removal: set before the first await, cleared on
+   * success and on every failure.
+   */
+  it('marks the task for the whole removal and unmarks it after success', async () => {
+    if (!core) throw new Error('core was not created');
+    const { project } = await addProject('removal-flag-success');
+    const task = await core.tasks.create({
+      projectId: project.id,
+      title: 'Removal flag success',
+      setupScript: null,
+    });
+
+    expect(core.tasks.isRemoving(task.id)).toBe(false);
+    const pending = core.tasks.remove(task.id);
+    // The mark is set before the removal awaits anything.
+    expect(core.tasks.isRemoving(task.id)).toBe(true);
+    await pending;
+
+    expect(core.tasks.isRemoving(task.id)).toBe(false);
+    expect(() => core!.tasks.get(task.id)).toThrow(/not found/);
+  });
+
+  it('unmarks the task when the removal throws', async () => {
+    if (!core) throw new Error('core was not created');
+    const { project, repoPath } = await addProject('removal-flag-failure');
+    const task = await core.tasks.create({
+      projectId: project.id,
+      title: 'Removal flag failure',
+      setupScript: null,
+    });
+
+    git(['worktree', 'lock', task.workspacePath], repoPath);
+    const pending = core.tasks.remove(task.id);
+    expect(core.tasks.isRemoving(task.id)).toBe(true);
+    const failure = await failureOf(pending);
+
+    expect(failure.code).toBe('worktree_remove_failed');
+    expect(core.tasks.isRemoving(task.id)).toBe(false);
+    // The workspace is still there, so it is readable again.
+    expect((await core.git.status(task.id)).branch).toBe(task.branch);
   });
 });

@@ -1326,4 +1326,60 @@ describe('git snapshot store', () => {
     await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS * 2);
     expect(statusCalls(calls)).toHaveLength(BACKGROUND_CONCURRENCY);
   });
+
+  /**
+   * A status read inside a workspace that is being removed keeps the folder
+   * handle on Windows, so the removal fails with `EBUSY`. The store must stop
+   * polling the task and drop what it held, without touching other tasks.
+   */
+  it('stops polling a task whose removal is in flight and keeps the others', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('a');
+    snapshots.retain('b');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(2);
+
+    snapshots.setRemovingTasks(['a']);
+    // The workspace is going away: its snapshot is dropped, not kept stale.
+    expect(snapshots.getTask('a')).toBeNull();
+
+    // Every polling path stays away from it: the watcher event, the periodic
+    // background fallback, the list of cards and an explicit read.
+    snapshots.setBackgroundTasks(['a']);
+    snapshots.invalidate('a');
+    snapshots.scheduleBackgroundRefresh(['a']);
+    await snapshots.requestStatus('a');
+    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS);
+    expect(statusCalls(calls)).toHaveLength(2);
+
+    // A task that is not being removed still reloads as before.
+    snapshots.invalidate('b');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(3);
+    expect(snapshots.getTask('b')?.status.data?.branch).toBe('main');
+  });
+
+  it('reloads a task whose removal failed and the workspace stayed', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main'));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('a');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(1);
+
+    snapshots.setRemovingTasks(['a']);
+    expect(snapshots.getTask('a')).toBeNull();
+
+    // The removal threw and the task stayed: the flag is lifted and the next
+    // read brings the snapshot back.
+    snapshots.setRemovingTasks([]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statusCalls(calls)).toHaveLength(2);
+    expect(snapshots.getTask('a')?.status.data?.branch).toBe('main');
+  });
 });

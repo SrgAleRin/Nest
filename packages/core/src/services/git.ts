@@ -213,11 +213,26 @@ export class GitService {
   ) {}
 
   /**
+   * A workspace whose removal is in flight is off limits. Every git command runs
+   * with its working directory set to the workspace, and on Windows a process
+   * whose current directory is a folder makes deleting that folder fail with
+   * `EBUSY`: one status poll landing inside the removal keeps the worktree on
+   * disk and the removal loses the race. Refusing before anything is spawned
+   * closes that hole for every caller, polling included.
+   */
+  private assertNotRemoving(taskId: string): void {
+    if (this.tasks.isRemoving(taskId)) {
+      throw new NestError('task_removing', 'This workspace is being removed');
+    }
+  }
+
+  /**
    * Reading the status also reconciles the persisted branch: a switch made in
    * the UI or by an external git command is visible to the header and the
    * status bar as soon as they read the same status the Git panel reads.
    */
   async status(taskId: string): Promise<GitStatus> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     return this.readAndSync(task);
   }
@@ -228,6 +243,7 @@ export class GitService {
    * call: the header and the status bar only need the cheap `status`.
    */
   async statusWithCounts(taskId: string): Promise<GitStatus> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const status = await readStatusWithCounts(task.workspacePath);
     status.mergedIntoBase = await mergedIntoBase(task, status);
@@ -255,6 +271,7 @@ export class GitService {
    * - `base`: task base ref → working tree *including the index*
    */
   async diff(taskId: string, request: DiffRequest = {}): Promise<GitDiff> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const mode = request.mode ?? DEFAULT_DIFF_MODE;
@@ -368,6 +385,7 @@ export class GitService {
   }
 
   async stage(taskId: string, paths: string[]): Promise<GitStatus> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     assertPathsInside(task.workspacePath, paths);
     return this.mutations.run(task.workspacePath, async () => {
@@ -382,6 +400,7 @@ export class GitService {
   }
 
   async unstage(taskId: string, paths: string[]): Promise<GitStatus> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     assertPathsInside(task.workspacePath, paths);
     return this.mutations.run(task.workspacePath, async () => {
@@ -404,6 +423,7 @@ export class GitService {
    * mutation queue.
    */
   async readConflict(taskId: string, filePath: string): Promise<ConflictReadResult> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     return readConflict(task.workspacePath, task.id, filePath);
   }
@@ -418,6 +438,7 @@ export class GitService {
     expectedSnapshot: ConflictSnapshotRef,
     content: string,
   ): Promise<ConflictSaveResult> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     return this.mutations.run(task.workspacePath, () =>
       saveConflict(task.workspacePath, task.id, filePath, expectedSnapshot, content),
@@ -433,6 +454,7 @@ export class GitService {
     filePath: string,
     expectedSnapshot: ConflictSnapshotRef,
   ): Promise<GitStatus> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     return this.mutations.run(task.workspacePath, async () => {
       await stageConflict(task.workspacePath, task.id, filePath, expectedSnapshot, this.emit);
@@ -446,6 +468,7 @@ export class GitService {
     stageAll = false,
     amend = false,
   ): Promise<{ hash: string; summary: string }> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     return this.mutations.run(task.workspacePath, async () => {
       // Amending replaces the current commit, so it needs one; the first commit
@@ -489,6 +512,7 @@ export class GitService {
    * still tracking its base, try to update that base instead.
    */
   async push(taskId: string, options: PushOptions = {}): Promise<{ output: string }> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     return this.mutations.run(cwd, async () => {
@@ -544,6 +568,7 @@ export class GitService {
    * which is what the graph needs to draw the repository without a checkout.
    */
   async log(taskId: string, options: LogRequest = {}): Promise<GitLog> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const limit = Math.min(Math.max(options.limit ?? DEFAULT_LOG_LIMIT, 1), MAX_LOG_LIMIT);
@@ -609,6 +634,7 @@ export class GitService {
 
   /** Commit metadata plus its patch against the first parent. */
   async commitDetail(taskId: string, hash: string): Promise<GitCommitDetail> {
+    this.assertNotRemoving(taskId);
     return this.commitDiff(taskId, hash);
   }
 
@@ -618,6 +644,7 @@ export class GitService {
    * file is loaded on demand with `commitDiff`.
    */
   async commitSummary(taskId: string, hash: string): Promise<GitCommitSummary> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const commit = await readCommit(cwd, hash);
@@ -634,10 +661,12 @@ export class GitService {
 
   /** Fast path for a commit whose metadata is already in the graph. */
   async commitFiles(taskId: string, hash: string): Promise<CommitFileChange[]> {
+    this.assertNotRemoving(taskId);
     return parseRawDiff(await this.readCommitTreeDiff(taskId, hash, '--raw'));
   }
 
   async commitStats(taskId: string, hash: string): Promise<CommitFileStat[]> {
+    this.assertNotRemoving(taskId);
     const stats = parseNumstat(await this.readCommitTreeDiff(taskId, hash, '--numstat'));
     return Array.from(stats, ([path, counts]) => ({ path, ...counts }));
   }
@@ -683,6 +712,7 @@ export class GitService {
     hash: string,
     request: CommitDiffRequest = {},
   ): Promise<GitCommitDiff> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const commit = await readCommit(cwd, hash);
@@ -704,6 +734,7 @@ export class GitService {
    * read a branch that is not checked out here without touching the worktree.
    */
   async compareDiff(taskId: string, request: CompareDiffRequest): Promise<GitCompareDiff> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const base = assertRef(request.base, 'base ref');
@@ -744,6 +775,7 @@ export class GitService {
   }
 
   async branches(taskId: string): Promise<GitBranches> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const [refs, remotesRaw, currentRaw, headRaw] = await Promise.all([
@@ -784,6 +816,7 @@ export class GitService {
    * reported as deletions of `head`'s work.
    */
   async compare(taskId: string, baseInput: string, headInput?: string): Promise<GitCompare> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const base = assertRef(baseInput, 'base ref');
@@ -846,6 +879,7 @@ export class GitService {
   }
 
   async fetch(taskId: string): Promise<{ output: string }> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     return this.mutations.run(task.workspacePath, async () => {
       const remotes = await gitOrNull(task.workspacePath, ['remote']);
@@ -862,6 +896,7 @@ export class GitService {
 
   /** Fast-forward only: Nest never creates merge commits behind the user's back. */
   async pull(taskId: string): Promise<{ output: string }> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     return this.mutations.run(task.workspacePath, async () => {
       const upstream = await gitOrNull(task.workspacePath, [
@@ -901,6 +936,7 @@ export class GitService {
     branch: string,
     options: { create?: boolean; from?: string } = {},
   ): Promise<GitStatus> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const name = assertRef(branch, 'branch');
@@ -950,6 +986,7 @@ export class GitService {
     hash: string,
     options: { expectedHead?: string } = {},
   ): Promise<GitStatus> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const commit = assertRef(hash, 'commit');
@@ -983,6 +1020,7 @@ export class GitService {
     from: string,
     options: { checkout?: boolean } = {},
   ): Promise<GitBranches> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const branch = assertRef(name, 'branch');
@@ -1016,6 +1054,7 @@ export class GitService {
    * is read from git itself instead of being remembered by the UI.
    */
   async operationStatus(taskId: string): Promise<GitOperationState> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     return readOperationState(task.workspacePath);
   }
@@ -1034,6 +1073,7 @@ export class GitService {
     hashes: string[],
     options: SequenceOptions = {},
   ): Promise<GitSequenceResult> {
+    this.assertNotRemoving(taskId);
     return this.runSequence(taskId, hashes, options, 'cherry-pick');
   }
 
@@ -1047,6 +1087,7 @@ export class GitService {
     hashes: string[],
     options: SequenceOptions = {},
   ): Promise<GitSequenceResult> {
+    this.assertNotRemoving(taskId);
     return this.runSequence(taskId, hashes, options, 'revert');
   }
 
@@ -1057,6 +1098,7 @@ export class GitService {
    * of throwing.
    */
   async dropPreview(taskId: string, hashes: string[]): Promise<GitDropPreview> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const analysis = await analyzeDrop(task.workspacePath, {
       hashes,
@@ -1085,6 +1127,7 @@ export class GitService {
    * original history, even after a conflict was aborted the wrong way.
    */
   async drop(taskId: string, hashes: string[], options: DropOptions): Promise<GitDropResult> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     return this.mutations.run(cwd, async () => {
@@ -1136,6 +1179,7 @@ export class GitService {
    * throwing: that is a state the user resolves, not a failed call.
    */
   async operationContinue(taskId: string): Promise<GitSequenceResult> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     return this.mutations.run(cwd, async () => {
@@ -1187,6 +1231,7 @@ export class GitService {
    * partially replayed commit behind.
    */
   async operationAbort(taskId: string): Promise<GitStatus> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     return this.mutations.run(cwd, async () => {
@@ -1266,6 +1311,7 @@ export class GitService {
    * without commits too, where a tracked file instead fails with `no_head`.
    */
   async discard(taskId: string, paths: string[], side: DiscardSide = 'both'): Promise<GitStatus> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     return this.mutations.run(cwd, async () => {
@@ -1328,6 +1374,7 @@ export class GitService {
     taskId: string,
     change: { path: string; expanded: boolean; hunk: DiffHunk; start: number },
   ): Promise<null> {
+    this.assertNotRemoving(taskId);
     const cwd = this.tasks.get(taskId).workspacePath;
     const filePath = assertRevisionPath(change.path);
     assertInsideWorkspace(cwd, filePath);
@@ -1396,6 +1443,7 @@ export class GitService {
     mode: DiffEditMode,
     oldPath?: string | null,
   ): Promise<DiffEditSnapshot> {
+    this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const relative = assertRevisionPath(filePath);
@@ -1418,6 +1466,7 @@ export class GitService {
     taskId: string,
     edit: { path: string; mode: DiffEditMode; expectedHash: string; text: string },
   ): Promise<{ fileHash: string }> {
+    this.assertNotRemoving(taskId);
     const cwd = this.tasks.get(taskId).workspacePath;
     const relative = assertRevisionPath(edit.path);
     return this.mutations.run(cwd, async () => {
