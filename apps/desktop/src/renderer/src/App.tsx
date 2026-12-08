@@ -1105,7 +1105,6 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           client={client}
           task={deleteTaskTarget}
           project={projects.find((project) => project.id === deleteTaskTarget.projectId) ?? null}
-          busy={false}
           onConfirm={(options) => void confirmDeleteTask(options)}
           onCancel={() => setDeleteTaskTarget(null)}
         />

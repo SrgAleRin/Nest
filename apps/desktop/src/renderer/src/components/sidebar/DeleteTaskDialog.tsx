@@ -74,11 +74,6 @@ interface DeleteTaskDialogProps {
   task: Task;
   /** The owning project; null when it is already gone from the list. */
   project: Project | null;
-  /**
-   * Git status is still being read: the confirm button waits for it. The
-   * removal itself runs in the background, so it never blocks this dialog.
-   */
-  busy?: boolean;
   onConfirm: (options: DeleteTaskOptions) => void;
   onCancel: () => void;
 }

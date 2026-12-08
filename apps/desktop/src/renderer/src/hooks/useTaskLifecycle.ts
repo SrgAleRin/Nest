@@ -86,8 +86,6 @@ export interface TaskLifecycle {
   newTaskWarning: string | null;
   deleteTaskTarget: Task | null;
   setDeleteTaskTarget: Dispatch<SetStateAction<Task | null>>;
-  /** Kept for the interface only: a removal runs in the background, never busy. */
-  deleteTaskBusy: boolean;
   /** Worktree deletions in flight, keyed by task id; the tree shows a row. */
   removingTasks: TaskRemovals;
   setRemovingTasks: Dispatch<SetStateAction<TaskRemovals>>;
@@ -199,7 +197,6 @@ export function useTaskLifecycle({
   /** Branch the `New task` dialog starts from, when a branch inspector opened it. */
   const [newTaskBaseRef, setNewTaskBaseRef] = useState<string | null>(null);
   const [deleteTaskTarget, setDeleteTaskTarget] = useState<Task | null>(null);
-  const [deleteTaskBusy, _setDeleteTaskBusy] = useState(false);
   const [removingTasks, setRemovingTasks] = useState<TaskRemovals>({});
   const [removeProjectTarget, setRemoveProjectTarget] = useState<Project | null>(null);
   const [removeProjectBusy, setRemoveProjectBusy] = useState(false);
@@ -1122,7 +1119,6 @@ export function useTaskLifecycle({
     newTaskWarning,
     deleteTaskTarget,
     setDeleteTaskTarget,
-    deleteTaskBusy,
     removingTasks,
     setRemovingTasks,
     removeProjectTarget,
