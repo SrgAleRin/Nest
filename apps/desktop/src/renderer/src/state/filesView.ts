@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import type { WorkspaceFiles } from '@nest/shared';
 
 /**
  * Which revision the `Files` panel of a task shows. `null` is the working tree
@@ -33,8 +34,30 @@ export interface FilesViewStore {
   revealFile(taskId: string, path: string, ref?: string | null): void;
   /** Marks a handled reveal request as consumed if its nonce still matches. */
   consumeReveal(taskId: string, nonce: number): void;
+  /**
+   * The last listing loaded for a task at a revision, or `null` when this
+   * process has not loaded it yet. Read synchronously so a remounting panel can
+   * paint the tree at once and refresh it in the background.
+   */
+  getCachedListing(taskId: string | null, ref: string | null): WorkspaceFiles | null;
+  /** Remembers a listing for a task at a revision, evicting the oldest ones. */
+  setCachedListing(taskId: string, ref: string | null, data: WorkspaceFiles): void;
   /** Forgets a task, e.g. when it is removed. */
   clear(taskId: string): void;
+}
+
+/**
+ * Listings kept in memory. The right panel unmounts the `Files` tab when the
+ * user switches away from it, so without a cache every return trip would show
+ * the skeleton and wait for `files.list` again. A handful of tasks at a couple
+ * of revisions each is enough for that back-and-forth and stays small: a
+ * listing is at most `MAX_FILES` short paths.
+ */
+const MAX_CACHED_LISTINGS = 24;
+
+/** One key per `(taskId, ref)` pair; `\0` cannot appear in either part. */
+function listingKey(taskId: string, ref: string | null): string {
+  return `${taskId}\0${ref ?? ''}`;
 }
 
 export function createFilesViewStore(): FilesViewStore {
@@ -42,6 +65,8 @@ export function createFilesViewStore(): FilesViewStore {
   /** Only tasks whose panel was pointed at a revision have an entry. */
   let refs: ReadonlyMap<string, string> = new Map();
   let reveals: ReadonlyMap<string, FileRevealRequest> = new Map();
+  /** Insertion order is the recency order: the first key is the oldest one. */
+  const listings = new Map<string, WorkspaceFiles>();
   let nextRevealNonce = 0;
 
   function emit(): void {
@@ -92,19 +117,47 @@ export function createFilesViewStore(): FilesViewStore {
       reveals = next;
       emit();
     },
+    getCachedListing(taskId, ref) {
+      if (!taskId) return null;
+      const key = listingKey(taskId, ref);
+      const cached = listings.get(key);
+      if (cached === undefined) return null;
+      // A hit is the most recently used entry, so it moves to the young end.
+      listings.delete(key);
+      listings.set(key, cached);
+      return cached;
+    },
+    setCachedListing(taskId, ref, data) {
+      const key = listingKey(taskId, ref);
+      listings.delete(key);
+      listings.set(key, data);
+      while (listings.size > MAX_CACHED_LISTINGS) {
+        const oldest = listings.keys().next().value;
+        if (oldest === undefined) break;
+        listings.delete(oldest);
+      }
+    },
     clear(taskId) {
-      if (!refs.has(taskId) && !reveals.has(taskId)) return;
+      let changed = false;
       if (refs.has(taskId)) {
         const nextRefs = new Map(refs);
         nextRefs.delete(taskId);
         refs = nextRefs;
+        changed = true;
       }
       if (reveals.has(taskId)) {
         const nextReveals = new Map(reveals);
         nextReveals.delete(taskId);
         reveals = nextReveals;
+        changed = true;
       }
-      emit();
+      // Cached listings are evicted without a notification: they are read
+      // synchronously by a mounting panel, not subscribed to.
+      const prefix = `${taskId}\0`;
+      for (const key of [...listings.keys()]) {
+        if (key.startsWith(prefix)) listings.delete(key);
+      }
+      if (changed) emit();
     },
   };
 }
@@ -125,6 +178,12 @@ export const filesViewActions = {
   },
   consumeReveal(taskId: string, nonce: number): void {
     filesViewStore.consumeReveal(taskId, nonce);
+  },
+  getCachedListing(taskId: string | null, ref: string | null): WorkspaceFiles | null {
+    return filesViewStore.getCachedListing(taskId, ref);
+  },
+  setCachedListing(taskId: string, ref: string | null, data: WorkspaceFiles): void {
+    filesViewStore.setCachedListing(taskId, ref, data);
   },
   clear(taskId: string): void {
     filesViewStore.clear(taskId);

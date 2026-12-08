@@ -14,11 +14,16 @@ const LIST_TIMEOUT_MS = 20_000;
 /** The preview is read-only, so a cap keeps a stray huge file from stalling the UI. */
 const MAX_PREVIEW_BYTES = 512 * 1024;
 const BINARY_CHECK_BYTES = 8000;
+
 /**
- * One collator for the file list: a huge workspace sorts tens of thousands of
- * paths, and `localeCompare` would build a collator on every comparison.
+ * Deterministic codepoint order, which is what the renderer's tree needs to
+ * group sibling paths. `Intl.Collator` would run the ICU collation once per
+ * comparison, and a wide workspace sorts tens of thousands of paths.
  */
-const PATH_COLLATOR = new Intl.Collator(undefined, { numeric: false });
+function comparePath(a: WorkspaceFile, b: WorkspaceFile): number {
+  if (a.path === b.path) return 0;
+  return a.path < b.path ? -1 : 1;
+}
 
 export class FilesService {
   constructor(private readonly tasks: TaskService) {}
@@ -48,7 +53,7 @@ export class FilesService {
       if (!raw) continue;
       files.push({ path: raw.replace(/\\/g, '/') });
     }
-    files.sort((a, b) => PATH_COLLATOR.compare(a.path, b.path));
+    files.sort(comparePath);
 
     const truncated = files.length > MAX_FILES;
     return { files: truncated ? files.slice(0, MAX_FILES) : files, truncated };

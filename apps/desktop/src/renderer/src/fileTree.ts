@@ -124,7 +124,7 @@ function compactChains<T>(nodes: Array<TreeDir<T> | TreeFile<T>>): Array<TreeDir
   });
 }
 
-/** Directories are expanded by default; the panel stores the collapsed ones. */
+/** A tree stores whichever state differs from its default: see `flattenFileTree`. */
 export function isTreeFile<T>(node: TreeNode<T>): node is TreeFile<T> {
   return node.kind === 'file';
 }
@@ -207,11 +207,16 @@ export type FlatTreeRow<T> =
  * directory contributes its own row and none of its children, exactly like the
  * nested render. `forceExpand` mirrors the filtered tree, which ignores the
  * saved preference so a match is never hidden.
+ *
+ * `toggledDirs` stores whichever state differs from the tree's default: the
+ * collapsed directories when `defaultCollapsed` is `false` (the historical
+ * behaviour, kept as the default) and the expanded ones when it is `true`.
  */
 export function flattenFileTree<T>(
   nodes: readonly TreeNode<T>[],
-  collapsed: ReadonlySet<string>,
+  toggledDirs: ReadonlySet<string>,
   forceExpand = false,
+  defaultCollapsed = false,
 ): FlatTreeRow<T>[] {
   const rows: FlatTreeRow<T>[] = [];
   const walk = (list: readonly TreeNode<T>[], depth: number): void => {
@@ -220,7 +225,9 @@ export function flattenFileTree<T>(
         rows.push({ kind: 'file', key: `file:${node.path}`, node, depth });
         continue;
       }
-      const open = forceExpand || !collapsed.has(node.path);
+      const open =
+        forceExpand ||
+        (defaultCollapsed ? toggledDirs.has(node.path) : !toggledDirs.has(node.path));
       rows.push({ kind: 'dir', key: `dir:${node.path}`, node, depth, open });
       if (open) walk(node.children, depth + 1);
     }
@@ -291,7 +298,8 @@ export function buildFileGitDecorations(files: readonly GitFile[]): FileGitDecor
   return { files: badges, dirs };
 }
 
-export function readCollapsedDirectories(
+/** The shared read: a JSON array of paths, or an empty set on any trouble. */
+function readDirectoryPaths(
   key: string | undefined,
   getStorage: () => Pick<Storage, 'getItem'> = () => window.localStorage,
 ): ReadonlySet<string> {
@@ -306,6 +314,22 @@ export function readCollapsedDirectories(
     }
   }
   return new Set();
+}
+
+/** Directories the user collapsed in a tree that is expanded by default. */
+export function readCollapsedDirectories(
+  key: string | undefined,
+  getStorage: () => Pick<Storage, 'getItem'> = () => window.localStorage,
+): ReadonlySet<string> {
+  return readDirectoryPaths(key, getStorage);
+}
+
+/** Directories the user expanded in a tree that is collapsed by default. */
+export function readExpandedDirectories(
+  key: string | undefined,
+  getStorage: () => Pick<Storage, 'getItem'> = () => window.localStorage,
+): ReadonlySet<string> {
+  return readDirectoryPaths(key, getStorage);
 }
 
 /**
@@ -333,7 +357,8 @@ export function virtualRowTop(start: number, scrollMargin: number): number {
  */
 const MAX_PERSISTED_DIRECTORIES = 500;
 
-export function writeCollapsedDirectories(
+/** The shared write: only an affordable set is stored, and never a stale one. */
+function writeDirectoryPaths(
   key: string | undefined,
   paths: ReadonlySet<string>,
   getStorage: () => Pick<Storage, 'setItem' | 'removeItem'> = () => window.localStorage,
@@ -342,7 +367,7 @@ export function writeCollapsedDirectories(
   try {
     const storage = getStorage();
     // Too large to be worth writing, and an older, smaller set left behind
-    // would restore a collapse the tree no longer has: drop the stale entry
+    // would restore a toggle the tree no longer has: drop the stale entry
     // and let the next affordable write store the real preference.
     if (paths.size > MAX_PERSISTED_DIRECTORIES) storage.removeItem(key);
     else if (paths.size) storage.setItem(key, JSON.stringify([...paths]));
@@ -350,4 +375,20 @@ export function writeCollapsedDirectories(
   } catch {
     // The current tree still works without persistence.
   }
+}
+
+export function writeCollapsedDirectories(
+  key: string | undefined,
+  paths: ReadonlySet<string>,
+  getStorage: () => Pick<Storage, 'setItem' | 'removeItem'> = () => window.localStorage,
+): void {
+  writeDirectoryPaths(key, paths, getStorage);
+}
+
+export function writeExpandedDirectories(
+  key: string | undefined,
+  paths: ReadonlySet<string>,
+  getStorage: () => Pick<Storage, 'setItem' | 'removeItem'> = () => window.localStorage,
+): void {
+  writeDirectoryPaths(key, paths, getStorage);
 }

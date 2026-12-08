@@ -6,6 +6,7 @@ import {
   filesBadgeLabel,
   filesBadgeTone,
   filesCountLabel,
+  filesExpandedStorageKey,
   type FilesPanelViewProps,
 } from './FilesPanel';
 import { buildFileGitDecorations } from '../fileTree';
@@ -132,7 +133,7 @@ function viewProps(patch: Partial<FilesPanelViewProps> = {}): FilesPanelViewProp
     onPickRef: () => undefined,
     decorations: null,
     activeFile: null,
-    storageKey: 'nest.files.collapsed:test',
+    storageKey: 'nest.files.expanded:test',
     onOpenFile: () => undefined,
     ...patch,
   };
@@ -183,7 +184,13 @@ describe('files panel view', () => {
     const onRefresh = vi.fn();
     const onCollapseAll = vi.fn();
     const tree = FilesPanelView(
-      viewProps({ files: [file('src/index.ts')], count: 1, onFilterChange, onRefresh, onCollapseAll }),
+      viewProps({
+        files: [file('src/index.ts')],
+        count: 1,
+        onFilterChange,
+        onRefresh,
+        onCollapseAll,
+      }),
     );
     handler(tree, 'Filter files', 'onChange')?.({ target: { value: 'ind' } });
     expect(onFilterChange).toHaveBeenCalledWith('ind');
@@ -217,7 +224,11 @@ describe('files panel view', () => {
 
     const partial = renderToStaticMarkup(
       <FilesPanelView
-        {...viewProps({ files: [file('src/index.ts'), file('src/util.ts')], count: 3, filter: 'src/' })}
+        {...viewProps({
+          files: [file('src/index.ts'), file('src/util.ts')],
+          count: 3,
+          filter: 'src/',
+        })}
       />,
     );
     expect(partial).toContain('2 / 3');
@@ -232,9 +243,12 @@ describe('files panel view', () => {
 
   it('marks the open file as the active row', () => {
     const files = [file('src/index.ts'), file('src/util.ts')];
+    // The panel starts collapsed, so an active nested row needs an open tree:
+    // the filter forces every folder open, exactly as it does in the app.
     const props = viewProps({
       files,
       count: 2,
+      filter: 'src/',
       activeFile: { path: 'src/index.ts', ref: null },
     });
     const html = renderToStaticMarkup(<FilesPanelView {...props} />);
@@ -264,7 +278,7 @@ describe('files panel view', () => {
       changed('src/gone.ts', { worktreeStatus: 'D' }),
     ]);
     const html = renderToStaticMarkup(
-      <FilesPanelView {...viewProps({ files, count: 3, decorations })} />,
+      <FilesPanelView {...viewProps({ files, count: 3, filter: 'src/', decorations })} />,
     );
     expect(html).toContain('class="files-git-badge git-mod"');
     expect(html).toContain('>M</span>');
@@ -277,7 +291,9 @@ describe('files panel view', () => {
 
     // A revision is read-only: no working-tree badge leaks into its tree.
     const readOnly = renderToStaticMarkup(
-      <FilesPanelView {...viewProps({ files, count: 3, decorations, inspectedRef: 'feature' })} />,
+      <FilesPanelView
+        {...viewProps({ files, count: 3, filter: 'src/', decorations, inspectedRef: 'feature' })}
+      />,
     );
     expect(readOnly).not.toContain('files-git-badge');
     expect(readOnly).not.toContain('tree-git-dot');
@@ -285,7 +301,10 @@ describe('files panel view', () => {
 
   it('shows the read-only revision banner and reports a failed listing', () => {
     const banner = renderToStaticMarkup(
-      <FilesPanelView {...viewProps({ files: [file('src/index.ts')], count: 1 })} inspectedRef="feature" />,
+      <FilesPanelView
+        {...viewProps({ files: [file('src/index.ts')], count: 1 })}
+        inspectedRef="feature"
+      />,
     );
     expect(banner).toContain('data-testid="files-readonly"');
     expect(banner).toContain('Viewing <code>feature</code> (read-only)');
@@ -296,6 +315,49 @@ describe('files panel view', () => {
     expect(failed).toContain('Files unavailable');
     expect(failed).toContain('git status failed');
     expect(failed).not.toContain('class="files-scroll"');
+  });
+
+  it('starts with every folder collapsed, so only the root rows are drawn', () => {
+    const html = renderToStaticMarkup(
+      <FilesPanelView
+        {...viewProps({
+          files: [file('src/index.ts'), file('src/util.ts'), file('README.md')],
+          count: 3,
+        })}
+      />,
+    );
+    // The folder row is there, its files are not until it is opened.
+    expect(html).toContain('class="tree-dir"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('title="src"');
+    expect(html).toContain('README.md');
+    expect(html).not.toContain('index.ts');
+    expect(html).not.toContain('util.ts');
+    expect(html).not.toContain('class="tree-children"');
+  });
+
+  it('expands the matching folders while the filter is active', () => {
+    const html = renderToStaticMarkup(
+      <FilesPanelView
+        {...viewProps({
+          files: [file('src/lib/util.ts'), file('src/index.ts')],
+          count: 2,
+          filter: 'util',
+        })}
+      />,
+    );
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('class="tree-children"');
+    expect(html).toContain('util.ts');
+  });
+
+  it('hands the tree a default-collapsed mode and its own storage key', () => {
+    const storageKey = filesExpandedStorageKey('task-1', null);
+    const tree = FilesPanelView(viewProps({ files: [file('src/index.ts')], count: 1, storageKey }));
+    const fileTree = findElement(tree, (props) => props['defaultCollapsed'] === true);
+
+    expect(fileTree).not.toBeNull();
+    expect(fileTree?.props['storageKey']).toBe(storageKey);
   });
 
   it('draws only the visible rows of a tree with thousands of files', () => {
@@ -315,10 +377,37 @@ describe('files panel view', () => {
     expect(virtualized).not.toContain('files-row');
     expect(virtualized).not.toContain('class="tree-dir"');
 
-    const plain = renderToStaticMarkup(
+    // Collapsed by default: the same listing is a single closed folder row.
+    const collapsed = renderToStaticMarkup(
       <FilesPanelView {...viewProps({ files, count: files.length })} />,
+    );
+    expect(collapsed.match(/class="files-row/g)).toBeNull();
+    expect(collapsed.match(/class="tree-dir"/g)?.length).toBe(1);
+
+    // A filter forces every folder open, so the whole listing has to render.
+    const plain = renderToStaticMarkup(
+      <FilesPanelView {...viewProps({ files, count: files.length, filter: 'module-' })} />,
     );
     expect(plain.match(/class="files-row/g)?.length).toBe(5000);
     expect(virtualized.length).toBeLessThan(plain.length / 10);
+  });
+});
+
+describe('files expanded storage key', () => {
+  it('names one key per task and revision', () => {
+    expect(filesExpandedStorageKey('task-1', null)).toBe('nest.files.expanded:["task-1",null]');
+    expect(filesExpandedStorageKey('task-1', 'origin/main')).toBe(
+      'nest.files.expanded:["task-1","origin/main"]',
+    );
+    expect(filesExpandedStorageKey('task-1', null)).not.toBe(
+      filesExpandedStorageKey('task-1', 'origin/main'),
+    );
+  });
+
+  it('never reuses the old collapsed-tree prefix', () => {
+    // The two trees store opposite sets, so a shared prefix would restore a
+    // collapsed folder as an expanded one.
+    expect(filesExpandedStorageKey('task-1', null).startsWith('nest.files.collapsed:')).toBe(false);
+    expect(filesExpandedStorageKey('task-1', null).startsWith('nest.files.expanded:')).toBe(true);
   });
 });

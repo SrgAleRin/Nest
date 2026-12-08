@@ -9,9 +9,11 @@ import {
   findFlatFileIndex,
   flattenFileTree,
   readCollapsedDirectories,
+  readExpandedDirectories,
   virtualListHeight,
   virtualRowTop,
   writeCollapsedDirectories,
+  writeExpandedDirectories,
   type FileGitBadge,
   type TreeDir,
   type TreeNode,
@@ -170,6 +172,50 @@ describe('flattenFileTree', () => {
 
   it('returns no rows for an empty tree', () => {
     expect(flattenFileTree([], new Set())).toEqual([]);
+  });
+
+  describe('with defaultCollapsed', () => {
+    it('opens only the directories in the set', () => {
+      const rows = flattenFileTree(tree(), new Set(['src']), false, true);
+
+      expect(rows.map((row) => `${row.kind}:${row.node.path}@${row.depth}`)).toEqual([
+        'dir:src@0',
+        'dir:src/lib@1',
+        'file:src/index.ts@1',
+        'file:README.md@0',
+      ]);
+      expect(rows.filter((row) => row.kind === 'dir').map((row) => row.open)).toEqual([
+        true,
+        false,
+      ]);
+    });
+
+    it('shows only the root rows for an empty set', () => {
+      const rows = flattenFileTree(tree(), new Set(), false, true);
+
+      expect(rows.map((row) => row.node.path)).toEqual(['src', 'README.md']);
+      expect(rows[0]).toMatchObject({ kind: 'dir', open: false, depth: 0 });
+      // The closed row still reports the files below it, for the summary.
+      expect(rows[0]?.kind === 'dir' ? rows[0].node.fileCount : null).toBe(3);
+    });
+
+    it('opens every directory while the filter forces them open', () => {
+      expect(flattenFileTree(tree(), new Set(), true, true)).toEqual(
+        flattenFileTree(tree(), new Set(), true),
+      );
+    });
+
+    it('ignores a directory that is not in the expanded set', () => {
+      const rows = flattenFileTree(tree(), new Set(['src/lib']), false, true);
+      expect(rows.map((row) => row.node.path)).toEqual(['src', 'README.md']);
+    });
+
+    it('keeps the default-expanded behaviour when the flag is false', () => {
+      const collapsed = new Set(['src']);
+      expect(flattenFileTree(tree(), collapsed, false, false)).toEqual(
+        flattenFileTree(tree(), collapsed),
+      );
+    });
   });
 
   it('builds and flattens a large tree without falling over', () => {
@@ -461,5 +507,79 @@ describe('collapsed directories', () => {
     writeCollapsedDirectories(key, huge, getStorage);
     expect(data.has(key)).toBe(false);
     expect(readCollapsedDirectories(key, getStorage).size).toBe(0);
+  });
+});
+
+describe('expanded directories', () => {
+  const key = 'nest.files.expanded:["task",null]';
+
+  function memoryStorage(): {
+    data: Map<string, string>;
+    getStorage: () => Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  } {
+    const data = new Map<string, string>();
+    return {
+      data,
+      getStorage: () => ({
+        getItem: (name: string) => data.get(name) ?? null,
+        setItem: (name: string, value: string) => data.set(name, value),
+        removeItem: (name: string) => data.delete(name),
+      }),
+    };
+  }
+
+  it('round-trips the expanded set and clears the entry when it is empty', () => {
+    const { data, getStorage } = memoryStorage();
+
+    writeExpandedDirectories(key, new Set(['src', 'src/lib']), getStorage);
+    expect([...readExpandedDirectories(key, getStorage)]).toEqual(['src', 'src/lib']);
+    expect(readExpandedDirectories('other-tree', getStorage).size).toBe(0);
+
+    // Collapsing every folder stores nothing, so the default is restored.
+    writeExpandedDirectories(key, new Set(), getStorage);
+    expect(data.has(key)).toBe(false);
+  });
+
+  it('starts fully collapsed when the saved value is corrupt or storage is unavailable', () => {
+    expect(readExpandedDirectories(key, () => ({ getItem: () => 'not json' })).size).toBe(0);
+    const unavailable = () => {
+      throw new Error('Storage unavailable');
+    };
+    expect(readExpandedDirectories(key, unavailable).size).toBe(0);
+    expect(() => writeExpandedDirectories(key, new Set(['src']), unavailable)).not.toThrow();
+  });
+
+  it('skips a set too large to be worth writing, like the collapsed helper', () => {
+    const { data, getStorage } = memoryStorage();
+    const huge = new Set(Array.from({ length: 501 }, (_, index) => `dir-${index}`));
+
+    writeExpandedDirectories(key, new Set(['src']), getStorage);
+    expect(data.has(key)).toBe(true);
+
+    writeExpandedDirectories(key, huge, getStorage);
+    expect(data.has(key)).toBe(false);
+    expect(readExpandedDirectories(key, getStorage).size).toBe(0);
+  });
+
+  it('flattens the tree the way the saved expansion asks for', () => {
+    const { getStorage } = memoryStorage();
+    const tree = buildFileTree(
+      [entry('src/lib/util.ts'), entry('src/index.ts'), entry('README.md')],
+      { compact: false },
+    );
+
+    // Nothing saved: every folder is closed.
+    expect(
+      flattenFileTree(tree, readExpandedDirectories(key, getStorage), false, true).map(
+        (row) => row.node.path,
+      ),
+    ).toEqual(['src', 'README.md']);
+
+    writeExpandedDirectories(key, new Set(['src']), getStorage);
+    expect(
+      flattenFileTree(tree, readExpandedDirectories(key, getStorage), false, true).map(
+        (row) => row.node.path,
+      ),
+    ).toEqual(['src', 'src/lib', 'src/index.ts', 'README.md']);
   });
 });

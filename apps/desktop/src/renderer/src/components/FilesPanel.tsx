@@ -28,6 +28,7 @@ import { panelPhase } from '../panelState';
 import type { FilePreviewTarget } from '../state/centerTabs';
 import {
   filesViewActions,
+  filesViewStore,
   useInspectedRef,
   useRevealRequest,
   type FileRevealRequest,
@@ -88,6 +89,23 @@ export function filesBadgeLabel(badge: FileGitBadge): string {
 export function filesCountLabel(count: number, visible: number, filtered: boolean): string {
   if (filtered) return `${visible} / ${count}`;
   return `${count} ${count === 1 ? 'file' : 'files'}`;
+}
+
+/**
+ * The `localStorage` key of the folders expanded in one task at one revision.
+ * The `Files` tree starts collapsed, so it stores the expanded set; the prefix
+ * is distinct from the `nest.files.collapsed:*` entries of the older tree, which
+ * would otherwise be read as a list of expanded folders.
+ */
+export function filesExpandedStorageKey(taskId: string, ref: string | null): string {
+  return `nest.files.expanded:${JSON.stringify([taskId, ref])}`;
+}
+
+/** One loaded listing, tagged with the task and revision it belongs to. */
+interface CachedListing {
+  taskId: string;
+  ref: string | null;
+  data: WorkspaceFiles;
 }
 
 export interface FilesPanelViewProps {
@@ -151,8 +169,16 @@ export function FilesPanel({
     void store.requestBranches(taskId);
   }, [branches, branchesError, branchesLoading, store, taskId]);
 
-  const [listing, setListing] = useState<{ ref: string | null; data: WorkspaceFiles } | null>(null);
-  const list = listing?.ref === inspectedRef ? listing.data : null;
+  const [listing, setListing] = useState<CachedListing | null>(null);
+  // A task or revision switch is a different listing. Reading the store's cache
+  // during render is pure (the store hands back the very same `WorkspaceFiles`
+  // object it was given) and lets a recently loaded tree paint at once, with no
+  // skeleton flash; `load()` below then refreshes it quietly.
+  const listingMatches =
+    listing !== null && listing.taskId === taskId && listing.ref === inspectedRef;
+  const cachedList =
+    taskId && !listingMatches ? filesViewStore.getCachedListing(taskId, inspectedRef) : null;
+  const list = listingMatches ? listing.data : cachedList;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const loadVersion = useRef(0);
@@ -175,7 +201,10 @@ export function FilesPanel({
         taskId,
         ...(inspectedRef ? { ref: inspectedRef } : {}),
       });
-      if (version === loadVersion.current) setListing({ ref: inspectedRef, data: next });
+      if (version === loadVersion.current) {
+        setListing({ taskId, ref: inspectedRef, data: next });
+        filesViewStore.setCachedListing(taskId, inspectedRef, next);
+      }
     } catch (loadError) {
       if (version === loadVersion.current) setError(errorMessage(loadError));
     } finally {
@@ -224,7 +253,10 @@ export function FilesPanel({
   }, [filter, inspectedRef, revealRequest]);
 
   const activeReveal: FileRevealRequest | null =
-    revealRequest && revealRequest.ref === inspectedRef && list !== null && filter.trim().length === 0
+    revealRequest &&
+    revealRequest.ref === inspectedRef &&
+    list !== null &&
+    filter.trim().length === 0
       ? revealRequest
       : null;
 
@@ -242,7 +274,7 @@ export function FilesPanel({
     );
   }
 
-  const storageKey = `nest.files.collapsed:${JSON.stringify([task.id, inspectedRef])}`;
+  const storageKey = filesExpandedStorageKey(task.id, inspectedRef);
   const shared: Omit<FilesPanelViewProps, 'files' | 'count' | 'truncated'> = {
     loading,
     filter,
@@ -416,6 +448,7 @@ export function FilesPanelView({
                 entries={files}
                 emptyLabel="No files"
                 forceExpand={filtered}
+                defaultCollapsed
                 collapseAllNonce={collapseAllNonce}
                 revealTarget={revealTarget}
                 onRevealHandled={onRevealHandled}

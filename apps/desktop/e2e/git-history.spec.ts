@@ -195,6 +195,13 @@ test('reads the graph, a commit and another branch without leaving main', async 
   await expect(page.locator('[data-testid="files-readonly"]')).toContainText(
     'Viewing feature (read-only)',
   );
+  // The tree starts collapsed, so the folder above the file has to be opened
+  // first: `follow-up.ts` lives in `src/` and is not drawn until then.
+  const srcFolder = page.locator('.tree-dir', { hasText: 'src' });
+  await expect(srcFolder).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('.files-row', { hasText: 'follow-up.ts' })).toHaveCount(0);
+  await srcFolder.click();
+  await expect(srcFolder).toHaveAttribute('aria-expanded', 'true');
   await page.locator('.files-row', { hasText: 'follow-up.ts' }).click();
   const preview = page.getByTestId('center-file-layer');
   await expect(preview).toBeVisible();

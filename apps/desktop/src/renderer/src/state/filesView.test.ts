@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { WorkspaceFiles } from '@nest/shared';
 import { createFilesViewStore, filesViewActions, filesViewStore } from './filesView';
 
 describe('files view store', () => {
@@ -99,5 +100,98 @@ describe('files view store', () => {
     store.clear('task-a');
     expect(store.getRevealRequest('task-a')).toBeNull();
     expect(listener).toHaveBeenCalled();
+  });
+});
+
+describe('files view listing cache', () => {
+  function listing(...paths: string[]): WorkspaceFiles {
+    return { files: paths.map((path) => ({ path })), truncated: false };
+  }
+
+  it('starts empty and answers a miss with null', () => {
+    const store = createFilesViewStore();
+    expect(store.getCachedListing('task-a', null)).toBeNull();
+    expect(store.getCachedListing('task-a', 'origin/main')).toBeNull();
+    // There is no listing to look up without a task.
+    expect(store.getCachedListing(null, null)).toBeNull();
+    expect(store.getCachedListing(null, 'origin/main')).toBeNull();
+  });
+
+  it('returns the listing it was given, per task and per revision', () => {
+    const store = createFilesViewStore();
+    const worktree = listing('src/index.ts', 'README.md');
+    const branch = listing('src/index.ts');
+
+    store.setCachedListing('task-a', null, worktree);
+    store.setCachedListing('task-a', 'origin/main', branch);
+
+    expect(store.getCachedListing('task-a', null)).toBe(worktree);
+    expect(store.getCachedListing('task-a', 'origin/main')).toBe(branch);
+    expect(store.getCachedListing('task-a', 'origin/dev')).toBeNull();
+    // Another task at the same revision has its own entry.
+    expect(store.getCachedListing('task-b', null)).toBeNull();
+  });
+
+  it('replaces the entry of the same key', () => {
+    const store = createFilesViewStore();
+    const first = listing('a.ts');
+    const second = listing('a.ts', 'b.ts');
+
+    store.setCachedListing('task-a', null, first);
+    store.setCachedListing('task-a', null, second);
+    expect(store.getCachedListing('task-a', null)).toBe(second);
+  });
+
+  it('evicts the least recently used listing past its bound', () => {
+    const store = createFilesViewStore();
+    // 24 entries fit; the 25th pushes the oldest one out.
+    for (let index = 0; index < 24; index += 1) {
+      store.setCachedListing('task-a', `ref-${index}`, listing(`file-${index}.ts`));
+    }
+
+    store.setCachedListing('task-a', 'ref-24', listing('file-24.ts'));
+    expect(store.getCachedListing('task-a', 'ref-0')).toBeNull();
+    expect(store.getCachedListing('task-a', 'ref-24')).not.toBeNull();
+    expect(store.getCachedListing('task-a', 'ref-23')).not.toBeNull();
+  });
+
+  it('counts a read as use, so a revisited listing survives the next insert', () => {
+    const store = createFilesViewStore();
+    for (let index = 0; index < 24; index += 1) {
+      store.setCachedListing('task-a', `ref-${index}`, listing(`file-${index}.ts`));
+    }
+
+    // Touching the oldest entry makes `ref-1` the eviction candidate.
+    expect(store.getCachedListing('task-a', 'ref-0')).not.toBeNull();
+    store.setCachedListing('task-a', 'ref-24', listing('file-24.ts'));
+
+    expect(store.getCachedListing('task-a', 'ref-0')).not.toBeNull();
+    expect(store.getCachedListing('task-a', 'ref-1')).toBeNull();
+  });
+
+  it('drops every listing of a cleared task and keeps its neighbours', () => {
+    const store = createFilesViewStore();
+    store.setCachedListing('task-a', null, listing('a.ts'));
+    store.setCachedListing('task-a', 'origin/main', listing('b.ts'));
+    store.setCachedListing('task-b', null, listing('c.ts'));
+
+    store.clear('task-a');
+    expect(store.getCachedListing('task-a', null)).toBeNull();
+    expect(store.getCachedListing('task-a', 'origin/main')).toBeNull();
+    expect(store.getCachedListing('task-b', null)).not.toBeNull();
+
+    // A second clear has nothing left to do.
+    store.clear('task-a');
+    expect(store.getCachedListing('task-b', null)).not.toBeNull();
+  });
+
+  it('exposes the cache through the shared actions', () => {
+    const data = listing('src/index.ts');
+    filesViewActions.setCachedListing('task-cached', 'origin/main', data);
+    expect(filesViewStore.getCachedListing('task-cached', 'origin/main')).toBe(data);
+    expect(filesViewActions.getCachedListing('task-cached', 'origin/main')).toBe(data);
+
+    filesViewActions.clear('task-cached');
+    expect(filesViewStore.getCachedListing('task-cached', 'origin/main')).toBeNull();
   });
 });

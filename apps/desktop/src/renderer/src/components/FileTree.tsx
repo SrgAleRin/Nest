@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -16,9 +17,11 @@ import {
   findFlatFileIndex,
   flattenFileTree,
   readCollapsedDirectories,
+  readExpandedDirectories,
   virtualListHeight,
   virtualRowTop,
   writeCollapsedDirectories,
+  writeExpandedDirectories,
   type FlatTreeRow,
   type TreeDir,
   type TreeNode,
@@ -70,12 +73,20 @@ interface FileTreeProps<T extends { path: string }> {
   virtualizeAt?: number;
   /** Estimated height of one virtualized row, in pixels. */
   rowHeight?: number;
+  /**
+   * Whether a directory starts closed. The change trees keep every directory
+   * open; the workspace `Files` panel starts collapsed, because a repository
+   * root is a long list of folders and the user opens only what they want.
+   */
+  defaultCollapsed?: boolean;
 }
 
 /**
- * Flat git paths rendered as a collapsible tree. Directories start expanded:
- * the common case is a handful of changed files, and collapsing by default
- * would hide them behind clicks.
+ * Flat git paths rendered as a collapsible tree. Directories start expanded by
+ * default: the common case is a handful of changed files, and collapsing by
+ * default would hide them behind clicks. `defaultCollapsed` flips that for the
+ * workspace `Files` panel, and the tree then stores the expanded directories
+ * instead of the collapsed ones.
  */
 export function FileTree<T extends { path: string }>({
   entries,
@@ -90,8 +101,11 @@ export function FileTree<T extends { path: string }>({
   scrollRef,
   virtualizeAt = VIRTUALIZE_AT,
   rowHeight = ROW_HEIGHT,
+  defaultCollapsed = false,
 }: FileTreeProps<T>) {
-  const [collapsed, setCollapsed] = useState(() => readCollapsedDirectories(storageKey));
+  const [dirSet, setDirSet] = useState(() =>
+    defaultCollapsed ? readExpandedDirectories(storageKey) : readCollapsedDirectories(storageKey),
+  );
   const tree = useMemo(() => buildFileTree(entries), [entries]);
   // Seeded with the nonce the tree mounted with, so a remount (a task or ref
   // switch) never collapses by itself; only a later bump does.
@@ -100,21 +114,38 @@ export function FileTree<T extends { path: string }>({
   const handledRevealNonce = useRef<number | null>(null);
   const [pendingScroll, setPendingScroll] = useState<{ nonce: number; path: string } | null>(null);
 
+  // Persisting goes through the helper that matches the tree's default, so a
+  // collapsed tree stores collapsed directories and never the other set.
+  const persistDirs = useCallback(
+    (paths: ReadonlySet<string>) => {
+      if (defaultCollapsed) writeExpandedDirectories(storageKey, paths);
+      else writeCollapsedDirectories(storageKey, paths);
+    },
+    [defaultCollapsed, storageKey],
+  );
+
   // A tree can only add rows, so the entry count decides on its own whether the
   // flattening (and the virtualizer) is worth it at all.
   const virtualized = scrollRef !== undefined && entries.length > virtualizeAt;
   const flatRows = useMemo<readonly FlatTreeRow<T>[]>(
-    () => (virtualized ? flattenFileTree(tree, collapsed, forceExpand) : NO_FLAT_ROWS),
-    [collapsed, forceExpand, tree, virtualized],
+    () =>
+      virtualized ? flattenFileTree(tree, dirSet, forceExpand, defaultCollapsed) : NO_FLAT_ROWS,
+    [defaultCollapsed, dirSet, forceExpand, tree, virtualized],
   );
+
+  const isDirOpen = (path: string): boolean =>
+    forceExpand || (defaultCollapsed ? dirSet.has(path) : !dirSet.has(path));
 
   useEffect(() => {
     if (collapseAllNonce === seenNonce.current) return;
     seenNonce.current = collapseAllNonce;
-    const next = new Set(collectDirectoryPaths(tree));
-    setCollapsed(next);
-    writeCollapsedDirectories(storageKey, next);
-  }, [collapseAllNonce, storageKey, tree]);
+    // Collapsing an expanded-by-default tree means closing every directory;
+    // collapsing a collapsed-by-default tree means clearing the expanded set,
+    // which is instant and always fits the persistence budget.
+    const next = defaultCollapsed ? new Set<string>() : new Set(collectDirectoryPaths(tree));
+    setDirSet(next);
+    persistDirs(next);
+  }, [collapseAllNonce, defaultCollapsed, persistDirs, tree]);
 
   // Expanding ancestors for a reveal request runs once per nonce; once the
   // target's directory chain is open, `pendingScroll` scrolls the row into view.
@@ -128,23 +159,26 @@ export function FileTree<T extends { path: string }>({
       return;
     }
     if (ancestors.length > 0) {
-      setCollapsed((current) => {
+      setDirSet((current) => {
         let changed = false;
         for (const dir of ancestors) {
-          if (current.has(dir)) {
+          if (current.has(dir) !== defaultCollapsed) {
             changed = true;
             break;
           }
         }
         if (!changed) return current;
         const next = new Set(current);
-        for (const dir of ancestors) next.delete(dir);
-        writeCollapsedDirectories(storageKey, next);
+        for (const dir of ancestors) {
+          if (defaultCollapsed) next.add(dir);
+          else next.delete(dir);
+        }
+        persistDirs(next);
         return next;
       });
     }
     setPendingScroll(revealTarget);
-  }, [entries.length, onRevealHandled, revealTarget, storageKey, tree]);
+  }, [defaultCollapsed, entries.length, onRevealHandled, persistDirs, revealTarget, tree]);
 
   // Non-virtualized tree: scroll the rendered file wrapper into view after the
   // ancestors have expanded.
@@ -173,11 +207,11 @@ export function FileTree<T extends { path: string }>({
     // A filtered tree is expanded on purpose; clicking changes nothing and must
     // not write a preference the filter is supposed to leave alone.
     if (forceExpand) return;
-    const next = new Set(collapsed);
+    const next = new Set(dirSet);
     if (next.has(path)) next.delete(path);
     else next.add(path);
-    setCollapsed(next);
-    writeCollapsedDirectories(storageKey, next);
+    setDirSet(next);
+    persistDirs(next);
   };
 
   const renderNodes = (nodes: TreeNode<T>[], depth: number): ReactNode[] =>
@@ -194,7 +228,7 @@ export function FileTree<T extends { path: string }>({
         );
       }
 
-      const open = forceExpand || !collapsed.has(node.path);
+      const open = isDirOpen(node.path);
       return (
         <div key={`dir:${node.path}`} className="tree-group">
           <TreeDirRow

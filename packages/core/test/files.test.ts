@@ -67,7 +67,8 @@ describe('workspace files', () => {
       expect.arrayContaining(['.gitignore', 'README.md', 'notes.md', 'src/app.ts']),
     );
     expect(paths).not.toContain('ignored.txt');
-    expect(paths).toEqual([...paths].sort((a, b) => a.localeCompare(b)));
+    // Sorted by codepoint, the order the renderer's tree rebuilds from anyway.
+    expect(paths).toEqual([...paths].sort());
     expect(result.truncated).toBe(false);
   });
 
