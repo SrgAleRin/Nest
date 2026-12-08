@@ -167,6 +167,18 @@ export function registerIpc(context: IpcContext): void {
 
     'tasks.openCheckout': ({ projectId }) => core.tasks.ensureCheckout(projectId),
 
+    'tasks.adoptWorktree': async ({ path }) => {
+      const task = await core.tasks.adoptWorktree(path);
+      tasksChanged();
+      return task;
+    },
+
+    'tasks.syncWorktrees': async ({ projectId }) => {
+      const changed = await core.tasks.syncWorktrees(projectId);
+      if (changed) tasksChanged();
+      return { changed };
+    },
+
     'tasks.reveal': async ({ taskId }) => {
       const task = core.tasks.get(taskId);
       await shell.openPath(task.workspacePath);
