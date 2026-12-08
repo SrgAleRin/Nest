@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
-import { addProject, electronArgs, pinWideWindow, startHarness } from './helpers';
+import { addProject, electronArgs, pinWideWindow, removeTempRoot, startHarness } from './helpers';
 
 function git(args: string[], cwd: string): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe', windowsHide: true })
@@ -95,7 +95,7 @@ test('opens the exact background agent from a collapsed sidebar notification', a
   } finally {
     await app.close().catch(() => {});
     try {
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+      await removeTempRoot(root);
     } catch {
       // Windows may keep SQLite or PTY handles briefly after exit.
     }
@@ -362,6 +362,11 @@ test('covers cards, rename, pin, grouping, filters, archive/restore, delete dial
     await deleteModal.getByRole('button', { name: 'Force delete worktree' }).click();
     await expect(deleteModal).toHaveCount(0, { timeout: 30_000 });
     await expect(cleanupCard).toHaveCount(0);
+    // Deletion runs in the background: the card is replaced by a removing row
+    // before git has finished. Wait for that row to go away before touching disk.
+    await expect(page.locator('[data-testid="removing-task"]')).toHaveCount(0, {
+      timeout: 30_000,
+    });
     expect(existsSync(cleanupInfo.workspacePath)).toBe(false);
     const branches = git(['branch', '--list', cleanupInfo.branch], repo);
     expect(branches).toBe('');
@@ -422,7 +427,7 @@ test('covers cards, rename, pin, grouping, filters, archive/restore, delete dial
   } finally {
     await app.close().catch(() => {});
     try {
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+      await removeTempRoot(root);
     } catch {
       // Windows may keep SQLite or PTY handles briefly after exit.
     }

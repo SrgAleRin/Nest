@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import type { NestBridge } from '@nest/shared';
 import { DEFAULT_DIFF_APPEARANCE, DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
-import { openNewTabPicker } from './helpers';
+import { electronArgs, openNewTabPicker, removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -51,7 +51,7 @@ test.beforeAll(() => {
 test.afterAll(async () => {
   if (!tempRoot) return;
   try {
-    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    await removeTempRoot(tempRoot);
   } catch (error) {
     test.info().annotations.push({
       type: 'environment',
@@ -64,7 +64,7 @@ test('lists installed fonts and remembers the selected families', async () => {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const app = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,
@@ -111,7 +111,7 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
   delete env.ELECTRON_RUN_AS_NODE;
 
   const app: ElectronApplication = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,
@@ -260,7 +260,7 @@ test('previews, saves, and restores UI appearance settings (theme, density, acce
   delete env.ELECTRON_RUN_AS_NODE;
 
   const app: ElectronApplication = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,

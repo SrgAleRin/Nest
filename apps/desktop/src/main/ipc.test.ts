@@ -108,8 +108,17 @@ const sessions = { reorder: vi.fn(), rename: vi.fn() };
 /** Watcher reconciliation the router asks for after a mutation. */
 const tasksChanged = vi.fn();
 
-/** Task creation and preview; the router only forwards to it. */
-const tasks = { preview: vi.fn(), create: vi.fn() };
+/** The watcher hook that lifts a removal marker once the removal is settled. */
+const afterRemoveTask = vi.fn();
+
+/** Task creation, preview, adoption and rescan; the router only forwards to it. */
+const tasks = {
+  preview: vi.fn(),
+  create: vi.fn(),
+  remove: vi.fn(),
+  adoptWorktree: vi.fn(),
+  syncWorktrees: vi.fn(),
+};
 
 /** The usage monitor; the router only forwards to it. */
 const usage = { getSnapshot: vi.fn() };
@@ -218,8 +227,12 @@ beforeEach(() => {
   sessions.reorder.mockReset();
   sessions.rename.mockReset();
   tasksChanged.mockReset();
+  afterRemoveTask.mockReset();
   tasks.preview.mockReset();
   tasks.create.mockReset();
+  tasks.remove.mockReset();
+  tasks.adoptWorktree.mockReset();
+  tasks.syncWorktrees.mockReset();
   usage.getSnapshot.mockReset();
   plugins.sync.mockReset();
   plugins.snapshot.mockReset();
@@ -232,6 +245,7 @@ beforeEach(() => {
     updates: {} as UpdateService,
     getWindow: () => window as never,
     onTasksChanged: tasksChanged,
+    afterRemoveTask,
     plugins: plugins as unknown as PluginRuntimeManager,
   });
 });
@@ -967,5 +981,86 @@ describe('nest:rpc task workspace params', () => {
     await expect(
       router()(event(windowFrame), 'tasks.preview', { projectId: demoProject.id }),
     ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_result' } });
+  });
+});
+
+describe('nest:rpc worktree adoption and rescan', () => {
+  it('adopts a worktree, returns the task and reconciles the watchers once', async () => {
+    tasks.adoptWorktree.mockResolvedValue(worktreeTask);
+
+    await expect(
+      router()(event(windowFrame), 'tasks.adoptWorktree', {
+        path: worktreeTask.workspacePath,
+      }),
+    ).resolves.toEqual({ ok: true, data: worktreeTask });
+
+    expect(tasks.adoptWorktree).toHaveBeenCalledTimes(1);
+    expect(tasks.adoptWorktree).toHaveBeenCalledWith(worktreeTask.workspacePath);
+    expect(tasksChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles the watchers when a rescan changed something', async () => {
+    tasks.syncWorktrees.mockResolvedValue(true);
+
+    await expect(router()(event(windowFrame), 'tasks.syncWorktrees', {})).resolves.toEqual({
+      ok: true,
+      data: { changed: true },
+    });
+
+    expect(tasks.syncWorktrees).toHaveBeenCalledTimes(1);
+    expect(tasks.syncWorktrees).toHaveBeenCalledWith(undefined);
+    expect(tasksChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards a scoped rescan and leaves the watchers alone when nothing changed', async () => {
+    tasks.syncWorktrees.mockResolvedValue(false);
+
+    await expect(
+      router()(event(windowFrame), 'tasks.syncWorktrees', { projectId: demoProject.id }),
+    ).resolves.toEqual({ ok: true, data: { changed: false } });
+
+    expect(tasks.syncWorktrees).toHaveBeenCalledWith(demoProject.id);
+    expect(tasksChanged).not.toHaveBeenCalled();
+  });
+
+  it('rejects a failed adoption without reconciling the watchers', async () => {
+    tasks.adoptWorktree.mockRejectedValue(new Error('not a linked worktree'));
+
+    await expect(
+      router()(event(windowFrame), 'tasks.adoptWorktree', { path: '/repos/plain' }),
+    ).resolves.toMatchObject({ ok: false });
+
+    expect(tasks.adoptWorktree).toHaveBeenCalledWith('/repos/plain');
+    expect(tasksChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe('nest:rpc task removal', () => {
+  it('lifts the removal marker of a task that was removed', async () => {
+    tasks.remove.mockResolvedValue(undefined);
+
+    await expect(
+      router()(event(windowFrame), 'tasks.remove', { taskId: worktreeTask.id, force: true }),
+    ).resolves.toEqual({ ok: true, data: undefined });
+
+    expect(tasks.remove).toHaveBeenCalledWith(worktreeTask.id, {
+      force: true,
+      deleteBranch: undefined,
+    });
+    expect(afterRemoveTask).toHaveBeenCalledWith(worktreeTask.id);
+    expect(tasksChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('lifts the removal marker of a task whose removal failed', async () => {
+    // A failed removal keeps the task, so its watch has to come back on the
+    // reconciliation that follows: the marker must not outlive the attempt.
+    tasks.remove.mockRejectedValue(new Error('resource busy or locked'));
+
+    await expect(
+      router()(event(windowFrame), 'tasks.remove', { taskId: worktreeTask.id }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'internal_error' } });
+
+    expect(afterRemoveTask).toHaveBeenCalledWith(worktreeTask.id);
+    expect(tasksChanged).toHaveBeenCalledTimes(1);
   });
 });

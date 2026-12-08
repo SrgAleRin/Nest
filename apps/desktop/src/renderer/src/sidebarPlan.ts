@@ -809,6 +809,17 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
     }
   };
 
+  /**
+   * Every pending creation below a node, in tree order. A collapsed node still
+   * has to show the background work it hides, so it walks its rendered
+   * children instead of only its own operations. Hidden and filtered-out
+   * projects never reach a rendered node, so they stay excluded.
+   */
+  const pendingInSubtree = (rendered: RenderedNode): TaskOperation[] => [
+    ...rendered.pending,
+    ...rendered.children.flatMap(pendingInSubtree),
+  ];
+
   const pushCards = (
     groupItems: WorkspaceItem[],
     section: 'pinned' | 'group' | 'flat',
@@ -909,6 +920,7 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
           ...rendered.badges,
         });
         if (rendered.collapsed) {
+          pushPending(pendingInSubtree(rendered), node.depth + 1);
           visibleItems.push(...subtreeItemsOf(rendered));
           return;
         }
@@ -931,6 +943,7 @@ export function planSidebarRows(input: SidebarPlanInput): SidebarPlanResult {
         ...rendered.badges,
       });
       if (rendered.collapsed) {
+        pushPending(rendered.pending, node.depth + 1);
         visibleItems.push(...subtreeItemsOf(rendered));
         return;
       }

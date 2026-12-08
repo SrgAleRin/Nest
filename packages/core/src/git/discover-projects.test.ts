@@ -7,6 +7,7 @@ import {
   canonicalizeExistingDirectory,
   discoverProjects,
   inspectGitDirectory,
+  resolveMainCheckout,
 } from './discover-projects.js';
 
 /**
@@ -158,6 +159,17 @@ describe('inspectGitDirectory', () => {
   });
 });
 
+describe('resolveMainCheckout', () => {
+  it('returns null for a path that is not a .git directory', async () => {
+    const root = scratch('main-checkout-not-dot-git');
+    const repo = repoWithCommit(path.join(root, 'repo'));
+
+    expect(await resolveMainCheckout(path.join(repo, '.git'))).toBe(await canonical(repo));
+    expect(await resolveMainCheckout(repo)).toBeNull();
+    expect(await resolveMainCheckout(path.join(root, 'missing', '.git'))).toBeNull();
+  });
+});
+
 describe('discoverProjects', () => {
   it('reports a checkout selected directly', async () => {
     const root = scratch('single');
@@ -178,8 +190,21 @@ describe('discoverProjects', () => {
       },
     ]);
     expect(result.enclosingRepoPath).toBeNull();
+    expect(result.rootIsLinkedWorktree).toBe(false);
     expect(result.warnings).toEqual([]);
     expect(result.truncated).toBe(false);
+    expect(result.complete).toBe(true);
+  });
+
+  it('reports a plain repository selected directly as not a linked worktree', async () => {
+    const root = scratch('plain-selected');
+    const repo = repoWithCommit(path.join(root, 'repo'));
+
+    const result = await discoverProjects(repo);
+
+    expect(result.rootIsLinkedWorktree).toBe(false);
+    expect(result.enclosingRepoPath).toBeNull();
+    expect(result.warnings).toEqual([]);
     expect(result.complete).toBe(true);
   });
 
@@ -262,30 +287,41 @@ describe('discoverProjects', () => {
     const main = repoWithCommit(path.join(root, 'main'));
     const linked = path.join(root, 'linked');
     git(['worktree', 'add', '-b', 'feature', linked], main);
-    mkdirSync(path.join(linked, 'src', 'app'), { recursive: true });
-    writeFileSync(path.join(linked, 'src', 'app', 'index.ts'), 'export {};\n', 'utf8');
 
     const selected = await discoverProjects(linked);
+    const mainPath = await canonical(main);
 
     expect(selected.candidates).toEqual([]);
-    expect(selected.enclosingRepoPath).toBeNull();
+    expect(selected.rootIsLinkedWorktree).toBe(true);
+    expect(selected.enclosingRepoPath).toBe(mainPath);
     expect(selected.warnings).toEqual([
       {
         path: await canonical(linked),
         code: 'linked_worktree',
-        message: expect.any(String),
+        message: `This folder is a worktree of ${mainPath}. Add it to that project instead.`,
       },
     ]);
     expect(selected.complete).toBe(true);
+  });
 
-    const inside = await discoverProjects(path.join(linked, 'src'));
+  it('reports the main checkout of a subfolder selected inside a linked worktree', async () => {
+    const root = scratch('worktree-subfolder');
+    const main = repoWithCommit(path.join(root, 'main'));
+    const linked = path.join(root, 'linked');
+    git(['worktree', 'add', '-b', 'feature', linked], main);
+    const selection = path.join(linked, 'src', 'app');
+    mkdirSync(selection, { recursive: true });
+    writeFileSync(path.join(selection, 'index.ts'), 'export {};\n', 'utf8');
 
-    expect(inside.candidates).toEqual([]);
-    expect(inside.enclosingRepoPath).toBeNull();
-    expect(inside.warnings).toHaveLength(1);
-    expect(inside.warnings[0]?.code).toBe('linked_worktree');
-    expect(inside.warnings[0]?.path).toBe(await canonical(path.join(linked, 'src')));
-    expect(inside.complete).toBe(true);
+    const result = await discoverProjects(selection);
+
+    expect(result.candidates).toEqual([]);
+    expect(result.rootIsLinkedWorktree).toBe(true);
+    expect(result.enclosingRepoPath).toBe(await canonical(main));
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]?.code).toBe('linked_worktree');
+    expect(result.warnings[0]?.path).toBe(await canonical(selection));
+    expect(result.complete).toBe(true);
   });
 
   it('reports the enclosing checkout when the selection holds no repository', async () => {

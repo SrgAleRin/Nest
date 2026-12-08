@@ -108,6 +108,33 @@ export interface WorkspaceWatcherOptions {
   largeBurstDebounceMs?: number;
   /** Event count, in one window, at which the longer window takes over. */
   largeBurstThreshold?: number;
+  /** Upper bound on one native subscribe or unsubscribe call. */
+  nativeCallTimeoutMs?: number;
+}
+
+/**
+ * `@parcel/watcher` resolves its calls through a native worker. A worker that
+ * never answers must not stall the serialized chain: a queued `unwatchTask`
+ * would wait forever and keep the user's removal pending with no result.
+ */
+const NATIVE_CALL_TIMEOUT_MS = 5000;
+
+/** The promise's value, or `undefined` once `timeoutMs` passes. */
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  return new Promise<T | undefined>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(undefined), timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 interface Target {
@@ -131,9 +158,18 @@ export class WorkspaceWatcher {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly pendingEventCounts = new Map<string, number>();
   private readonly gitDirs = new Map<string, Promise<string | null>>();
+  /**
+   * Task ids whose workspace is being removed. A removal runs git and then a
+   * fallback `rm`, and the row disappears only at the end, so a `sync` that
+   * lands in between still lists the task. Subscribing it again would put a
+   * fresh native handle on the directory the removal is trying to delete, and
+   * on Windows that makes the removal fail on every attempt.
+   */
+  private readonly removing = new Set<string>();
   private readonly debounceMs: number;
   private readonly largeBurstDebounceMs: number;
   private readonly largeBurstThreshold: number;
+  private readonly nativeCallTimeoutMs: number;
   private pending: Promise<void> = Promise.resolve();
   private closed = false;
 
@@ -144,6 +180,7 @@ export class WorkspaceWatcher {
     this.debounceMs = options.debounceMs ?? DEBOUNCE_MS;
     this.largeBurstDebounceMs = options.largeBurstDebounceMs ?? LARGE_BURST_DEBOUNCE_MS;
     this.largeBurstThreshold = options.largeBurstThreshold ?? LARGE_BURST_EVENTS;
+    this.nativeCallTimeoutMs = options.nativeCallTimeoutMs ?? NATIVE_CALL_TIMEOUT_MS;
   }
 
   /** Reconciles the watched set with the current tasks; safe to call often. */
@@ -159,8 +196,23 @@ export class WorkspaceWatcher {
    * first.
    */
   unwatchTask(taskId: string): Promise<void> {
+    // Marked before the queued drop so any `sync` that runs from now on, even
+    // one that was already queued, leaves the workspace alone.
+    this.removing.add(taskId);
     this.pending = this.pending.then(() => this.dropWorkspace(taskId)).catch(() => {});
-    return this.pending;
+    // Even a step ahead of the drop that never settles (a native call, or a
+    // future await) cannot keep the removal pending: git then reports a busy
+    // directory and keeps the task, which still gives the user an answer.
+    return withTimeout(this.pending, this.nativeCallTimeoutMs).then(() => {});
+  }
+
+  /**
+   * Lifts the removal tombstone of `unwatchTask`. Called once the removal is
+   * settled: a failed one gets its watch back on the next `sync`, a successful
+   * one is gone from the task list and nothing is watched for it.
+   */
+  releaseTask(taskId: string): void {
+    this.removing.delete(taskId);
   }
 
   private async dropWorkspace(taskId: string): Promise<void> {
@@ -174,7 +226,17 @@ export class WorkspaceWatcher {
     const target = this.targets.get(key);
     if (!target) return;
     this.targets.delete(key);
-    await target.subscription?.unsubscribe().catch(() => {});
+    await this.unsubscribe(target.subscription);
+  }
+
+  /** Releases one native watch without waiting on it indefinitely. */
+  private async unsubscribe(subscription: AsyncSubscription | null): Promise<void> {
+    if (!subscription) return;
+    try {
+      await withTimeout(subscription.unsubscribe(), this.nativeCallTimeoutMs);
+    } catch {
+      // A watch that is already gone is as good as a released one.
+    }
   }
 
   async close(): Promise<void> {
@@ -182,14 +244,20 @@ export class WorkspaceWatcher {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.pendingEventCounts.clear();
+    this.removing.clear();
     const targets = [...this.targets.values()];
     this.targets.clear();
     this.gitDirs.clear();
-    await Promise.all(targets.map((target) => target.subscription?.unsubscribe().catch(() => {})));
+    await Promise.all(targets.map((target) => this.unsubscribe(target.subscription)));
   }
 
-  private async reconcile(tasks: Task[]): Promise<void> {
+  private async reconcile(allTasks: Task[]): Promise<void> {
     if (this.closed) return;
+
+    // A task being removed is invisible here: no workspace watch is created for
+    // it and its entry in a shared git dir watch is dropped, so the removal is
+    // never racing a native handle the watcher opened itself.
+    const tasks = allTasks.filter((task) => !this.removing.has(task.id));
 
     const desired = new Map<string, DesiredTarget>();
     for (const task of tasks) {
@@ -237,7 +305,7 @@ export class WorkspaceWatcher {
         continue;
       }
       this.targets.delete(key);
-      await target.subscription?.unsubscribe().catch(() => {});
+      await this.unsubscribe(target.subscription);
     }
 
     for (const [key, target] of desired) {
@@ -246,7 +314,7 @@ export class WorkspaceWatcher {
       const entry: Target = { dir: target.dir, taskIds: target.taskIds, subscription: null };
       let subscription: AsyncSubscription;
       try {
-        subscription = await subscribe(
+        const subscribing = subscribe(
           target.dir,
           (error, events) => {
             if (error || this.closed || events.length === 0) return;
@@ -260,13 +328,24 @@ export class WorkspaceWatcher {
           },
           { ignore: isGitDir ? GIT_DIR_IGNORE : WORKSPACE_IGNORE },
         );
+        const settled = await withTimeout(subscribing, this.nativeCallTimeoutMs);
+        if (!settled) {
+          // The next sync retries the watch; a subscription that arrives after
+          // the deadline is released at once instead of leaking a handle.
+          void subscribing.then(
+            (late) => void late.unsubscribe().catch(() => {}),
+            () => {},
+          );
+          continue;
+        }
+        subscription = settled;
       } catch {
         // A worktree can be removed between listing and watching; the next
         // sync drops it (or retries once its directory exists again).
         continue;
       }
       if (this.closed) {
-        await subscription.unsubscribe().catch(() => {});
+        await this.unsubscribe(subscription);
         return;
       }
       entry.subscription = subscription;

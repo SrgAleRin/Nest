@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -11,6 +11,7 @@ import {
   launchNest,
   openPanelMenu,
   pinWideWindow,
+  removeTempRoot,
   startHarness,
 } from './helpers';
 
@@ -70,7 +71,7 @@ test.beforeAll(() => {
 test.afterAll(async () => {
   await app?.close().catch(() => {});
   try {
-    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    await removeTempRoot(tempRoot);
   } catch {
     // Windows may briefly retain file handles on exit.
   }
@@ -163,7 +164,9 @@ test('reorders tabs, resizes graph split & columns, and asks agent from history 
   const historyDiff = page.locator('[data-testid="history-diff-panel"]');
   await expect(historyDiff).toBeVisible({ timeout: 20_000 });
 
-  const lineAskBtn = historyDiff.locator('[data-testid="history-line-ask"][data-side="new"]').first();
+  const lineAskBtn = historyDiff
+    .locator('[data-testid="history-line-ask"][data-side="new"]')
+    .first();
   await lineAskBtn.hover({ force: true });
   await lineAskBtn.click({ force: true });
 
@@ -187,6 +190,12 @@ test('reorders tabs, resizes graph split & columns, and asks agent from history 
   const firstSessionId = await sessionOptions.first().getAttribute('value');
   expect(firstSessionId).not.toBeNull();
 
+  const harnessPicker = dialog.locator('[data-testid="ask-agent-harness-select"]');
+  if ((await harnessPicker.count()) > 0) {
+    // Pick `fake` explicitly so machines with real CLIs installed still launch
+    // a second Fake harness tab and never spawn a real agent in e2e.
+    await harnessPicker.selectOption('fake');
+  }
   const startNewBtn = dialog.locator('[data-testid="ask-agent-start-session"]');
   await expect(startNewBtn).toBeVisible();
   await startNewBtn.click();

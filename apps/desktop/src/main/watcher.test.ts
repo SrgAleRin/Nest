@@ -92,6 +92,83 @@ describe('WorkspaceWatcher git dir cache', () => {
   });
 });
 
+describe('WorkspaceWatcher close', () => {
+  beforeEach(() => {
+    mocks.subscribe.mockReset();
+    mocks.gitDir.mockReset();
+    mocks.gitDir.mockImplementation(async () => GIT_DIR);
+  });
+
+  it('resolves only after every native subscription is released', async () => {
+    // Quit waits for `close()` before it lets the process exit, so a
+    // subscription that is still open when it resolves is a handle the
+    // filesystem keeps after the app is gone.
+    let releaseUnsubscribe = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseUnsubscribe = resolve;
+    });
+    const unsubscribe = vi.fn(async () => {
+      await gate;
+    });
+    mocks.subscribe.mockImplementation(async () => ({ unsubscribe }));
+
+    const watcher = new WorkspaceWatcher(() => {});
+    await watcher.sync([makeCheckout()]);
+
+    let resolved = false;
+    const closing = watcher.close().then(() => {
+      resolved = true;
+    });
+    // The workspace and its git dir are watched separately.
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+
+    releaseUnsubscribe();
+    await closing;
+    expect(resolved).toBe(true);
+  });
+
+  it('releases a subscription that a sync still in flight created after close', async () => {
+    let releaseSubscribe = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseSubscribe = resolve;
+    });
+    const subscriptions: Array<{ unsubscribe: ReturnType<typeof vi.fn> }> = [];
+    mocks.subscribe.mockImplementation(async () => {
+      const subscription = { unsubscribe: vi.fn(async () => {}) };
+      subscriptions.push(subscription);
+      await gate;
+      return subscription;
+    });
+
+    const watcher = new WorkspaceWatcher(() => {});
+    const syncing = watcher.sync([makeCheckout()]);
+    await vi.waitFor(() => expect(mocks.subscribe).toHaveBeenCalled());
+
+    const closing = watcher.close();
+    releaseSubscribe();
+    await Promise.all([syncing, closing]);
+
+    // A watch that `subscribe` already opened must not survive the close, and
+    // the ones the closed watcher never got to start are not opened at all.
+    expect(subscriptions.length).toBeGreaterThan(0);
+    for (const subscription of subscriptions) {
+      expect(subscription.unsubscribe).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('ignores a sync that arrives after close', async () => {
+    mocks.subscribe.mockImplementation(async () => ({ unsubscribe: async () => {} }));
+
+    const watcher = new WorkspaceWatcher(() => {});
+    await watcher.close();
+    await watcher.sync([makeCheckout()]);
+
+    expect(mocks.subscribe).not.toHaveBeenCalled();
+  });
+});
+
 describe('isIgnoredGitDirEvent', () => {
   it('ignores object, log and lfs churn below the git dir', () => {
     expect(isIgnoredGitDirEvent('/repo/.git/objects/ab/cdef0123', '/repo/.git')).toBe(true);
@@ -383,5 +460,197 @@ describe('WorkspaceWatcher debounce', () => {
     await watcher.close();
     await vi.advanceTimersByTimeAsync(1000);
     expect(emit).not.toHaveBeenCalled();
+  });
+});
+
+describe('WorkspaceWatcher removal tombstone', () => {
+  const WORKTREE_PATH = 'C:/repo/worktrees/fix-login';
+  const registrations: WatchRegistration[] = [];
+
+  function makeWorktree(overrides: Partial<Task> = {}): Task {
+    return makeCheckout({
+      id: 'task-work',
+      kind: 'worktree',
+      slug: 'fix-login',
+      title: 'Fix login',
+      branch: 'nest/fix-login',
+      workspacePath: WORKTREE_PATH,
+      ...overrides,
+    });
+  }
+
+  function registrationFor(dir: string): WatchRegistration {
+    const found = registrations.find((entry) => entry.dir === dir);
+    if (!found) throw new Error(`no watcher registered for ${dir}`);
+    return found;
+  }
+
+  /** Directories the watcher subscribed to, in order. */
+  function watchedDirs(): string[] {
+    return registrations.map((entry) => entry.dir);
+  }
+
+  beforeEach(() => {
+    registrations.length = 0;
+    mocks.subscribe.mockReset();
+    mocks.gitDir.mockReset();
+    mocks.subscribe.mockImplementation(
+      async (dir: string, callback: WatchCallback, options: { ignore: string[] }) => {
+        registrations.push({ dir, callback, ignore: options.ignore });
+        return { unsubscribe: async () => {} };
+      },
+    );
+    mocks.gitDir.mockImplementation(async () => GIT_DIR);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('does not subscribe the directory of a task being removed', async () => {
+    const watcher = new WorkspaceWatcher(() => {});
+    const tasks = [makeCheckout(), makeWorktree()];
+    await watcher.sync(tasks);
+    expect(watchedDirs()).toEqual([REPO_PATH, WORKTREE_PATH, GIT_DIR]);
+
+    await watcher.unwatchTask('task-work');
+    // The row survives until git has finished, so a sync that runs while the
+    // removal is in flight still lists the task: it must not open a fresh
+    // native handle on the directory the removal is deleting.
+    await watcher.sync(tasks);
+
+    expect(watchedDirs()).toEqual([REPO_PATH, WORKTREE_PATH, GIT_DIR]);
+
+    await watcher.close();
+  });
+
+  it('watches the task again once the removal is released', async () => {
+    const watcher = new WorkspaceWatcher(() => {});
+    const tasks = [makeCheckout(), makeWorktree()];
+    await watcher.sync(tasks);
+    await watcher.unwatchTask('task-work');
+    await watcher.sync(tasks);
+
+    // The removal failed and the task is kept, so its watch comes back.
+    watcher.releaseTask('task-work');
+    await watcher.sync(tasks);
+
+    expect(watchedDirs()).toEqual([REPO_PATH, WORKTREE_PATH, GIT_DIR, WORKTREE_PATH]);
+
+    await watcher.close();
+  });
+
+  it('drops a tombstoned task from a watch it still shares with its project', async () => {
+    vi.useFakeTimers();
+    const emit = vi.fn();
+    const watcher = new WorkspaceWatcher(emit, { debounceMs: 20 });
+    const tasks = [makeCheckout(), makeWorktree()];
+    await watcher.sync(tasks);
+
+    await watcher.unwatchTask('task-work');
+    await watcher.sync(tasks);
+
+    // The shared git dir watch stays, because the checkout still uses it, but
+    // the removed task is no longer reported from it.
+    registrationFor(GIT_DIR).callback(null, [{ path: `${GIT_DIR}/HEAD`, type: 'update' }]);
+    await vi.advanceTimersByTimeAsync(21);
+
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith({ type: 'git:changed', taskId: 'task-1' });
+
+    await watcher.close();
+  });
+});
+
+describe('WorkspaceWatcher removal with a stalled native call', () => {
+  const nativeCallTimeoutMs = 100;
+
+  beforeEach(() => {
+    mocks.subscribe.mockReset();
+    mocks.gitDir.mockReset();
+    mocks.gitDir.mockImplementation(async () => GIT_DIR);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('does not let an unsubscribe that never settles keep a removal pending', async () => {
+    const stalled = new Promise<void>(() => {});
+    const unsubscribe = vi.fn(() => stalled);
+    mocks.subscribe.mockImplementation(async () => ({ unsubscribe }));
+
+    const watcher = new WorkspaceWatcher(() => {}, { nativeCallTimeoutMs });
+    await watcher.sync([makeCheckout()]);
+
+    vi.useFakeTimers();
+    let unwatched = false;
+    const unwatch = watcher.unwatchTask('task-1').then(() => {
+      unwatched = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(nativeCallTimeoutMs - 1);
+    expect(unwatched).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await unwatch;
+    expect(unwatched).toBe(true);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    // The serialized chain moved on: a later sync watches the task again
+    // instead of queueing behind the stalled native call forever.
+    mocks.subscribe.mockImplementation(async () => ({ unsubscribe: async () => {} }));
+    // The removal is over (here it failed), so the watch comes back.
+    watcher.releaseTask('task-1');
+    await watcher.sync([makeCheckout()]);
+    // One workspace watch plus the shared git dir watch, and the workspace
+    // watch again after the removal: the chain kept moving.
+    expect(mocks.subscribe).toHaveBeenCalledTimes(3);
+
+    // The shared git dir watch still carries the stalled subscription, so
+    // close is bounded by the same limit instead of waiting forever.
+    const closing = watcher.close();
+    await vi.advanceTimersByTimeAsync(nativeCallTimeoutMs);
+    await closing;
+  });
+
+  it('does not let a subscribe that never settles keep a removal pending', async () => {
+    let resolveLate: ((subscription: { unsubscribe: () => Promise<void> }) => void) | undefined;
+    mocks.subscribe.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    const lateUnsubscribe = vi.fn(async () => {});
+
+    const watcher = new WorkspaceWatcher(() => {}, { nativeCallTimeoutMs });
+
+    vi.useFakeTimers();
+    const sync = watcher.sync([makeCheckout()]);
+    // Let the reconcile reach the stalled native subscribe before the removal
+    // starts: a sync queued behind the tombstone would not subscribe at all.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.subscribe).toHaveBeenCalled();
+    let unwatched = false;
+    const unwatch = watcher.unwatchTask('task-1').then(() => {
+      unwatched = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(nativeCallTimeoutMs - 1);
+    expect(unwatched).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await unwatch;
+    expect(unwatched).toBe(true);
+    // Both the workspace and the git dir watch wait on the same stalled mock.
+    await vi.advanceTimersByTimeAsync(nativeCallTimeoutMs);
+    await sync;
+
+    // A subscription that arrives after the deadline is released at once.
+    expect(resolveLate).toBeTypeOf('function');
+    resolveLate?.({ unsubscribe: lateUnsubscribe });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lateUnsubscribe).toHaveBeenCalledTimes(1);
+
+    await watcher.close();
   });
 });

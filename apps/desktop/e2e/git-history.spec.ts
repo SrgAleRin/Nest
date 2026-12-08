@@ -1,10 +1,17 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { centerTab, git, openPanelMenu, pinWideWindow } from './helpers';
+import {
+  centerTab,
+  electronArgs,
+  git,
+  openPanelMenu,
+  pinWideWindow,
+  removeTempRoot,
+} from './helpers';
 
 declare global {
   interface Window {
@@ -82,7 +89,7 @@ test.beforeAll(() => {
 
 test.afterAll(async () => {
   await app?.close().catch(() => {});
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+  await removeTempRoot(tempRoot);
 });
 
 test('reads the graph, a commit and another branch without leaving main', async () => {
@@ -90,7 +97,7 @@ test('reads the graph, a commit and another branch without leaving main', async 
   delete env.ELECTRON_RUN_AS_NODE;
 
   app = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,

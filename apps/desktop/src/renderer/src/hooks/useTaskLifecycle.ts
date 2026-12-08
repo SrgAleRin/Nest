@@ -23,6 +23,7 @@ import type { GitSnapshotStore } from '../state/gitSnapshot';
 import { rememberSession, type SessionTabs } from '../state/sessionTabs';
 import { upsertSession, type SessionsState } from '../state/sessions';
 import { settleOperation, startOperation, type TaskOperations } from '../state/taskOperations';
+import { finishRemoval, isRemoving, startRemoval, type TaskRemovals } from '../state/taskRemovals';
 import { errorMessage, shortPath, upsert } from '../utils';
 import type { Notify } from './useAppBootstrap';
 
@@ -45,7 +46,7 @@ export interface TaskLifecycleDeps {
 }
 
 /** Which state the import dialog is in. */
-export type ImportDialogMode = 'preview' | 'no-results' | 'partial';
+export type ImportDialogMode = 'preview' | 'no-results' | 'partial' | 'linked-worktree';
 
 /**
  * What the import dialog shows: the discovery preview, the explanation of a
@@ -85,7 +86,9 @@ export interface TaskLifecycle {
   newTaskWarning: string | null;
   deleteTaskTarget: Task | null;
   setDeleteTaskTarget: Dispatch<SetStateAction<Task | null>>;
-  deleteTaskBusy: boolean;
+  /** Worktree deletions in flight, keyed by task id; the tree shows a row. */
+  removingTasks: TaskRemovals;
+  setRemovingTasks: Dispatch<SetStateAction<TaskRemovals>>;
   removeProjectTarget: Project | null;
   setRemoveProjectTarget: Dispatch<SetStateAction<Project | null>>;
   removeProjectBusy: boolean;
@@ -101,6 +104,8 @@ export interface TaskLifecycle {
   confirmImport: (selectedPaths: string[]) => Promise<void>;
   addEnclosingRepository: () => Promise<void>;
   closeImportDialog: () => void;
+  /** Registers the linked worktrees git reports, then reloads the tree. */
+  rescanWorktrees: (projectId?: string) => Promise<void>;
   removeRoot: (rootIds: string[], label: string) => Promise<void>;
   confirmRemoveProject: () => Promise<void>;
   saveProjectSettings: (patch: ProjectSettingsPatch) => Promise<void>;
@@ -194,7 +199,7 @@ export function useTaskLifecycle({
   /** Branch the `New task` dialog starts from, when a branch inspector opened it. */
   const [newTaskBaseRef, setNewTaskBaseRef] = useState<string | null>(null);
   const [deleteTaskTarget, setDeleteTaskTarget] = useState<Task | null>(null);
-  const [deleteTaskBusy, setDeleteTaskBusy] = useState(false);
+  const [removingTasks, setRemovingTasks] = useState<TaskRemovals>({});
   const [removeProjectTarget, setRemoveProjectTarget] = useState<Project | null>(null);
   const [removeProjectBusy, setRemoveProjectBusy] = useState(false);
   const [projectSettingsTarget, setProjectSettingsTarget] = useState<Project | null>(null);
@@ -236,6 +241,34 @@ export function useTaskLifecycle({
     async (path: string) => {
       try {
         const discovery = await client.invoke('projects.discover', { path });
+
+        // The picked folder is a linked worktree: it is adopted as a task of
+        // the repository that owns it, never added as a project of its own.
+        if (discovery.rootIsLinkedWorktree === true) {
+          if (discovery.enclosingProjectId) {
+            const task = await client.invoke('tasks.adoptWorktree', { path: discovery.rootPath });
+            const alreadyInNest = tasksRef.current.some((candidate) => candidate.id === task.id);
+            setTasks((prev) => upsert(prev, task));
+            setSelectedTaskId(task.id);
+            const project = projects.find((candidate) => candidate.id === task.projectId);
+            if (alreadyInNest) {
+              notify('info', 'That worktree is already in Nest');
+            } else {
+              notify('info', `Added worktree ${task.title} to ${project?.name ?? 'the project'}`);
+            }
+            return;
+          }
+          setImportProjects({
+            mode: 'linked-worktree',
+            discovery,
+            selectedPaths: [],
+            busy: false,
+            error: null,
+            result: null,
+          });
+          return;
+        }
+
         const candidates = discovery.candidates;
         const first = candidates[0];
 
@@ -287,7 +320,16 @@ export function useTaskLifecycle({
         notify('error', errorMessage(error));
       }
     },
-    [client, notify, selectExistingCheckout, setProjects, setSelectedTaskId, setTasks],
+    [
+      client,
+      notify,
+      projects,
+      selectExistingCheckout,
+      setProjects,
+      setSelectedTaskId,
+      setTasks,
+      tasksRef,
+    ],
   );
 
   const addProject = useCallback(async () => {
@@ -371,13 +413,43 @@ export function useTaskLifecycle({
     [client, importProjects, notify, refreshAll, setSelectedTaskId],
   );
 
-  /** The no-results dialog offers the checkout that contains the folder. */
+  /**
+   * The no-results and linked-worktree dialogs offer the repository that
+   * contains the folder. Adding it also registers its worktrees, so the one the
+   * user picked is selected afterwards instead of being left unregistered.
+   */
   const addEnclosingRepository = useCallback(async () => {
     const enclosing = importProjects?.discovery.enclosingRepoPath ?? null;
     if (!enclosing) return;
+    const worktreePath = importProjects?.discovery.rootIsLinkedWorktree
+      ? importProjects.discovery.rootPath
+      : null;
     setImportProjects(null);
     await addProjectPath(enclosing);
-  }, [addProjectPath, importProjects]);
+    if (!worktreePath) return;
+    try {
+      const task = await client.invoke('tasks.adoptWorktree', { path: worktreePath });
+      setTasks((prev) => upsert(prev, task));
+      setSelectedTaskId(task.id);
+    } catch (error) {
+      // The repository is registered either way; a failed adopt is a toast.
+      notify('error', errorMessage(error));
+    }
+  }, [addProjectPath, client, importProjects, notify, setSelectedTaskId, setTasks]);
+
+  /** Registers worktrees created outside Nest, then reloads the tree. */
+  const rescanWorktrees = useCallback(
+    async (projectId?: string) => {
+      try {
+        const result = await client.invoke('tasks.syncWorktrees', projectId ? { projectId } : {});
+        await refreshAll();
+        notify('info', result.changed ? 'Found new worktrees' : 'No new worktrees');
+      } catch (error) {
+        notify('error', errorMessage(error));
+      }
+    },
+    [client, notify, refreshAll],
+  );
 
   /**
    * Removes saved folder groupings only. Projects, tasks and the folders on
@@ -549,6 +621,7 @@ export function useTaskLifecycle({
           ...(submission.parentDir ? { parentDir: submission.parentDir } : {}),
           ...(submission.folderName ? { folderName: submission.folderName } : {}),
           ...(submission.branch ? { branch: submission.branch } : {}),
+          ...(submission.reuseBranch ? { reuseBranch: true } : {}),
           ...(submission.setupScript !== undefined ? { setupScript: submission.setupScript } : {}),
         });
         // Cancelled meanwhile: core removed (or is removing) these artefacts, so
@@ -564,11 +637,17 @@ export function useTaskLifecycle({
           ),
         );
         setSelectedTaskId((current) => taskToSelect(current, selectedAtSubmit, task.id));
-        if (task.setupError) {
-          notify('warn', `Created ${task.branch}, but setup failed: ${task.setupError}`);
-        } else {
-          notify('info', `Created ${task.branch} in ${shortPath(task.workspacePath, 48)}`);
-        }
+        // A dialog still open shows the outcome itself; a background creation
+        // gets an action so the user can jump to the task it just made.
+        notify(
+          task.setupError ? 'warn' : 'info',
+          task.setupError
+            ? `Created ${task.branch}, but setup failed: ${task.setupError}`
+            : `Created ${task.branch} in ${shortPath(task.workspacePath, 48)}`,
+          newTaskModalOpenRef.current
+            ? undefined
+            : { label: 'Open', onClick: () => setSelectedTaskId(task.id) },
+        );
 
         const harnessId = submission.harnessId;
         if (!submission.start || !harnessId) {
@@ -680,17 +759,23 @@ export function useTaskLifecycle({
     [client, notify, setSelectedTaskId, setSessionState, setSessionTabs],
   );
 
-  /** The deletion dialog already named what would be lost; this runs it. */
+  /**
+   * The deletion dialog already named what would be lost; this runs it in the
+   * background. The dialog closes at once and the tree keeps a pending row for
+   * the task until the removal settles, because git and the PTYs take a while.
+   */
   const confirmDeleteTask = useCallback(
     async (options: DeleteTaskOptions) => {
       const task = deleteTaskTarget;
       if (!task) return;
-      setDeleteTaskBusy(true);
+      if (isRemoving(removingTasks, task.id)) return;
 
-      const remove = async (force: boolean) => {
+      setDeleteTaskTarget(null);
+      setRemovingTasks((prev) => startRemoval(prev, task.id));
+      try {
         await client.invoke('tasks.remove', {
           taskId: task.id,
-          force,
+          force: options.force,
           deleteBranch: options.deleteBranch,
         });
         setTasks((prev) => prev.filter((candidate) => candidate.id !== task.id));
@@ -705,29 +790,22 @@ export function useTaskLifecycle({
           delete next[task.id];
           return next;
         });
-        setDeleteTaskTarget(null);
         await refreshAll();
-      };
-
-      try {
-        await remove(options.force);
+        notify('info', `Deleted ${task.title}`);
       } catch (error) {
         // A change may have appeared between the dialog's status read and the
-        // removal; the user already agreed to lose the worktree.
+        // removal: the user decides again, with the force option spelled out.
         if (error instanceof Error && error.name === 'workspace_dirty') {
-          try {
-            await remove(true);
-          } catch (forceError) {
-            notify('error', errorMessage(forceError));
-          }
+          setDeleteTaskTarget(task);
+          notify('warn', 'The worktree changed since it was checked — confirm a force delete');
         } else {
           notify('error', errorMessage(error));
         }
       } finally {
-        setDeleteTaskBusy(false);
+        setRemovingTasks((prev) => finishRemoval(prev, task.id));
       }
     },
-    [centerTabs, client, deleteTaskTarget, gitStore, notify, refreshAll, setTasks],
+    [centerTabs, client, deleteTaskTarget, gitStore, notify, refreshAll, removingTasks, setTasks],
   );
 
   /** Selecting a workspace also clears the "new activity" flag it carries. */
@@ -1117,7 +1195,8 @@ export function useTaskLifecycle({
     newTaskWarning,
     deleteTaskTarget,
     setDeleteTaskTarget,
-    deleteTaskBusy,
+    removingTasks,
+    setRemovingTasks,
     removeProjectTarget,
     setRemoveProjectTarget,
     removeProjectBusy,
@@ -1132,6 +1211,7 @@ export function useTaskLifecycle({
     confirmImport,
     addEnclosingRepository,
     closeImportDialog,
+    rescanWorktrees,
     removeRoot,
     confirmRemoveProject,
     saveProjectSettings,

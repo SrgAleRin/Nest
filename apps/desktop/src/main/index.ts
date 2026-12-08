@@ -52,7 +52,16 @@ let watcher: WorkspaceWatcher | null = null;
 let updates: UpdateService | null = null;
 let plugins: PluginRuntimeManager | null = null;
 let shuttingDown = false;
+let resourcesReleased = false;
 let quitting = false;
+
+/**
+ * How long Quit waits for the workspace watches to release their native
+ * handles. Closing them is a filesystem call that returns at once in practice;
+ * the bound only keeps a stuck watch from trapping the user in an app that
+ * will not close.
+ */
+const RELEASE_TIMEOUT_MS = 2_000;
 
 // Safe mode keeps every plugin window closed: the renderer then shows only
 // built-in UI, and nothing untrusted is evaluated.
@@ -97,6 +106,40 @@ function appearanceScript(
   const remove = ${JSON.stringify(plan.removeProperties)};
   for (const property of remove) root.style.removeProperty(property);
 })();`;
+}
+
+/**
+ * Releases every handle Nest holds on the filesystem and on child processes:
+ * workspace watches, plugin window sandboxes, PTY sessions and the database.
+ *
+ * The watches are native subscriptions, so releasing them is asynchronous. The
+ * caller waits for them, so quitting ends after the handles are gone instead of
+ * leaving them to process teardown while the next process touches the same
+ * folders.
+ */
+function releaseResources(): Promise<void> {
+  updates?.stop();
+  updates = null;
+  plugins?.stopAll();
+  plugins = null;
+  const watchesClosed = watcher?.close().catch(() => {}) ?? Promise.resolve();
+  watcher = null;
+  core?.close();
+  core = null;
+  return watchesClosed;
+}
+
+/** Resolves with `work` or when `ms` runs out, whichever comes first. */
+function withTimeout(work: Promise<void>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+    const settle = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    void work.then(settle, settle);
+  });
 }
 
 function createWindow(): void {
@@ -303,6 +346,7 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       beforeRemoveTask: async (taskId) => {
         await watcher?.unwatchTask(taskId);
       },
+      afterRemoveTask: (taskId) => watcher?.releaseTask(taskId),
       showNotification: (input) =>
         showNotification(input, (sessionId) => {
           showWindow();
@@ -334,19 +378,20 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
     // close. app.quit() from the tray still exits normally.
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
     quitting = true;
     tray?.destroy();
     tray = null;
+    if (resourcesReleased) return;
+    // Quit waits for the release to finish, so the process does not exit while
+    // a watch on a workspace it was told to leave is still open. A second Quit
+    // request while that runs must not skip the wait either.
+    event.preventDefault();
     if (shuttingDown) return;
     shuttingDown = true;
-    updates?.stop();
-    updates = null;
-    plugins?.stopAll();
-    plugins = null;
-    void watcher?.close();
-    watcher = null;
-    core?.close();
-    core = null;
+    void withTimeout(releaseResources(), RELEASE_TIMEOUT_MS).then(() => {
+      resourcesReleased = true;
+      app.quit();
+    });
   });
 }

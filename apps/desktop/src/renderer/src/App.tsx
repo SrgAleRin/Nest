@@ -219,7 +219,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     newTaskWarning,
     deleteTaskTarget,
     setDeleteTaskTarget,
-    deleteTaskBusy,
+    removingTasks,
     removeProjectTarget,
     setRemoveProjectTarget,
     removeProjectBusy,
@@ -259,6 +259,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     revealTask,
     copyText,
     abortOperation,
+    rescanWorktrees,
   } = useTaskLifecycle({
     client,
     notify,
@@ -276,6 +277,14 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     gitStore,
     centerTabs,
   });
+
+  // A workspace that is being removed must not be polled: a `git status` child
+  // with its working directory inside the worktree keeps the folder handle open
+  // on Windows, so the removal would fail with `EBUSY`. The store drops the
+  // snapshot of a task that enters the set and skips every read of it.
+  useEffect(() => {
+    gitStore.setRemovingTasks(Object.keys(removingTasks));
+  }, [gitStore, removingTasks]);
 
   const selectedTask = tasks.find((task) => task.id === selectedTaskId) ?? null;
   const gitVersion = selectedTaskId ? (gitVersions[selectedTaskId] ?? 0) : 0;
@@ -532,6 +541,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     resumeSession,
     openNewTask,
     addProject,
+    rescanWorktrees,
     updateTask,
     archiveTask,
     setupTask,
@@ -916,6 +926,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           selectedSessionId={selectedSessionId}
           unread={unread}
           operations={operations}
+          removingTasks={removingTasks}
           startFailures={startFailures}
           open={leftLayout.open}
           drawer={leftLayout.drawer}
@@ -936,6 +947,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onAddProject={() => void addProject()}
           onAddProjectPath={(path) => void addProjectPath(path)}
           onOpenCheckout={(projectId) => void openCheckout(projectId)}
+          onRescanWorktrees={(projectId) => void rescanWorktrees(projectId)}
           onUpdateProject={(project, patch) => void updateProject(project, patch)}
           onOpenProjectSettings={(project) => {
             setProjectSettingsError(null);
@@ -1114,11 +1126,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           client={client}
           task={deleteTaskTarget}
           project={projects.find((project) => project.id === deleteTaskTarget.projectId) ?? null}
-          busy={deleteTaskBusy}
           onConfirm={(options) => void confirmDeleteTask(options)}
-          onCancel={() => {
-            if (!deleteTaskBusy) setDeleteTaskTarget(null);
-          }}
+          onCancel={() => setDeleteTaskTarget(null)}
         />
       ) : null}
 

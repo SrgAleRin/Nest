@@ -2,9 +2,39 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createCore, type Core } from '../index.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createCore, NestError, type Core } from '../index.js';
 import '../../test/gitEnv.js';
+
+/**
+ * Every git command the services spawn is recorded here, so a call that must be
+ * refused before anything runs can prove it never reached a child process. The
+ * wrappers keep the real implementation.
+ */
+const spawned = vi.hoisted(() => ({ calls: [] as string[][] }));
+
+vi.mock('../git/exec.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../git/exec.js')>();
+  return {
+    ...actual,
+    git: (...args: Parameters<typeof actual.git>) => {
+      spawned.calls.push(args[1]);
+      return actual.git(...args);
+    },
+    gitRead: (...args: Parameters<typeof actual.gitRead>) => {
+      spawned.calls.push(args[1]);
+      return actual.gitRead(...args);
+    },
+    gitOrNull: (...args: Parameters<typeof actual.gitOrNull>) => {
+      spawned.calls.push(args[1]);
+      return actual.gitOrNull(...args);
+    },
+    gitReadOrNull: (...args: Parameters<typeof actual.gitReadOrNull>) => {
+      spawned.calls.push(args[1]);
+      return actual.gitReadOrNull(...args);
+    },
+  };
+});
 
 // realpath expands Windows 8.3 names (RUNNER~1) so git output and the task
 // workspace path are the same string.
@@ -138,5 +168,55 @@ describe('mergedIntoBase', () => {
     expect(status.branch).toBe(task.branch);
     expect(status.mergedIntoBase).toBe(false);
     expect((await core!.git.statusWithCounts(task.id)).mergedIntoBase).toBe(false);
+  });
+});
+
+describe('a removal in flight', () => {
+  /**
+   * A git child spawned with its working directory inside the worktree being
+   * removed keeps the folder handle open on Windows, so the removal fails with
+   * `EBUSY`. Every method that would enter the workspace has to refuse instead.
+   */
+  it('refuses to run git inside the workspace being removed', async () => {
+    const task = await core!.tasks.create({
+      projectId,
+      title: 'Removing worktree',
+      baseRef: 'main',
+    });
+    const removing = vi.spyOn(core!.tasks, 'isRemoving').mockReturnValue(true);
+    spawned.calls.length = 0;
+    try {
+      const statusFailure = await core!.git.status(task.id).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(statusFailure).toBeInstanceOf(NestError);
+      expect((statusFailure as NestError).code).toBe('task_removing');
+      expect((statusFailure as NestError).message).toBe('This workspace is being removed');
+
+      const branchesFailure = await core!.git.branches(task.id).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect((branchesFailure as NestError).code).toBe('task_removing');
+      // Nothing was spawned at all: the guard runs before the first child.
+      expect(spawned.calls).toEqual([]);
+    } finally {
+      removing.mockRestore();
+    }
+  });
+
+  it('runs git again once the removal flag is gone', async () => {
+    const task = await core!.tasks.create({
+      projectId,
+      title: 'Kept worktree',
+      baseRef: 'main',
+    });
+    const removing = vi.spyOn(core!.tasks, 'isRemoving').mockReturnValue(true);
+    await expect(core!.git.status(task.id)).rejects.toMatchObject({ code: 'task_removing' });
+    removing.mockRestore();
+
+    const status = await core!.git.status(task.id);
+    expect(status.branch).toBe(task.branch);
   });
 });

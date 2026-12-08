@@ -14,6 +14,7 @@ import {
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
 import { baseRefExists, currentBranch } from '../git/base.js';
+import { inspectGitDirectory, resolveMainCheckout } from '../git/discover-projects.js';
 import { git, gitOrNull } from '../git/exec.js';
 import { listLinkedWorktrees } from '../git/worktrees.js';
 import { isInside } from '../paths.js';
@@ -36,6 +37,8 @@ export interface CreateTaskInput {
   folderName?: string;
   /** New git branch for the worktree; independent of `folderName`. */
   branch?: string;
+  /** Create the worktree on an existing local branch instead of creating a new one. */
+  reuseBranch?: boolean;
   /** Replaces the project setup script when provided (undefined keeps it). */
   setupScript?: string | null;
   /**
@@ -52,6 +55,8 @@ export interface PreviewTaskInput {
   parentDir?: string;
   folderName?: string;
   branch?: string;
+  /** Create the worktree on an existing local branch instead of creating a new one. */
+  reuseBranch?: boolean;
 }
 
 /**
@@ -73,6 +78,14 @@ interface WorkspacePlan {
   branchAvailable: boolean;
   branchError: string | null;
   branchCode: string | null;
+  /** True when the explicit branch already exists in git. */
+  branchExists: boolean;
+  /** True when another worktree or task already holds the branch. */
+  branchInUse: boolean;
+  /** Workspace holding the branch, when git can name one. */
+  branchWorktreePath: string | null;
+  /** True when the branch exists and nobody holds it, so it can be reused. */
+  branchReusable: boolean;
 }
 
 /**
@@ -93,6 +106,44 @@ const OPERATION_TTL_MS = 5 * 60_000;
 const MAX_SETTLED_OPERATIONS = 20;
 
 const FETCH_TIMEOUT_MS = 10_000;
+
+/**
+ * Upper bound on the `rm` fallback of a worktree removal. `fs.rm` retries a
+ * locked directory, but on Windows a handle that is never released makes it
+ * stop settling at all, and the renderer's removal would wait forever.
+ */
+const REMOVE_FALLBACK_TIMEOUT_MS = 15_000;
+
+/**
+ * Removes a directory tree, but never longer than
+ * `REMOVE_FALLBACK_TIMEOUT_MS`: a stalled `rm` rejects with
+ * `worktree_remove_failed` naming the path so the caller's retry loop keeps
+ * moving and the user always gets an answer.
+ */
+export async function removeDirectoryBounded(dirPath: string): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new NestError(
+          'worktree_remove_failed',
+          `Could not remove worktree ${dirPath}`,
+          `Removing ${dirPath} did not finish within ${REMOVE_FALLBACK_TIMEOUT_MS / 1000} ` +
+            'seconds. Close anything using files in it and retry.',
+        ),
+      );
+    }, REMOVE_FALLBACK_TIMEOUT_MS);
+    timer.unref?.();
+  });
+  try {
+    await Promise.race([
+      rm(dirPath, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 }),
+      deadline,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 /** The settings that shape where and how a new worktree is created. */
 export interface TaskWorkspaceSettings {
@@ -116,6 +167,12 @@ export class TaskService {
   private readonly creating = new Map<string, Promise<unknown>>();
   /** Live and recently finished creations, keyed by the renderer's operation id. */
   private readonly operations = new Map<string, Operation>();
+  /**
+   * Tasks whose removal is in flight. While a removal runs, nobody may spawn a
+   * child process with its working directory inside that workspace: on Windows
+   * such a process keeps the folder handle open and `rmdir` fails with `EBUSY`.
+   */
+  private readonly removing = new Set<string>();
 
   constructor(
     private readonly db: Db,
@@ -215,6 +272,10 @@ export class TaskService {
       workspacePathError: plan.workspacePathError,
       branchAvailable: plan.branchAvailable,
       branchError: plan.branchError,
+      branchExists: plan.branchExists,
+      branchInUse: plan.branchInUse,
+      branchWorktreePath: plan.branchWorktreePath,
+      branchReusable: plan.branchReusable,
     };
   }
 
@@ -272,6 +333,15 @@ export class TaskService {
     }
   }
 
+  /**
+   * Registers every live linked worktree git reports; one project when
+   * `projectId` is given.
+   */
+  async syncWorktrees(projectId?: string): Promise<boolean> {
+    if (projectId) return this.registerLinkedWorktrees(this.projects.get(projectId));
+    return this.syncLinkedWorktrees();
+  }
+
   async syncLinkedWorktrees(): Promise<boolean> {
     const projects = this.projects.list();
     let changed = false;
@@ -310,6 +380,74 @@ export class TaskService {
         slugs.add(slug);
       }
       return true;
+    });
+  }
+
+  /**
+   * Registers one existing linked worktree of a registered project as a task.
+   * Nothing is created on disk: git has to list the worktree and its main
+   * checkout has to be a project already. A worktree that is already registered
+   * returns its existing task instead of an error. The row is inserted through
+   * the same per-project queue a creation uses, so two adoptions cannot race for
+   * a slug or a workspace path.
+   */
+  async adoptWorktree(worktreePath: string): Promise<Task> {
+    const inspected = await inspectGitDirectory(worktreePath);
+    if (inspected.kind !== 'linked_worktree' && inspected.kind !== 'nested_inside_repo') {
+      throw new NestError('not_a_linked_worktree', `${worktreePath} is not a linked git worktree`);
+    }
+    // A folder inside a linked worktree resolves to that worktree; a plain
+    // subfolder of a main checkout is not a worktree at all.
+    if (inspected.kind === 'nested_inside_repo' && !inspected.isLinkedWorktree) {
+      throw new NestError('not_a_linked_worktree', `${worktreePath} is not a linked git worktree`);
+    }
+    const root = inspected.topLevel;
+
+    const mainPath = await resolveMainCheckout(inspected.gitCommonDir);
+    if (!mainPath) {
+      throw new NestError('not_a_linked_worktree', `${worktreePath} has no main checkout`);
+    }
+
+    const project = this.projects.findByPath(mainPath);
+    if (!project) {
+      throw new NestError(
+        'worktree_project_missing',
+        `Add ${mainPath} to Nest before adopting this worktree`,
+      );
+    }
+
+    return this.queueRegistration(project.id, async () => {
+      const tasks = this.list(project.id);
+      const claimed = normalizePath(root);
+      const existing = tasks.find((task) => normalizePath(task.workspacePath) === claimed);
+      if (existing) return existing;
+
+      // Git decides whether the folder is still a live worktree; it may also
+      // answer with an alias of the path, so only normalized paths are compared.
+      const linked = await listLinkedWorktrees(
+        project.path,
+        tasks.map((task) => task.workspacePath),
+      );
+      const entry = linked.find((candidate) => normalizePath(candidate.path) === claimed);
+      if (!entry) {
+        throw new NestError(
+          'not_a_linked_worktree',
+          `${root} is not a live worktree of ${project.name}`,
+        );
+      }
+
+      const id = newId();
+      const title = path.basename(entry.path);
+      insertWorktreeTask(this.db, {
+        id,
+        projectId: project.id,
+        slug: nextTaskSlug(title, new Set(tasks.map((task) => task.slug))),
+        title,
+        branch: entry.branch,
+        baseRef: null,
+        workspacePath: entry.path,
+      });
+      return this.get(id);
     });
   }
 
@@ -399,24 +537,36 @@ export class TaskService {
     }
     this.throwIfAborted(operation);
 
-    const base = await this.resolveBase(project, input.baseRef);
+    // A reused branch already carries its own history, so there is no base to
+    // resolve and no new branch to create: the worktree is simply checked out
+    // on it.
+    const reuse = input.reuseBranch === true;
+    let base: string | null = null;
+    // --no-track keeps base and upstream apart: nest/<slug> starts at
+    // origin/main without inheriting it as its own upstream, so push.default
+    // cannot turn the first push into an update of main. A reused branch needs
+    // none of that: it is checked out as it is, with no base and no -b.
+    let addArgs: string[] = [];
+    if (reuse) {
+      addArgs = ['worktree', 'add', workspacePath, branch];
+    } else {
+      base = await this.resolveBase(project, input.baseRef);
+      addArgs = ['worktree', 'add', '--no-track', '-b', branch, workspacePath, base];
+    }
     // A directory or branch that appeared while the fetch ran is a conflict to
     // report, never something to write into.
     if (existsSync(workspacePath)) {
       throw new NestError('workspace_path_exists', 'Directory already exists');
     }
     const branchExisted = await branchExists(project.path, branch);
-    if (branchExisted) {
+    if (!reuse && branchExisted) {
       throw new NestError('branch_exists', `Branch "${branch}" already exists`);
     }
 
     this.emit({ type: 'task:progress', operationId, projectId: project.id, step: 'worktree' });
     try {
       this.throwIfAborted(operation);
-      // --no-track keeps base and upstream apart: nest/<slug> starts at
-      // origin/main without inheriting it as its own upstream, so push.default
-      // cannot turn the first push into an update of main.
-      await git(project.path, ['worktree', 'add', '--no-track', '-b', branch, workspacePath, base]);
+      await git(project.path, addArgs);
       this.throwIfAborted(operation);
     } catch (error) {
       // git may have created the branch or a half-made directory first.
@@ -426,7 +576,8 @@ export class TaskService {
         branch,
         {
           worktree: existsSync(workspacePath),
-          branch: !branchExisted,
+          // A reused branch is never this call's to delete.
+          branch: !reuse && !branchExisted,
         },
         project.id,
       );
@@ -461,7 +612,7 @@ export class TaskService {
         branch,
         {
           worktree: true,
-          branch: !branchExisted,
+          branch: !reuse && !branchExisted,
         },
         project.id,
       );
@@ -493,7 +644,7 @@ export class TaskService {
         branch,
         {
           worktree: true,
-          branch: !branchExisted,
+          branch: !reuse && !branchExisted,
         },
         project.id,
       );
@@ -516,7 +667,13 @@ export class TaskService {
    */
   private async planWorkspace(
     project: Project,
-    input: { title?: string; parentDir?: string; folderName?: string; branch?: string },
+    input: {
+      title?: string;
+      parentDir?: string;
+      folderName?: string;
+      branch?: string;
+      reuseBranch?: boolean;
+    },
   ): Promise<WorkspacePlan> {
     const title = input.title?.trim() ?? '';
     const requestedFolder = input.folderName?.trim() ?? '';
@@ -542,7 +699,12 @@ export class TaskService {
       : resolvedParent.dir;
 
     const slug = title ? nextTaskSlug(title, this.takenSlugs(project.id)) : null;
-    const branchPlan = await this.planBranch(project, slug, input.branch);
+    const branchPlan = await this.planBranch(
+      project,
+      slug,
+      input.branch,
+      input.reuseBranch === true,
+    );
     const plan: WorkspacePlan = {
       slug,
       folderName: null,
@@ -556,6 +718,10 @@ export class TaskService {
       branchAvailable: branchPlan.available,
       branchError: branchPlan.error,
       branchCode: branchPlan.code,
+      branchExists: branchPlan.exists,
+      branchInUse: branchPlan.inUse,
+      branchWorktreePath: branchPlan.worktreePath,
+      branchReusable: branchPlan.exists && !branchPlan.inUse,
     };
 
     if (!parentIsAbsolute) {
@@ -655,24 +821,32 @@ export class TaskService {
   /**
    * The explicit branch is validated and checked for collisions; without one a
    * `nest/<slug>` name is generated, bumped while it already exists in git.
+   * With `reuseBranch` the branch must already exist and be free, because the
+   * worktree is created on it instead of on a freshly created branch.
    */
   private async planBranch(
     project: Project,
     slug: string | null,
-    requested?: string,
+    requested: string | undefined,
+    reuseBranch: boolean,
   ): Promise<{
     branch: string | null;
     available: boolean;
     error: string | null;
     code: string | null;
+    exists: boolean;
+    inUse: boolean;
+    worktreePath: string | null;
   }> {
     const explicit = requested?.trim() ?? '';
+    const fresh = { exists: false, inUse: false, worktreePath: null };
     if (explicit) {
       const invalid = {
         branch: explicit,
         available: false,
         error: 'Invalid git branch name',
         code: 'invalid_branch_name',
+        ...fresh,
       };
       // `check-ref-format` accepts more than a branch may be; whitespace and
       // HEAD are refused here so git never has to explain it later.
@@ -680,25 +854,102 @@ export class TaskService {
       if ((await gitOrNull(project.path, ['check-ref-format', '--branch', explicit])) === null) {
         return invalid;
       }
-      if (await branchExists(project.path, explicit)) {
+      const exists = await branchExists(project.path, explicit);
+      if (!exists) {
+        if (reuseBranch) {
+          return {
+            branch: explicit,
+            available: false,
+            error: `Branch "${explicit}" does not exist`,
+            code: 'branch_missing',
+            ...fresh,
+          };
+        }
+        return { branch: explicit, available: true, error: null, code: null, ...fresh };
+      }
+      if (!reuseBranch) {
         return {
           branch: explicit,
           available: false,
           error: `Branch "${explicit}" already exists`,
           code: 'branch_exists',
+          exists: true,
+          // The dialog needs to know whether the branch is merely taken as a
+          // name or actually checked out somewhere before it offers reuse.
+          inUse: await this.branchInUse(project.path, explicit, project.id),
+          worktreePath: await this.branchWorktreePath(project.path, explicit),
         };
       }
-      return { branch: explicit, available: true, error: null, code: null };
+      // Reusing: the branch has to be free, because a branch can only be
+      // checked out in one worktree at a time.
+      if (await this.branchInUse(project.path, explicit, project.id)) {
+        return {
+          branch: explicit,
+          available: false,
+          error: `Branch "${explicit}" is already checked out in another worktree or task`,
+          code: 'branch_in_use',
+          exists: true,
+          inUse: true,
+          worktreePath: await this.branchWorktreePath(project.path, explicit),
+        };
+      }
+      return {
+        branch: explicit,
+        available: true,
+        error: null,
+        code: null,
+        exists: true,
+        inUse: false,
+        worktreePath: null,
+      };
     }
 
-    if (!slug) return { branch: null, available: true, error: null, code: null };
+    if (reuseBranch) {
+      return {
+        branch: null,
+        available: false,
+        error: 'Branch name is required to reuse an existing branch',
+        code: 'branch_missing',
+        ...fresh,
+      };
+    }
+
+    if (!slug) return { branch: null, available: true, error: null, code: null, ...fresh };
     let branch = `nest/${slug}`;
     let branchCounter = 2;
     while (await branchExists(project.path, branch)) {
       branch = `nest/${slug}-${branchCounter}`;
       branchCounter += 1;
     }
-    return { branch, available: true, error: null, code: null };
+    return { branch, available: true, error: null, code: null, ...fresh };
+  }
+
+  /**
+   * The workspace Git lists on this branch, when there is one. A branch that
+   * only a task row claims has no worktree, so the answer is null.
+   */
+  private async branchWorktreePath(repoPath: string, branch: string): Promise<string | null> {
+    const listing = await gitOrNull(repoPath, [
+      '-c',
+      'core.quotepath=false',
+      'worktree',
+      'list',
+      '--porcelain',
+    ]);
+    if (listing === null) return null;
+    let current: string | null = null;
+    for (const line of listing.split('\n')) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('worktree ')) {
+        current = trimmed.slice('worktree '.length).trim();
+        continue;
+      }
+      if (trimmed !== `branch refs/heads/${branch}`) continue;
+      if (!current) return null;
+      const quoted = current.startsWith('"') && current.endsWith('"');
+      return quoted ? current.slice(1, -1) : current;
+    }
+    return null;
   }
 
   /** Slugs already used by the project; a new task never reuses one. */
@@ -726,12 +977,20 @@ export class TaskService {
       );
     }
     if (!plan.branchAvailable) {
+      const code = plan.branchCode ?? 'invalid_branch_name';
+      // The planner's own message is the most specific one: it distinguishes a
+      // missing branch name from a branch that merely does not exist yet.
+      if (plan.branchError !== null) throw new NestError(code, plan.branchError);
       const name = plan.branch ?? '';
       const message =
-        plan.branchCode === 'branch_exists'
+        code === 'branch_exists'
           ? `Branch "${name}" already exists`
-          : `Invalid branch name "${name}"`;
-      throw new NestError(plan.branchCode ?? 'invalid_branch_name', message);
+          : code === 'branch_missing'
+            ? `Branch "${name}" does not exist`
+            : code === 'branch_in_use'
+              ? `Branch "${name}" is already checked out in another worktree or task`
+              : `Invalid branch name "${name}"`;
+      throw new NestError(code, message);
     }
   }
 
@@ -786,9 +1045,26 @@ export class TaskService {
       .forEach(([key]) => this.operations.delete(key));
   }
 
+  /** True while the removal of this task is in flight; see `removing`. */
+  isRemoving(taskId: string): boolean {
+    return this.removing.has(taskId);
+  }
+
   async remove(
     taskId: string,
     options: { force?: boolean; deleteBranch?: boolean } = {},
+  ): Promise<void> {
+    this.removing.add(taskId);
+    try {
+      await this.removeTask(taskId, options);
+    } finally {
+      this.removing.delete(taskId);
+    }
+  }
+
+  private async removeTask(
+    taskId: string,
+    options: { force?: boolean; deleteBranch?: boolean },
   ): Promise<void> {
     const task = this.get(taskId);
     if (task.kind === 'checkout' || task.slug === MAIN_CHECKOUT_SLUG) {
@@ -849,15 +1125,13 @@ export class TaskService {
         // If git already stripped `.git` and unregistered the worktree (only the
         // empty root folder handle was briefly held on Windows), prune git's
         // metadata and remove the leftover directory with retries directly.
-        if (details.includes('not a working tree') || !(await this.isRegistered(project.path, task.workspacePath))) {
+        if (
+          details.includes('not a working tree') ||
+          !(await this.isRegistered(project.path, task.workspacePath))
+        ) {
           await gitOrNull(project.path, ['worktree', 'prune']);
           try {
-            await rm(task.workspacePath, {
-              recursive: true,
-              force: true,
-              maxRetries: 8,
-              retryDelay: 300,
-            });
+            await removeDirectoryBounded(task.workspacePath);
             lastError = null;
             break;
           } catch {

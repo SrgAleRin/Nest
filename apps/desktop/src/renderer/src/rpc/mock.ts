@@ -1117,6 +1117,7 @@ export function createMockClient(): NestClient {
       parentDir?: string;
       folderName?: string;
       branch?: string;
+      reuseBranch?: boolean;
     },
   ): Pick<
     TaskPreview,
@@ -1130,6 +1131,10 @@ export function createMockClient(): NestClient {
     | 'branch'
     | 'branchAvailable'
     | 'branchError'
+    | 'branchExists'
+    | 'branchInUse'
+    | 'branchWorktreePath'
+    | 'branchReusable'
   > {
     const title = input.title?.trim() ?? '';
     const slug = title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-') : null;
@@ -1150,12 +1155,39 @@ export function createMockClient(): NestClient {
         workspacePath !== null &&
         mockPathKey(task.workspacePath) === mockPathKey(workspacePath),
     );
-    const branchTaken = tasks.some(
+    const reuseBranch = input.reuseBranch === true;
+    // The mock has no git: a branch exists when a task holds it, or when the
+    // user typed one of the explicit `existing/...` fixtures of the preview.
+    const holder = tasks.find(
       (task) =>
         task.kind !== 'checkout' &&
         branch !== null &&
         task.branch.toLowerCase() === branch.toLowerCase(),
     );
+    const branchTaken = holder !== undefined;
+    const branchExists =
+      branchTaken ||
+      (explicitBranch.length > 0 && explicitBranch.toLowerCase().startsWith('existing/'));
+    const branchInUse = branchTaken;
+    const branchReusable = branchExists && !branchInUse;
+    const branchPlan = reuseBranch
+      ? branch === null
+        ? {
+            available: false,
+            error: 'Branch name is required to reuse an existing branch',
+          }
+        : !branchExists
+          ? { available: false, error: `Branch "${branch}" does not exist` }
+          : branchInUse
+            ? {
+                available: false,
+                error: `Branch "${branch}" is already checked out in another worktree or task`,
+              }
+            : { available: true, error: null }
+      : {
+          available: !branchTaken,
+          error: branchTaken ? 'Branch is already used by another task' : null,
+        };
     return {
       slug,
       folderName,
@@ -1165,8 +1197,12 @@ export function createMockClient(): NestClient {
       workspacePathAvailable: !pathTaken,
       workspacePathError: pathTaken ? 'Directory is already used by another task' : null,
       branch,
-      branchAvailable: !branchTaken,
-      branchError: branchTaken ? 'Branch is already used by another task' : null,
+      branchAvailable: branchPlan.available,
+      branchError: branchPlan.error,
+      branchExists,
+      branchInUse,
+      branchWorktreePath: holder?.workspacePath ?? null,
+      branchReusable,
     };
   }
 
@@ -1359,6 +1395,16 @@ export function createMockClient(): NestClient {
           truncated: false,
           complete: true,
         };
+        // A folder named `*-worktree` stands in for a linked worktree, so the
+        // preview can show the adopt flow without a filesystem.
+        if (/-worktree$/i.test(mockPathKey(rootPath))) {
+          const owner = projects[0];
+          discovery.rootIsLinkedWorktree = true;
+          discovery.enclosingRepoPath = owner?.path ?? null;
+          discovery.enclosingProjectId = owner?.id ?? null;
+        } else {
+          discovery.rootIsLinkedWorktree = false;
+        }
         return discovery;
       }
       case 'projects.import': {
@@ -1540,6 +1586,41 @@ export function createMockClient(): NestClient {
         if (!checkout) throw new Error('checkout not found');
         return { ...checkout };
       }
+      case 'tasks.adoptWorktree': {
+        const path = String(params.path ?? '');
+        const existing = tasks.find(
+          (task) => mockPathKey(task.workspacePath) === mockPathKey(path),
+        );
+        if (existing) return { ...existing };
+        const project = projects[0];
+        if (!project) throw new Error('no project to adopt a worktree into');
+        const folder = path.split(/[\\/]/).filter(Boolean).pop() ?? 'worktree';
+        const slug = folder.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        const adopted: Task = {
+          id: `task-${tasks.length + 1}`,
+          projectId: project.id,
+          kind: 'worktree',
+          slug,
+          title: folder,
+          branch: `nest/${slug}`,
+          baseRef: null,
+          workspacePath: path,
+          status: 'active',
+          setupError: null,
+          workflowStatus: 'in_progress',
+          pinned: false,
+          sortOrder: 0,
+          notes: null,
+          archivedAt: null,
+          unread: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tasks.push(adopted);
+        return { ...adopted };
+      }
+      case 'tasks.syncWorktrees':
+        return { changed: false };
       case 'tasks.preview': {
         const project = projects.find((candidate) => candidate.id === params.projectId);
         if (!project) throw new Error('project not found');
@@ -1549,6 +1630,7 @@ export function createMockClient(): NestClient {
           parentDir: params.parentDir === undefined ? undefined : String(params.parentDir),
           folderName: params.folderName === undefined ? undefined : String(params.folderName),
           branch: params.branch === undefined ? undefined : String(params.branch),
+          reuseBranch: params.reuseBranch === true,
         });
         return {
           ...plan,
@@ -1567,9 +1649,27 @@ export function createMockClient(): NestClient {
               parentDir: params.parentDir === undefined ? undefined : String(params.parentDir),
               folderName: params.folderName === undefined ? undefined : String(params.folderName),
               branch: params.branch === undefined ? undefined : String(params.branch),
+              reuseBranch: params.reuseBranch === true,
             })
           : null;
         const slug = plan?.slug ?? title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        // Reusing a branch is only possible when git knows it and nobody holds
+        // it, exactly like the core planner.
+        const reuseBranch = params.reuseBranch === true;
+        if (reuseBranch && plan) {
+          if (plan.branchExists !== true) {
+            const error = new Error(`Branch "${plan.branch}" does not exist`);
+            error.name = 'branch_missing';
+            throw error;
+          }
+          if (plan.branchReusable !== true) {
+            const error = new Error(
+              `Branch "${plan.branch}" is already checked out in another worktree or task`,
+            );
+            error.name = 'branch_in_use';
+            throw error;
+          }
+        }
         const operationId = String(params.operationId);
         if (project && params.setupScript !== undefined) {
           project.setupScript = params.setupScript ? String(params.setupScript) : null;
@@ -1593,7 +1693,7 @@ export function createMockClient(): NestClient {
           slug,
           title,
           branch: plan?.branch ?? `nest/${slug}`,
-          baseRef: params.baseRef ? String(params.baseRef) : 'origin/main',
+          baseRef: reuseBranch ? null : params.baseRef ? String(params.baseRef) : 'origin/main',
           workspacePath: plan?.workspacePath ?? `D:\\dev\\nest-worktrees\\nest-demo\\${slug}`,
           status: 'active',
           setupError: null,

@@ -168,6 +168,7 @@ export class ProjectService {
       enclosingProjectId: discovery.enclosingRepoPath
         ? (this.findByPath(discovery.enclosingRepoPath)?.id ?? null)
         : null,
+      rootIsLinkedWorktree: discovery.rootIsLinkedWorktree,
       warnings: discovery.warnings,
       truncated: discovery.truncated,
       complete: discovery.complete,

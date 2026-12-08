@@ -176,12 +176,129 @@ describe('mock session rename', () => {
 });
 
 /**
+ * A worktree can also land on a branch that git already knows. The mock has no
+ * git, so it marks a branch as existing when a task holds it or the name is an
+ * explicit `existing/...` fixture, and then follows the core rules: reuse needs
+ * a branch that exists and that nobody holds.
+ */
+describe('mock branch reuse', () => {
+  it('reports a branch an existing task holds as in use', async () => {
+    const client = createMockClient();
+
+    const preview = await client.invoke('tasks.preview', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      branch: 'nest/terminal-reconnect',
+    });
+
+    expect(preview.branchExists).toBe(true);
+    expect(preview.branchInUse).toBe(true);
+    expect(preview.branchWorktreePath).toBe(
+      'D:\\dev\\nest-worktrees\\nest-demo\\terminal-reconnect',
+    );
+    expect(preview.branchReusable).toBe(false);
+    // Without reuse a known name is just a taken name.
+    expect(preview.branchAvailable).toBe(false);
+    expect(preview.branchError).toBe('Branch is already used by another task');
+
+    const reused = await client.invoke('tasks.preview', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      branch: 'nest/terminal-reconnect',
+      reuseBranch: true,
+    });
+    expect(reused.branchAvailable).toBe(false);
+    expect(reused.branchError).toBe(
+      'Branch "nest/terminal-reconnect" is already checked out in another worktree or task',
+    );
+  });
+
+  it('reports a free `existing/...` branch as reusable', async () => {
+    const client = createMockClient();
+
+    const preview = await client.invoke('tasks.preview', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      branch: 'existing/parser-work',
+      reuseBranch: true,
+    });
+
+    expect(preview.branchExists).toBe(true);
+    expect(preview.branchInUse).toBe(false);
+    expect(preview.branchWorktreePath).toBeNull();
+    expect(preview.branchReusable).toBe(true);
+    expect(preview.branchAvailable).toBe(true);
+    expect(preview.branchError).toBeNull();
+  });
+
+  it('reports any other name as a branch that does not exist yet', async () => {
+    const client = createMockClient();
+
+    const preview = await client.invoke('tasks.preview', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      branch: 'nest/brand-new',
+    });
+
+    expect(preview.branchExists).toBe(false);
+    expect(preview.branchInUse).toBe(false);
+    expect(preview.branchWorktreePath).toBeNull();
+    expect(preview.branchReusable).toBe(false);
+    expect(preview.branchAvailable).toBe(true);
+
+    const missing = await client.invoke('tasks.preview', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      branch: 'nest/brand-new',
+      reuseBranch: true,
+    });
+    expect(missing.branchAvailable).toBe(false);
+    expect(missing.branchError).toBe('Branch "nest/brand-new" does not exist');
+  });
+
+  it('creates on a reusable branch and refuses a held or missing one', async () => {
+    const client = createMockClient();
+
+    await expect(
+      client.invoke('tasks.create', {
+        projectId: 'project-nest',
+        title: 'Fix x',
+        operationId: 'op-held',
+        branch: 'nest/terminal-reconnect',
+        reuseBranch: true,
+      }),
+    ).rejects.toMatchObject({ name: 'branch_in_use' });
+
+    await expect(
+      client.invoke('tasks.create', {
+        projectId: 'project-nest',
+        title: 'Fix x',
+        operationId: 'op-missing',
+        branch: 'nest/brand-new',
+        reuseBranch: true,
+      }),
+    ).rejects.toMatchObject({ name: 'branch_missing' });
+
+    const created = await client.invoke('tasks.create', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      operationId: 'op-reuse',
+      branch: 'existing/parser-work',
+      reuseBranch: true,
+    });
+    expect(created.branch).toBe('existing/parser-work');
+    expect(created.baseRef).toBeNull();
+    expect(created.kind).toBe('worktree');
+  });
+});
+
+/**
  * The usage pills of the preview read the same `usage.get` result as the app,
  * so the mock has to answer with a snapshot both providers and the zod contract
  * accept; a browser tab can never reach the real quotas.
  */
 describe('mock usage', () => {
-  it('returns a schema-valid snapshot with both providers', async () => {
+  it('answers with a schema-valid snapshot of both providers', async () => {
     const client = createMockClient();
 
     const usage = await client.invoke('usage.get', {});
@@ -191,5 +308,67 @@ describe('mock usage', () => {
     expect(usage.providers.map((provider) => provider.provider)).toEqual(['codex', 'copilot']);
     expect(usage.providers.every((provider) => provider.status === 'ok')).toBe(true);
     expect(await client.invoke('usage.get', { force: true })).toEqual(usage);
+  });
+});
+
+/**
+ * A worktree created outside Nest shows up in the preview through the same two
+ * calls the app uses: discovery says the folder is a linked worktree, and
+ * adopting it is idempotent, so a second pick never duplicates the row.
+ */
+describe('mock external worktrees', () => {
+  it('reports a folder ending in -worktree as a linked worktree of the first project', async () => {
+    const client = createMockClient();
+
+    const linked = await client.invoke('projects.discover', {
+      path: 'D:\\dev\\nest-worktrees\\nest-demo\\external-worktree',
+    });
+    expect(linked.rootIsLinkedWorktree).toBe(true);
+    expect(linked.enclosingProjectId).toBe('project-nest');
+    expect(linked.enclosingRepoPath).toBe('D:\\dev\\nest-demo');
+
+    const plain = await client.invoke('projects.discover', { path: 'D:\\dev\\nest-demo' });
+    expect(plain.rootIsLinkedWorktree).toBe(false);
+    expect(plain.enclosingProjectId).toBeNull();
+  });
+
+  it('returns the task that already claims the adopted path', async () => {
+    const client = createMockClient();
+    const before = await client.invoke('tasks.list', {});
+    const path = 'D:\\dev\\nest-worktrees\\nest-demo\\terminal-reconnect';
+
+    const adopted = await client.invoke('tasks.adoptWorktree', { path });
+
+    expect(adopted.id).toBe('task-term');
+    expect(adopted.kind).toBe('worktree');
+    expect(await client.invoke('tasks.list', {})).toHaveLength(before.length);
+  });
+
+  it('creates one task for a path no task claims yet', async () => {
+    const client = createMockClient();
+    const before = await client.invoke('tasks.list', {});
+    const path = 'D:\\dev\\nest-worktrees\\nest-demo\\external';
+
+    const first = await client.invoke('tasks.adoptWorktree', { path });
+    const second = await client.invoke('tasks.adoptWorktree', { path });
+
+    expect(first.kind).toBe('worktree');
+    expect(first.projectId).toBe('project-nest');
+    expect(first.slug).toBe('external');
+    expect(first.title).toBe('external');
+    expect(first.branch).toBe('nest/external');
+    expect(first.baseRef).toBeNull();
+    expect(first.workspacePath).toBe(path);
+    expect(second.id).toBe(first.id);
+    expect(await client.invoke('tasks.list', {})).toHaveLength(before.length + 1);
+  });
+
+  it('reports no change when worktrees are rescanned', async () => {
+    const client = createMockClient();
+
+    expect(await client.invoke('tasks.syncWorktrees', {})).toEqual({ changed: false });
+    expect(await client.invoke('tasks.syncWorktrees', { projectId: 'project-nest' })).toEqual({
+      changed: false,
+    });
   });
 });

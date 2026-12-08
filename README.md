@@ -150,7 +150,8 @@ pnpm typecheck
 pnpm lint
 pnpm test
 pnpm check:language
-pnpm test:e2e
+pnpm test:e2e    # packages the app first, so the packaged specs never run a stale binary
+pnpm test:e2e:dev # build only, then playwright; the packaged specs skip themselves
 pnpm dist        # NSIS installer and latest.yml
 ```
 

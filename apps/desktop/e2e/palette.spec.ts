@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { centerTab, pinWideWindow } from './helpers';
+import { centerTab, electronArgs, pinWideWindow, removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -36,7 +36,7 @@ test.beforeAll(() => {
 });
 
 test.afterAll(async () => {
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+  await removeTempRoot(tempRoot);
 });
 
 test('navigates tasks, actions and starts a harness from the palette', async () => {
@@ -44,7 +44,7 @@ test('navigates tasks, actions and starts a harness from the palette', async () 
   delete env.ELECTRON_RUN_AS_NODE;
 
   const app: ElectronApplication = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,

@@ -17,6 +17,7 @@ import {
   openCommitMenu,
   openPanelMenu,
   remoteFailure,
+  removeTempRoot,
   startHarness,
   syncAction,
   waitForRemoteOutcome,
@@ -138,17 +139,17 @@ async function closeFixture(fixture: Fixture | null): Promise<void> {
   // the temp base inside the worktree is thrown away at the end of the run.
   if (fixture) {
     try {
-      rmSync(fixture.root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      await removeTempRoot(fixture.root);
     } catch {
       // Left for the caller's own cleanup; never a reason to fail a scenario.
     }
   }
 }
 
-test.afterAll(() => {
+test.afterAll(async () => {
   for (const root of fixtures) {
     try {
-      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      await removeTempRoot(root);
     } catch {
       // A locked directory is removed by the next run's setup or by hand.
     }
@@ -1043,12 +1044,22 @@ test('keeps a note written on the staged side outside the unstaged patch and sen
     await expect(outside.locator('.outside-note')).toContainText('this side is staged');
     await expect(outside.locator('.outside-note .comment-anchor')).toHaveText('mixed.txt:41');
 
-    // Sending it puts the `file:line` text into the running harness. The text
-    // goes to the PTY wherever the center is showing, so the terminal is opened
-    // to read it: a hidden layer draws nothing, exactly as the fit does not run
-    // for a 0×0 box.
+    // Sending it opens the Ask Agent composer, which names the note it would
+    // send. Only the composer's own `Send` writes to a PTY, so the note reaches
+    // the harness from there.
     await outside.locator('.outside-note').getByRole('button', { name: 'Send' }).click();
-    await page.locator('.terminal-tab').first().click();
+    const askDialog = page.getByTestId('ask-agent-dialog');
+    await expect(askDialog).toBeVisible({ timeout: 30_000 });
+    await expect(askDialog.getByTestId('ask-agent-preview')).toContainText('mixed.txt:41');
+    await askDialog.getByTestId('ask-agent-send-btn').click();
+    // A send closes the composer, so the toast action is the route to the tab.
+    await expect(askDialog).toHaveCount(0, { timeout: 30_000 });
+    const sentToast = page.getByTestId('toast');
+    await expect(sentToast).toContainText('Sent to', { timeout: 30_000 });
+    // The text goes to the PTY wherever the center is showing, so the terminal
+    // is opened to read it: a hidden layer draws nothing, exactly as the fit
+    // does not run for a 0×0 box.
+    await page.getByTestId('toast-action').click();
     await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('mixed.txt:41', {
       timeout: 30_000,
     });

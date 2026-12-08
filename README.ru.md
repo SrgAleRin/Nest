@@ -150,7 +150,8 @@ pnpm typecheck
 pnpm lint
 pnpm test
 pnpm check:language
-pnpm test:e2e
+pnpm test:e2e    # сначала упаковывает приложение, чтобы packaged-спеки не гоняли протухший бинарь
+pnpm test:e2e:dev # только сборка и playwright; packaged-спеки пропускают себя сами
 pnpm dist        # NSIS-установщик и latest.yml
 ```
 

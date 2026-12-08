@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { addProject, centerTab, git, launchNest, openPanelMenu } from './helpers';
+import { addProject, centerTab, git, launchNest, openPanelMenu, removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -135,11 +135,11 @@ test.afterEach(async () => {
   app = null;
 });
 
-test.afterAll(() => {
+test.afterAll(async () => {
   try {
     // Windows releases the handles of a closed app a moment later; the retry
     // waits for them, and a tree that stays locked is reclaimed by the OS.
-    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await removeTempRoot(tempRoot);
   } catch {
     // The temp tree is left to the OS.
   }
