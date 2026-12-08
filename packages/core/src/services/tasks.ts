@@ -14,6 +14,7 @@ import {
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
 import { baseRefExists, currentBranch } from '../git/base.js';
+import { inspectGitDirectory, resolveMainCheckout } from '../git/discover-projects.js';
 import { git, gitOrNull } from '../git/exec.js';
 import { listLinkedWorktrees } from '../git/worktrees.js';
 import { isInside } from '../paths.js';
@@ -272,6 +273,15 @@ export class TaskService {
     }
   }
 
+  /**
+   * Registers every live linked worktree git reports; one project when
+   * `projectId` is given.
+   */
+  async syncWorktrees(projectId?: string): Promise<boolean> {
+    if (projectId) return this.registerLinkedWorktrees(this.projects.get(projectId));
+    return this.syncLinkedWorktrees();
+  }
+
   async syncLinkedWorktrees(): Promise<boolean> {
     const projects = this.projects.list();
     let changed = false;
@@ -310,6 +320,77 @@ export class TaskService {
         slugs.add(slug);
       }
       return true;
+    });
+  }
+
+  /**
+   * Registers one existing linked worktree of a registered project as a task.
+   * Nothing is created on disk: git has to list the worktree and its main
+   * checkout has to be a project already. The row is inserted through the same
+   * per-project queue a creation uses, so two adoptions cannot race for a slug
+   * or a workspace path.
+   */
+  async adoptWorktree(worktreePath: string): Promise<Task> {
+    const inspected = await inspectGitDirectory(worktreePath);
+    if (inspected.kind !== 'linked_worktree' && inspected.kind !== 'nested_inside_repo') {
+      throw new NestError('not_a_linked_worktree', `${worktreePath} is not a linked git worktree`);
+    }
+    // A folder inside a linked worktree resolves to that worktree; a plain
+    // subfolder of a main checkout is not a worktree at all.
+    if (inspected.kind === 'nested_inside_repo' && !inspected.isLinkedWorktree) {
+      throw new NestError('not_a_linked_worktree', `${worktreePath} is not a linked git worktree`);
+    }
+    const root = inspected.topLevel;
+
+    const mainPath = await resolveMainCheckout(inspected.gitCommonDir);
+    if (!mainPath) {
+      throw new NestError('not_a_linked_worktree', `${worktreePath} has no main checkout`);
+    }
+
+    const project = this.projects.findByPath(mainPath);
+    if (!project) {
+      throw new NestError(
+        'worktree_project_missing',
+        `Add ${mainPath} to Nest before adopting this worktree`,
+      );
+    }
+
+    return this.queueRegistration(project.id, async () => {
+      const tasks = this.list(project.id);
+      const claimed = normalizePath(root);
+      if (tasks.some((task) => normalizePath(task.workspacePath) === claimed)) {
+        throw new NestError(
+          'worktree_already_registered',
+          `${root} is already a task of ${project.name}`,
+        );
+      }
+
+      // Git decides whether the folder is still a live worktree; it may also
+      // answer with an alias of the path, so only normalized paths are compared.
+      const linked = await listLinkedWorktrees(
+        project.path,
+        tasks.map((task) => task.workspacePath),
+      );
+      const entry = linked.find((candidate) => normalizePath(candidate.path) === claimed);
+      if (!entry) {
+        throw new NestError(
+          'not_a_linked_worktree',
+          `${root} is not a live worktree of ${project.name}`,
+        );
+      }
+
+      const id = newId();
+      const title = path.basename(entry.path);
+      insertWorktreeTask(this.db, {
+        id,
+        projectId: project.id,
+        slug: nextTaskSlug(title, new Set(tasks.map((task) => task.slug))),
+        title,
+        branch: entry.branch,
+        baseRef: null,
+        workspacePath: entry.path,
+      });
+      return this.get(id);
     });
   }
 
