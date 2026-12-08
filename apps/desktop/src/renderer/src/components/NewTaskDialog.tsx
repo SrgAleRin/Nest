@@ -31,6 +31,8 @@ export interface NewTaskSubmission {
   folderName?: string;
   /** Explicit new git branch name; independent of folderName. */
   branch?: string;
+  /** Create the worktree on an existing local branch instead of a new one. */
+  reuseBranch?: boolean;
   setupScript?: string | null;
   harnessId?: string;
   /** `Create & start` starts the chosen profile right after the task exists. */
@@ -90,6 +92,9 @@ export function NewTaskDialog({
   const [parentDir, setParentDir] = useState('');
   const [folderName, setFolderName] = useState('');
   const [branch, setBranch] = useState('');
+  // `existing` puts the worktree on a branch git already knows: the dialog then
+  // hides the base-ref field and the preview validates the branch as a reuse.
+  const [branchMode, setBranchMode] = useState<'new' | 'existing'>('new');
   const [browsingParent, setBrowsingParent] = useState(false);
   const [browseError, setBrowseError] = useState<string | null>(null);
   const [setupScript, setSetupScript] = useState(project.setupScript ?? '');
@@ -148,6 +153,7 @@ export function NewTaskDialog({
           ...(parentDir.trim() ? { parentDir: parentDir.trim() } : {}),
           ...(folderName.trim() ? { folderName: folderName.trim() } : {}),
           ...(branch.trim() ? { branch: branch.trim() } : {}),
+          reuseBranch: branchMode === 'existing',
         })
         .then((result) => {
           if (cancelled) return;
@@ -164,7 +170,7 @@ export function NewTaskDialog({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [client, project.id, location, title, baseRef, parentDir, folderName, branch]);
+  }, [client, project.id, location, title, baseRef, parentDir, folderName, branch, branchMode]);
 
   /** Native folder picker; the seed is the override, the preview or the project's parent. */
   const browseParent = async () => {
@@ -182,8 +188,24 @@ export function NewTaskDialog({
   };
 
   const worktree = location === 'worktree';
-  const blocked = worktree ? blockedReason(preview, previewError, title) : null;
+  const reuseBranch = branchMode === 'existing';
+  const blocked = worktree ? blockedReason(preview, previewError, title, reuseBranch) : null;
   const startDisabled = busy || blocked !== null || !harnessId;
+  // In `new` mode a name git already knows is not an error: the dialog offers
+  // the existing branch instead, or says who holds it when it is checked out.
+  const branchNotice =
+    worktree &&
+    !reuseBranch &&
+    preview?.branch !== null &&
+    preview?.branchExists === true &&
+    preview.branchAvailable === false
+      ? preview.branchInUse === true
+        ? `Branch "${preview.branch}" is already checked out in ${
+            preview.branchWorktreePath ?? 'another worktree'
+          }.`
+        : `Branch "${preview.branch}" already exists.`
+      : null;
+  const offerReuse = branchNotice !== null && preview !== null && preview.branchInUse !== true;
 
   const worktreeSubmission = (start: boolean): NewTaskSubmission => ({
     location: 'worktree',
@@ -192,6 +214,7 @@ export function NewTaskDialog({
     ...(parentDir.trim() ? { parentDir: parentDir.trim() } : {}),
     ...(folderName.trim() ? { folderName: folderName.trim() } : {}),
     ...(branch.trim() ? { branch: branch.trim() } : {}),
+    ...(reuseBranch ? { reuseBranch: true } : {}),
     setupScript: setupScript.trim() ? setupScript.trim() : null,
     ...(harnessId ? { harnessId } : {}),
     start,
@@ -318,18 +341,20 @@ export function NewTaskDialog({
               />
             </label>
 
-            <label className="field">
-              <span>
-                Base branch <em>optional</em>
-              </span>
-              <input
-                aria-label="Base branch"
-                value={baseRef}
-                onChange={(event) => setBaseRef(event.target.value)}
-                placeholder={`project default: ${project.defaultBaseRef ?? 'current branch'}`}
-                maxLength={250}
-              />
-            </label>
+            {reuseBranch ? null : (
+              <label className="field">
+                <span>
+                  Base branch <em>optional</em>
+                </span>
+                <input
+                  aria-label="Base branch"
+                  value={baseRef}
+                  onChange={(event) => setBaseRef(event.target.value)}
+                  placeholder={`project default: ${project.defaultBaseRef ?? 'current branch'}`}
+                  maxLength={250}
+                />
+              </label>
+            )}
 
             <div className="field">
               <span>
@@ -369,6 +394,29 @@ export function NewTaskDialog({
               </small>
             </div>
 
+            <div className="choice-row" role="radiogroup" aria-label="Branch mode">
+              <label className={`choice ${!reuseBranch ? 'active' : ''}`}>
+                <input
+                  type="radio"
+                  name="branchMode"
+                  checked={!reuseBranch}
+                  onChange={() => setBranchMode('new')}
+                />
+                <strong>New branch</strong>
+                <span>Created from the base branch</span>
+              </label>
+              <label className={`choice ${reuseBranch ? 'active' : ''}`}>
+                <input
+                  type="radio"
+                  name="branchMode"
+                  checked={reuseBranch}
+                  onChange={() => setBranchMode('existing')}
+                />
+                <strong>Existing branch</strong>
+                <span>Worktree on a branch you already have</span>
+              </label>
+            </div>
+
             <div className="field-row">
               <label className="field">
                 <span>Folder name</span>
@@ -395,17 +443,46 @@ export function NewTaskDialog({
                   data-testid="input-branch-name"
                   value={branch}
                   onChange={(event) => setBranch(event.target.value)}
-                  placeholder={preview?.branch ?? 'nest/task-name'}
+                  placeholder={
+                    reuseBranch ? 'existing branch name' : (preview?.branch ?? 'nest/task-name')
+                  }
                   spellCheck={false}
                   maxLength={250}
                 />
-                {preview && !preview.branchAvailable && preview.branchError ? (
+                {reuseBranch ? (
+                  preview && !preview.branchAvailable && preview.branchError ? (
+                    <small className="field-error">{preview.branchError}</small>
+                  ) : (
+                    <small className="field-hint">
+                      Existing local branch, checked out by no one.
+                    </small>
+                  )
+                ) : preview && !preview.branchAvailable && preview.branchError ? (
                   <small className="field-error">{preview.branchError}</small>
                 ) : (
                   <small className="field-hint">New git branch.</small>
                 )}
               </label>
             </div>
+
+            {branchNotice ? (
+              <p className="modal-note">
+                {branchNotice}
+                {offerReuse ? (
+                  <>
+                    {' '}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setBranchMode('existing')}
+                    >
+                      Use existing branch
+                    </Button>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
 
             <label className="field">
               <span>Agent</span>

@@ -552,6 +552,7 @@ export function useTaskLifecycle({
           ...(submission.parentDir ? { parentDir: submission.parentDir } : {}),
           ...(submission.folderName ? { folderName: submission.folderName } : {}),
           ...(submission.branch ? { branch: submission.branch } : {}),
+          ...(submission.reuseBranch ? { reuseBranch: true } : {}),
           ...(submission.setupScript !== undefined ? { setupScript: submission.setupScript } : {}),
         });
         // Cancelled meanwhile: core removed (or is removing) these artefacts, so

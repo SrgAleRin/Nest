@@ -176,12 +176,129 @@ describe('mock session rename', () => {
 });
 
 /**
+ * A worktree can also land on a branch that git already knows. The mock has no
+ * git, so it marks a branch as existing when a task holds it or the name is an
+ * explicit `existing/...` fixture, and then follows the core rules: reuse needs
+ * a branch that exists and that nobody holds.
+ */
+describe('mock branch reuse', () => {
+  it('reports a branch an existing task holds as in use', async () => {
+    const client = createMockClient();
+
+    const preview = await client.invoke('tasks.preview', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      branch: 'nest/terminal-reconnect',
+    });
+
+    expect(preview.branchExists).toBe(true);
+    expect(preview.branchInUse).toBe(true);
+    expect(preview.branchWorktreePath).toBe(
+      'D:\\dev\\nest-worktrees\\nest-demo\\terminal-reconnect',
+    );
+    expect(preview.branchReusable).toBe(false);
+    // Without reuse a known name is just a taken name.
+    expect(preview.branchAvailable).toBe(false);
+    expect(preview.branchError).toBe('Branch is already used by another task');
+
+    const reused = await client.invoke('tasks.preview', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      branch: 'nest/terminal-reconnect',
+      reuseBranch: true,
+    });
+    expect(reused.branchAvailable).toBe(false);
+    expect(reused.branchError).toBe(
+      'Branch "nest/terminal-reconnect" is already checked out in another worktree or task',
+    );
+  });
+
+  it('reports a free `existing/...` branch as reusable', async () => {
+    const client = createMockClient();
+
+    const preview = await client.invoke('tasks.preview', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      branch: 'existing/parser-work',
+      reuseBranch: true,
+    });
+
+    expect(preview.branchExists).toBe(true);
+    expect(preview.branchInUse).toBe(false);
+    expect(preview.branchWorktreePath).toBeNull();
+    expect(preview.branchReusable).toBe(true);
+    expect(preview.branchAvailable).toBe(true);
+    expect(preview.branchError).toBeNull();
+  });
+
+  it('reports any other name as a branch that does not exist yet', async () => {
+    const client = createMockClient();
+
+    const preview = await client.invoke('tasks.preview', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      branch: 'nest/brand-new',
+    });
+
+    expect(preview.branchExists).toBe(false);
+    expect(preview.branchInUse).toBe(false);
+    expect(preview.branchWorktreePath).toBeNull();
+    expect(preview.branchReusable).toBe(false);
+    expect(preview.branchAvailable).toBe(true);
+
+    const missing = await client.invoke('tasks.preview', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      branch: 'nest/brand-new',
+      reuseBranch: true,
+    });
+    expect(missing.branchAvailable).toBe(false);
+    expect(missing.branchError).toBe('Branch "nest/brand-new" does not exist');
+  });
+
+  it('creates on a reusable branch and refuses a held or missing one', async () => {
+    const client = createMockClient();
+
+    await expect(
+      client.invoke('tasks.create', {
+        projectId: 'project-nest',
+        title: 'Fix x',
+        operationId: 'op-held',
+        branch: 'nest/terminal-reconnect',
+        reuseBranch: true,
+      }),
+    ).rejects.toMatchObject({ name: 'branch_in_use' });
+
+    await expect(
+      client.invoke('tasks.create', {
+        projectId: 'project-nest',
+        title: 'Fix x',
+        operationId: 'op-missing',
+        branch: 'nest/brand-new',
+        reuseBranch: true,
+      }),
+    ).rejects.toMatchObject({ name: 'branch_missing' });
+
+    const created = await client.invoke('tasks.create', {
+      projectId: 'project-nest',
+      title: 'Fix x',
+      operationId: 'op-reuse',
+      branch: 'existing/parser-work',
+      reuseBranch: true,
+    });
+    expect(created.branch).toBe('existing/parser-work');
+    expect(created.baseRef).toBeNull();
+    expect(created.kind).toBe('worktree');
+  });
+});
+
+/**
  * The usage pills of the preview read the same `usage.get` result as the app,
  * so the mock has to answer with a snapshot both providers and the zod contract
  * accept; a browser tab can never reach the real quotas.
  */
 describe('mock usage', () => {
-  it('returns a schema-valid snapshot with both providers', async () => {
+  it('answers with a schema-valid snapshot of both providers', async () => {
     const client = createMockClient();
 
     const usage = await client.invoke('usage.get', {});
