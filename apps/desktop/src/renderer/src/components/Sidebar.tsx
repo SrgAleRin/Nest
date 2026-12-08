@@ -44,6 +44,7 @@ import {
 } from '../sidebarView';
 import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import type { TaskOperations } from '../state/taskOperations';
+import { isRemoving, type TaskRemovals } from '../state/taskRemovals';
 import {
   ArchiveIcon,
   ChevronIcon,
@@ -74,6 +75,8 @@ export interface SidebarProps {
   unread: Record<string, number>;
   /** Creations in flight, shown as pending rows until they settle. */
   operations: TaskOperations;
+  /** Worktree deletions in flight: their cards become pending rows. */
+  removingTasks: TaskRemovals;
   /** Task id → why its harness did not start after the task was created. */
   startFailures: Record<string, StartFailure>;
   /** The panel is on screen: a column, or the narrow-window drawer. */
@@ -292,6 +295,7 @@ export function Sidebar(props: SidebarProps) {
     selectedSessionId,
     unread,
     operations,
+    removingTasks,
     startFailures,
     open,
     drawer,
@@ -1091,6 +1095,21 @@ export function Sidebar(props: SidebarProps) {
       const item = row.item;
       const task = item.task;
       const groupKey = cardGroupKeyOf(item);
+      // A removal takes a while: the card becomes a non-interactive row, so the
+      // user sees the workspace is going away and cannot open it meanwhile.
+      if (isRemoving(removingTasks, task.id)) {
+        return (
+          <div
+            className="task-row pending"
+            data-testid="removing-task"
+            style={{ '--tree-depth': row.depth } as CSSProperties}
+          >
+            <span className="task-spinner" aria-hidden="true" />
+            <span className="task-name">{task.title}</span>
+            <span className="task-step">Deleting…</span>
+          </div>
+        );
+      }
       return (
         <WorkspaceCard
           item={item}

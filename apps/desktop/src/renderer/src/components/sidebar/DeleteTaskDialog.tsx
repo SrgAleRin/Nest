@@ -74,7 +74,10 @@ interface DeleteTaskDialogProps {
   task: Task;
   /** The owning project; null when it is already gone from the list. */
   project: Project | null;
-  /** The deletion is running: the buttons say so and cannot repeat. */
+  /**
+   * Git status is still being read: the confirm button waits for it. The
+   * removal itself runs in the background, so it never blocks this dialog.
+   */
   busy?: boolean;
   onConfirm: (options: DeleteTaskOptions) => void;
   onCancel: () => void;
@@ -84,13 +87,13 @@ interface DeleteTaskDialogProps {
  * Deleting a worktree is not undoable, so it gets a real dialog instead of
  * `window.confirm`: the uncommitted files are named, unpushed commits are
  * called out, and the branch is kept unless the user explicitly asks for it.
- * The dialog never blocks the app: the list behind it stays readable.
+ * The dialog never blocks the app: the list behind it stays readable, and
+ * confirming closes it at once while the removal runs in the background.
  */
 export function DeleteTaskDialog({
   client,
   task,
   project,
-  busy = false,
   onConfirm,
   onCancel,
 }: DeleteTaskDialogProps) {
@@ -136,11 +139,11 @@ export function DeleteTaskDialog({
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
-      if (!busy) onCancel();
+      if (!loading) onCancel();
     }
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [busy, onCancel]);
+  }, [loading, onCancel]);
 
   const risk = summarizeDeleteRisk(status, project, task);
   const preview = risk.dirtyFiles.slice(0, DIRTY_FILES_PREVIEW_LIMIT);
@@ -151,7 +154,7 @@ export function DeleteTaskDialog({
       className="modal-overlay"
       onMouseDown={(event) => {
         if (event.target !== event.currentTarget) return;
-        if (!busy) onCancel();
+        if (!loading) onCancel();
       }}
     >
       <div
@@ -215,7 +218,7 @@ export function DeleteTaskDialog({
             <input
               type="checkbox"
               checked={deleteBranch && risk.canDeleteBranch}
-              disabled={!risk.canDeleteBranch || busy}
+              disabled={!risk.canDeleteBranch || loading}
               onChange={(event) => setDeleteBranch(event.target.checked)}
             />
             <span>
@@ -232,9 +235,9 @@ export function DeleteTaskDialog({
             type="button"
             className="btn btn-ghost btn-sm"
             ref={cancelRef}
-            disabled={busy}
+            disabled={loading}
             onClick={() => {
-              if (!busy) onCancel();
+              if (!loading) onCancel();
             }}
           >
             Cancel
@@ -242,16 +245,16 @@ export function DeleteTaskDialog({
           <button
             type="button"
             className="btn btn-danger btn-sm"
-            disabled={busy || loading}
+            disabled={loading}
             onClick={() => {
-              if (busy) return;
+              if (loading) return;
               onConfirm({
                 force: risk.dirtyFiles.length > 0,
                 deleteBranch: deleteBranch && risk.canDeleteBranch,
               });
             }}
           >
-            {busy ? 'Deleting…' : risk.confirmLabel}
+            {risk.confirmLabel}
           </button>
         </div>
       </div>
