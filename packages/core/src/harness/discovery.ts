@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { HarnessConversation, HarnessId } from '@nest/shared';
+import { sanitizeTerminalText, type HarnessConversation, type HarnessId } from '@nest/shared';
 import { conversationContext, openCodeContext, transcriptTurn } from './transcript.js';
 
 /**
@@ -16,6 +16,22 @@ import { conversationContext, openCodeContext, transcriptTurn } from './transcri
 const CONTINUE_SLACK_MS = 15_000;
 
 const HEAD_BYTES = 256 * 1024;
+
+/** Longest tab title a discovered conversation may produce. */
+const TITLE_MAX = 60;
+
+/**
+ * How much of a conversation's first prompt is kept for title extraction.
+ *
+ * A prompt Nest composed is long: the Ask Agent preamble alone runs past 250
+ * characters before the user's own words appear, so the raw text must not be
+ * cut down to a tab-sized string here — `cleanConversationTitle` needs the whole
+ * thing to find the part worth showing.
+ */
+const MAX_CONVERSATION_TITLE = 8192;
+
+/** Longest title `history()` reports; the picker has always shown this much. */
+const HISTORY_TITLE_MAX = 160;
 
 export interface HarnessDiscoveryOptions {
   homeDir?: string;
@@ -69,6 +85,8 @@ export interface DiscoveryResult {
   /** Conversations found for the same cwd inside the time window. */
   candidates: number;
   createdAtMs: number | null;
+  /** The conversation's own first user prompt, cleaned for a tab title. */
+  title: string | null;
 }
 
 interface Candidate {
@@ -136,10 +154,30 @@ export class HarnessDiscovery {
     return entries.slice(0, 50).map((entry) => ({
       harnessId,
       id: entry.id,
-      title: entry.title || entry.id,
+      // The stored title is the raw first prompt, long enough to clean; the
+      // history picker keeps the compact one-line form it always had.
+      title: collapseWhitespace(entry.title ?? '').slice(0, HISTORY_TITLE_MAX) || entry.id,
       updatedAt: entry.updatedAtMs ? new Date(entry.updatedAtMs).toISOString() : null,
       canCopyContext: Boolean(entry.transcriptPath) || harnessId === 'opencode',
     }));
+  }
+
+  /**
+   * Title of one conversation the session already owns.
+   *
+   * A tab that binds its id before the CLI writes the first prompt would stay
+   * labelled with the harness name, so it keeps asking for just the title. This
+   * lookup never runs the candidate claiming logic: the id is already proven,
+   * and re-running `find` could only disturb it.
+   */
+  async titleFor(
+    harnessId: HarnessId,
+    cwd: string,
+    conversationId: string,
+  ): Promise<string | null> {
+    const entries = await this.collect(harnessId, cwd, 0, true);
+    const entry = entries.find((item) => item.id === conversationId);
+    return entry ? cleanConversationTitle(entry.title) : null;
   }
 
   async context(harnessId: HarnessId, cwd: string, id: string): Promise<string> {
@@ -335,11 +373,16 @@ export class HarnessDiscovery {
       // recently it was updated, so a session that already existed before this
       // tab started can never be adopted as `exact`.
       const createdAtMs = parseTimestamp(yamlField(text, 'created_at')) ?? file.mtimeMs;
+      // Copilot writes `summary` only after it has something to summarise, so
+      // early in a session the first user message of `events.jsonl` is the only
+      // title there is.
+      const summary = yamlField(text, 'summary');
+      const head = summary ? null : await readHead(file.path);
       found.push({
         id,
         createdAtMs,
         updatedAtMs: file.mtimeMs,
-        title: yamlField(text, 'summary')?.slice(0, 160) || undefined,
+        title: capConversationTitle(summary ?? firstUserText('copilot', head ?? '')),
         transcriptPath: file.path,
       });
     }
@@ -460,6 +503,7 @@ function resolveCandidates(
       reason: 'no_candidates',
       candidates,
       createdAtMs: null,
+      title: null,
     };
   }
 
@@ -476,6 +520,7 @@ function resolveCandidates(
       reason: 'process_reported',
       candidates,
       createdAtMs: reported.createdAtMs,
+      title: cleanConversationTitle(reported.title),
     };
   }
 
@@ -487,6 +532,7 @@ function resolveCandidates(
       reason: 'claimed_elsewhere',
       candidates,
       createdAtMs: null,
+      title: null,
     };
   }
 
@@ -496,6 +542,7 @@ function resolveCandidates(
     reason,
     candidates,
     createdAtMs: null,
+    title: null,
   });
 
   // "Continue latest" means the CLI picked the conversation, not us: the id is
@@ -507,6 +554,7 @@ function resolveCandidates(
       reason: 'continued_latest',
       candidates,
       createdAtMs: best.createdAtMs,
+      title: cleanConversationTitle(best.title),
     };
   }
 
@@ -525,6 +573,7 @@ function resolveCandidates(
     reason: 'unique_after_launch',
     candidates,
     createdAtMs: best.createdAtMs,
+    title: cleanConversationTitle(best.title),
   };
 }
 
@@ -545,12 +594,125 @@ function transcriptConversation(
   file: Candidate,
   head: string,
 ): Conversation {
-  const title = firstLines(head, 30)
-    .map((line) => transcriptTurn(harnessId, line))
-    .find((turn) => turn?.role === 'user' && !turn.text.startsWith('<'))
-    ?.text.replace(/\s+/g, ' ')
-    .slice(0, 160);
+  const title = capConversationTitle(firstUserText(harnessId, head));
   return { ...fileConversation(id, file), transcriptPath: file.path, title };
+}
+
+/** Keeps the raw first prompt whole enough for `cleanConversationTitle`. */
+function capConversationTitle(value: string | undefined): string | undefined {
+  return value?.slice(0, MAX_CONVERSATION_TITLE);
+}
+
+/**
+ * The first user message of a transcript head, if it has one yet.
+ *
+ * The scan is generous on purpose: a CLI may write its environment, system
+ * prompt and tool setup as their own events before the prompt the user typed.
+ */
+function firstUserText(harnessId: HarnessId, head: string): string | undefined {
+  return firstLines(head, 100)
+    .map((line) => transcriptTurn(harnessId, line))
+    .find((turn) => turn?.role === 'user' && !turn.text.startsWith('<'))?.text;
+}
+
+/**
+ * Turns a conversation's first user prompt into a tab title.
+ *
+ * A transcript stores whatever reached the CLI, and a prompt Nest itself sent
+ * opens with pages of instructions: a tab labelled "You are helping with the
+ * history of a Git repository in a Nest workspace." says nothing about the
+ * work. The user's own words are therefore pulled out first — the instruction
+ * block of an Ask Agent prompt, the body of a review note — and only a plain
+ * prompt is used as it is.
+ */
+export function cleanConversationTitle(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const text = collapseWhitespace(sanitizeTerminalText(raw));
+  if (text.length === 0) return null;
+  const title = nestPromptTitle(text) ?? text;
+  return truncateTitle(title);
+}
+
+/**
+ * The title of a prompt Nest composed itself, or null for anything else.
+ *
+ * The two shapes Nest sends start with a fixed preamble and carry the user's
+ * own words in a known place; everything else is the user's prompt as typed.
+ */
+function nestPromptTitle(text: string): string | null {
+  return instructionTitle(text) ?? reviewNoteTitle(text) ?? gitPromptTitle(text);
+}
+
+/**
+ * The instruction the Ask Agent dialog appended to its own prompt: everything
+ * after the last `Question:` / `Task:` marker. `(none given)` is the dialog's
+ * placeholder for an empty instruction and carries no title.
+ *
+ * Only a prompt Nest composed is dissected this way: a user prompt such as
+ * "Implement Task: sidebar" must stay whole instead of losing everything before
+ * its own `Task:` word.
+ */
+function instructionTitle(text: string): string | null {
+  if (!text.startsWith('You are helping with') && !text.startsWith('Intent: ')) return null;
+  const marker = /(?:Additional question|Additional instructions|Question|Task):\s*/g;
+  let end = -1;
+  for (let match = marker.exec(text); match !== null; match = marker.exec(text)) {
+    end = match.index + match[0].length;
+  }
+  if (end < 0) return null;
+  const value = text.slice(end).trim();
+  if (value.length === 0 || value === '(none given)') return null;
+  return value;
+}
+
+/**
+ * A review note prompt: the note body is what the user wrote, so it wins over
+ * the file and range the note is anchored to.
+ */
+function reviewNoteTitle(text: string): string | null {
+  const match = /Review comment — (.+?):(\d+(?:-\d+)?) \((?:old|new)\)\s*/.exec(text);
+  if (!match) return null;
+  const file = match[1] ?? '';
+  const range = match[2] ?? '';
+  const body = text.slice(match.index + match[0].length).trim();
+  if (body.length > 0) return body;
+  return `Review ${baseName(file)}:${range}`;
+}
+
+/**
+ * A Git Graph prompt: its own preamble is generic, so the subject of the commit
+ * or the basename of the file it is about becomes the title.
+ */
+function gitPromptTitle(text: string): string | null {
+  if (!text.startsWith('You are helping with')) return null;
+  const file = /(?:^|\s)Path: (\S+)/.exec(text)?.[1];
+  if (file) return baseName(file);
+  const subject =
+    /(?:^|\s)Subject: (.+?)(?=\s+(?:Parent|Commit|Changed files|Path|Old path|Status|Changes|Old lines|New lines|Hunk header|Patch|Side|Lines|Excerpt|Question|Task):|$)/.exec(
+      text,
+    )?.[1];
+  return subject?.trim() || null;
+}
+
+function baseName(value: string): string {
+  const parts = value.split(/[\\/]/).filter((part) => part.length > 0);
+  return parts[parts.length - 1] ?? value;
+}
+
+function collapseWhitespace(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+/** A title that fits a tab, cut on a code point and never mid-surrogate. */
+function truncateTitle(value: string): string | null {
+  const trimmed = collapseWhitespace(value);
+  if (trimmed.length === 0) return null;
+  const chars = [...trimmed];
+  if (chars.length <= TITLE_MAX) return trimmed;
+  return `${chars
+    .slice(0, TITLE_MAX - 1)
+    .join('')
+    .trimEnd()}…`;
 }
 
 function stripAnsi(value: string): string {

@@ -141,6 +141,41 @@ describe('mock session restart', () => {
 });
 
 /**
+ * The preview renames a tab through the same call as the app, so the mock keeps
+ * the core rules: one clean line, a title that is not empty, and no reorder.
+ */
+describe('mock session rename', () => {
+  it('normalizes the title and emits a status event', async () => {
+    const client = createMockClient();
+    const events: NestEvent[] = [];
+    client.on((event) => events.push(event));
+    const before = await client.invoke('sessions.list', {});
+    const target = before.find((session) => session.id === 'session-fake');
+    if (!target) throw new Error('session-fake is missing from the mock');
+
+    const renamed = await client.invoke('sessions.rename', {
+      sessionId: 'session-fake',
+      title: '  Parser   work\n ',
+    });
+
+    expect(renamed.title).toBe('Parser work');
+    expect(renamed.updatedAt).toBe(target.updatedAt);
+    expect(events.at(-1)).toMatchObject({ type: 'session:status', session: renamed });
+  });
+
+  it('refuses an empty title and an unknown session', async () => {
+    const client = createMockClient();
+
+    await expect(
+      client.invoke('sessions.rename', { sessionId: 'session-fake', title: '   ' }),
+    ).rejects.toThrow(/cannot be empty/);
+    await expect(
+      client.invoke('sessions.rename', { sessionId: 'missing', title: 'Title' }),
+    ).rejects.toThrow(/not found/);
+  });
+});
+
+/**
  * The usage pills of the preview read the same `usage.get` result as the app,
  * so the mock has to answer with a snapshot both providers and the zod contract
  * accept; a browser tab can never reach the real quotas.

@@ -11,6 +11,7 @@ import type {
   ProjectDiscoveryResult,
   ProjectImportResult,
   ProjectRoot,
+  Session,
   Task,
   UsageSnapshot,
 } from '@nest/shared';
@@ -101,8 +102,8 @@ const projects = {
   removeRoot: vi.fn(),
 };
 
-/** Session tabs; the router only forwards the stored order to the service. */
-const sessions = { reorder: vi.fn() };
+/** Session tabs; the router only forwards the stored order and renames. */
+const sessions = { reorder: vi.fn(), rename: vi.fn() };
 
 /** Watcher reconciliation the router asks for after a mutation. */
 const tasksChanged = vi.fn();
@@ -215,6 +216,7 @@ beforeEach(() => {
   projects.listRoots.mockReset();
   projects.removeRoot.mockReset();
   sessions.reorder.mockReset();
+  sessions.rename.mockReset();
   tasksChanged.mockReset();
   tasks.preview.mockReset();
   tasks.create.mockReset();
@@ -636,6 +638,20 @@ const demoRoot: ProjectRoot = {
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 
+const demoSession: Session = {
+  id: 'session-a',
+  taskId: demoCheckout.id,
+  harnessId: 'codex',
+  title: 'Parser work',
+  status: 'idle',
+  cwd: demoCheckout.workspacePath,
+  exitCode: null,
+  harnessSessionId: null,
+  resumeMode: 'latest',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
 const discoveryResult: ProjectDiscoveryResult = {
   rootPath: '/repos',
   rootName: 'repos',
@@ -691,6 +707,25 @@ describe('nest:rpc session tabs', () => {
       router()(event(windowFrame), 'sessions.reorder', { sessionIds: ['session-a'] }),
     ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
     expect(sessions.reorder).not.toHaveBeenCalled();
+  });
+
+  it('forwards a rename to the session service', async () => {
+    sessions.rename.mockReturnValue(demoSession);
+
+    await expect(
+      router()(event(windowFrame), 'sessions.rename', {
+        sessionId: demoSession.id,
+        title: 'Parser work',
+      }),
+    ).resolves.toEqual({ ok: true, data: demoSession });
+    expect(sessions.rename).toHaveBeenCalledWith(demoSession.id, 'Parser work');
+  });
+
+  it('rejects a blank title before reaching the service', async () => {
+    await expect(
+      router()(event(windowFrame), 'sessions.rename', { sessionId: 'session-a', title: '   ' }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    expect(sessions.rename).not.toHaveBeenCalled();
   });
 });
 

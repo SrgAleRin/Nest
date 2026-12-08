@@ -682,6 +682,18 @@ export const rpcMethods = {
   'sessions.close': { params: z.object({ sessionId: id }), result: z.void() },
   'sessions.resume': { params: z.object({ sessionId: id }), result: SessionSchema },
   /**
+   * Renames one tab. The title is the user's own, so discovery never replaces
+   * it afterwards; `updated_at` is left alone and the workspace keeps its place
+   * in the sidebar's recent sort.
+   */
+  'sessions.rename': {
+    params: z.object({
+      sessionId: id,
+      title: z.string().trim().min(1).max(160),
+    }),
+    result: SessionSchema,
+  },
+  /**
    * Stores the tab order of one task exactly as given: index becomes
    * `sort_order`. Sessions the caller did not list keep their relative order
    * and land after the listed ones.

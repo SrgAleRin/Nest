@@ -9,6 +9,7 @@ import {
   type ResumeMode,
   type Session,
   type SessionStatus,
+  type SessionTitleSource,
   sanitizeTerminalText,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
@@ -39,6 +40,8 @@ const IDLE_AFTER_MS = 2000;
 const DISCOVERY_DELAYS = [1000, 2500, 5000, 10_000];
 const DISCOVERY_NUDGE_MS = 1500;
 const EXACT_RESUME_GRACE_MS = 20_000;
+/** Longest tab title a user or a discovered conversation may set. */
+const MAX_SESSION_TITLE = 160;
 /**
  * A `\r` in the same chunk as `CSI 201~` is swallowed by ConPTY and by Ink
  * TUIs while they close bracketed-paste mode, so the submit follows the body
@@ -147,6 +150,11 @@ interface Runtime {
   harnessSessionId: string | null;
   /** The stored id is proven to be this session's own conversation. */
   exactId: boolean;
+  /**
+   * Where the tab title came from. Discovery may only replace a `default`
+   * title, so a user rename is final.
+   */
+  titleSource: SessionTitleSource;
   /** Output of the launched process itself, used as ownership evidence. */
   processOutput: string;
   discovery: DiscoveryState | null;
@@ -161,6 +169,13 @@ interface Runtime {
 }
 
 type BindOutcome = 'bound' | 'kept' | 'claimed';
+
+/** One discovery attempt: the candidates to bind, or just the missing title. */
+interface DiscoveryLookup {
+  /** Set by `find` only; a title-only lookup has no candidate to bind. */
+  result: DiscoveryResult | null;
+  title: string | null;
+}
 
 interface SessionScope {
   id: string;
@@ -269,6 +284,36 @@ export class SessionService {
       SessionRow | undefined;
     if (!row) throw new NestError('session_not_found', `Session ${sessionId} was not found`);
     return toSession(row);
+  }
+
+  /**
+   * Renames one tab with the user's own title.
+   *
+   * The row records `title_source = 'user'` and discovery only ever replaces a
+   * `default` title, so a later lookup cannot undo the rename. `updated_at` is
+   * deliberately untouched, like `reorder`: renaming a tab must not move the
+   * workspace in the sidebar's recent sort.
+   */
+  rename(sessionId: string, title: string): Session {
+    this.get(sessionId);
+    const normalized = normalizeSessionTitle(title);
+    if (normalized.length === 0) {
+      throw new NestError('invalid_title', 'Session title cannot be empty');
+    }
+    this.db
+      .prepare("UPDATE sessions SET title = ?, title_source = 'user' WHERE id = ?")
+      .run(normalized.slice(0, MAX_SESSION_TITLE), sessionId);
+
+    const runtime = this.runtimes.get(sessionId);
+    if (runtime) {
+      runtime.titleSource = 'user';
+      // A proven conversation has nothing left to discover; a title-only
+      // lookup must not run after the user named the tab.
+      if (runtime.exactId) this.stopDiscovery(runtime);
+    }
+
+    this.emitSession(sessionId);
+    return this.get(sessionId);
   }
 
   activeForTask(taskId: string, options: { agentOnly?: boolean } = {}): Session | null {
@@ -384,6 +429,9 @@ export class SessionService {
     const id = newId();
     const timestamp = nowIso();
     const title = conversation?.title ?? harness.label;
+    // A title that came from the saved conversation is not the harness label
+    // any more, so discovery must not replace it with a guessed one.
+    const titleSource: SessionTitleSource = conversation?.title ? 'auto' : 'default';
     // A new tab always lands at the end of its strip, whatever the user
     // dragged before: `list()` sorts by `sort_order`, and this is the largest
     // one of the task plus one.
@@ -394,14 +442,15 @@ export class SessionService {
 
     this.db
       .prepare(
-        `INSERT INTO sessions (id, task_id, harness_id, title, status, cwd, exit_code, scrollback, stream_position, created_at, updated_at, harness_session_id, resume_mode, sort_order)
-         VALUES (?, ?, ?, ?, 'starting', ?, NULL, '', 0, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (id, task_id, harness_id, title, title_source, status, cwd, exit_code, scrollback, stream_position, created_at, updated_at, harness_session_id, resume_mode, sort_order)
+         VALUES (?, ?, ?, ?, ?, 'starting', ?, NULL, '', 0, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         input.taskId,
         harness.id,
         title,
+        titleSource,
         cwd,
         timestamp,
         timestamp,
@@ -425,6 +474,7 @@ export class SessionService {
       keepExactId: Boolean(conversation),
       harnessSessionId: conversation?.id ?? null,
       exactId: Boolean(conversation),
+      titleSource,
     });
 
     return this.get(id);
@@ -472,6 +522,15 @@ export class SessionService {
       if (exactArgs && exactArgs.length > 0) {
         extraArgs = exactArgs;
         exactResume = true;
+        // An id proves which conversation the tab owns, not what it is about:
+        // a resumed tab that still shows the harness label keeps looking for
+        // the conversation's own title, exactly like a freshly bound one.
+        if (
+          this.titleSourceOf(sessionId) === 'default' &&
+          this.harnesses.supportsDiscovery(session.harnessId)
+        ) {
+          discovery = { since: new Date(), includeUpdated: true };
+        }
       }
     }
 
@@ -586,9 +645,9 @@ export class SessionService {
 
     // A fresh conversation starts unbound, with a fresh title, so an old
     // conversation id never leaks into the new one.
-    const resetColumns = `status = 'starting', title = ?, exit_code = NULL, stop_requested = 0,
-                resume_on_start = 0, harness_session_id = NULL, resume_mode = 'latest',
-                updated_at = ?`;
+    const resetColumns = `status = 'starting', title = ?, title_source = 'default', exit_code = NULL,
+                stop_requested = 0, resume_on_start = 0, harness_session_id = NULL,
+                resume_mode = 'latest', updated_at = ?`;
 
     let initialBuffer: string;
     let initialPosition: number;
@@ -643,6 +702,7 @@ export class SessionService {
       keepExactId: false,
       harnessSessionId: null,
       exactId: false,
+      titleSource: 'default',
     });
 
     return this.get(sessionId);
@@ -664,6 +724,8 @@ export class SessionService {
     keepExactId?: boolean;
     harnessSessionId: string | null;
     exactId: boolean;
+    /** Defaults to the stored row, so a resume keeps what the user chose. */
+    titleSource?: SessionTitleSource;
   }): void {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) {
@@ -715,6 +777,7 @@ export class SessionService {
       idleTimer: null,
       harnessSessionId: input.harnessSessionId,
       exactId: input.exactId,
+      titleSource: input.titleSource ?? this.titleSourceOf(sessionId),
       processOutput: '',
       discovery: null,
       exactResume: input.exactResume,
@@ -1097,7 +1160,9 @@ export class SessionService {
     includeUpdated: boolean,
   ): void {
     const runtime = this.runtimes.get(sessionId);
-    if (!runtime || runtime.exactId || runtime.discovery) return;
+    if (!runtime || runtime.discovery || (runtime.exactId && runtime.titleSource !== 'default')) {
+      return;
+    }
     if (!this.harnesses.supportsDiscovery(harnessId)) return;
 
     runtime.discovery = {
@@ -1116,22 +1181,36 @@ export class SessionService {
   private runDiscovery(sessionId: string): void {
     const runtime = this.runtimes.get(sessionId);
     const state = runtime?.discovery;
-    if (!runtime || !state || state.running || runtime.exactId) return;
+    if (!runtime || !state || state.running) return;
+
+    // A proven conversation needs no more candidates, but its title may still
+    // be missing: harnesses write the first user prompt (Copilot also writes
+    // `summary`) a moment after the id, so the tab keeps a title-only lookup
+    // for the remaining attempts instead of staying on the harness label.
+    const titleOnly = runtime.exactId && runtime.titleSource === 'default';
+    if (runtime.exactId && !titleOnly) {
+      this.stopDiscovery(runtime);
+      return;
+    }
 
     state.running = true;
-    let pending: ReturnType<HarnessDiscovery['find']>;
+    let pending: Promise<DiscoveryLookup | null>;
     try {
-      pending = this.discovery.find(state.harnessId, state.cwd, state.since, {
-        includeUpdated: state.includeUpdated,
-        processOutput: runtime.processOutput,
-        claimedIds: this.claimedConversationIds(sessionId),
-        hasSiblingSession: this.siblingConversation({
-          id: sessionId,
-          harnessId: state.harnessId,
-          cwd: state.cwd,
-          taskId: runtime.taskId,
-        }),
-      });
+      pending = titleOnly
+        ? this.titleLookup(state, runtime)
+        : this.discovery
+            .find(state.harnessId, state.cwd, state.since, {
+              includeUpdated: state.includeUpdated,
+              processOutput: runtime.processOutput,
+              claimedIds: this.claimedConversationIds(sessionId),
+              hasSiblingSession: this.siblingConversation({
+                id: sessionId,
+                harnessId: state.harnessId,
+                cwd: state.cwd,
+                taskId: runtime.taskId,
+              }),
+            })
+            .then((result) => ({ result, title: result.title }));
     } catch {
       // The database was closed under a timer that was already scheduled
       // (shutdown, quit, test teardown). Discovery is optional: drop it.
@@ -1140,12 +1219,19 @@ export class SessionService {
     }
     void pending
       .catch(() => null)
-      .then((result) => {
+      .then((found) => {
         const current = this.runtimes.get(sessionId);
         if (!current || current.discovery !== state) return;
         state.running = false;
 
-        if (result?.id) {
+        if (titleOnly) {
+          this.applyAutoTitle(sessionId, found?.title ?? null);
+          if (current.titleSource !== 'default') {
+            this.stopDiscovery(current);
+            return;
+          }
+        } else if (found?.result?.id) {
+          const result = found.result;
           const outcome = this.bindConversation(sessionId, result);
           if (outcome === 'claimed' && state.warnedFor !== result.id) {
             state.warnedFor = result.id;
@@ -1155,9 +1241,18 @@ export class SessionService {
               message: `Conversation ${result.id} already belongs to another tab, so this one keeps the "Resume latest" fallback.`,
             });
           }
+          // Only the conversation this tab really owns may name the tab.
+          if (outcome !== 'claimed' && current.harnessSessionId === result.id) {
+            this.applyAutoTitle(sessionId, result.title);
+          }
           // A heuristic binding can still be upgraded to exact once the CLI
-          // prints its id, so keep a few more attempts scheduled.
-          if (outcome !== 'claimed' && result.confidence === 'exact') {
+          // prints its id, and an exact one without a title keeps looking for
+          // it; otherwise discovery has nothing left to do.
+          if (
+            outcome !== 'claimed' &&
+            result.confidence === 'exact' &&
+            current.titleSource !== 'default'
+          ) {
             this.stopDiscovery(current);
             return;
           }
@@ -1176,6 +1271,40 @@ export class SessionService {
   }
 
   /**
+   * Title-only lookup for a tab whose conversation is already proven. It never
+   * re-runs the candidate claiming logic: the id is final, only the title that
+   * was missing at bind time is fetched.
+   */
+  private titleLookup(state: DiscoveryState, runtime: Runtime): Promise<DiscoveryLookup> {
+    const id = runtime.harnessSessionId;
+    if (!id) return Promise.resolve({ result: null, title: null });
+    return this.discovery
+      .titleFor(state.harnessId, state.cwd, id)
+      .then((title) => ({ result: null, title }));
+  }
+
+  /**
+   * Gives a tab the title of its own conversation. The UPDATE keeps
+   * `title_source = 'default'` in its WHERE clause, so a rename that lands
+   * while a lookup is in flight wins over the discovered title.
+   *
+   * `updated_at` stays untouched: the label of a tab is not a change of work.
+   */
+  private applyAutoTitle(sessionId: string, title: string | null): void {
+    const runtime = this.runtimes.get(sessionId);
+    if (!title || !runtime || runtime.titleSource !== 'default') return;
+    const written = this.db
+      .prepare(
+        `UPDATE sessions SET title = ?, title_source = 'auto'
+          WHERE id = ? AND title_source = 'default'`,
+      )
+      .run(title, sessionId);
+    if (Number(written.changes) === 0) return;
+    runtime.titleSource = 'auto';
+    this.emitSession(sessionId);
+  }
+
+  /**
    * Most harnesses create their conversation lazily, after the first prompt.
    * Every keystroke re-arms a short lookup so the id is captured soon after
    * the CLI writes it, even if the initial scheduled attempts are exhausted.
@@ -1183,7 +1312,10 @@ export class SessionService {
   private nudgeDiscovery(sessionId: string): void {
     const runtime = this.runtimes.get(sessionId);
     const state = runtime?.discovery;
-    if (!runtime || !state || state.running || runtime.exactId) return;
+    if (!runtime || !state || state.running) return;
+    // A proven conversation only waits for its title now; once the tab has one
+    // there is nothing left to look up.
+    if (runtime.exactId && runtime.titleSource !== 'default') return;
 
     if (state.timer) clearTimeout(state.timer);
     state.timer = setTimeout(() => {
@@ -1302,6 +1434,14 @@ export class SessionService {
     const row = this.db.prepare('SELECT task_id FROM sessions WHERE id = ?').get(sessionId) as
       { task_id: string } | undefined;
     return row?.task_id ?? '';
+  }
+
+  /** Where the stored title of one session came from. */
+  private titleSourceOf(sessionId: string): SessionTitleSource {
+    const row = this.db.prepare('SELECT title_source FROM sessions WHERE id = ?').get(sessionId) as
+      { title_source?: string | null } | undefined;
+    const value = row?.title_source;
+    return value === 'auto' || value === 'user' ? value : 'default';
   }
 
   private stopDiscovery(runtime: Runtime): void {
@@ -1441,6 +1581,11 @@ export class SessionService {
       SessionRow | undefined;
     if (row) this.emit({ type: 'session:status', session: toSession(row) });
   }
+}
+
+/** A tab title: one line, no control characters, no doubled spaces. */
+function normalizeSessionTitle(title: string): string {
+  return sanitizeTerminalText(title).replace(/\s+/g, ' ').trim();
 }
 
 function quote(value: string): string {

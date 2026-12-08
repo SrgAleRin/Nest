@@ -11,7 +11,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { NestEvent, Task } from '@nest/shared';
+import type { NestEvent, Session, Task } from '@nest/shared';
 import { migrate, openDatabase, type Db } from '../src/db/database.js';
 import { HarnessDiscovery, type DiscoveryResult } from '../src/harness/discovery.js';
 import { HarnessRegistry } from '../src/harness/registry.js';
@@ -204,8 +204,90 @@ function reportingDiscovery(id: string): HarnessDiscovery {
     reason: 'process_reported',
     candidates: 1,
     createdAtMs: Date.now(),
+    title: null,
   };
   return { find: async () => result } as unknown as HarnessDiscovery;
+}
+
+const NO_CANDIDATES: DiscoveryResult = {
+  id: null,
+  confidence: 'heuristic',
+  reason: 'no_candidates',
+  candidates: 0,
+  createdAtMs: null,
+  title: null,
+};
+
+/** A PTY that produces no output and exits when it is killed. */
+const silentPty: SpawnPty = () => {
+  let exit: ((event: { exitCode: number }) => void) | null = null;
+  return {
+    onData() {},
+    onExit(listener) {
+      exit = listener;
+    },
+    write() {},
+    resize() {},
+    kill() {
+      exit?.({ exitCode: 0 });
+    },
+  };
+};
+
+/** Discovery whose answers the test controls; nothing is read from disk. */
+function scriptedDiscovery(script: {
+  find?: () => DiscoveryResult;
+  titleFor?: () => string | null;
+}): HarnessDiscovery {
+  return {
+    find: async () => script.find?.() ?? NO_CANDIDATES,
+    titleFor: async () => script.titleFor?.() ?? null,
+  } as unknown as HarnessDiscovery;
+}
+
+function boundResult(title: string | null): DiscoveryResult {
+  return {
+    id: 'conversation-1',
+    confidence: 'exact',
+    reason: 'process_reported',
+    candidates: 1,
+    createdAtMs: Date.now(),
+    title,
+  };
+}
+
+function titleSourceOf(fixture: Fixture, sessionId: string): string {
+  const row = fixture.db
+    .prepare('SELECT title_source FROM sessions WHERE id = ?')
+    .get(sessionId) as { title_source: string };
+  return row.title_source;
+}
+
+/** Fixture whose sessions service answers discovery from the script. */
+async function setupTitles(script: {
+  find?: () => DiscoveryResult;
+  titleFor?: () => string | null;
+}): Promise<Fixture> {
+  const fixture = await setup('silent', silentPty);
+  fixture.sessions = createSessions(
+    fixture.db,
+    fixture.tasks,
+    fixture.stub,
+    fixture.sessionsDir,
+    fixture.events,
+    scriptedDiscovery(script),
+  );
+  return fixture;
+}
+
+/** Starts one fake-harness tab in the checkout; the silent PTY does not run. */
+function startStub(fixture: Fixture): Promise<Session> {
+  return fixture.sessions.start({
+    taskId: fixture.checkout.id,
+    harnessId: 'fake',
+    cols: 80,
+    rows: 24,
+  });
 }
 
 /** Simulates a full quit and the next app start on the same database. */
@@ -486,5 +568,97 @@ describe('session conversation identity', () => {
     ).toBe(true);
 
     restarted.stop(first.id);
+  });
+
+  it('renames a tab with the user title and leaves the recent sort alone', async () => {
+    const fixture = await setupTitles({});
+    const session = await startStub(fixture);
+    const before = fixture.sessions.get(session.id);
+
+    const renamed = fixture.sessions.rename(session.id, '  Fix   the\nparser  ');
+    expect(renamed.title).toBe('Fix the parser');
+    // Renaming a tab is not a change of work: the sidebar order stays put.
+    expect(renamed.updatedAt).toBe(before.updatedAt);
+    expect(titleSourceOf(fixture, session.id)).toBe('user');
+
+    // The RPC layer caps the length too; the service does not trust it.
+    expect(fixture.sessions.rename(session.id, 'x'.repeat(200)).title).toHaveLength(160);
+    expect(titleSourceOf(fixture, session.id)).toBe('user');
+
+    expect(() => fixture.sessions.rename(session.id, '   ')).toThrow(/cannot be empty/);
+    expect(() => fixture.sessions.rename('missing', 'Title')).toThrow(/was not found/);
+  });
+
+  it('takes the tab title from the conversation it binds', async () => {
+    const fixture = await setupTitles({ find: () => boundResult('Fix the parser crash') });
+    const session = await startStub(fixture);
+
+    await waitFor(() => fixture.sessions.get(session.id).title === 'Fix the parser crash');
+    expect(titleSourceOf(fixture, session.id)).toBe('auto');
+  });
+
+  it('keeps looking for a title after the conversation is bound', async () => {
+    // The id is proven before the CLI writes the first prompt, so the tab is
+    // bound with no title and must pick it up on a later attempt.
+    let late: string | null = null;
+    const fixture = await setupTitles({ find: () => boundResult(null), titleFor: () => late });
+    const session = await startStub(fixture);
+
+    await waitFor(() => fixture.sessions.get(session.id).harnessSessionId === 'conversation-1');
+    expect(fixture.sessions.get(session.id).title).toBe('Fake harness');
+
+    late = 'Later title';
+    await waitFor(() => fixture.sessions.get(session.id).title === 'Later title', 10_000);
+    expect(titleSourceOf(fixture, session.id)).toBe('auto');
+  });
+
+  it('never replaces a user title with a discovered one', async () => {
+    const fixture = await setupTitles({
+      find: () => boundResult(null),
+      titleFor: () => 'Late title',
+    });
+    const session = await startStub(fixture);
+
+    await waitFor(() => fixture.sessions.get(session.id).harnessSessionId === 'conversation-1');
+    fixture.sessions.rename(session.id, 'My own title');
+    await sleep(1500);
+
+    expect(fixture.sessions.get(session.id).title).toBe('My own title');
+    expect(titleSourceOf(fixture, session.id)).toBe('user');
+  });
+
+  it('resets the title and its source on a fresh session', async () => {
+    const fixture = await setupTitles({});
+    const session = await startStub(fixture);
+    fixture.sessions.rename(session.id, 'My own title');
+
+    fixture.sessions.stop(session.id);
+    await waitFor(() => fixture.sessions.get(session.id).status !== 'running');
+
+    const restarted = await fixture.sessions.restart(session.id);
+    expect(restarted.title).toBe('Fake harness');
+    expect(titleSourceOf(fixture, session.id)).toBe('default');
+  });
+
+  it('picks up the conversation title when a tab with a default title resumes', async () => {
+    // The id was proven before the first prompt existed, so the tab kept the
+    // harness label; resuming it must still find the title the CLI now has.
+    let late: string | null = null;
+    const fixture = await setupTitles({ find: () => boundResult(null), titleFor: () => late });
+    const session = await startStub(fixture);
+
+    await waitFor(() => fixture.sessions.get(session.id).harnessSessionId === 'conversation-1');
+    expect(fixture.sessions.get(session.id).title).toBe('Fake harness');
+    expect(titleSourceOf(fixture, session.id)).toBe('default');
+
+    fixture.sessions.stop(session.id);
+    await waitFor(() => fixture.sessions.get(session.id).status !== 'running');
+
+    late = 'Parser work';
+    const resumed = await fixture.sessions.resume(session.id);
+    expect(resumed.title).toBe('Fake harness');
+
+    await waitFor(() => fixture.sessions.get(session.id).title === 'Parser work');
+    expect(titleSourceOf(fixture, session.id)).toBe('auto');
   });
 });

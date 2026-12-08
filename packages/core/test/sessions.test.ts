@@ -142,4 +142,20 @@ describe('core vertical slice', () => {
     core.sessions.stop(previous.id);
     await waitFor(() => core!.sessions.get(previous.id).status !== 'running', 20_000);
   });
+
+  it('renames a tab without moving it in the recent sort', async () => {
+    if (!core) throw new Error('core was not created');
+    const sessions = core.sessions.list();
+    const target = sessions[sessions.length - 1];
+    if (!target) throw new Error('session missing');
+
+    const renamed = core.sessions.rename(target.id, '  Fix   the\nparser  ');
+    expect(renamed.title).toBe('Fix the parser');
+    // A label is not work: `updated_at` keeps the sidebar's recent sort intact.
+    expect(renamed.updatedAt).toBe(target.updatedAt);
+
+    // A blank title is refused before the row is touched.
+    expect(() => core!.sessions.rename(target.id, '   ')).toThrow(/cannot be empty/);
+    expect(() => core!.sessions.rename('missing', 'Title')).toThrow(/was not found/);
+  });
 });

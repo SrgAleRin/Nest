@@ -1751,6 +1751,21 @@ export function createMockClient(): NestClient {
         sessions = sessions.filter((candidate) => candidate.id !== params.sessionId);
         return undefined;
       }
+      case 'sessions.rename': {
+        const session = sessions.find((candidate) => candidate.id === params.sessionId);
+        if (!session) throw new Error('session not found');
+        // Same policy as the core service: one line, no doubled spaces, a
+        // title that is not empty, and `updatedAt` untouched so the tab keeps
+        // its place in the recent sort.
+        const title = String(params.title ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (title.length === 0) throw new Error('Session title cannot be empty');
+        session.title = title.slice(0, 160);
+        const updated = { ...session };
+        emit({ type: 'session:status', session: updated });
+        return updated;
+      }
       case 'sessions.resume': {
         const session = sessions.find((candidate) => candidate.id === params.sessionId);
         if (!session) throw new Error('session not found');

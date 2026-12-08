@@ -28,7 +28,12 @@ describe('baseline migration', () => {
       db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
     ).map((row) => row.name);
     expect(sessionColumns).toEqual(
-      expect.arrayContaining(['harness_session_id', 'resume_mode', 'resume_on_start']),
+      expect.arrayContaining([
+        'harness_session_id',
+        'resume_mode',
+        'resume_on_start',
+        'title_source',
+      ]),
     );
 
     const projectColumns = (
@@ -140,6 +145,45 @@ describe('baseline migration', () => {
       { id: 's2', cid: null, mode: 'latest' },
       { id: 's3', cid: 'conv-2', mode: 'heuristic' },
     ]);
+    db.close();
+  });
+
+  it('records where a session title came from', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    db.prepare('INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)').run(
+      'p1',
+      'repo',
+      'C:/repo',
+      '2026-01-01T00:00:00.000Z',
+    );
+    db.prepare(
+      `INSERT INTO tasks (id, project_id, kind, slug, title, branch, workspace_path, status, created_at, updated_at)
+       VALUES ('t1', 'p1', 'checkout', '@main', 'main', 'main', 'C:/repo', 'active', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO sessions (id, task_id, harness_id, title, status, cwd, created_at, updated_at)
+       VALUES ('s1', 't1', 'codex', 'Codex', 'exited', 'C:/repo', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    ).run();
+
+    const read = () =>
+      db.prepare('SELECT title, title_source FROM sessions WHERE id = ?').get('s1') as {
+        title: string;
+        title_source: string;
+      };
+
+    // A row written without the column keeps the harness label.
+    expect(read()).toEqual({ title: 'Codex', title_source: 'default' });
+
+    db.prepare(
+      "UPDATE sessions SET title = 'Parser work', title_source = 'auto' WHERE id = 's1'",
+    ).run();
+    expect(read()).toEqual({ title: 'Parser work', title_source: 'auto' });
+
+    expect(() =>
+      db.prepare("UPDATE sessions SET title_source = 'guessed' WHERE id = 's1'").run(),
+    ).toThrow();
+    expect(read().title_source).toBe('auto');
     db.close();
   });
 

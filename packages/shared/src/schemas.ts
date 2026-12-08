@@ -450,6 +450,15 @@ export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 export const ResumeModeSchema = z.enum(['exact', 'heuristic', 'latest']);
 export type ResumeMode = z.infer<typeof ResumeModeSchema>;
 
+/**
+ * Where a session title comes from: `default` is the harness label, `auto` a
+ * title discovered from the conversation, `user` one the user typed. The
+ * renderer does not need it — a rename always wins — but core keeps it so a
+ * later discovery attempt can never overwrite a user title.
+ */
+export const SessionTitleSourceSchema = z.enum(['default', 'auto', 'user']);
+export type SessionTitleSource = z.infer<typeof SessionTitleSourceSchema>;
+
 export const SessionSchema = z.object({
   id: z.string().min(1),
   taskId: z.string().min(1),

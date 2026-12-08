@@ -9,6 +9,7 @@ import type {
   ReviewComment,
   Session,
   SessionStatus,
+  SessionTitleSource,
   Task,
   TaskKind,
   TaskStatus,
@@ -61,6 +62,8 @@ export interface SessionRow {
   stop_requested: number;
   harness_session_id: string | null;
   resume_mode: ResumeMode;
+  /** Where `title` came from; null on rows read before the column existed. */
+  title_source?: SessionTitleSource | null;
   /** Tab order inside the task; 0 for rows written before it existed. */
   sort_order: number | null;
   created_at: string;

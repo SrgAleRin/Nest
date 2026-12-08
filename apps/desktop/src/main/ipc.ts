@@ -338,6 +338,8 @@ export function registerIpc(context: IpcContext): void {
 
     'sessions.resume': async ({ sessionId }) => core.sessions.resume(sessionId),
 
+    'sessions.rename': ({ sessionId, title }) => core.sessions.rename(sessionId, title),
+
     'sessions.reorder': ({ taskId, sessionIds }) => core.sessions.reorder(taskId, sessionIds),
 
     'sessions.restart': async ({ sessionId, clearScrollback }) =>

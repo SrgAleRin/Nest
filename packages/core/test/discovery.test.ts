@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { HarnessDiscovery, samePath } from '../src/harness/discovery.js';
+import { HarnessDiscovery, cleanConversationTitle, samePath } from '../src/harness/discovery.js';
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'nest-discovery-'));
 const repo = path.join(root, 'repo');
@@ -444,5 +444,252 @@ describe('harness session discovery', () => {
       id: null,
       reason: 'no_candidates',
     });
+  });
+
+  it('reports the conversation title and can look one up by id', async () => {
+    const home = path.join(root, 'title-home');
+    const directory = path.join(home, '.pi', 'agent', 'sessions', '--repo--');
+    const line = (value: object) => JSON.stringify(value) + '\n';
+    writeFile(
+      path.join(directory, 'titled.jsonl'),
+      line({ type: 'session', id: 'pi-titled', cwd: repo }) +
+        line({ type: 'message', message: { role: 'user', content: 'Fix the parser crash' } }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('pi', repo, since())).resolves.toMatchObject({
+      id: 'pi-titled',
+      title: 'Fix the parser crash',
+    });
+    await expect(discovery.titleFor('pi', repo, 'pi-titled')).resolves.toBe('Fix the parser crash');
+    await expect(discovery.titleFor('pi', repo, 'missing')).resolves.toBeNull();
+  });
+
+  it('takes a Copilot title from the first message before a summary exists', async () => {
+    const home = path.join(root, 'copilot-title-home');
+    const stateDir = path.join(home, '.copilot', 'session-state', 'copilot-title');
+    writeFile(
+      path.join(stateDir, 'workspace.yaml'),
+      ['id: copilot-title', `cwd: ${repo}`, `created_at: ${new Date().toISOString()}`].join('\n'),
+    );
+    writeFile(
+      path.join(stateDir, 'events.jsonl'),
+      `${JSON.stringify({ type: 'user.message', data: { content: 'Fix the parser crash' } })}\n`,
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('copilot', repo, since())).resolves.toMatchObject({
+      id: 'copilot-title',
+      title: 'Fix the parser crash',
+    });
+  });
+
+  it('prefers the Copilot summary over the first message', async () => {
+    const home = path.join(root, 'copilot-summary-home');
+    const stateDir = path.join(home, '.copilot', 'session-state', 'copilot-summary');
+    writeFile(
+      path.join(stateDir, 'workspace.yaml'),
+      [
+        'id: copilot-summary',
+        `cwd: ${repo}`,
+        `created_at: ${new Date().toISOString()}`,
+        'summary: Parser work',
+      ].join('\n'),
+    );
+    writeFile(
+      path.join(stateDir, 'events.jsonl'),
+      `${JSON.stringify({ type: 'user.message', data: { content: 'Something else' } })}\n`,
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('copilot', repo, since())).resolves.toMatchObject({
+      id: 'copilot-summary',
+      title: 'Parser work',
+    });
+  });
+
+  it('keeps a long Ask Agent prompt whole until the title is extracted', async () => {
+    // The preamble of a prompt Nest composed runs past 250 characters, so any
+    // truncation before cleaning would cut off the user's own question.
+    const prompt = askAgentPrompt();
+    expect(prompt.length).toBeGreaterThan(300);
+
+    const home = path.join(root, 'codex-ask-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '02');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const message = (text: string) =>
+      line({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+      });
+    // A CLI may write dozens of events before the prompt the user typed.
+    const noise = Array.from({ length: 40 }, (_value, index) =>
+      line({ type: 'event_msg', payload: { type: 'token_count', index } }),
+    ).join('');
+
+    writeFile(
+      path.join(directory, 'rollout-ask.jsonl'),
+      line({ type: 'session_meta', payload: { id: 'codex-ask', cwd: repo } }) +
+        noise +
+        message('<environment_context>cwd</environment_context>') +
+        message(prompt),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+      id: 'codex-ask',
+      title: 'Why does the parser drop the last line?',
+    });
+    await expect(discovery.titleFor('codex', repo, 'codex-ask')).resolves.toBe(
+      'Why does the parser drop the last line?',
+    );
+
+    // The history picker keeps the compact one-line form it always had.
+    const [entry] = await discovery.history('codex', repo);
+    expect(entry?.title.length).toBeLessThanOrEqual(160);
+    expect(entry?.title.startsWith('You are helping with')).toBe(true);
+  });
+
+  it('extracts a review note body from a long Copilot prompt', async () => {
+    const prompt = [
+      'Intent: address the review note below in the current working tree. No commit, checkout, reset or rebase.',
+      '',
+      'Review comment — src/parser.ts:12-14 (new)',
+      '',
+      'This drops the last line of the file.',
+    ].join('\n');
+    expect(prompt.length).toBeGreaterThan(150);
+
+    const home = path.join(root, 'copilot-prompt-home');
+    const stateDir = path.join(home, '.copilot', 'session-state', 'copilot-prompt');
+    writeFile(
+      path.join(stateDir, 'workspace.yaml'),
+      ['id: copilot-prompt', `cwd: ${repo}`, `created_at: ${new Date().toISOString()}`].join('\n'),
+    );
+    writeFile(
+      path.join(stateDir, 'events.jsonl'),
+      `${JSON.stringify({ type: 'user.message', data: { content: prompt } })}\n`,
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('copilot', repo, since())).resolves.toMatchObject({
+      id: 'copilot-prompt',
+      title: 'This drops the last line of the file.',
+    });
+    await expect(discovery.titleFor('copilot', repo, 'copilot-prompt')).resolves.toBe(
+      'This drops the last line of the file.',
+    );
+  });
+});
+
+/** The prompt the Ask Agent dialog sends for a commit question. */
+function askAgentPrompt(): string {
+  return [
+    'You are helping with the history of a Git repository in a Nest workspace.',
+    '',
+    'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files and history is fine.',
+    '',
+    'Rules:',
+    '- The history below is read-only; this workspace is not checked out at those commits.',
+    '- An answer in the chat is the whole deliverable: no file may be written.',
+    '- Hashes are full Git object names; you can read them with git when you need more.',
+    '',
+    'Commit: 0123456789abcdef0123456789abcdef01234567',
+    'Parent: fedcba9876543210fedcba9876543210fedcba98',
+    'Subject: Fix the parser crash',
+    '',
+    'Question:',
+    'Why does the parser drop the last line?',
+  ].join('\n');
+}
+
+describe('conversation titles', () => {
+  it('cleans a plain first prompt', () => {
+    expect(cleanConversationTitle(undefined)).toBeNull();
+    expect(cleanConversationTitle(null)).toBeNull();
+    expect(cleanConversationTitle('   \n\t ')).toBeNull();
+    expect(cleanConversationTitle('  Fix\nthe   parser  ')).toBe('Fix the parser');
+    expect(cleanConversationTitle('Fix\u0000 the\u0007 parser')).toBe('Fix the parser');
+  });
+
+  it('extracts the instruction of an Ask Agent prompt', () => {
+    const prompt = [
+      'You are helping with the history of a Git repository in a Nest workspace.',
+      '',
+      'Intent: answer the question below. Do NOT edit, create, delete or rename any file.',
+      '',
+      'Commit: 0123456789abcdef',
+      'Parent: fedcba9876543210',
+      'Subject: Fix the parser crash',
+      '',
+      'Question:',
+      'Why does the parser drop the last line?',
+    ].join('\n');
+
+    expect(cleanConversationTitle(prompt)).toBe('Why does the parser drop the last line?');
+  });
+
+  it('ignores the empty instruction placeholder', () => {
+    const prompt = [
+      'You are helping with a file in a Nest workspace.',
+      '',
+      'Path: src/parser.ts',
+      'Status: modified',
+      '',
+      'Question:',
+      '(none given)',
+    ].join('\n');
+
+    expect(cleanConversationTitle(prompt)).toBe('parser.ts');
+  });
+
+  it('uses the note body of a review prompt', () => {
+    const prompt = [
+      'Intent: address the review note below in the current working tree. No commit, checkout, reset or rebase.',
+      '',
+      'Review comment — src/parser.ts:12-14 (new)',
+      '',
+      'This drops the last line.',
+    ].join('\n');
+
+    expect(cleanConversationTitle(prompt)).toBe('This drops the last line.');
+  });
+
+  it('falls back to the file and range of a review note without a body', () => {
+    expect(cleanConversationTitle('Review comment — src/parser.ts:12-14 (new)')).toBe(
+      'Review parser.ts:12-14',
+    );
+  });
+
+  it('uses the subject of a commit prompt without a file', () => {
+    const prompt = [
+      'You are helping with the history of a Git repository in a Nest workspace.',
+      '',
+      'Intent: carry out the task below in the current working tree.',
+      '',
+      'Commit: 0123456789abcdef',
+      'Parent: fedcba9876543210',
+      'Subject: Fix the parser crash',
+      '',
+      'Task:',
+      '(none given)',
+    ].join('\n');
+
+    expect(cleanConversationTitle(prompt)).toBe('Fix the parser crash');
+  });
+
+  it('truncates a long title on a code point', () => {
+    const title = cleanConversationTitle('a'.repeat(80));
+    expect(title).toHaveLength(60);
+    expect(title?.endsWith('…')).toBe(true);
+  });
+
+  it('keeps a plain prompt that happens to contain a Task marker', () => {
+    // Only a prompt Nest composed may be dissected; a user's own wording must
+    // survive even when it contains a word the Ask Agent dialog also uses.
+    expect(cleanConversationTitle('Implement Task: sidebar')).toBe('Implement Task: sidebar');
+    expect(cleanConversationTitle('Question: why is the cache sticky?')).toBe(
+      'Question: why is the cache sticky?',
+    );
   });
 });

@@ -310,4 +310,17 @@ export const migrations: Migration[] = [
       ALTER TABLE sessions ADD COLUMN sort_order REAL NOT NULL DEFAULT 0;
     `,
   },
+  {
+    id: 19,
+    name: 'session_title_source',
+    sql: `
+      -- Where the tab title comes from: 'default' is the harness label,
+      -- 'auto' a title discovered from the conversation, 'user' one the user
+      -- typed. Only a default title may be replaced by discovery, so a
+      -- rename is never overwritten by a later lookup.
+
+      ALTER TABLE sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT 'default'
+        CHECK (title_source IN ('default', 'auto', 'user'));
+    `,
+  },
 ];
