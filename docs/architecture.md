@@ -127,21 +127,21 @@ Why not a separate daemon right away:
 
 Plain Node, no Electron imports.
 
-| Module       | Responsibility                                                                                            |
-| ------------ | --------------------------------------------------------------------------------------------------------- |
-| `db`         | SQLite connection, migrations, prepared statements                                                        |
-| `projects`   | repository registration, base ref, settings                                                               |
-| `tasks`      | worktree + main checkout, statuses, archive                                                               |
-| `git`        | status, diff, stage, commit, push, worktree list; the project root for a checkout                         |
-| `comments`   | review comments: CRUD, anchor task/file/line, sending into a session                                      |
-| `sessions`   | PTY launch, lifecycle, statuses, scrollback; no daemon in the MVP                                         |
-| `settings`   | application settings: disabled harness profiles, custom command, theme selection                          |
-| `extensions` | extension packages: validation, install/enable/remove, theme resolution, consent                          |
-| `plugins`    | per-plugin storage and settings, scoped to the extension id                                               |
-| `usage`      | provider quotas for the status bar: Codex rate limits and rollout totals, reseller billing, Copilot quota |
-| `harness`    | profile registry, installed detection, resume                                                             |
-| `hosts`      | `HostAdapter`; only `LocalHost` today                                                                     |
-| `rpc`        | method registration, validation, errors                                                                   |
+| Module       | Responsibility                                                                                                          |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `db`         | SQLite connection, migrations, prepared statements                                                                      |
+| `projects`   | repository registration, base ref, settings                                                                             |
+| `tasks`      | worktree + main checkout, statuses, archive                                                                             |
+| `git`        | status, diff, stage, commit, push, worktree list; the project root for a checkout                                       |
+| `comments`   | review comments: CRUD, anchor task/file/line, sending into a session                                                    |
+| `sessions`   | PTY launch, lifecycle, statuses, scrollback; no daemon in the MVP                                                       |
+| `settings`   | application settings: disabled harness profiles, custom command, theme selection                                        |
+| `extensions` | extension packages: validation, install/enable/remove, theme resolution, consent                                        |
+| `plugins`    | per-plugin storage and settings, scoped to the extension id                                                             |
+| `usage`      | provider quotas for the status bar: Codex rate limits and rollout totals, reseller billing, Copilot quota, Claude quota |
+| `harness`    | profile registry, installed detection, resume                                                                           |
+| `hosts`      | `HostAdapter`; only `LocalHost` today                                                                                   |
+| `rpc`        | method registration, validation, errors                                                                                 |
 
 `watcher` lives in `apps/desktop/src/main`: `@parcel/watcher` is a native module and the main bundle
 keeps dependencies external, so `packages/core` stays plain Node code without native requires.
