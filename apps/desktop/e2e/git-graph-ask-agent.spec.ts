@@ -20,8 +20,9 @@ import {
  * The witness is Git and the workbench. A request only reaches a session PTY,
  * so `git status` stays empty and HEAD stays on `main`; the graph layer stays
  * active with the same selection, the same inspector and the same scope, and a
- * send never closes the historical diff. `Open session` is the only action that
- * switches tabs, and only when the user clicks it.
+ * send never closes the historical diff. A send closes the composer and leaves
+ * a `Sent to <session>` toast whose `Open` action is the only way to the
+ * terminal, and only when the user clicks it.
  */
 
 interface Fixture {
@@ -226,18 +227,23 @@ test('asks about one commit from the inspector menu and opens the session afterw
     await expect(preview).toContainText('whyrename');
 
     await dialog.locator('[data-testid="ask-agent-send-btn"]').click();
-    await expect(dialog.locator('[data-testid="ask-agent-sent"]')).toBeVisible({
-      timeout: 30_000,
-    });
-    await expect(dialog.locator('[data-testid="ask-agent-open-session"]')).toBeVisible();
+    // A send closes the composer and leaves the user on the graph.
+    await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+    const toast = page.locator('[data-testid="toast"]');
+    await expect(toast).toBeVisible({ timeout: 30_000 });
+    await expect(toast).toContainText('Sent to');
+    await expect(toast).toContainText('Fake harness');
+    const openBtn = toast.locator('[data-testid="toast-action"]');
+    await expect(openBtn).toHaveText('Open');
     // Sending never navigates away from the graph or resets its position.
     await expectGraphUnmoved(page, renameHash, RENAME_SUBJECT);
     expect(git(['status', '--porcelain'], repo)).toBe('');
     expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], repo)).toBe('main');
 
-    // `Open session` is the only action that switches tabs, and only on click.
-    await dialog.locator('[data-testid="ask-agent-open-session"]').click();
-    await expect(dialog).toHaveCount(0);
+    // `Open` in the toast is the only action that switches to the terminal.
+    await openBtn.click();
+    await expect(toast).toHaveCount(0);
+    await expect(page.locator('[data-testid="center-terminal-layer"]')).toHaveClass(/is-active/);
     await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('whyrename', {
       timeout: 30_000,
     });
@@ -272,10 +278,12 @@ test('asks about several commits from the row context menu, in graph order', asy
     expect(prompt.split('Commit: ').length - 1).toBe(2);
 
     await dialog.locator('[data-testid="ask-agent-send-btn"]').click();
-    await expect(dialog.locator('[data-testid="ask-agent-sent"]')).toBeVisible({
-      timeout: 30_000,
-    });
-    await expect(dialog.locator('[data-testid="ask-agent-open-session"]')).toBeVisible();
+    // The composer closes, and the toast keeps the way to the session.
+    await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+    const toast = page.locator('[data-testid="toast"]');
+    await expect(toast).toBeVisible({ timeout: 30_000 });
+    await expect(toast).toContainText('Sent to');
+    await expect(toast.locator('[data-testid="toast-action"]')).toHaveText('Open');
     // The selection and the graph stay exactly as they were.
     await expect(page.locator('[data-testid="center-graph-layer"]')).toHaveClass(/is-active/);
     await expect(page.locator('[data-testid="graph-selected-count"]')).toHaveText('2 selected');
@@ -327,17 +335,19 @@ test('asks about a historical file and about one hunk with a rename and deleted 
     await expect(preview).not.toContainText('// end of modern helper');
 
     await dialog.locator('[data-testid="ask-agent-send-btn"]').click();
-    await expect(dialog.locator('[data-testid="ask-agent-sent"]')).toBeVisible({
-      timeout: 30_000,
-    });
-    // A send leaves the historical diff where it is; only `Open session` moves.
+    await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+    const toast = page.locator('[data-testid="toast"]');
+    await expect(toast).toBeVisible({ timeout: 30_000 });
+    await expect(toast).toContainText('Sent to');
+    const openBtn = toast.locator('[data-testid="toast-action"]');
+    await expect(openBtn).toHaveText('Open');
+    // A send leaves the historical diff where it is; only `Open` moves.
     await expect(historyDiff).toBeVisible();
     await expect(page.locator('[data-testid="center-diff-layer"]')).toHaveClass(/is-active/);
-    await expect(dialog.locator('[data-testid="ask-agent-open-session"]')).toBeVisible();
     expect(git(['status', '--porcelain'], repo)).toBe('');
 
-    await dialog.locator('[data-testid="ask-agent-open-session"]').click();
-    await expect(dialog).toHaveCount(0);
+    await openBtn.click();
+    await expect(toast).toHaveCount(0);
     await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText(PROMPT_HEADER, {
       timeout: 30_000,
     });
@@ -371,14 +381,18 @@ test('refuses while no agent session is alive and sends only after an explicit c
       timeout: 30_000,
     });
     await expect(dialog.locator('[data-testid="ask-agent-send-btn"]')).toBeEnabled();
-    await expect(dialog.locator('[data-testid="ask-agent-sent"]')).toHaveCount(0);
+    // Starting a session sends nothing: the composer is still here and no
+    // `Sent to` notice exists yet.
+    await expect(dialog).toBeVisible();
+    await expect(page.locator('[data-testid="toast"]', { hasText: 'Sent to' })).toHaveCount(0);
     // The draft the user wrote survived the refusal and the session start.
     await expect(dialog.locator('[data-testid="ask-agent-instruction"]')).toHaveValue(
       'which lines moved?',
     );
 
     await dialog.locator('[data-testid="ask-agent-send-btn"]').click();
-    await expect(dialog.locator('[data-testid="ask-agent-sent"]')).toBeVisible({
+    await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.locator('[data-testid="toast"]')).toContainText('Sent to', {
       timeout: 30_000,
     });
     await expectGraphUnmoved(page, renameHash, RENAME_SUBJECT);

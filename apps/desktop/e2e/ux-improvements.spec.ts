@@ -21,6 +21,7 @@ import {
  * 3. Asking an agent about a specific line / range in a historical commit diff,
  *    asking about a file or line in File Preview, and starting a new agent
  *    session from Ask Agent while another session is already running.
+ * 4. Renaming a session tab in place, which also renames it in Ask Agent.
  */
 
 const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'nest-ux-e2e-'));
@@ -177,22 +178,45 @@ test('reorders tabs, resizes graph split & columns, and asks agent from history 
   // An existing agent session is listed AND the Start new session button is still offered.
   const sessionSelect = dialog.locator('[data-testid="ask-agent-session"]');
   await expect(sessionSelect).toBeVisible();
-  const initialSessionCount = await sessionSelect.locator('option').count();
-  expect(initialSessionCount).toBe(1);
+  const sessionOptions = sessionSelect.locator('option');
+  await expect(sessionOptions).toHaveCount(1);
+  // An option names the agent CLI, the tab topic and the status, so two
+  // sessions of one harness stay apart instead of reading as one entry.
+  await expect(sessionOptions.first()).toContainText('Fake harness');
+  await expect(sessionOptions.first()).not.toContainText('#2');
+  const firstSessionId = await sessionOptions.first().getAttribute('value');
+  expect(firstSessionId).not.toBeNull();
 
   const startNewBtn = dialog.locator('[data-testid="ask-agent-start-session"]');
   await expect(startNewBtn).toBeVisible();
   await startNewBtn.click();
 
   // New session appears and is automatically selected in the dialog.
-  await expect(sessionSelect.locator('option')).toHaveCount(2, { timeout: 30_000 });
-  const secondOptionValue = await sessionSelect.locator('option').nth(1).getAttribute('value');
+  await expect(sessionOptions).toHaveCount(2, { timeout: 30_000 });
+  const secondOptionValue = await sessionOptions.nth(1).getAttribute('value');
   await expect(sessionSelect).toHaveValue(secondOptionValue!);
+  // Both carry the default title, so the second gets the tab strip's `#2`.
+  await expect(sessionOptions.nth(1)).toContainText('Fake harness #2');
 
   // Escape closes ONLY the Ask Agent dialog, NOT the underlying Diff tab!
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(historyDiff).toBeVisible();
+
+  // --- 3b. Rename the agent tab in place --------------------------------
+  // A double-click turns the tab title into an input; Enter stores it. The tab
+  // is found by session id because the drag above left the shell first.
+  const agentTab = page.locator(`.terminal-tab[data-session-id="${firstSessionId!}"]`);
+  await expect(agentTab.locator('.terminal-tab-title')).toHaveText('Fake harness');
+  await agentTab.dblclick();
+  const renameInput = page.locator('[data-testid="terminal-tab-rename"]');
+  await expect(renameInput).toBeVisible();
+  await renameInput.fill('Auth review');
+  await renameInput.press('Enter');
+  await expect(agentTab.locator('.terminal-tab-title')).toHaveText('Auth review');
+  // Selecting a tab shows its terminal, so the historical diff comes back.
+  await centerTab(page, 'diff').click();
+  await expect(page.locator('[data-testid="center-diff-layer"]')).toHaveClass(/is-active/);
 
   // --- 4. File Preview Ask Agent (whole file + specific line) ---
   await historyDiff.locator('[data-testid="diff-open-file"]').first().click();
@@ -218,11 +242,19 @@ test('reorders tabs, resizes graph split & columns, and asks agent from history 
   await expect(preview).toContainText('Lines: 2');
   await expect(preview).toContainText('const prefix = "Welcome";');
 
+  // The renamed tab is what the selector calls that agent: CLI and topic.
+  await expect(sessionSelect.locator('option').first()).toContainText('Fake harness — Auth review');
+
   // Send the prompt and confirm it arrives and submits in the terminal.
   await dialog.locator('[data-testid="ask-agent-instruction"]').fill('checkprefix');
   await dialog.locator('[data-testid="ask-agent-send-btn"]').click();
-  await expect(dialog.locator('[data-testid="ask-agent-sent"]')).toBeVisible({ timeout: 30_000 });
-  await dialog.locator('[data-testid="ask-agent-open-session"]').click();
+  // The composer closes on send; the toast action is the way to the tab.
+  await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+  const toast = page.locator('[data-testid="toast"]');
+  await expect(toast).toBeVisible({ timeout: 30_000 });
+  await expect(toast).toContainText('Sent to');
+  await toast.locator('[data-testid="toast-action"]').click();
+  await expect(toast).toHaveCount(0);
   await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('checkprefix', {
     timeout: 30_000,
   });
