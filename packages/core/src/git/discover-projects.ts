@@ -47,6 +47,8 @@ export interface DiscoverProjectsResult {
   rootPath: string;
   candidates: DiscoveredGitCandidate[];
   enclosingRepoPath: string | null;
+  /** True when the selected folder is a linked worktree of another checkout. */
+  rootIsLinkedWorktree: boolean;
   warnings: DiscoveryWarning[];
   truncated: boolean;
   complete: boolean;
@@ -57,7 +59,12 @@ export type InspectedGitDirectory =
   | { kind: 'linked_worktree'; topLevel: string; gitDir: string; gitCommonDir: string }
   | { kind: 'bare'; gitDir: string }
   | { kind: 'not_a_repository' }
-  | { kind: 'nested_inside_repo'; topLevel: string; isLinkedWorktree: boolean };
+  | {
+      kind: 'nested_inside_repo';
+      topLevel: string;
+      gitCommonDir: string;
+      isLinkedWorktree: boolean;
+    };
 
 const DEFAULT_MAX_DEPTH = 4;
 const DEFAULT_MAX_DIRECTORIES = 512;
@@ -151,6 +158,7 @@ export async function inspectGitDirectory(dirPath: string): Promise<InspectedGit
     return {
       kind: 'nested_inside_repo',
       topLevel,
+      gitCommonDir,
       isLinkedWorktree: !sameDirectory(gitDir, gitCommonDir),
     };
   }
@@ -166,6 +174,24 @@ export async function inspectGitDirectory(dirPath: string): Promise<InspectedGit
   const isSubmodule =
     Boolean(superproject) || (marker?.isFile() === true && looksLikeSubmoduleGitDir(gitDir));
   return { kind: 'main', topLevel, gitDir, isSubmodule, unborn: head === null };
+}
+
+/**
+ * Main checkout that owns a linked worktree, or null when git metadata does not prove one.
+ *
+ * A linked worktree keeps its own metadata in `<main>/.git/worktrees/<name>` while the
+ * common dir stays `<main>/.git`, so the parent of a `.git` common dir is the candidate.
+ * It is only reported after Git confirms that the candidate is a main checkout.
+ */
+export async function resolveMainCheckout(gitCommonDir: string): Promise<string | null> {
+  if (path.basename(gitCommonDir).toLowerCase() !== '.git') return null;
+  const candidate = path.dirname(gitCommonDir);
+  try {
+    const inspected = await inspectGitDirectory(candidate);
+    return inspected.kind === 'main' ? inspected.topLevel : null;
+  } catch {
+    return null;
+  }
 }
 
 function errorMessage(error: unknown): string {
@@ -213,6 +239,7 @@ export async function discoverProjects(
   let directoriesRead = 0;
   let depthLimitReported = false;
   let enclosingRepoPath: string | null = null;
+  let rootIsLinkedWorktree = false;
 
   while (pending.length > 0) {
     const current = pending.shift();
@@ -248,12 +275,26 @@ export async function discoverProjects(
         continue;
       } else if (inspected.kind === 'linked_worktree') {
         if (current.depth === 0) {
-          warn(current.dirPath, 'linked_worktree', 'Select its main checkout to add this worktree');
+          rootIsLinkedWorktree = true;
+          const mainCheckoutPath = await resolveMainCheckout(inspected.gitCommonDir);
+          enclosingRepoPath = mainCheckoutPath;
+          warn(
+            current.dirPath,
+            'linked_worktree',
+            `This folder is a worktree of ${mainCheckoutPath ?? 'another repository'}. Add it to that project instead.`,
+          );
         }
         continue;
       } else if (inspected.kind === 'nested_inside_repo' && current.depth === 0) {
         if (inspected.isLinkedWorktree) {
-          warn(current.dirPath, 'linked_worktree', 'Select its main checkout to add this worktree');
+          rootIsLinkedWorktree = true;
+          const mainCheckoutPath = await resolveMainCheckout(inspected.gitCommonDir);
+          enclosingRepoPath = mainCheckoutPath;
+          warn(
+            current.dirPath,
+            'linked_worktree',
+            `This folder is a worktree of ${mainCheckoutPath ?? 'another repository'}. Add it to that project instead.`,
+          );
         } else {
           enclosingRepoPath = inspected.topLevel;
         }
@@ -345,6 +386,7 @@ export async function discoverProjects(
     rootPath,
     candidates,
     enclosingRepoPath,
+    rootIsLinkedWorktree,
     warnings,
     truncated,
     complete: !truncated && !unreadable,
