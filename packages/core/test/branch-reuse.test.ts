@@ -141,6 +141,25 @@ describe('tasks.create with reuseBranch', () => {
     expect(core.tasks.list(project.id).filter((task) => task.kind === 'worktree')).toHaveLength(0);
   });
 
+  it('rejects a reuse without a branch name, keeping the planner message', async () => {
+    const core = makeCore('reuse-nameless');
+    const repo = repoWithCommit(scratch('reuse-nameless-repo'));
+    const { project } = await core.projects.add(repo);
+
+    await expect(
+      core.tasks.create({
+        projectId: project.id,
+        title: 'Reuse nameless',
+        reuseBranch: true,
+        setupScript: null,
+      }),
+    ).rejects.toMatchObject({
+      code: 'branch_missing',
+      message: 'Branch name is required to reuse an existing branch',
+    });
+    expect(core.tasks.list(project.id).filter((task) => task.kind === 'worktree')).toHaveLength(0);
+  });
+
   it('rejects a branch another worktree holds and leaves no worktree behind', async () => {
     const core = makeCore('reuse-in-use');
     const repo = repoWithCommit(scratch('reuse-in-use-repo'));
@@ -238,6 +257,32 @@ describe('tasks.preview with reuseBranch', () => {
     expect(preview.branchInUse).toBe(true);
     expect(preview.branchReusable).toBe(false);
     expect(preview.branchAvailable).toBe(false);
+    expect(preview.branchWorktreePath).not.toBeNull();
+    expect(samePath(preview.branchWorktreePath ?? '', heldPath)).toBe(true);
+  });
+
+  it('reports a held branch as in use without reuseBranch too', async () => {
+    const core = makeCore('preview-held-plain');
+    const repo = repoWithCommit(scratch('preview-held-plain-repo'));
+    const { project } = await core.projects.add(repo);
+    git(['branch', 'held'], repo);
+    const heldPath = scratch('preview-held-plain-worktree');
+    rmSync(heldPath, { recursive: true, force: true });
+    git(['worktree', 'add', heldPath, 'held'], repo);
+
+    // Without reuseBranch the branch is still a name collision, but the dialog
+    // must not offer to reuse a branch somebody already has checked out.
+    const preview = await core.tasks.preview({
+      projectId: project.id,
+      title: 'Preview held plain',
+      branch: 'held',
+    });
+
+    expect(preview.branchAvailable).toBe(false);
+    expect(preview.branchError).toBe('Branch "held" already exists');
+    expect(preview.branchExists).toBe(true);
+    expect(preview.branchInUse).toBe(true);
+    expect(preview.branchReusable).toBe(false);
     expect(preview.branchWorktreePath).not.toBeNull();
     expect(samePath(preview.branchWorktreePath ?? '', heldPath)).toBe(true);
   });

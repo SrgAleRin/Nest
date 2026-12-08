@@ -752,8 +752,10 @@ export class TaskService {
           error: `Branch "${explicit}" already exists`,
           code: 'branch_exists',
           exists: true,
-          inUse: false,
-          worktreePath: null,
+          // The dialog needs to know whether the branch is merely taken as a
+          // name or actually checked out somewhere before it offers reuse.
+          inUse: await this.branchInUse(project.path, explicit, project.id),
+          worktreePath: await this.branchWorktreePath(project.path, explicit),
         };
       }
       // Reusing: the branch has to be free, because a branch can only be
@@ -853,16 +855,20 @@ export class TaskService {
       );
     }
     if (!plan.branchAvailable) {
+      const code = plan.branchCode ?? 'invalid_branch_name';
+      // The planner's own message is the most specific one: it distinguishes a
+      // missing branch name from a branch that merely does not exist yet.
+      if (plan.branchError !== null) throw new NestError(code, plan.branchError);
       const name = plan.branch ?? '';
       const message =
-        plan.branchCode === 'branch_exists'
+        code === 'branch_exists'
           ? `Branch "${name}" already exists`
-          : plan.branchCode === 'branch_missing'
+          : code === 'branch_missing'
             ? `Branch "${name}" does not exist`
-            : plan.branchCode === 'branch_in_use'
+            : code === 'branch_in_use'
               ? `Branch "${name}" is already checked out in another worktree or task`
               : `Invalid branch name "${name}"`;
-      throw new NestError(plan.branchCode ?? 'invalid_branch_name', message);
+      throw new NestError(code, message);
     }
   }
 
