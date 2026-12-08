@@ -5,15 +5,16 @@ import {
   DEFAULT_DIFF_APPEARANCE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
+  DEFAULT_UI_FONT_SIZE,
   normalizeTerminalFontFamily,
+  UI_DENSITY_MAX,
+  UI_DENSITY_MIN,
+  UI_FONT_SIZE_MAX,
+  UI_FONT_SIZE_MIN,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 
 const SETTINGS_KEY = 'app';
-
-/** Bounds of the UI scale slider; the schema rejects anything outside them. */
-const UI_DENSITY_MIN = 0.85;
-const UI_DENSITY_MAX = 1.2;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   disabledHarnesses: [],
@@ -28,6 +29,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   updatesEnabled: true,
   newSessionDefault: 'ask',
   uiDensity: 1,
+  uiFontSize: DEFAULT_UI_FONT_SIZE,
   uiTheme: 'dark',
   uiFontFamily: '',
   uiAccent: DEFAULT_UI_ACCENT,
@@ -146,6 +148,10 @@ function upgradeLegacyRow(parsed: unknown): unknown {
   if (typeof density === 'number' && Number.isFinite(density)) {
     row.uiDensity = clampDensity(density);
   }
+  const fontSize = row.uiFontSize;
+  if (typeof fontSize === 'number' && Number.isFinite(fontSize)) {
+    row.uiFontSize = clampUiFontSize(fontSize);
+  }
   // A theme id written by a hand-edited row may be anything; a broken id only
   // loses the theme, it must not throw away every other setting.
   if ('uiThemeId' in row && !isUsableThemeId(row.uiThemeId)) delete row.uiThemeId;
@@ -205,6 +211,7 @@ function normalize(settings: AppSettings): AppSettings {
     updatesEnabled: settings.updatesEnabled,
     newSessionDefault: settings.newSessionDefault,
     uiDensity: clampDensity(settings.uiDensity),
+    uiFontSize: clampUiFontSize(settings.uiFontSize),
     uiTheme: settings.uiTheme,
     ...(uiThemeId ? { uiThemeId } : {}),
     uiFontFamily: settings.uiFontFamily.trim(),
@@ -228,4 +235,10 @@ function isUsableThemeId(value: unknown): boolean {
 function clampDensity(value: number): number {
   if (!Number.isFinite(value)) return 1;
   return Math.min(UI_DENSITY_MAX, Math.max(UI_DENSITY_MIN, value));
+}
+
+/** Rounds to a whole pixel and keeps the size inside the slider range. */
+function clampUiFontSize(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_UI_FONT_SIZE;
+  return Math.min(UI_FONT_SIZE_MAX, Math.max(UI_FONT_SIZE_MIN, Math.round(value)));
 }

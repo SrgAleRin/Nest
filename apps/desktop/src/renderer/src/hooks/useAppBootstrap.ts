@@ -27,7 +27,7 @@ import { errorMessage } from '../utils';
 /** The settings that repaint the window chrome. */
 export type Appearance = Pick<
   AppSettings,
-  'uiTheme' | 'uiThemeId' | 'uiDensity' | 'uiFontFamily' | 'uiAccent'
+  'uiTheme' | 'uiThemeId' | 'uiDensity' | 'uiFontSize' | 'uiFontFamily' | 'uiAccent'
 > &
   Partial<Pick<AppSettings, 'diffAppearance'>>;
 

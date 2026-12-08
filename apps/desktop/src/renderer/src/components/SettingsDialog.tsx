@@ -12,6 +12,7 @@ import {
   DEFAULT_DIFF_APPEARANCE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
+  DEFAULT_UI_FONT_SIZE,
   listAvailableThemeOptions,
   resolveTerminalPalette,
   type AppInfo,
@@ -130,6 +131,7 @@ export function SettingsDialog({
   const [uiTheme, setUiTheme] = useState<UiTheme>('dark');
   const [uiThemeId, setUiThemeId] = useState<string | null>(null);
   const [uiDensity, setUiDensity] = useState(1);
+  const [uiFontSize, setUiFontSize] = useState(DEFAULT_UI_FONT_SIZE);
   const [uiFontFamily, setUiFontFamily] = useState('');
   const [uiAccent, setUiAccent] = useState(DEFAULT_UI_ACCENT);
   const [diffAppearance, setDiffAppearance] = useState<DiffAppearance>(DEFAULT_DIFF_APPEARANCE);
@@ -202,6 +204,7 @@ export function SettingsDialog({
       updatesEnabled,
       newSessionDefault,
       uiDensity,
+      uiFontSize,
       uiTheme,
       uiThemeId,
       uiFontFamily,
@@ -220,6 +223,7 @@ export function SettingsDialog({
       updatesEnabled,
       newSessionDefault,
       uiDensity,
+      uiFontSize,
       uiTheme,
       uiThemeId,
       uiFontFamily,
@@ -282,6 +286,7 @@ export function SettingsDialog({
       setUiTheme(settings.uiTheme);
       setUiThemeId(settings.uiThemeId ?? null);
       setUiDensity(settings.uiDensity);
+      setUiFontSize(settings.uiFontSize);
       setUiFontFamily(settings.uiFontFamily);
       setUiAccent(settings.uiAccent);
       setDiffAppearance(settings.diffAppearance);
@@ -292,6 +297,7 @@ export function SettingsDialog({
         uiTheme: settings.uiTheme,
         uiThemeId: settings.uiThemeId ?? null,
         uiDensity: settings.uiDensity,
+        uiFontSize: settings.uiFontSize,
         uiFontFamily: settings.uiFontFamily,
         uiAccent: settings.uiAccent,
         diffAppearance: settings.diffAppearance,
@@ -313,10 +319,19 @@ export function SettingsDialog({
   useEffect(() => {
     if (!previewRef.current) return;
     applyAppearance(
-      { uiTheme, uiThemeId, uiDensity, uiFontFamily, uiAccent, diffAppearance },
+      { uiTheme, uiThemeId, uiDensity, uiFontSize, uiFontFamily, uiAccent, diffAppearance },
       activeThemes,
     );
-  }, [uiTheme, uiThemeId, uiDensity, uiFontFamily, uiAccent, diffAppearance, activeThemes]);
+  }, [
+    uiTheme,
+    uiThemeId,
+    uiDensity,
+    uiFontSize,
+    uiFontFamily,
+    uiAccent,
+    diffAppearance,
+    activeThemes,
+  ]);
 
   useEffect(() => {
     return client.on((event) => {
@@ -539,6 +554,7 @@ export function SettingsDialog({
         updatesEnabled,
         newSessionDefault,
         uiDensity,
+        uiFontSize,
         uiTheme,
         uiThemeId: uiThemeId ?? null,
         uiFontFamily: uiFontFamily.trim(),
@@ -616,11 +632,13 @@ export function SettingsDialog({
             uiThemeId={uiThemeId}
             themeOptions={themeOptions}
             uiDensity={uiDensity}
+            uiFontSize={uiFontSize}
             uiFontFamily={uiFontFamily}
             uiAccent={uiAccent}
             onSelectBaseTheme={selectBaseTheme}
             onSelectThemePack={selectThemePack}
             onDensityChange={setUiDensity}
+            onFontSizeChange={setUiFontSize}
             onFontFamilyChange={setUiFontFamily}
             onAccentChange={setUiAccent}
           />

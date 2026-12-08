@@ -12,6 +12,11 @@ export type SidebarGroupBy = 'project' | 'status' | 'none';
 export type SidebarSortBy = 'smart' | 'recent' | 'name' | 'manual';
 export type SidebarProjectOrderBy = 'manual' | 'recent';
 export type SidebarCardLayout = 'detailed' | 'compact';
+/**
+ * How large the sidebar text renders. `default` matches the base scale, so the
+ * choice only nudges `--sidebar-text-scale` on the panel root.
+ */
+export type SidebarTextSize = 'compact' | 'default' | 'large';
 
 /**
  * The quick-filter pills above the list: every task, the ones that still have
@@ -19,12 +24,18 @@ export type SidebarCardLayout = 'detailed' | 'compact';
  */
 export type SidebarQuickFilter = 'all' | 'active' | 'attention';
 
-/** Which facts a task card shows; all are on by default but `workflowStatus`. */
+/** Which facts a task card shows; the noisy ones are opt-in. */
 export interface SidebarShownProperties {
+  /**
+   * The branch line under the title. Off by default: the branch is often long
+   * or already the title, and the card tooltip still carries it.
+   */
   branch: boolean;
   gitChanges: boolean;
   agentActivity: boolean;
   notes: boolean;
+  /** The right-edge timestamp of row 1; off by default to keep the row calm. */
+  relativeTime: boolean;
   /**
    * The workflow clock/circle badge. Off by default: the status grouping and
    * the card menu already carry that fact, and a redesign opts in.
@@ -51,6 +62,7 @@ export interface SidebarViewState {
   sortBy: SidebarSortBy;
   projectOrderBy: SidebarProjectOrderBy;
   cardLayout: SidebarCardLayout;
+  textSize: SidebarTextSize;
   shownProperties: SidebarShownProperties;
   /** Group keys the user folded; a missing key means expanded. */
   collapsedGroups: Record<string, boolean>;
@@ -60,10 +72,15 @@ export interface SidebarViewState {
    */
   expandedInactiveGroups: Record<string, boolean>;
   /**
-   * Task ids whose inline live-session list the user collapsed; a missing key
-   * means the list starts expanded.
+   * Task ids whose inline live-session list the user collapsed. A missing key
+   * means the list follows the selection: only the selected workspace expands.
    */
   collapsedSessionTasks: Record<string, boolean>;
+  /**
+   * Task ids whose inline live-session list the user opened on purpose. This
+   * overrides the selection default, so an unselected card stays open.
+   */
+  expandedSessionTasks: Record<string, boolean>;
   filters: SidebarFilters;
 }
 
@@ -76,10 +93,12 @@ export const DEFAULT_SIDEBAR_FILTERS: SidebarFilters = {
 };
 
 export const DEFAULT_SIDEBAR_SHOWN_PROPERTIES: SidebarShownProperties = {
-  branch: true,
+  // Cleaner default: the branch stays one hover away in the card tooltip.
+  branch: false,
   gitChanges: true,
   agentActivity: true,
   notes: true,
+  relativeTime: false,
   workflowStatus: false,
 };
 
@@ -88,10 +107,12 @@ export const DEFAULT_SIDEBAR_VIEW: SidebarViewState = {
   sortBy: 'smart',
   projectOrderBy: 'manual',
   cardLayout: 'detailed',
+  textSize: 'default',
   shownProperties: DEFAULT_SIDEBAR_SHOWN_PROPERTIES,
   collapsedGroups: {},
   expandedInactiveGroups: {},
   collapsedSessionTasks: {},
+  expandedSessionTasks: {},
   filters: DEFAULT_SIDEBAR_FILTERS,
 };
 
@@ -99,6 +120,7 @@ const GROUP_BY_VALUES: readonly SidebarGroupBy[] = ['project', 'status', 'none']
 const SORT_BY_VALUES: readonly SidebarSortBy[] = ['smart', 'recent', 'name', 'manual'];
 const PROJECT_ORDER_BY_VALUES: readonly SidebarProjectOrderBy[] = ['manual', 'recent'];
 const CARD_LAYOUT_VALUES: readonly SidebarCardLayout[] = ['detailed', 'compact'];
+const TEXT_SIZE_VALUES: readonly SidebarTextSize[] = ['compact', 'default', 'large'];
 const QUICK_FILTER_VALUES: readonly SidebarQuickFilter[] = ['all', 'active', 'attention'];
 
 /** The subset of `Storage` the preference needs. */
@@ -112,10 +134,12 @@ interface SidebarViewShape {
   sortBy: SidebarSortBy;
   projectOrderBy: SidebarProjectOrderBy;
   cardLayout: SidebarCardLayout;
+  textSize: SidebarTextSize;
   shownProperties: SidebarShownProperties;
   collapsedGroups: Record<string, boolean>;
   expandedInactiveGroups: Record<string, boolean>;
   collapsedSessionTasks: Record<string, boolean>;
+  expandedSessionTasks: Record<string, boolean>;
   filters: SidebarFilters;
 }
 
@@ -147,10 +171,12 @@ export function parseSidebarView(raw: string | null): SidebarViewState | null {
       DEFAULT_SIDEBAR_VIEW.projectOrderBy,
     ),
     cardLayout: asEnum(record.cardLayout, CARD_LAYOUT_VALUES, DEFAULT_SIDEBAR_VIEW.cardLayout),
+    textSize: asEnum(record.textSize, TEXT_SIZE_VALUES, DEFAULT_SIDEBAR_VIEW.textSize),
     shownProperties: parseShownProperties(shownProperties),
     collapsedGroups: parseBooleanMap(record.collapsedGroups),
     expandedInactiveGroups: parseBooleanMap(record.expandedInactiveGroups),
     collapsedSessionTasks: parseBooleanMap(record.collapsedSessionTasks),
+    expandedSessionTasks: parseBooleanMap(record.expandedSessionTasks),
     filters: parseFilters(filters),
   };
 }
@@ -161,16 +187,19 @@ export function serializeSidebarView(view: SidebarViewState): string {
     sortBy: view.sortBy,
     projectOrderBy: view.projectOrderBy,
     cardLayout: view.cardLayout,
+    textSize: view.textSize,
     shownProperties: {
       branch: view.shownProperties.branch,
       gitChanges: view.shownProperties.gitChanges,
       agentActivity: view.shownProperties.agentActivity,
       notes: view.shownProperties.notes,
+      relativeTime: view.shownProperties.relativeTime,
       workflowStatus: view.shownProperties.workflowStatus,
     },
     collapsedGroups: { ...view.collapsedGroups },
     expandedInactiveGroups: { ...view.expandedInactiveGroups },
     collapsedSessionTasks: { ...view.collapsedSessionTasks },
+    expandedSessionTasks: { ...view.expandedSessionTasks },
     filters: {
       projectIds: [...view.filters.projectIds],
       hideInactive: view.filters.hideInactive,
@@ -303,26 +332,55 @@ export function toggleInactiveGroupExpanded(
 }
 
 /**
- * Collapses or re-expands a workspace's inline live-session list. Live
- * sessions start expanded, so only an explicit collapse is persisted.
+ * Whether a workspace shows its inline live-session list right now. An explicit
+ * choice always wins; otherwise only the selected workspace expands, so the
+ * unselected cards stay a single scannable row.
+ */
+export function areTaskSessionsExpanded(
+  view: SidebarViewState,
+  taskId: string,
+  isSelected: boolean,
+): boolean {
+  if (view.collapsedSessionTasks[taskId] === true) return false;
+  if (view.expandedSessionTasks[taskId] === true) return true;
+  return isSelected;
+}
+
+/**
+ * Collapses or re-expands a workspace's inline live-session list. Both maps are
+ * kept in sync: an explicit choice always clears the opposite one.
  */
 export function setTaskSessionsCollapsed(
   view: SidebarViewState,
   taskId: string,
   collapsed: boolean,
 ): SidebarViewState {
-  if ((view.collapsedSessionTasks[taskId] === true) === collapsed) return view;
+  const wasCollapsed = view.collapsedSessionTasks[taskId] === true;
+  const wasExpanded = view.expandedSessionTasks[taskId] === true;
+  if (collapsed ? wasCollapsed && !wasExpanded : wasExpanded && !wasCollapsed) return view;
+
   const collapsedSessionTasks = { ...view.collapsedSessionTasks };
-  if (collapsed) collapsedSessionTasks[taskId] = true;
-  else delete collapsedSessionTasks[taskId];
-  return { ...view, collapsedSessionTasks };
+  const expandedSessionTasks = { ...view.expandedSessionTasks };
+  if (collapsed) {
+    collapsedSessionTasks[taskId] = true;
+    delete expandedSessionTasks[taskId];
+  } else {
+    expandedSessionTasks[taskId] = true;
+    delete collapsedSessionTasks[taskId];
+  }
+  return { ...view, collapsedSessionTasks, expandedSessionTasks };
 }
 
-export function toggleTaskSessionsCollapsed(
+/**
+ * Flips the visible state of a workspace's session list. `currentlyExpanded` is
+ * what the card shows, so the click always does what it looks like it does.
+ */
+export function toggleTaskSessionsExpanded(
   view: SidebarViewState,
   taskId: string,
+  currentlyExpanded: boolean,
 ): SidebarViewState {
-  return setTaskSessionsCollapsed(view, taskId, view.collapsedSessionTasks[taskId] !== true);
+  return setTaskSessionsCollapsed(view, taskId, currentlyExpanded);
 }
 
 function safeGet(storage: SidebarStorage): string | null {
@@ -356,6 +414,7 @@ function parseShownProperties(value: unknown): SidebarShownProperties {
     gitChanges: asBoolean(record.gitChanges, defaults.gitChanges),
     agentActivity: asBoolean(record.agentActivity, defaults.agentActivity),
     notes: asBoolean(record.notes, defaults.notes),
+    relativeTime: asBoolean(record.relativeTime, defaults.relativeTime),
     workflowStatus: asBoolean(record.workflowStatus, defaults.workflowStatus),
   };
 }

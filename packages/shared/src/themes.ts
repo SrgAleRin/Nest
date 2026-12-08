@@ -10,6 +10,7 @@ import {
 import {
   DEFAULT_DIFF_APPEARANCE,
   DEFAULT_UI_ACCENT,
+  DEFAULT_UI_FONT_SIZE,
   type DiffAppearance,
   type TerminalPreferences,
   type TerminalTheme,
@@ -423,6 +424,8 @@ export interface AppearanceInput {
   uiTheme: UiTheme;
   uiThemeId?: string | null;
   uiDensity: number;
+  /** Interface text size in pixels; omitted keeps `DEFAULT_UI_FONT_SIZE`. */
+  uiFontSize?: number;
   uiFontFamily: string;
   uiAccent: string;
   diffAppearance?: DiffAppearance;
@@ -454,9 +457,12 @@ export function computeAppearanceStylePlan(
   const resolved = resolveUiTheme(appearance.uiTheme, appearance.uiThemeId, activeThemes);
   const diff = appearance.diffAppearance ?? DEFAULT_DIFF_APPEARANCE;
   const strong = diff.contrast === 'strong';
+  const fontSize = appearance.uiFontSize ?? DEFAULT_UI_FONT_SIZE;
 
   const setProperties: Record<string, string> = {
     '--density': String(appearance.uiDensity),
+    '--ui-font-size': `${fontSize}px`,
+    '--font-scale': String(Number((fontSize / DEFAULT_UI_FONT_SIZE).toFixed(4))),
     '--diff-font-size': `${diff.fontSize}px`,
     '--diff-line-height': String(diff.lineHeight),
     '--diff-change-fill': strong ? '29%' : '16%',

@@ -26,7 +26,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
   {
     id: 'appearance',
     label: 'Appearance',
-    description: 'Window theme, theme pack, UI density, UI font and accent colour.',
+    description: 'Window theme, theme pack, UI density, UI font size, UI font and accent colour.',
     keywords: [
       'appearance',
       'theme',
@@ -41,6 +41,9 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
       'comfortable',
       'ui font',
       'font',
+      'font size',
+      'text size',
+      'readability',
       'typeface',
       'sans',
       'accent',

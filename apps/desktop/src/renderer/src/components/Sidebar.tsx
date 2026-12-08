@@ -30,16 +30,17 @@ import {
   type MultiSelectionState,
 } from '../sidebarSelection';
 import {
+  areTaskSessionsExpanded,
   readSidebarView,
   revealTaskFilters,
   setGroupCollapsed,
   setInactiveGroupExpanded,
   toggleCollapsedGroup,
   toggleInactiveGroupExpanded,
-  toggleTaskSessionsCollapsed,
+  toggleTaskSessionsExpanded,
   writeSidebarView,
-  type SidebarCardLayout,
   type SidebarStorage,
+  type SidebarTextSize,
   type SidebarViewState,
 } from '../sidebarView';
 import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
@@ -139,14 +140,23 @@ export interface SidebarProps {
 }
 
 /** Estimated heights; the virtualizer measures the real ones after a paint. */
-const ROW_HEIGHT_HEADER = 32;
-const ROW_HEIGHT_INACTIVE_TOGGLE = 26;
-const ROW_HEIGHT_PENDING = 30;
-const ROW_HEIGHT_CARD_COMPACT = 32;
-const ROW_HEIGHT_CARD_CHECKOUT = 50;
-const ROW_HEIGHT_CARD_DETAILED = 68;
+const ROW_HEIGHT_HEADER = 34;
+const ROW_HEIGHT_INACTIVE_TOGGLE = 28;
+const ROW_HEIGHT_PENDING = 32;
+const ROW_HEIGHT_CARD_COMPACT = 34;
+const ROW_HEIGHT_CARD_CHECKOUT = 54;
+const ROW_HEIGHT_CARD_DETAILED = 72;
 /** One row of the expanded live session list: its padding, icon and gap. */
-const ROW_HEIGHT_LIVE_SESSION = 27;
+const ROW_HEIGHT_LIVE_SESSION = 28;
+/**
+ * The estimates follow the sidebar text size, so the list never jumps while it
+ * scrolls: `large` rows are taller, `compact` ones shorter.
+ */
+const ROW_HEIGHT_SCALE: Record<SidebarTextSize, number> = {
+  compact: 0.92,
+  default: 1,
+  large: 1.12,
+};
 
 /** Background git reads wait for the panel to settle, never for the first paint. */
 const GIT_BATCH_DELAY_MS = 250;
@@ -186,26 +196,31 @@ function browserStorage(): SidebarStorage | null {
 
 function rowHeight(
   row: SidebarRow | undefined,
-  layout: SidebarCardLayout,
-  collapsedSessionTasks: Readonly<Record<string, boolean>>,
+  view: SidebarViewState,
+  selectedTaskId: string | null,
 ): number {
-  if (!row) return ROW_HEIGHT_CARD_COMPACT;
-  if (row.kind === 'pending-task') return ROW_HEIGHT_PENDING;
-  if (row.kind === 'inactive-toggle') return ROW_HEIGHT_INACTIVE_TOGGLE;
-  if (row.kind !== 'workspace-card') return ROW_HEIGHT_HEADER;
+  const scale = ROW_HEIGHT_SCALE[view.textSize];
+  if (!row) return Math.round(ROW_HEIGHT_CARD_COMPACT * scale);
+  if (row.kind === 'pending-task') return Math.round(ROW_HEIGHT_PENDING * scale);
+  if (row.kind === 'inactive-toggle') return Math.round(ROW_HEIGHT_INACTIVE_TOGGLE * scale);
+  if (row.kind !== 'workspace-card') return Math.round(ROW_HEIGHT_HEADER * scale);
   const { item } = row;
   // A detailed worktree card spends rows on title, branch and meta; a detailed
   // checkout skips the branch line; a compact card is a single row.
   const base =
-    layout === 'compact'
+    view.cardLayout === 'compact'
       ? ROW_HEIGHT_CARD_COMPACT
       : item.task.kind === 'checkout'
         ? ROW_HEIGHT_CARD_CHECKOUT
         : ROW_HEIGHT_CARD_DETAILED;
-  const sessions =
-    collapsedSessionTasks[item.task.id] === true ? 0 : item.summary.liveSessions.length;
-  if (sessions < 2) return base;
-  return base + 3 + sessions * ROW_HEIGHT_LIVE_SESSION;
+  const scaledBase = Math.round(base * scale);
+  // Only an expanded list adds rows, and only a selected or explicitly opened
+  // card expands: an unselected card is a single row.
+  const sessions = areTaskSessionsExpanded(view, item.task.id, item.task.id === selectedTaskId)
+    ? item.summary.liveSessions.length
+    : 0;
+  if (sessions < 2) return scaledBase;
+  return scaledBase + 3 + sessions * Math.round(ROW_HEIGHT_LIVE_SESSION * scale);
 }
 
 /** Failed sessions come first: they are the ones a user has to answer. */
@@ -432,7 +447,7 @@ export function Sidebar(props: SidebarProps) {
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (index) => rowHeight(rows[index], view.cardLayout, view.collapsedSessionTasks),
+    estimateSize: (index) => rowHeight(rows[index], view, selectedTaskId),
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 10,
   });
@@ -444,9 +459,15 @@ export function Sidebar(props: SidebarProps) {
 
   const toggleSessionsExpanded = useCallback(
     (taskId: string) => {
-      updateView((previous) => toggleTaskSessionsCollapsed(previous, taskId));
+      updateView((previous) =>
+        toggleTaskSessionsExpanded(
+          previous,
+          taskId,
+          areTaskSessionsExpanded(previous, taskId, taskId === selectedTaskId),
+        ),
+      );
     },
-    [updateView],
+    [selectedTaskId, updateView],
   );
 
   const defaultProject =
@@ -1131,7 +1152,7 @@ export function Sidebar(props: SidebarProps) {
           gitStatus={gitState[task.id]?.status.data ?? null}
           selectedSessionId={selectedSessionId}
           unread={unread}
-          sessionsExpanded={view.collapsedSessionTasks[task.id] !== true}
+          sessionsExpanded={areTaskSessionsExpanded(view, task.id, task.id === selectedTaskId)}
           onToggleSessionsExpanded={toggleSessionsExpanded}
           renaming={renamingTaskId === task.id}
           editingNotes={editingNotesTaskId === task.id}
@@ -1387,6 +1408,7 @@ export function Sidebar(props: SidebarProps) {
         .filter(Boolean)
         .join(' ')}
       aria-label="Workspaces"
+      data-text-size={view.textSize}
       onDragOver={onFolderDragOver}
       onDragLeave={(event) => {
         const next = event.relatedTarget as Node | null;

@@ -234,6 +234,7 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
       updatesEnabled: true,
       newSessionDefault: 'ask',
       uiDensity: 1,
+      uiFontSize: 13,
       uiTheme: 'dark',
       uiFontFamily: '',
       uiAccent: '#7aa2f7',

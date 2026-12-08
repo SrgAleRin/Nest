@@ -85,6 +85,7 @@ describe('settings service', () => {
       updatesEnabled: true,
       newSessionDefault: 'ask',
       uiDensity: 1,
+      uiFontSize: 13,
       uiTheme: 'dark',
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
@@ -114,6 +115,7 @@ describe('settings service', () => {
       updatesEnabled: true,
       newSessionDefault: 'ask',
       uiDensity: 1,
+      uiFontSize: 13,
       uiTheme: 'dark',
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
@@ -131,6 +133,7 @@ describe('settings service', () => {
     );
     expect(settings.get()).toMatchObject({
       uiDensity: 1,
+      uiFontSize: 13,
       uiTheme: 'dark',
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
@@ -138,12 +141,14 @@ describe('settings service', () => {
 
     const updated = settings.update({
       uiDensity: 1.15,
+      uiFontSize: 15,
       uiTheme: 'light',
       uiFontFamily: '  IBM Plex Sans, system-ui  ',
       uiAccent: '#2AC3DE',
     });
     expect(updated).toMatchObject({
       uiDensity: 1.15,
+      uiFontSize: 15,
       uiTheme: 'light',
       uiFontFamily: 'IBM Plex Sans, system-ui',
       uiAccent: '#2ac3de',
@@ -151,6 +156,7 @@ describe('settings service', () => {
     // An unrelated patch keeps the appearance as it is.
     expect(settings.update({ customCommand: 'other' })).toMatchObject({
       uiDensity: 1.15,
+      uiFontSize: 15,
       uiTheme: 'light',
       uiAccent: '#2ac3de',
     });
@@ -160,7 +166,7 @@ describe('settings service', () => {
       JSON.stringify({ disabledHarnesses: [], customCommand: 'agent', uiDensity: 3 }),
       'app',
     );
-    expect(settings.get().uiDensity).toBe(1.2);
+    expect(settings.get().uiDensity).toBe(1.35);
     db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(
       JSON.stringify({ disabledHarnesses: [], customCommand: 'agent', uiDensity: 0.1 }),
       'app',
@@ -169,6 +175,45 @@ describe('settings service', () => {
 
     // The schema still rejects a density outside the range on the way in.
     expect(() => settings.update({ uiDensity: 2 })).toThrow();
+    db.close();
+  });
+
+  it('defaults, persists and clamps the UI font size', () => {
+    const { db, settings } = openSettings('ui-font-size.db');
+
+    // Rows written before the field existed load the default.
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(
+      'app',
+      JSON.stringify({ disabledHarnesses: [], customCommand: 'agent' }),
+    );
+    expect(settings.get().uiFontSize).toBe(13);
+
+    expect(settings.update({ uiFontSize: 16 }).uiFontSize).toBe(16);
+    expect(settings.get().uiFontSize).toBe(16);
+    // An unrelated patch keeps it.
+    expect(settings.update({ customCommand: 'other' }).uiFontSize).toBe(16);
+
+    // A legacy row outside the range is clamped, and a fraction is rounded.
+    db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(
+      JSON.stringify({ disabledHarnesses: [], customCommand: 'agent', uiFontSize: 44 }),
+      'app',
+    );
+    expect(settings.get().uiFontSize).toBe(18);
+    db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(
+      JSON.stringify({ disabledHarnesses: [], customCommand: 'agent', uiFontSize: 4.4 }),
+      'app',
+    );
+    expect(settings.get().uiFontSize).toBe(11);
+    db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(
+      JSON.stringify({ disabledHarnesses: [], customCommand: 'agent', uiFontSize: 14.6 }),
+      'app',
+    );
+    expect(settings.get().uiFontSize).toBe(15);
+
+    // The schema rejects an out-of-range or fractional size on the way in.
+    expect(() => settings.update({ uiFontSize: 19 })).toThrow();
+    expect(() => settings.update({ uiFontSize: 10 })).toThrow();
+    expect(() => settings.update({ uiFontSize: 13.5 })).toThrow();
     db.close();
   });
 

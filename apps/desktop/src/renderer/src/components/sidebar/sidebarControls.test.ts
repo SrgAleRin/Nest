@@ -1,7 +1,11 @@
 import type { Project } from '@nest/shared';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_SIDEBAR_VIEW } from '../../sidebarView';
 import { groupHeaderKind, groupHeaderKindClass, type GroupHeaderRowData } from './GroupHeaderRow';
 import { mergedCleanupLabel } from './ProjectContextMenu';
+import { SidebarOptionsMenu } from './SidebarOptionsMenu';
 import { nextQuickFilter } from './SidebarToolbar';
 
 function project(): Project {
@@ -145,5 +149,30 @@ describe('mergedCleanupLabel', () => {
   it('is plural above one', () => {
     expect(mergedCleanupLabel(2)).toBe('Clean up 2 merged worktrees…');
     expect(mergedCleanupLabel(12)).toBe('Clean up 12 merged worktrees…');
+  });
+});
+
+describe('SidebarOptionsMenu', () => {
+  const html = renderToStaticMarkup(
+    createElement(SidebarOptionsMenu, {
+      view: DEFAULT_SIDEBAR_VIEW,
+      projects: [],
+      onUpdateView: () => undefined,
+      onClose: () => undefined,
+    }),
+  );
+
+  it('offers the three sidebar text sizes', () => {
+    expect(html).toContain('Text size');
+    expect(html).toContain('name="sidebar-text-size"');
+    expect(html).toContain('Small');
+    expect(html).toContain('Default');
+    expect(html).toContain('Large');
+  });
+
+  it('offers the last activity property next to the other shown facts', () => {
+    expect(html).toContain('Show properties');
+    expect(html).toContain('Last activity');
+    expect(html).toContain('Branch name');
   });
 });

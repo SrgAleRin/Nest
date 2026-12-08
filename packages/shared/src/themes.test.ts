@@ -268,6 +268,33 @@ describe('computeAppearanceStylePlan', () => {
     expect(bare.removeProperties).toContain('--sans');
   });
 
+  it('writes the interface font size and its scale at the default', () => {
+    const plan = computeAppearanceStylePlan({
+      uiTheme: 'dark',
+      uiThemeId: null,
+      uiDensity: 1,
+      uiFontFamily: '',
+      uiAccent: DEFAULT_UI_ACCENT,
+    });
+
+    expect(plan.setProperties['--ui-font-size']).toBe('13px');
+    expect(plan.setProperties['--font-scale']).toBe('1');
+  });
+
+  it('scales the interface text from a custom font size', () => {
+    const plan = computeAppearanceStylePlan({
+      uiTheme: 'dark',
+      uiThemeId: null,
+      uiDensity: 1,
+      uiFontSize: 15,
+      uiFontFamily: '',
+      uiAccent: DEFAULT_UI_ACCENT,
+    });
+
+    expect(plan.setProperties['--ui-font-size']).toBe('15px');
+    expect(plan.setProperties['--font-scale']).toBe('1.1538');
+  });
+
   it('prefers the theme background over the base window colour', () => {
     const plan = computeAppearanceStylePlan(
       {

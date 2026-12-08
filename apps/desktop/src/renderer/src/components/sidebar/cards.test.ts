@@ -1,5 +1,6 @@
 import type { GitFile, GitStatus } from '@nest/shared';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_SIDEBAR_SHOWN_PROPERTIES } from '../../sidebarView';
 import {
   checkoutDisplayBranch,
   formatAgentStatus,
@@ -252,5 +253,34 @@ describe('nextWorkflowStatus', () => {
 
   it('matches the cycle the workflow picker shows', () => {
     expect(WORKFLOW_STATUS_CYCLE).toEqual(['todo', 'in_progress', 'in_review', 'done']);
+  });
+});
+
+describe('default card properties', () => {
+  it('keeps the noisy facts off and the useful ones on', () => {
+    expect(DEFAULT_SIDEBAR_SHOWN_PROPERTIES.branch).toBe(false);
+    expect(DEFAULT_SIDEBAR_SHOWN_PROPERTIES.relativeTime).toBe(false);
+    expect(DEFAULT_SIDEBAR_SHOWN_PROPERTIES.workflowStatus).toBe(false);
+    expect(DEFAULT_SIDEBAR_SHOWN_PROPERTIES.gitChanges).toBe(true);
+    expect(DEFAULT_SIDEBAR_SHOWN_PROPERTIES.agentActivity).toBe(true);
+    expect(DEFAULT_SIDEBAR_SHOWN_PROPERTIES.notes).toBe(true);
+  });
+
+  it('draws no branch row on a card that only has a branch to show', () => {
+    // The default view hides the branch line, so a card whose only fact is the
+    // branch stays a single row; the branch lives in the title tooltip instead.
+    const showBranchMeta =
+      DEFAULT_SIDEBAR_SHOWN_PROPERTIES.branch && shouldShowBranchMeta('Fix login', 'feature/oauth');
+
+    expect(showBranchMeta).toBe(false);
+    expect(
+      hasWorktreeMeta({
+        branch: showBranchMeta,
+        git: false,
+        merged: false,
+        agent: false,
+        notes: false,
+      }),
+    ).toBe(false);
   });
 });

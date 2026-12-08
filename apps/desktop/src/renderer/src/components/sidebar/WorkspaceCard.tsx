@@ -443,6 +443,8 @@ export function WorkspaceCard({
   const showBranchMeta = shownProperties.branch && shouldShowBranchMeta(task.title, task.branch);
   const showMerged = shownProperties.gitChanges && gitStatus?.mergedIntoBase === true;
   const showNotes = Boolean(shownProperties.notes && task.notes);
+  /* The timestamp is opt-in: row 1 stays calm unless the user asks for it. */
+  const showRelativeTime = shownProperties.relativeTime && summary.relativeTime !== null;
 
   const agentStatus = formatAgentStatus(summary.agentLabel, summary.agentState);
   const hasManySessions = summary.liveSessions.length > 1;
@@ -545,7 +547,7 @@ export function WorkspaceCard({
     setup: Boolean(task.setupError),
     retry: Boolean(startFailure),
     workflow: !isCheckout && shownProperties.workflowStatus,
-    time: !isCheckout && summary.relativeTime !== null,
+    time: !isCheckout && showRelativeTime,
   });
   const hasMeta = hasWorktreeMeta({
     branch: showBranchMeta,
@@ -595,7 +597,13 @@ export function WorkspaceCard({
   ) : (
     <span
       className="ws-title"
-      title={task.title}
+      /* The branch line is off by default, so the tooltip carries the branch
+         whenever the card body does not: it stays one hover away. */
+      title={
+        showBranchMeta || task.branch.trim().length === 0
+          ? task.title
+          : `${task.title} (${task.branch})`
+      }
       onDoubleClick={() => {
         if (selected) onBeginRename(task.id);
       }}
@@ -676,9 +684,7 @@ export function WorkspaceCard({
                 {retryBadge}
                 {compactSessionsToggle}
                 {workflowChip}
-                {summary.relativeTime ? (
-                  <span className="ws-time">{summary.relativeTime}</span>
-                ) : null}
+                {showRelativeTime ? <span className="ws-time">{summary.relativeTime}</span> : null}
               </div>
             ) : null}
             {cardActions}

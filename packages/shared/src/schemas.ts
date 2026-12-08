@@ -202,6 +202,18 @@ export type UiTheme = z.infer<typeof UiThemeSchema>;
 /** Accent used when the user has not picked a swatch; also the dark default. */
 export const DEFAULT_UI_ACCENT = '#7aa2f7';
 
+/**
+ * Interface text size in pixels. The scale every panel reads is this value
+ * divided by the default, so `13` is 100% and `--font-scale` is `1`.
+ */
+export const DEFAULT_UI_FONT_SIZE = 13;
+export const UI_FONT_SIZE_MIN = 11;
+export const UI_FONT_SIZE_MAX = 18;
+
+/** Bounds of the UI scale slider; the schema rejects anything outside them. */
+export const UI_DENSITY_MIN = 0.85;
+export const UI_DENSITY_MAX = 1.35;
+
 /** Swatches offered in Settings > Appearance. */
 export const UI_ACCENT_PRESETS: ReadonlyArray<{ value: string; label: string }> = [
   { value: '#7aa2f7', label: 'Blue' },
@@ -375,7 +387,14 @@ export const AppSettingsSchema = z.object({
   /** What the new-tab plus button starts: ask every time or a specific profile. */
   newSessionDefault: NewSessionDefaultSchema.default('ask'),
   /** UI scale multiplier for type, rows and chrome heights. */
-  uiDensity: z.number().min(0.85).max(1.2).default(1),
+  uiDensity: z.number().min(UI_DENSITY_MIN).max(UI_DENSITY_MAX).default(1),
+  /** Interface text size in pixels, independent of the density scale. */
+  uiFontSize: z
+    .number()
+    .int()
+    .min(UI_FONT_SIZE_MIN)
+    .max(UI_FONT_SIZE_MAX)
+    .default(DEFAULT_UI_FONT_SIZE),
   /** Chrome colour scheme; the terminal has its own theme. */
   uiTheme: UiThemeSchema.default('dark'),
   /** Catalog or extension theme id layered over `uiTheme`; null keeps the scheme. */
@@ -402,7 +421,8 @@ export const AppSettingsPatchSchema = z.object({
   updateFeedUrl: z.string().max(2000).optional(),
   updatesEnabled: z.boolean().optional(),
   newSessionDefault: NewSessionDefaultSchema.optional(),
-  uiDensity: z.number().min(0.85).max(1.2).optional(),
+  uiDensity: z.number().min(UI_DENSITY_MIN).max(UI_DENSITY_MAX).optional(),
+  uiFontSize: z.number().int().min(UI_FONT_SIZE_MIN).max(UI_FONT_SIZE_MAX).optional(),
   uiTheme: UiThemeSchema.optional(),
   uiThemeId: z.string().trim().min(1).max(200).nullable().optional(),
   uiFontFamily: z.string().max(300).optional(),

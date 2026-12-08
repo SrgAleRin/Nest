@@ -65,6 +65,7 @@ describe('applyAppearance', () => {
         uiTheme: 'dark',
         uiThemeId: tokyoNight.fullId,
         uiDensity: 1.1,
+        uiFontSize: 13,
         uiFontFamily: '',
         uiAccent: '#7aa2f7',
       },
@@ -73,6 +74,8 @@ describe('applyAppearance', () => {
 
     expect(root.dataset.theme).toBe('dark');
     expect(root.style.getPropertyValue('--density')).toBe('1.1');
+    expect(root.style.getPropertyValue('--ui-font-size')).toBe('13px');
+    expect(root.style.getPropertyValue('--font-scale')).toBe('1');
     expect(root.style.getPropertyValue('--bg')).toBe('#1a1b26');
     expect(root.style.getPropertyValue('--text')).toBe('#c0caf5');
     // The default accent leaves `--blue` to the theme's own token.
@@ -84,6 +87,7 @@ describe('applyAppearance', () => {
       uiTheme: 'dark',
       uiThemeId: null,
       uiDensity: 1.1,
+      uiFontSize: 13,
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
     });
@@ -101,6 +105,7 @@ describe('applyAppearance', () => {
         uiTheme: 'light',
         uiThemeId: tokyoNight.fullId,
         uiDensity: 0.9,
+        uiFontSize: 15,
         uiFontFamily: 'Inter, sans-serif',
         uiAccent: '#2ac3de',
       },
@@ -109,6 +114,9 @@ describe('applyAppearance', () => {
 
     expect(root.dataset.theme).toBe('dark');
     expect(root.style.getPropertyValue('--sans')).toBe('Inter, sans-serif');
+    // The font size is a separate axis from the density scale.
+    expect(root.style.getPropertyValue('--ui-font-size')).toBe('15px');
+    expect(root.style.getPropertyValue('--font-scale')).toBe('1.1538');
     // An explicit swatch always wins over the theme's own blue.
     expect(root.style.getPropertyValue('--blue')).toBe('#2ac3de');
 
@@ -116,12 +124,14 @@ describe('applyAppearance', () => {
       uiTheme: 'light',
       uiThemeId: null,
       uiDensity: 1,
+      uiFontSize: 13,
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
     });
 
     expect(root.dataset.theme).toBe('light');
     expect(root.style.getPropertyValue('--sans')).toBe('');
+    expect(root.style.getPropertyValue('--ui-font-size')).toBe('13px');
     expect(root.style.getPropertyValue('--blue')).toBe('');
   });
 
@@ -130,6 +140,7 @@ describe('applyAppearance', () => {
       uiTheme: 'dim',
       uiThemeId: 'missing-theme/theme',
       uiDensity: 1,
+      uiFontSize: 13,
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
     });
@@ -197,5 +208,20 @@ describe('createMockClient extensions', () => {
     expect(unlinked.terminal.theme).toBe('paper');
     expect(unlinked.terminal.themeId).toBeNull();
     expect(unlinked.terminal.linkToUiTheme).toBeUndefined();
+  });
+
+  it('defaults and clamps the UI font size and density', async () => {
+    const client = createMockClient();
+
+    expect((await client.invoke('settings.get', {})).uiFontSize).toBe(13);
+
+    const larger = await client.invoke('settings.update', { uiFontSize: 16, uiDensity: 1.3 });
+    expect(larger.uiFontSize).toBe(16);
+    expect(larger.uiDensity).toBe(1.3);
+
+    // The preview clamps the same way the core store does.
+    const clamped = await client.invoke('settings.update', { uiFontSize: 40, uiDensity: 9 });
+    expect(clamped.uiFontSize).toBe(18);
+    expect(clamped.uiDensity).toBe(1.35);
   });
 });

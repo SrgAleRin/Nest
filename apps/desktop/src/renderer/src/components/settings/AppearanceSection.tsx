@@ -1,4 +1,14 @@
-import { DEFAULT_UI_ACCENT, UI_ACCENT_PRESETS, type ThemeOption, type UiTheme } from '@nest/shared';
+import {
+  DEFAULT_UI_ACCENT,
+  DEFAULT_UI_FONT_SIZE,
+  UI_ACCENT_PRESETS,
+  UI_DENSITY_MAX,
+  UI_DENSITY_MIN,
+  UI_FONT_SIZE_MAX,
+  UI_FONT_SIZE_MIN,
+  type ThemeOption,
+  type UiTheme,
+} from '@nest/shared';
 import { FontField } from '../FontField';
 import { SettingsGroup } from './SettingsControls';
 
@@ -17,26 +27,30 @@ export interface AppearanceSectionProps {
   uiThemeId: string | null;
   themeOptions: readonly ThemeOption[];
   uiDensity: number;
+  uiFontSize: number;
   uiFontFamily: string;
   uiAccent: string;
   onSelectBaseTheme: (theme: UiTheme) => void;
   onSelectThemePack: (id: string) => void;
   onDensityChange: (value: number) => void;
+  onFontSizeChange: (value: number) => void;
   onFontFamilyChange: (value: string) => void;
   onAccentChange: (value: string) => void;
 }
 
-/** Theme, theme pack, density, UI font and accent: the whole window look. */
+/** Theme, theme pack, density, UI font size, UI font and accent: the whole window look. */
 export function AppearanceSection({
   uiTheme,
   uiThemeId,
   themeOptions,
   uiDensity,
+  uiFontSize,
   uiFontFamily,
   uiAccent,
   onSelectBaseTheme,
   onSelectThemePack,
   onDensityChange,
+  onFontSizeChange,
   onFontFamilyChange,
   onAccentChange,
 }: AppearanceSectionProps) {
@@ -91,8 +105,8 @@ export function AppearanceSection({
           <input
             type="range"
             className="density-slider"
-            min={0.85}
-            max={1.2}
+            min={UI_DENSITY_MIN}
+            max={UI_DENSITY_MAX}
             step={0.05}
             value={uiDensity}
             aria-label="UI density"
@@ -103,6 +117,29 @@ export function AppearanceSection({
         </div>
         <small className="field-hint">
           Scales text, rows and both chrome bars together. 100% is the default.
+        </small>
+      </div>
+
+      <div className="field">
+        <span>UI font size</span>
+        <div className="density-row">
+          <span className="density-edge">Smaller</span>
+          <input
+            type="range"
+            className="density-slider"
+            min={UI_FONT_SIZE_MIN}
+            max={UI_FONT_SIZE_MAX}
+            step={1}
+            value={uiFontSize}
+            aria-label="UI font size"
+            onChange={(event) => onFontSizeChange(Number(event.target.value))}
+          />
+          <span className="density-edge">Larger</span>
+          <span className="density-value">{uiFontSize}px</span>
+        </div>
+        <small className="field-hint">
+          Scales interface text across panels without changing bar heights. {DEFAULT_UI_FONT_SIZE}px
+          is the default.
         </small>
       </div>
 

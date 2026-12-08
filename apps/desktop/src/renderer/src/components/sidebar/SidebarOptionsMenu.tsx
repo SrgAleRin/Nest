@@ -9,6 +9,7 @@ import {
   type SidebarProjectOrderBy,
   type SidebarShownProperties,
   type SidebarSortBy,
+  type SidebarTextSize,
   type SidebarViewState,
 } from '../../sidebarView';
 
@@ -35,6 +36,12 @@ const CARD_LAYOUT_OPTIONS: ReadonlyArray<{ value: SidebarCardLayout; label: stri
   { value: 'compact', label: 'Compact' },
 ];
 
+const TEXT_SIZE_OPTIONS: ReadonlyArray<{ value: SidebarTextSize; label: string }> = [
+  { value: 'compact', label: 'Small' },
+  { value: 'default', label: 'Default' },
+  { value: 'large', label: 'Large' },
+];
+
 const SHOWN_PROPERTY_OPTIONS: ReadonlyArray<{
   key: keyof SidebarShownProperties;
   label: string;
@@ -43,6 +50,7 @@ const SHOWN_PROPERTY_OPTIONS: ReadonlyArray<{
   { key: 'gitChanges', label: 'Git changes' },
   { key: 'agentActivity', label: 'Agent activity' },
   { key: 'notes', label: 'Notes' },
+  { key: 'relativeTime', label: 'Last activity' },
   { key: 'workflowStatus', label: 'Workflow status' },
 ];
 
@@ -198,6 +206,19 @@ export function SidebarOptionsMenu({
             current={view.cardLayout}
             label={option.label}
             onSelect={(cardLayout) => onUpdateView((prev) => ({ ...prev, cardLayout }))}
+          />
+        ))}
+      </Section>
+
+      <Section label="Text size">
+        {TEXT_SIZE_OPTIONS.map((option) => (
+          <OptionRow
+            key={option.value}
+            name="sidebar-text-size"
+            value={option.value}
+            current={view.textSize}
+            label={option.label}
+            onSelect={(textSize) => onUpdateView((prev) => ({ ...prev, textSize }))}
           />
         ))}
       </Section>

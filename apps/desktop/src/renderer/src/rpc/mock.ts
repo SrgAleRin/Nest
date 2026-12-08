@@ -3,6 +3,7 @@ import {
   DEFAULT_TERMINAL_PREFERENCES,
   DiffAppearanceSchema,
   DEFAULT_UI_ACCENT,
+  DEFAULT_UI_FONT_SIZE,
   DEFAULT_UPDATE_FEED_URL,
   DROP_LIMITATION_NOTICE,
   isProtectedBranch,
@@ -312,6 +313,7 @@ export function createMockClient(): NestClient {
     updatesEnabled: true,
     newSessionDefault: 'ask',
     uiDensity: 1,
+    uiFontSize: DEFAULT_UI_FONT_SIZE,
     uiTheme: 'dark',
     uiThemeId: null,
     uiFontFamily: '',
@@ -1269,8 +1271,12 @@ export function createMockClient(): NestClient {
               : (params.newSessionDefault as AppSettings['newSessionDefault']),
           uiDensity:
             typeof params.uiDensity === 'number'
-              ? Math.min(1.2, Math.max(0.85, params.uiDensity))
+              ? Math.min(1.35, Math.max(0.85, params.uiDensity))
               : settings.uiDensity,
+          uiFontSize:
+            typeof params.uiFontSize === 'number'
+              ? Math.min(18, Math.max(11, Math.round(params.uiFontSize)))
+              : settings.uiFontSize,
           uiTheme:
             typeof params.uiTheme === 'string'
               ? (params.uiTheme as AppSettings['uiTheme'])

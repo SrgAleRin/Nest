@@ -49,6 +49,7 @@ function settings(overrides: Partial<AppSettings> = {}): AppSettings {
     updatesEnabled: true,
     newSessionDefault: 'ask',
     uiDensity: 1,
+    uiFontSize: 13,
     uiTheme: 'dark',
     uiThemeId: null,
     uiFontFamily: '',
@@ -137,7 +138,12 @@ describe('matchSettingsCategories', () => {
 
   it('matches a font query against every pane that carries a font picker', () => {
     expect(matchSettingsCategories('font')).toEqual(['appearance', 'terminal', 'diff']);
-    expect(matchSettingsCategories('font size')).toEqual(['terminal', 'diff']);
+    expect(matchSettingsCategories('font size')).toEqual(['appearance', 'terminal', 'diff']);
+  });
+
+  it('matches the readability words of the appearance pane', () => {
+    expect(matchSettingsCategories('text size')).toEqual(['appearance']);
+    expect(matchSettingsCategories('readability')).toEqual(['appearance']);
   });
 
   it('matches workspace words', () => {
@@ -212,6 +218,7 @@ describe('isSettingsDirty', () => {
     expect(isSettingsDirty(settings(), settings({ uiTheme: 'light' }))).toBe(true);
     expect(isSettingsDirty(settings(), settings({ uiThemeId: 'tokyo-night' }))).toBe(true);
     expect(isSettingsDirty(settings(), settings({ uiDensity: 1.2 }))).toBe(true);
+    expect(isSettingsDirty(settings(), settings({ uiFontSize: 15 }))).toBe(true);
     expect(isSettingsDirty(settings(), settings({ uiFontFamily: 'Consolas' }))).toBe(true);
     expect(isSettingsDirty(settings(), settings({ uiAccent: '#2ac3de' }))).toBe(true);
   });
@@ -281,18 +288,20 @@ describe('describeCapabilities', () => {
 });
 
 describe('AppearanceSection', () => {
-  it('renders the theme picker, density, font and accent controls', () => {
+  it('renders the theme picker, density, font size, font and accent controls', () => {
     const markup = html(
       <AppearanceSection
         uiTheme="dark"
         uiThemeId={null}
         themeOptions={listAvailableThemeOptions([])}
         uiDensity={1}
+        uiFontSize={13}
         uiFontFamily=""
         uiAccent={DEFAULT_UI_ACCENT}
         onSelectBaseTheme={noop}
         onSelectThemePack={noop}
         onDensityChange={noop}
+        onFontSizeChange={noop}
         onFontFamilyChange={noop}
         onAccentChange={noop}
       />,
@@ -305,6 +314,10 @@ describe('AppearanceSection', () => {
     expect(markup).toContain('Tokyo Night');
     expect(markup).toContain('UI density');
     expect(markup).toContain('100%');
+    expect(markup).toContain('UI font size');
+    expect(markup).toContain('aria-label="UI font size"');
+    expect(markup).toContain('13px');
+    expect(markup).toContain('13px is the default');
     expect(markup).toContain('UI font');
     expect(markup).toContain('Accent colour');
     expect(markup).toContain('accent-swatch active');
@@ -319,17 +332,20 @@ describe('AppearanceSection', () => {
         uiThemeId="tokyo-night"
         themeOptions={listAvailableThemeOptions([])}
         uiDensity={1.2}
+        uiFontSize={15}
         uiFontFamily="Consolas"
         uiAccent="#2ac3de"
         onSelectBaseTheme={noop}
         onSelectThemePack={noop}
         onDensityChange={noop}
+        onFontSizeChange={noop}
         onFontFamilyChange={noop}
         onAccentChange={noop}
       />,
     );
     expect(markup).toContain('Use theme accent');
     expect(markup).toContain('120%');
+    expect(markup).toContain('15px');
     expect(markup).toContain('value="tokyo-night" selected');
   });
 });

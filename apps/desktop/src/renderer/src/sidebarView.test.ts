@@ -4,6 +4,7 @@ import {
   DEFAULT_SIDEBAR_VIEW,
   SIDEBAR_VIEW_STORAGE_KEY,
   activeFilterCount,
+  areTaskSessionsExpanded,
   parseSidebarView,
   readSidebarView,
   resetSidebarFilters,
@@ -14,7 +15,7 @@ import {
   setTaskSessionsCollapsed,
   toggleCollapsedGroup,
   toggleInactiveGroupExpanded,
-  toggleTaskSessionsCollapsed,
+  toggleTaskSessionsExpanded,
   writeSidebarView,
   type SidebarFilters,
   type SidebarStorage,
@@ -46,19 +47,23 @@ const worktree = { projectId: 'p1', kind: 'worktree' } as const;
 const checkout = { projectId: 'p1', kind: 'checkout' } as const;
 
 describe('defaults', () => {
-  it('groups by project, sorts smartly and shows every property', () => {
+  it('groups by project, sorts smartly and shows the calm property set', () => {
     expect(DEFAULT_SIDEBAR_VIEW.groupBy).toBe('project');
     expect(DEFAULT_SIDEBAR_VIEW.sortBy).toBe('smart');
     expect(DEFAULT_SIDEBAR_VIEW.projectOrderBy).toBe('manual');
     expect(DEFAULT_SIDEBAR_VIEW.cardLayout).toBe('detailed');
+    expect(DEFAULT_SIDEBAR_VIEW.textSize).toBe('default');
     expect(DEFAULT_SIDEBAR_VIEW.collapsedGroups).toEqual({});
     expect(DEFAULT_SIDEBAR_VIEW.expandedInactiveGroups).toEqual({});
     expect(DEFAULT_SIDEBAR_VIEW.collapsedSessionTasks).toEqual({});
+    expect(DEFAULT_SIDEBAR_VIEW.expandedSessionTasks).toEqual({});
     expect(DEFAULT_SIDEBAR_VIEW.shownProperties).toEqual({
-      branch: true,
+      // The branch stays one hover away in the card tooltip.
+      branch: false,
       gitChanges: true,
       agentActivity: true,
       notes: true,
+      relativeTime: false,
       // Workflow badges are opt-in in the redesigned cards.
       workflowStatus: false,
     });
@@ -79,15 +84,18 @@ describe('persisted view', () => {
       groupBy: 'status',
       sortBy: 'recent',
       cardLayout: 'compact',
+      textSize: 'large',
       collapsedGroups: { 'status:active': true },
       expandedInactiveGroups: { 'project:p1': true },
       collapsedSessionTasks: { 'task-1': true },
+      expandedSessionTasks: { 'task-2': true },
       filters: filters({ projectIds: ['p1'], hideInactive: true, quickFilter: 'attention' }),
       shownProperties: {
-        branch: false,
+        branch: true,
         gitChanges: true,
         agentActivity: false,
         notes: true,
+        relativeTime: true,
         workflowStatus: true,
       },
     });
@@ -118,9 +126,11 @@ describe('persisted view', () => {
         sortBy: 'sideways',
         projectOrderBy: 'recent',
         cardLayout: 'huge',
-        shownProperties: { branch: false, gitChanges: 'yes' },
+        textSize: 'gigantic',
+        shownProperties: { branch: true, gitChanges: 'yes' },
         collapsedGroups: { 'project:p1': true, 'project:p2': false },
         collapsedSessionTasks: { 'task-1': true, 'task-2': false },
+        expandedSessionTasks: { 'task-3': true, 'task-4': false },
         filters: { projectIds: ['p1', 7, 'p1'], hideInactive: true, hideMainCheckout: 'no' },
       }),
     );
@@ -130,16 +140,19 @@ describe('persisted view', () => {
       sortBy: 'smart',
       projectOrderBy: 'recent',
       cardLayout: 'detailed',
+      textSize: 'default',
       shownProperties: {
-        branch: false,
+        branch: true,
         gitChanges: true,
         agentActivity: true,
         notes: true,
+        relativeTime: false,
         workflowStatus: false,
       },
       collapsedGroups: { 'project:p1': true },
       expandedInactiveGroups: {},
       collapsedSessionTasks: { 'task-1': true },
+      expandedSessionTasks: { 'task-3': true },
       filters: {
         projectIds: ['p1'],
         hideInactive: true,
@@ -175,7 +188,8 @@ describe('persisted view', () => {
   });
 
   it('keeps an old stored view readable', () => {
-    // Written before the redesign: no quick filter, no workflow toggle.
+    // Written before the readability pass: no quick filter, no workflow toggle,
+    // no text size, no relative time and no expanded-session overrides.
     const legacy = JSON.stringify({
       groupBy: 'project',
       sortBy: 'smart',
@@ -186,13 +200,18 @@ describe('persisted view', () => {
     const parsed = parseSidebarView(legacy);
     expect(parsed?.filters.quickFilter).toBe('all');
     expect(parsed?.shownProperties.workflowStatus).toBe(false);
+    expect(parsed?.shownProperties.relativeTime).toBe(false);
+    expect(parsed?.textSize).toBe('default');
     expect(parsed?.expandedInactiveGroups).toEqual({});
     expect(parsed?.collapsedSessionTasks).toEqual({});
+    expect(parsed?.expandedSessionTasks).toEqual({});
   });
 
   it('parses a partial object without losing the rest of the defaults', () => {
     expect(parseSidebarView('{"groupBy":"none"}')).toEqual(view({ groupBy: 'none' }));
+    expect(parseSidebarView('{"textSize":"compact"}')).toEqual(view({ textSize: 'compact' }));
     expect(serializeSidebarView(DEFAULT_SIDEBAR_VIEW)).toContain('"cardLayout":"detailed"');
+    expect(serializeSidebarView(DEFAULT_SIDEBAR_VIEW)).toContain('"textSize":"default"');
   });
 });
 
@@ -354,24 +373,52 @@ describe('expanded inactive groups', () => {
 });
 
 describe('collapsed session lists', () => {
-  it('defaults to expanded and persists only explicit collapses', () => {
+  it('expands only the selected workspace by default', () => {
     const current = view({});
-    expect(setTaskSessionsCollapsed(current, 'task-1', false)).toBe(current);
 
-    const collapsed = setTaskSessionsCollapsed(current, 'task-1', true);
-    expect(collapsed.collapsedSessionTasks).toEqual({ 'task-1': true });
-    expect(current.collapsedSessionTasks).toEqual({});
-    expect(setTaskSessionsCollapsed(collapsed, 'task-1', true)).toBe(collapsed);
-    expect(setTaskSessionsCollapsed(collapsed, 'task-1', false).collapsedSessionTasks).toEqual({});
+    expect(areTaskSessionsExpanded(current, 'task-1', true)).toBe(true);
+    expect(areTaskSessionsExpanded(current, 'task-1', false)).toBe(false);
   });
 
-  it('toggles a workspace session list without touching other tasks', () => {
-    const current = view({ collapsedSessionTasks: { 'task-2': true } });
-    const collapsed = toggleTaskSessionsCollapsed(current, 'task-1');
-
-    expect(collapsed.collapsedSessionTasks).toEqual({ 'task-2': true, 'task-1': true });
-    expect(toggleTaskSessionsCollapsed(collapsed, 'task-1').collapsedSessionTasks).toEqual({
-      'task-2': true,
+  it('lets an explicit choice win over the selection default', () => {
+    const current = view({
+      collapsedSessionTasks: { 'task-1': true },
+      expandedSessionTasks: { 'task-2': true },
     });
+
+    expect(areTaskSessionsExpanded(current, 'task-1', true)).toBe(false);
+    expect(areTaskSessionsExpanded(current, 'task-2', false)).toBe(true);
+    expect(areTaskSessionsExpanded(current, 'task-3', false)).toBe(false);
+  });
+
+  it('stores an explicit collapse and clears the opposite override', () => {
+    const current = view({ expandedSessionTasks: { 'task-1': true } });
+    const collapsed = setTaskSessionsCollapsed(current, 'task-1', true);
+
+    expect(collapsed.collapsedSessionTasks).toEqual({ 'task-1': true });
+    expect(collapsed.expandedSessionTasks).toEqual({});
+    expect(current.collapsedSessionTasks).toEqual({});
+    expect(setTaskSessionsCollapsed(collapsed, 'task-1', true)).toBe(collapsed);
+
+    const expanded = setTaskSessionsCollapsed(collapsed, 'task-1', false);
+    expect(expanded.collapsedSessionTasks).toEqual({});
+    expect(expanded.expandedSessionTasks).toEqual({ 'task-1': true });
+  });
+
+  it('toggles the visible state the chevron shows', () => {
+    const current = view({});
+
+    // An unselected card starts closed; the first click opens it for good.
+    const opened = toggleTaskSessionsExpanded(current, 'task-1', false);
+    expect(areTaskSessionsExpanded(opened, 'task-1', false)).toBe(true);
+
+    const closed = toggleTaskSessionsExpanded(opened, 'task-1', true);
+    expect(areTaskSessionsExpanded(closed, 'task-1', true)).toBe(false);
+    expect(areTaskSessionsExpanded(closed, 'task-1', false)).toBe(false);
+
+    // The selection no longer decides: the override does.
+    const reopened = toggleTaskSessionsExpanded(closed, 'task-1', false);
+    expect(areTaskSessionsExpanded(reopened, 'task-1', false)).toBe(true);
+    expect(areTaskSessionsExpanded(reopened, 'task-2', false)).toBe(false);
   });
 });

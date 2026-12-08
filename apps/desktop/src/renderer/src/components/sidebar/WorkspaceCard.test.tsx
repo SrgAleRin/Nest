@@ -19,6 +19,7 @@ const shownProperties: SidebarShownProperties = {
   gitChanges: true,
   agentActivity: true,
   notes: false,
+  relativeTime: false,
   workflowStatus: false,
 };
 
@@ -291,6 +292,49 @@ describe('WorkspaceCard checkout layout', () => {
     expect(top).toContain('ws-git');
     expect(top).toContain('aria-label="Toggle live sessions"');
     expect(top).toContain('aria-expanded="false"');
+  });
+});
+
+describe('WorkspaceCard shown properties', () => {
+  const withoutBranch: SidebarShownProperties = { ...shownProperties, branch: false };
+
+  it('keeps the branch one hover away when the branch line is off', () => {
+    const html = renderCard({
+      item: item(task()),
+      gitStatus: gitStatus(),
+      shownProperties: withoutBranch,
+    });
+
+    expect(html).not.toContain('ws-card-branch-row');
+    expect(html).toContain('title="Fix login (feature/oauth)"');
+  });
+
+  it('leaves the tooltip alone when the branch line is on', () => {
+    const html = renderCard({ item: item(task()), gitStatus: gitStatus() });
+
+    expect(html).toContain('title="Fix login"');
+  });
+
+  it('shows the relative time only when the property is on', () => {
+    const withoutTime = renderCard({ item: item(task()) });
+    expect(withoutTime).not.toContain('ws-time');
+
+    const withTime = renderCard({
+      item: item(task()),
+      shownProperties: { ...shownProperties, relativeTime: true },
+    });
+    expect(withTime).toContain('ws-time');
+  });
+
+  it('keeps the checkout branch as the title whatever the properties say', () => {
+    const html = renderCard({
+      item: item(task({ kind: 'checkout', title: 'main checkout' })),
+      gitStatus: gitStatus({ branch: 'main' }),
+      shownProperties: withoutBranch,
+    });
+
+    expect(divByClass(html, 'ws-card-top')).toContain('ws-checkout-branch');
+    expect(divByClass(html, 'ws-card-top')).toContain('>main<');
   });
 });
 
