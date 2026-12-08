@@ -281,4 +281,43 @@ describe('ask agent dialog wording', () => {
     expect(task).toContain('Apply the renamed helper from this commit to the current working tree.');
     expect(task).toContain('the selected history stays read-only context');
   });
+
+  it('uses review-note wording and defaults to task intent for working-diff comments', () => {
+    const target: AskAgentTarget = {
+      kind: 'review-comments',
+      comments: [
+        {
+          id: 'note-1',
+          filePath: 'src/app.ts',
+          line: 8,
+          endLine: 8,
+          side: 'new',
+          body: 'Handle empty input here.',
+        },
+      ],
+    };
+    const opened = openAskAgent({
+      target,
+      sessions: [
+        session({ id: 'agent-1', title: 'Agent One' }),
+        session({ id: 'agent-2', title: 'Agent Two' }),
+      ],
+      taskId: 'task-a',
+      selectedSessionId: 'agent-1',
+    });
+    const html = render({
+      state: opened,
+      sessions: [
+        session({ id: 'agent-1', title: 'Agent One' }),
+        session({ id: 'agent-2', title: 'Agent Two' }),
+      ],
+    });
+    expect(html).toContain('Send review note (src/app.ts:8)');
+    expect(tag(html, 'ask-agent-intent-task')).toContain('aria-checked="true"');
+    expect(html).toContain('Handle empty input here.');
+    expect(html).toContain('Agent One');
+    expect(html).toContain('Agent Two');
+    expect(html).toContain('data-testid="ask-agent-start-session"');
+    expect(html).toContain('address the review notes; this request makes no commit');
+  });
 });

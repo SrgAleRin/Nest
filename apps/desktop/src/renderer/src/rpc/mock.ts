@@ -2418,14 +2418,21 @@ export function createMockClient(): NestClient {
       }
       case 'comments.send': {
         const comment = comments.find((candidate) => candidate.id === params.commentId);
-        const text = `Review comment — ${comment?.filePath ?? ''}:${comment?.line ?? 0} (${comment?.side ?? 'new'})
+        const range =
+          comment && comment.endLine > comment.line
+            ? `${comment.line}-${comment.endLine}`
+            : String(comment?.line ?? 0);
+        const text = `Review comment — ${comment?.filePath ?? ''}:${range} (${comment?.side ?? 'new'})
 
 ${comment?.body ?? ''}
 `;
         const session = sessions.find(
           (candidate) =>
             (params.sessionId === undefined || candidate.id === params.sessionId) &&
-            (candidate.status === 'running' || candidate.status === 'idle'),
+            candidate.harnessId !== 'shell' &&
+            (candidate.status === 'starting' ||
+              candidate.status === 'running' ||
+              candidate.status === 'idle'),
         );
         return session
           ? { sent: true, text }
@@ -2439,7 +2446,7 @@ ${comment?.body ?? ''}
         const text = open
           .map(({ filePath, line, endLine, side, body }) => {
             const range = endLine > line ? `${line}-${endLine}` : String(line);
-            return `Review comment: ${filePath}:${range} (${side})\n\n${body}\n`;
+            return `Review comment — ${filePath}:${range} (${side})\n\n${body}\n`;
           })
           .join('\n');
         const session = sessions.find(
@@ -2447,7 +2454,9 @@ ${comment?.body ?? ''}
             (params.sessionId === undefined || candidate.id === params.sessionId) &&
             candidate.taskId === params.taskId &&
             candidate.harnessId !== 'shell' &&
-            (candidate.status === 'running' || candidate.status === 'idle'),
+            (candidate.status === 'starting' ||
+              candidate.status === 'running' ||
+              candidate.status === 'idle'),
         );
         return session
           ? { count: open.length, sent: true, text }

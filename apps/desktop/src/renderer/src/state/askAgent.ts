@@ -5,6 +5,7 @@ import {
   type DiffHunk,
   type DiffLine,
   type GitCommit,
+  type ReviewComment,
   type Session,
 } from '@nest/shared';
 
@@ -24,10 +25,17 @@ import {
 export type AskAgentIntent = 'question' | 'task';
 
 /**
- * Every selection the graph, the historical diff and the file preview offer:
- * commits, a file, a hunk, a line range of a commit, or a file of the workspace.
+ * Every selection the graph, the historical diff, the file preview and the
+ * working diff offer: commits, a file, a hunk, a line range of a commit, a
+ * file of the workspace, or one or more saved review comments.
  */
-export type AskAgentKind = 'commits' | 'file' | 'hunk' | 'history-lines' | 'workspace-file';
+export type AskAgentKind =
+  | 'commits'
+  | 'file'
+  | 'hunk'
+  | 'history-lines'
+  | 'workspace-file'
+  | 'review-comments';
 
 /**
  * One changed file of a commit, as a summary and never as a patch.
@@ -97,6 +105,12 @@ export interface AskWorkspaceFileContext {
   excerpt: string | null;
 }
 
+/** One saved review comment of the working diff, as the prompt names it. */
+export type AskReviewCommentContext = Pick<
+  ReviewComment,
+  'id' | 'filePath' | 'line' | 'endLine' | 'side' | 'body'
+>;
+
 export type AskAgentTarget =
   | { kind: 'commits'; commits: AskCommitContext[] }
   | { kind: 'file'; commit: AskCommitContext; file: AskFileContext }
@@ -107,7 +121,8 @@ export type AskAgentTarget =
       file: AskFileContext;
       lines: AskHistoryLinesContext;
     }
-  | { kind: 'workspace-file'; file: AskWorkspaceFileContext };
+  | { kind: 'workspace-file'; file: AskWorkspaceFileContext }
+  | { kind: 'review-comments'; comments: AskReviewCommentContext[] };
 
 /** The part of the dialog the user controls; a refusal never resets it. */
 export interface AskAgentDraft {
@@ -384,6 +399,51 @@ function workspaceFilePrompt(
 }
 
 /**
+ * One saved review comment formatted the same way `comments.send` formats it,
+ * so the preview and the prompt delivered to the agent match byte for byte.
+ */
+export function formatReviewCommentNote(comment: AskReviewCommentContext): string {
+  const range =
+    comment.endLine > comment.line ? `${comment.line}-${comment.endLine}` : `${comment.line}`;
+  return [
+    `Review comment — ${sanitizeTerminalText(comment.filePath)}:${range} (${comment.side})`,
+    '',
+    sanitizeTerminalText(comment.body),
+    '',
+  ].join('\n');
+}
+
+/**
+ * The prompt for one or more saved review comments from the working diff.
+ * The note(s) themselves already carry the file, line range and body; the
+ * intent controls whether the agent only answers or edits the working tree,
+ * and an optional extra note is appended at the end.
+ */
+function reviewCommentsPrompt(
+  comments: readonly AskReviewCommentContext[],
+  intent: AskAgentIntent,
+  instruction: string,
+): string {
+  const lines: string[] = [];
+  const count = comments.length;
+  lines.push(
+    intent === 'question'
+      ? `Intent: answer the review ${count === 1 ? 'note' : 'notes'} below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.`
+      : `Intent: address the review ${count === 1 ? 'note' : 'notes'} below in the current working tree. No commit, checkout, reset or rebase.`,
+  );
+  lines.push('');
+  lines.push(comments.map(formatReviewCommentNote).join('\n').trimEnd());
+
+  const instructionText = sanitizeTerminalText(instruction).trim();
+  if (instructionText.length > 0) {
+    lines.push('');
+    lines.push(intent === 'question' ? 'Additional question:' : 'Additional instructions:');
+    lines.push(instructionText);
+  }
+  return lines.join('\n');
+}
+
+/**
  * The prompt of one request. It is deterministic on purpose: the dialog shows
  * exactly this string and `sessions.askAgent` receives exactly this string, so
  * the preview cannot drift from what the agent reads.
@@ -396,9 +456,13 @@ export function askAgentPrompt(input: AskAgentPromptInput): string {
   const { target } = input;
   const lines: string[] = [];
 
-  // A workspace file is not history: it has its own intro and its own rules.
+  // A workspace file or a working-diff review comment is not history: each has
+  // its own intro and rules.
   if (target.kind === 'workspace-file') {
     return workspaceFilePrompt(target.file, input.intent, input.instruction);
+  }
+  if (target.kind === 'review-comments') {
+    return reviewCommentsPrompt(target.comments, input.intent, input.instruction);
   }
 
   lines.push('You are helping with the history of a Git repository in a Nest workspace.');
@@ -489,6 +553,15 @@ export function askAgentTitle(target: AskAgentTarget): string {
     const count = target.commits.length;
     return `Ask an agent about ${count} commit${count === 1 ? '' : 's'}`;
   }
+  if (target.kind === 'review-comments') {
+    const count = target.comments.length;
+    if (count === 1 && target.comments[0] !== undefined) {
+      const note = target.comments[0];
+      const range = note.endLine > note.line ? `${note.line}-${note.endLine}` : `${note.line}`;
+      return `Send review note (${note.filePath}:${range})`;
+    }
+    return `Send ${count} review notes to an agent`;
+  }
   if (target.kind === 'workspace-file') {
     const { path, startLine, endLine } = target.file;
     return startLine === null
@@ -508,6 +581,9 @@ export function askAgentTitle(target: AskAgentTarget): string {
 export function askAgentTargetKey(target: AskAgentTarget): string {
   if (target.kind === 'commits') {
     return `commits:${target.commits.map((commit) => commit.hash).join(',')}`;
+  }
+  if (target.kind === 'review-comments') {
+    return `review-comments:${target.comments.map((comment) => comment.id).join(',')}`;
   }
   if (target.kind === 'workspace-file') {
     const { path, ref, startLine, endLine } = target.file;
@@ -534,7 +610,9 @@ export function openAskAgent(input: {
   return {
     draft: {
       target: input.target,
-      intent: 'question',
+      // Review comments from the working diff default to acting on the code,
+      // while history and file inspection default to a read-only question.
+      intent: input.target.kind === 'review-comments' ? 'task' : 'question',
       instruction: '',
       sessionId: picked?.id ?? null,
     },

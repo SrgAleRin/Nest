@@ -225,10 +225,12 @@ test('task workflow: UI creation, staged review, note, commit, first push, resta
   const sendButton = page.locator('.comment-thread button[title^="Send to"]').first();
   await expect(sendButton).toBeVisible();
   await sendButton.click();
-  // The note goes to the PTY wherever the center is showing, but the terminal is
-  // a hidden layer under the patch: its session tab brings it back and its
-  // output is read there. `Escape` would close the tool instead.
-  await page.locator('.terminal-tab').first().click();
+  const askDialog = page.getByTestId('ask-agent-dialog');
+  await expect(askDialog).toBeVisible();
+  await expect(askDialog.getByTestId('ask-agent-preview')).toContainText('please fix this line');
+  await askDialog.getByTestId('ask-agent-send-btn').click();
+  await expect(askDialog.getByTestId('ask-agent-sent')).toBeVisible();
+  await askDialog.getByTestId('ask-agent-open-session').click();
   await expect(page.locator('[data-testid="center-terminal-layer"]')).toHaveClass(/is-active/);
   await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText(
     'please fix this line',

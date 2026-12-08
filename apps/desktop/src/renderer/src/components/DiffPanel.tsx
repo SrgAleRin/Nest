@@ -316,6 +316,7 @@ function WorkingDiffPanel({
   onNotify,
   target = null,
   onOpenFile,
+  askAgent = null,
   showWhitespace,
   onToggleWhitespace,
 }: DiffPanelProps & {
@@ -402,20 +403,37 @@ function WorkingDiffPanel({
   );
   const statusFiles = useSyncExternalStore(snapshotStore.subscribe, readStatusFiles);
 
-  const activeSession = useMemo(() => {
-    const running = sessions.filter(
-      (session) => session.status === 'running' || session.status === 'idle',
-    );
-    return running.find((session) => session.id === selectedSessionId) ?? running[0] ?? null;
-  }, [sessions, selectedSessionId]);
-  const openNoteCount = useMemo(
-    () =>
-      comments.filter((comment) => comment.status === 'open' && comment.taskId === task?.id).length,
-    [comments, task?.id],
+  const taskId = task?.id ?? null;
+
+  const activeSession = useMemo(
+    () => pickActiveSession(sessions, selectedSessionId),
+    [sessions, selectedSessionId],
   );
+  const openComments = useMemo(
+    () => comments.filter((comment) => comment.status === 'open' && comment.taskId === taskId),
+    [comments, taskId],
+  );
+  const openNoteCount = openComments.length;
+
+  /**
+   * `Send` on one review comment or a batch opens the same agent composer the
+   * graph, historical diff and file preview use: pick any live agent session,
+   * start a new one (with a harness picker when several exist), choose
+   * question vs task, preview the exact prompt, or copy it to the clipboard.
+   */
+  const ask = useAskAgent({
+    client,
+    taskId,
+    sessions,
+    selectedSessionId,
+    harnesses: askAgent?.harnesses ?? [],
+    newSessionDefault: askAgent?.newSessionDefault ?? '',
+    onSelectSession: askAgent?.onSelectSession ?? (() => undefined),
+    onStartSession: askAgent?.onStartSession ?? (() => undefined),
+    onActivateSurface: askAgent?.onActivateSurface ?? (() => undefined),
+  });
 
   /** Exactly what the view asks git for: task, comparison and (maybe) one file. */
-  const taskId = task?.id ?? null;
   const request = useMemo<DiffRequest | null>(
     () => (taskId ? { taskId, mode, path: targetPath } : null),
     [taskId, mode, targetPath],
@@ -956,11 +974,27 @@ function WorkingDiffPanel({
   }
 
   /**
-   * Sends one note or a batch. Without a live session the note is copied to the
-   * clipboard and the panel says so: a saved note is never silently dropped.
+   * Sends one note or a batch. When an `AskAgentHost` is wired (the normal
+   * workbench), opens the agent composer so the user can pick any live agent
+   * session or start a new one. Without a host, falls back to the direct
+   * `comments.send` path (with clipboard fallback when no session is live).
    */
   async function sendComments(targets: ReviewComment[]): Promise<void> {
     if (targets.length === 0 || busy) return;
+    if (askAgent !== null) {
+      ask.open({
+        kind: 'review-comments',
+        comments: targets.map(({ id, filePath, line, endLine, side, body }) => ({
+          id,
+          filePath,
+          line,
+          endLine,
+          side,
+          body,
+        })),
+      });
+      return;
+    }
     setBusy(true);
     try {
       const sentTexts: string[] = [];
@@ -1012,6 +1046,20 @@ function WorkingDiffPanel({
 
   async function sendAllNotes(): Promise<void> {
     if (!taskId || busy || openNoteCount === 0) return;
+    if (askAgent !== null) {
+      ask.open({
+        kind: 'review-comments',
+        comments: openComments.map(({ id, filePath, line, endLine, side, body }) => ({
+          id,
+          filePath,
+          line,
+          endLine,
+          side,
+          body,
+        })),
+      });
+      return;
+    }
     setBusy(true);
     try {
       await sendAllOpenComments({
@@ -1620,6 +1668,7 @@ function WorkingDiffPanel({
           onCancel={() => setDiscard(null)}
         />
       ) : null}
+      {ask.dialog !== null ? <AskAgentDialog {...ask.dialog} /> : null}
     </div>
   );
 }
@@ -2046,12 +2095,12 @@ function CommentThread({
           disabled={busy}
           title={
             activeSession
-              ? `Send to ${activeSession.title}`
-              : 'No running session: the note goes to the clipboard instead'
+              ? `Send to an agent (default: ${activeSession.title})`
+              : 'Send to an agent or copy to the clipboard'
           }
         >
           <SendIcon size={11} />
-          {activeSession ? `Send to ${activeSession.title}` : 'Send (no session)'}
+          Send to agent…
         </button>
         <button
           className="comment-action"
@@ -2132,8 +2181,8 @@ function OutsidePatchNotes({
             disabled={busy}
             title={
               activeSession
-                ? `Send ${openCount} open note(s) to ${activeSession.title}`
-                : 'No running session: the notes go to the clipboard instead'
+                ? `Send ${openCount} open note(s) to an agent (default: ${activeSession.title})`
+                : 'Send open notes to an agent or copy to the clipboard'
             }
           >
             Send open ({openCount})

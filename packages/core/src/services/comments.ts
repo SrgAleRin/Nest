@@ -215,9 +215,15 @@ export class CommentsService {
     const task = this.tasks.get(comment.taskId);
     const text = formatSendText(comment);
 
-    const target = sessionId
-      ? this.sessions.get(sessionId)
-      : this.sessions.activeForTask(comment.taskId);
+    let target;
+    try {
+      target = sessionId
+        ? this.sessions.get(sessionId)
+        : this.sessions.activeForTask(comment.taskId, { agentOnly: true });
+    } catch (error) {
+      if (!(error instanceof NestError) || error.code !== 'session_not_found') throw error;
+      return { sent: false, reason: 'session_not_running', text };
+    }
 
     if (!target) {
       return { sent: false, reason: 'no_active_session', text };
@@ -225,11 +231,20 @@ export class CommentsService {
     if (target.taskId !== task.id) {
       return { sent: false, reason: 'session_belongs_to_another_task', text };
     }
-    if (target.status !== 'running' && target.status !== 'idle') {
+    if (target.harnessId === 'shell') {
+      return { sent: false, reason: 'no_active_session', text };
+    }
+    if (target.status !== 'starting' && target.status !== 'running' && target.status !== 'idle') {
       return { sent: false, reason: 'session_not_running', text };
     }
 
-    this.sessions.writeText(target.id, text);
+    try {
+      const prompt = sanitizeTerminalText(text).replace(/\r\n?/g, '\n');
+      this.sessions.writeText(target.id, prompt, { singleSubmission: true });
+    } catch (error) {
+      if (!(error instanceof NestError) || error.code !== 'session_not_running') throw error;
+      return { sent: false, reason: 'session_not_running', text };
+    }
     return { sent: true, text };
   }
 
@@ -259,7 +274,7 @@ export class CommentsService {
     if (target.harnessId === 'shell') {
       return { count, sent: false, reason: 'no_active_session', text };
     }
-    if (target.status !== 'running' && target.status !== 'idle') {
+    if (target.status !== 'starting' && target.status !== 'running' && target.status !== 'idle') {
       return { count, sent: false, reason: 'session_not_running', text };
     }
     try {

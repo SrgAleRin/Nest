@@ -348,11 +348,14 @@ test('virtualizes a large diff, keeps comments working and highlights syntax', a
   });
   await page.locator('.diff-toolbar').getByRole('button', { name: 'Refresh', exact: true }).click();
   await page.getByRole('button', { name: 'Send all notes (2)', exact: true }).click();
-  await expect(
-    page.getByRole('status').filter({ hasText: '2 notes copied to the clipboard' }),
-  ).toBeVisible();
+  const dialog = page.getByTestId('ask-agent-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('ask-agent-no-session')).toBeVisible();
+  await dialog.getByTestId('ask-agent-copy-prompt').click();
   const batch = await app.evaluate(({ clipboard }) => clipboard.readText());
   expect(batch).toContain('range note');
   expect(batch).toContain('note on another file');
   expect(batch).not.toContain('already resolved note');
+  await dialog.getByTestId('ask-agent-cancel').click();
+  await expect(dialog).toBeHidden();
 });

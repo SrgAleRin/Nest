@@ -333,7 +333,7 @@ class CommentThreadWidget extends WidgetType {
 
     const actions = element('div', 'comment-actions');
     const send = commentAction(
-      this.activeSessionTitle === null ? 'Send (no session)' : `Send to ${this.activeSessionTitle}`,
+      'Send to agent…',
       'comment-action primary',
       () => callbacksRef.current.onSend(comment),
       [SEND_PATH],
@@ -341,8 +341,8 @@ class CommentThreadWidget extends WidgetType {
     send.disabled = this.busy;
     send.title =
       this.activeSessionTitle === null
-        ? 'No running session: the note goes to the clipboard instead'
-        : `Send to ${this.activeSessionTitle}`;
+        ? 'Send to an agent or copy to the clipboard'
+        : `Send to an agent (default: ${this.activeSessionTitle})`;
     const editButton = commentAction('Edit', 'comment-action', () => {
       textarea.value = comment.body;
       body.hidden = true;

@@ -62,6 +62,11 @@ const STATUS_LABEL: Record<Session['status'], string> = {
  * the working tree a task would change.
  */
 export function askAgentPlaceholder(target: AskAgentTarget, intent: AskAgentIntent): string {
+  if (target.kind === 'review-comments') {
+    return intent === 'question'
+      ? 'Optional: focus on a specific concern or ask for an explanation.'
+      : 'Optional: extra context or constraints for addressing the note(s).';
+  }
   if (target.kind === 'workspace-file') {
     if (target.file.ref !== null) {
       return intent === 'question'
@@ -83,6 +88,11 @@ export function askAgentPlaceholder(target: AskAgentTarget, intent: AskAgentInte
  * context only, and a commit selection is history the agent never restores.
  */
 export function askAgentFooterNote(target: AskAgentTarget, intent: AskAgentIntent): string {
+  if (target.kind === 'review-comments') {
+    return intent === 'question'
+      ? 'The agent answers in the chat. No file of the workspace is written by this request.'
+      : 'The agent may edit the current working tree to address the review notes; this request makes no commit.';
+  }
   if (target.kind === 'workspace-file') {
     const historical = target.file.ref !== null;
     if (intent === 'question') {

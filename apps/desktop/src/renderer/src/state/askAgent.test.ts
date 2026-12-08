@@ -588,3 +588,79 @@ describe('ask agent about a workspace file', () => {
     );
   });
 });
+
+describe('send working-diff review comments via ask agent', () => {
+  const singleNote: AskAgentTarget = {
+    kind: 'review-comments',
+    comments: [
+      {
+        id: 'note-1',
+        filePath: 'src/retry.ts',
+        line: 12,
+        endLine: 15,
+        side: 'new',
+        body: 'Extract backoff calculation into a helper.',
+      },
+    ],
+  };
+
+  const batchNotes: AskAgentTarget = {
+    kind: 'review-comments',
+    comments: [
+      ...singleNote.comments,
+      {
+        id: 'note-2',
+        filePath: 'src/app.ts',
+        line: 4,
+        endLine: 4,
+        side: 'old',
+        body: 'Why was this guard removed?',
+      },
+    ],
+  };
+
+  it('defaults review comments to task intent and preselects an eligible session', () => {
+    const opened = openAskAgent({
+      target: singleNote,
+      sessions: [
+        session({ id: 'shell', harnessId: 'shell' }),
+        session({ id: 'agent-1' }),
+        session({ id: 'agent-2' }),
+      ],
+      taskId: 'task-a',
+      selectedSessionId: 'agent-2',
+    });
+    expect(opened.draft.intent).toBe('task');
+    expect(opened.draft.sessionId).toBe('agent-2');
+  });
+
+  it('formats single and batched notes for both intents and optional extra instructions', () => {
+    const taskPrompt = askAgentPrompt({
+      target: singleNote,
+      intent: 'task',
+      instruction: '',
+    });
+    expect(taskPrompt).toContain('Intent: address the review note below');
+    expect(taskPrompt).toContain('Review comment — src/retry.ts:12-15 (new)');
+    expect(taskPrompt).toContain('Extract backoff calculation into a helper.');
+    expect(taskPrompt).not.toContain('Additional instructions:');
+
+    const questionPrompt = askAgentPrompt({
+      target: batchNotes,
+      intent: 'question',
+      instruction: 'Focus on the second note first.',
+    });
+    expect(questionPrompt).toContain('Intent: answer the review notes below. Do NOT edit');
+    expect(questionPrompt).toContain('Review comment — src/retry.ts:12-15 (new)');
+    expect(questionPrompt).toContain('Review comment — src/app.ts:4 (old)');
+    expect(questionPrompt).toContain('Why was this guard removed?');
+    expect(questionPrompt).toContain('Additional question:\nFocus on the second note first.');
+  });
+
+  it('titles and keys single and batched review comments', () => {
+    expect(askAgentTitle(singleNote)).toBe('Send review note (src/retry.ts:12-15)');
+    expect(askAgentTitle(batchNotes)).toBe('Send 2 review notes to an agent');
+    expect(askAgentTargetKey(singleNote)).toBe('review-comments:note-1');
+    expect(askAgentTargetKey(batchNotes)).toBe('review-comments:note-1,note-2');
+  });
+});
