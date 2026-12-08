@@ -973,6 +973,57 @@ describe('planSidebarRows', () => {
     expect(result.rows.filter((row) => row.kind === 'pending-task')).toHaveLength(1);
   });
 
+  it('keeps a pending creation visible under a collapsed project', () => {
+    const result = plan({
+      ...base,
+      operations: [operation({ operationId: 'op-1', projectId: 'p1' })],
+      view: view({ collapsedGroups: { 'project:p1': true } }),
+    });
+
+    expect(rowKeys(result).slice(0, 2)).toEqual(['project:p1', 'pending:op-1']);
+    expect(result.rows[1]).toMatchObject({ kind: 'pending-task', depth: 1 });
+    expect(cardIds(result)).toEqual(['t-beta']);
+  });
+
+  it('keeps the pending creations of a collapsed folder visible', () => {
+    const suite = 'D:\\dev\\Suite';
+    const inner = project({ id: 'p-inner', name: 'inner', path: 'D:\\dev\\Suite\\inner' });
+    const other = project({ id: 'p-other', name: 'other', path: 'D:\\dev\\Suite\\other' });
+    const result = plan({
+      projects: [inner, other],
+      tasks: [
+        task({ id: 't-inner', projectId: 'p-inner' }),
+        task({ id: 't-other', projectId: 'p-other' }),
+      ],
+      operations: [
+        operation({ operationId: 'op-inner', projectId: 'p-inner' }),
+        operation({ operationId: 'op-other', projectId: 'p-other' }),
+      ],
+      roots: [root('root-suite', suite)],
+      view: view({ collapsedGroups: { 'folder:d:/dev/suite': true } }),
+    });
+
+    expect(rowKeys(result)).toEqual([
+      'folder:d:/dev/suite',
+      'pending:op-inner',
+      'pending:op-other',
+    ]);
+    expect(result.rows.slice(1)).toMatchObject([
+      { kind: 'pending-task', depth: 1 },
+      { kind: 'pending-task', depth: 1 },
+    ]);
+  });
+
+  it('emits no pending row for a collapsed project without pending creations', () => {
+    const result = plan({
+      ...base,
+      view: view({ collapsedGroups: { 'project:p1': true } }),
+    });
+
+    expect(rowKeys(result)[0]).toBe('project:p1');
+    expect(result.rows.some((row) => row.kind === 'pending-task')).toBe(false);
+  });
+
   it('drops pending creations of hidden projects', () => {
     const hiddenProject = project({ id: 'p2', name: 'Beta', hidden: true });
     const result = plan({
