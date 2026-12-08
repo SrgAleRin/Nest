@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { addProject, centerTab, git, launchNest, openPanelMenu } from './helpers';
+import { addProject, centerTab, git, launchNest, openPanelMenu, removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -111,7 +111,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await app?.close().catch(() => {});
-  rmSync(tempRoot, { recursive: true, force: true });
+  await removeTempRoot(tempRoot);
 });
 
 /** Opens the graph of the checkout task on every branch. */

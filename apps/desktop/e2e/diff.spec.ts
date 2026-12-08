@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
-import { centerTab, pinWideWindow, runPaletteCommand } from './helpers';
+import { centerTab, pinWideWindow, removeTempRoot, runPaletteCommand } from './helpers';
 
 /**
  * The diff viewer virtualizes rows, highlights syntax, supports multi-line
@@ -59,7 +59,7 @@ test.beforeAll(() => {
 
 test.afterAll(async () => {
   await app?.close().catch(() => {});
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+  await removeTempRoot(tempRoot);
 });
 
 test('virtualizes a large diff, keeps comments working and highlights syntax', async () => {

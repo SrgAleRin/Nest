@@ -4,7 +4,15 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { addProject, centerTab, git, gitOrNull, launchNest, openPanelMenu } from './helpers';
+import {
+  addProject,
+  centerTab,
+  git,
+  gitOrNull,
+  launchNest,
+  openPanelMenu,
+  removeTempRoot,
+} from './helpers';
 
 declare global {
   interface Window {
@@ -67,7 +75,7 @@ test.beforeAll(() => {
 
 test.afterAll(async () => {
   await app?.close().catch(() => {});
-  rmSync(tempRoot, { recursive: true, force: true });
+  await removeTempRoot(tempRoot);
 });
 
 test('selects commits and runs the actions they allow', async () => {

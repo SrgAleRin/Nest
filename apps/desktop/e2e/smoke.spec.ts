@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { electronArgs, startHarness } from './helpers';
+import { electronArgs, removeTempRoot, startHarness } from './helpers';
 
 declare global {
   interface Window {
@@ -56,7 +56,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+  await removeTempRoot(tempRoot);
 });
 
 test('runs the fake harness, persists scrollback and recovers after restart', async () => {
