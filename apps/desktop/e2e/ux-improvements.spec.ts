@@ -187,6 +187,12 @@ test('reorders tabs, resizes graph split & columns, and asks agent from history 
   const firstSessionId = await sessionOptions.first().getAttribute('value');
   expect(firstSessionId).not.toBeNull();
 
+  const harnessPicker = dialog.locator('[data-testid="ask-agent-harness-select"]');
+  if ((await harnessPicker.count()) > 0) {
+    // Pick `fake` explicitly so machines with real CLIs installed still launch
+    // a second Fake harness tab and never spawn a real agent in e2e.
+    await harnessPicker.selectOption('fake');
+  }
   const startNewBtn = dialog.locator('[data-testid="ask-agent-start-session"]');
   await expect(startNewBtn).toBeVisible();
   await startNewBtn.click();
