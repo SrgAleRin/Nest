@@ -1,8 +1,8 @@
 > Internal document. Russian is fine here; see [docs/language-policy.md](language-policy.md).
 
-Статус: план, не начат. Четыре независимых дефекта UX вокруг worktree: внешние worktree, существующая ветка,
-фоновое создание, фоновое удаление. Код, идентификаторы, строки UI и комментарии — только на английском
-(AGENTS.md, language-policy).
+Статус: реализован на ветке `feat/worktree-ux` (задачи T1–T10, см. §7). Четыре независимых дефекта UX
+вокруг worktree: внешние worktree, существующая ветка, фоновое создание, фоновое удаление. Код,
+идентификаторы, строки UI и комментарии — только на английском (AGENTS.md, language-policy).
 
 Правила, которые план не нарушает: `packages/core` без `electron` и нативных модулей; новый RPC — это три
 правки (`packages/shared/src/rpc.ts`, `apps/desktop/src/main/ipc.ts`, вызов в renderer) плюс стаб в
@@ -96,7 +96,7 @@ fetch (`tasks.ts:408-412`), а `blockedReason` в диалоге блокиру�
   `linked_worktree`; главный checkout → `projects.findByPath`; иначе `NestError('worktree_project_missing')`;
   путь должен присутствовать в `listLinkedWorktrees(project.path, knownPaths)` (эта функция уже
   отсекает prunable/чужие/неживые) — иначе `NestError('not_a_linked_worktree')`; если путь уже занят
-  строкой задачи — `NestError('worktree_already_registered')`; вставка через существующие
+  строкой задачи — вернуть эту задачу (adopt идемпотентен, ошибки нет); вставка через существующие
   `nextTaskSlug` + `insertWorktreeTask` (`services/worktree-task.ts`), `baseRef: null`, затем `emit`
   `task:updated` не нужен — вернуть задачу, renderer делает `upsert`.
 - `apps/desktop/src/main/ipc.ts`: handler + `tasksChanged()`; стаб в `rpc/mock.ts`.
@@ -131,9 +131,9 @@ fetch (`tasks.ts:408-412`), а `blockedReason` в диалоге блокиру�
 - `abort`/`remove` без изменений: `deleteTaskBranch` и так удаляет ветку только по явному флагу.
 
 **W2.3. Диалог.** `NewTaskDialog.tsx`: переключатель `New branch` / `Existing branch`; в режиме
-`Existing branch` поле базовой ветки скрыто, а поле ветки получает список локальных веток из
-`git.branches` (уже есть RPC по `taskId`; брать checkout проекта) с фильтром `worktreePath === null`
-(`packages/shared/src/git.ts:340-359`). Если ветка существует, но режим `New branch` — вместо блокировки
+`Existing branch` поле базовой ветки скрыто, имя ветки вводится вручную, а превью сообщает, существует
+ли ветка и кто её держит (выпадающий список локальных веток — возможное расширение, в MVP не делаем).
+Если ветка существует, но режим `New branch` — вместо блокировки
 показывать действие «Use existing branch» (переключает режим). `newTask.ts::blockedReason` обновить:
 `branch_in_use` блокирует, `branch_exists` в режиме `New branch` — нет.
 
@@ -233,3 +233,33 @@ E2E (`apps/desktop/e2e`): `composite-projects.spec.ts` — Add Project на па
 - W3/W4: фоновая операция переживает закрытие окна только как состояние renderer; при перезапуске Nest
   строка исчезнет, а core доработает операцию до конца. Для W4 это означает, что после рестарта
   исчезнувшая строка восстановится, если `git worktree remove` не успел завершиться.
+
+## 7. Итог реализации
+
+Ветка `feat/worktree-ux`, задачи T1–T10, по одному коммиту на задачу плюс merge-коммиты.
+
+| Задача | Что сделано |
+| --- | --- |
+| T1 | `resolveMainCheckout`, `rootIsLinkedWorktree` и `enclosingRepoPath` для linked worktree в `discoverProjects` |
+| T2 | Контракт: `tasks.adoptWorktree`, `tasks.syncWorktrees`, `reuseBranch`, четыре поля превью, флаг discovery |
+| T3 | Диалог создания при `busy`: `Run in background`, `Cancel creation`, блок прогресса, `aria-busy`, Escape |
+| T4 | Фоновое удаление: `state/taskRemovals.ts`, строка `Deleting…`, переоткрытие диалога вместо молчаливого `--force` |
+| T5 | `TaskService.adoptWorktree` + `syncWorktrees`, флаг в `projects.discover` |
+| T6 | `reuseBranch` в `planBranch`/`createTask`/`preview`, откат без удаления чужой ветки |
+| T7 | IPC-хендлеры `tasks.adoptWorktree` и `tasks.syncWorktrees` |
+| T8a | `adoptWorktree` идемпотентен: уже зарегистрированный worktree возвращает свою задачу |
+| T8 | Add Project на папку worktree, режим диалога `linked-worktree`, `Rescan worktrees` в меню и палитре, мок |
+| T9 | Переключатель `New branch` / `Existing branch`, действие `Use existing branch`, проброс `reuseBranch`, мок |
+| T10 | Pending-строки в свёрнутых группах, тост с действием `Open`, честный тост повторного adopt |
+
+Отклонения от плана:
+
+- `adoptWorktree` не бросает `worktree_already_registered`, а возвращает существующую задачу (T8a): так
+  повторное добавление worktree не выглядит ошибкой.
+- В режиме `Existing branch` имя ветки вводится вручную; список локальных веток не делали.
+- Тост `Creating <title> in the background` при закрытии окна не делали: вместо него успешный тост получил
+  действие `Open` (T10).
+- Автоматический рескан при возврате фокуса окна (W1.4, «опционально») не делали.
+
+Проверки на ветке: `pnpm typecheck`, `pnpm lint`, `pnpm check:language` и `pnpm test` (shared 132, core 632
++ 2 skipped, desktop 1316) — зелёные. Визуальные проверки — отдельно, по согласованию.
