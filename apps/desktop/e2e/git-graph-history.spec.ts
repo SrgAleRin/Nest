@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { ElectronApplication } from 'playwright';
-import { addProject, centerTab, git, launchNest, openPanelMenu } from './helpers';
+import { addProject, centerTab, git, launchNest, openPanelMenu, removeTempRoot } from './helpers';
 
 /**
  * The graph's historical diff end to end.
@@ -102,7 +102,7 @@ test.beforeAll(() => {
 test.afterAll(async () => {
   await app?.close().catch(() => {});
   try {
-    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    await removeTempRoot(tempRoot);
   } catch {
     // Windows may keep SQLite or PTY handles briefly after exit.
   }

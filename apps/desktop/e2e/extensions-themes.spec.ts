@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import type { NestBridge } from '@nest/shared';
+import { removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -34,11 +35,11 @@ test.beforeAll(() => {
   );
 });
 
-test.afterAll(() => {
+test.afterAll(async () => {
   if (!tempRoot) return;
   // Windows may keep the SQLite and PTY files locked for a moment after exit.
   try {
-    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    await removeTempRoot(tempRoot);
   } catch (error) {
     test.info().annotations.push({
       type: 'environment',

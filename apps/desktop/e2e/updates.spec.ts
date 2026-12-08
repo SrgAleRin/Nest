@@ -1,10 +1,11 @@
-import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import type { NestBridge } from '@nest/shared';
+import { removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -93,7 +94,7 @@ test.afterAll(async () => {
     if (!server) return resolve();
     server.close(() => resolve());
   });
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+  await removeTempRoot(tempRoot);
 });
 
 test('packaged app checks a generic feed and reports up to date', async () => {

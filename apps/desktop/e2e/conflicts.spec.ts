@@ -1,9 +1,17 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { ElectronApplication } from 'playwright';
-import { addProject, commit, git, launchNest, openRightPanel, startHarness } from './helpers';
+import {
+  addProject,
+  commit,
+  git,
+  launchNest,
+  openRightPanel,
+  removeTempRoot,
+  startHarness,
+} from './helpers';
 
 /**
  * The two `fake` harness passes of the merge-conflict plan: one block resolved
@@ -115,17 +123,17 @@ async function closeFixture(fixture: Fixture | null): Promise<void> {
   await fixture?.app.close().catch(() => {});
   if (fixture) {
     try {
-      rmSync(fixture.root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      await removeTempRoot(fixture.root);
     } catch {
       // A locked directory is removed by the end of the run or by hand.
     }
   }
 }
 
-test.afterAll(() => {
+test.afterAll(async () => {
   for (const root of fixtures) {
     try {
-      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      await removeTempRoot(root);
     } catch {
       // Left for a later run; never a reason to fail a scenario.
     }

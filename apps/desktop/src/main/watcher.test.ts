@@ -92,6 +92,83 @@ describe('WorkspaceWatcher git dir cache', () => {
   });
 });
 
+describe('WorkspaceWatcher close', () => {
+  beforeEach(() => {
+    mocks.subscribe.mockReset();
+    mocks.gitDir.mockReset();
+    mocks.gitDir.mockImplementation(async () => GIT_DIR);
+  });
+
+  it('resolves only after every native subscription is released', async () => {
+    // Quit waits for `close()` before it lets the process exit, so a
+    // subscription that is still open when it resolves is a handle the
+    // filesystem keeps after the app is gone.
+    let releaseUnsubscribe = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseUnsubscribe = resolve;
+    });
+    const unsubscribe = vi.fn(async () => {
+      await gate;
+    });
+    mocks.subscribe.mockImplementation(async () => ({ unsubscribe }));
+
+    const watcher = new WorkspaceWatcher(() => {});
+    await watcher.sync([makeCheckout()]);
+
+    let resolved = false;
+    const closing = watcher.close().then(() => {
+      resolved = true;
+    });
+    // The workspace and its git dir are watched separately.
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+
+    releaseUnsubscribe();
+    await closing;
+    expect(resolved).toBe(true);
+  });
+
+  it('releases a subscription that a sync still in flight created after close', async () => {
+    let releaseSubscribe = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseSubscribe = resolve;
+    });
+    const subscriptions: Array<{ unsubscribe: ReturnType<typeof vi.fn> }> = [];
+    mocks.subscribe.mockImplementation(async () => {
+      const subscription = { unsubscribe: vi.fn(async () => {}) };
+      subscriptions.push(subscription);
+      await gate;
+      return subscription;
+    });
+
+    const watcher = new WorkspaceWatcher(() => {});
+    const syncing = watcher.sync([makeCheckout()]);
+    await vi.waitFor(() => expect(mocks.subscribe).toHaveBeenCalled());
+
+    const closing = watcher.close();
+    releaseSubscribe();
+    await Promise.all([syncing, closing]);
+
+    // A watch that `subscribe` already opened must not survive the close, and
+    // the ones the closed watcher never got to start are not opened at all.
+    expect(subscriptions.length).toBeGreaterThan(0);
+    for (const subscription of subscriptions) {
+      expect(subscription.unsubscribe).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('ignores a sync that arrives after close', async () => {
+    mocks.subscribe.mockImplementation(async () => ({ unsubscribe: async () => {} }));
+
+    const watcher = new WorkspaceWatcher(() => {});
+    await watcher.close();
+    await watcher.sync([makeCheckout()]);
+
+    expect(mocks.subscribe).not.toHaveBeenCalled();
+  });
+});
+
 describe('isIgnoredGitDirEvent', () => {
   it('ignores object, log and lfs churn below the git dir', () => {
     expect(isIgnoredGitDirEvent('/repo/.git/objects/ab/cdef0123', '/repo/.git')).toBe(true);

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -10,6 +10,7 @@ import {
   centerTab,
   electronArgs,
   pinWideWindow,
+  removeTempRoot,
   startHarness,
   waitForRemoteOutcome,
 } from './helpers';
@@ -102,7 +103,7 @@ test.beforeAll(() => {
 test.afterAll(async () => {
   await app?.close().catch(() => {});
   app = null;
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await removeTempRoot(tempRoot);
 });
 
 test('task workflow: UI creation, staged review, note, commit, first push, restart, delete', async () => {

@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import { realpathSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
@@ -101,6 +103,76 @@ export async function pinWideWindow(app: ElectronApplication): Promise<void> {
     await resize();
   }
   throw new Error('the window stayed narrower than the right column needs');
+}
+
+/**
+ * How long a spec waits for Windows to let go of its temp root. A closed
+ * Electron process releases the handles of its own children (PTY sessions, the
+ * crash reporter) and of any antivirus scan of the files it just wrote a
+ * moment later, and deleting a directory that is still open anywhere inside
+ * fails with `EPERM` for that whole moment. A single `rmSync` therefore loses a
+ * race it cannot see and turns teardown into a red spec that says nothing
+ * about the feature under test.
+ */
+const TEMP_ROOT_REMOVE_TIMEOUT_MS = 30_000;
+const TEMP_ROOT_REMOVE_INTERVAL_MS = 250;
+
+/** The directory a path resolves to, following links when the path exists. */
+function comparableDir(target: string): string {
+  try {
+    return realpathSync.native(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+/**
+ * Whether `target` is `base` itself or lies below it, comparing what the paths
+ * resolve to so a link in `os.tmpdir()` cannot make a valid root look foreign.
+ */
+function isBelow(target: string, base: string): boolean {
+  const relative = path.relative(base, target);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/**
+ * Deletes the temp root a spec owns, once nothing holds a handle inside it.
+ *
+ * Windows answers `EPERM` while any process still has the directory or a file
+ * below it open, and the processes an Electron app leaves behind release their
+ * handles asynchronously after `app.close()` resolves. Retrying is the only
+ * reliable answer: there is no handle to close from here, and waiting for one
+ * fixed delay just moves the race. The retries are bounded so a root that is
+ * genuinely locked still fails the spec, with the path and the last error in
+ * the message instead of a bare `EPERM` in the teardown hook.
+ *
+ * Only a path below `os.tmpdir()` is accepted, so a wrong variable can never
+ * delete a checkout.
+ */
+export async function removeTempRoot(root: string): Promise<void> {
+  if (!root) return;
+  const resolved = path.resolve(root);
+  if (!isBelow(comparableDir(resolved), comparableDir(os.tmpdir()))) {
+    throw new Error(`refusing to remove ${resolved}: it is not inside ${os.tmpdir()}`);
+  }
+
+  const deadline = Date.now() + TEMP_ROOT_REMOVE_TIMEOUT_MS;
+  for (;;) {
+    try {
+      rmSync(resolved, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `the temp root ${resolved} stayed locked for ` +
+            `${Math.round(TEMP_ROOT_REMOVE_TIMEOUT_MS / 1000)} s: ${String(error)}`,
+          { cause: error },
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, TEMP_ROOT_REMOVE_INTERVAL_MS));
+    }
+  }
 }
 
 /** Opens the panel when the window is narrow enough to show the rail instead. */

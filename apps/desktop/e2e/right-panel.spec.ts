@@ -17,6 +17,7 @@ import {
   openCommitMenu,
   openPanelMenu,
   remoteFailure,
+  removeTempRoot,
   startHarness,
   syncAction,
   waitForRemoteOutcome,
@@ -138,17 +139,17 @@ async function closeFixture(fixture: Fixture | null): Promise<void> {
   // the temp base inside the worktree is thrown away at the end of the run.
   if (fixture) {
     try {
-      rmSync(fixture.root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      await removeTempRoot(fixture.root);
     } catch {
       // Left for the caller's own cleanup; never a reason to fail a scenario.
     }
   }
 }
 
-test.afterAll(() => {
+test.afterAll(async () => {
   for (const root of fixtures) {
     try {
-      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      await removeTempRoot(root);
     } catch {
       // A locked directory is removed by the next run's setup or by hand.
     }

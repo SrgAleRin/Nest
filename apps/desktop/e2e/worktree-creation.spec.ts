@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { electronArgs, pinWideWindow } from './helpers';
+import { electronArgs, pinWideWindow, removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -79,7 +79,7 @@ test.afterAll(async () => {
   app = null;
   if (tempRoot) {
     try {
-      rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      await removeTempRoot(tempRoot);
     } catch {
       // Windows Electron subprocesses can briefly hold a handle on userData.
     }

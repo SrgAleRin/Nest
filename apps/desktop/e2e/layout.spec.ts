@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -9,6 +9,7 @@ import {
   centerTab,
   electronArgs,
   openRightPanel,
+  removeTempRoot,
   runPaletteCommand,
   startHarness,
 } from './helpers';
@@ -129,12 +130,10 @@ function terminalText(page: Page): Promise<string> {
 
 /** The box xterm fitted itself into; `0×0` would mean a lost PTY size. */
 async function terminalScreenBox(page: Page): Promise<{ width: number; height: number }> {
-  return page
-    .locator('.terminal-view.active .xterm-screen')
-    .evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return { width: rect.width, height: rect.height };
-    });
+  return page.locator('.terminal-view.active .xterm-screen').evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { width: rect.width, height: rect.height };
+  });
 }
 
 test('keeps the shell readable at 1100x700 and in a wide window with the panel open', async () => {
@@ -250,7 +249,9 @@ test('keeps the shell readable at 1100x700 and in a wide window with the panel o
     await expect(page.locator('.sidebar-rail')).toBeVisible({ timeout: 30_000 });
     await page.locator('.left-rail-toggle').click();
     await expect(page.locator('.left-drawer')).toBeVisible();
-    await page.locator('[data-testid="left-drawer-backdrop"]').click({ position: { x: 400, y: 20 } });
+    await page
+      .locator('[data-testid="left-drawer-backdrop"]')
+      .click({ position: { x: 400, y: 20 } });
     await expect(page.locator('.left-drawer')).toHaveCount(0);
     await terminalAlive(page);
 
@@ -284,7 +285,7 @@ test('keeps the shell readable at 1100x700 and in a wide window with the panel o
     expect(widthMin).toBeLessThanOrEqual(widthAfter);
   } finally {
     await app.close().catch(() => {});
-    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+    await removeTempRoot(root);
   }
 });
 
@@ -302,6 +303,6 @@ test('survives 150 % scaling without clipped actions or a horizontal scroll', as
     await expect(page.locator('.sync-action')).toBeVisible();
   } finally {
     await app.close().catch(() => {});
-    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+    await removeTempRoot(root);
   }
 });

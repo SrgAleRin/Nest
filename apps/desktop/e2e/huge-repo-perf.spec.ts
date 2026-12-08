@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { ElectronApplication } from 'playwright';
-import { addProject, launchNest, openRightPanel } from './helpers';
+import { addProject, launchNest, openRightPanel, removeTempRoot } from './helpers';
 
 /**
  * Visual / E2E performance smoke test against a repository with thousands of
@@ -54,7 +54,7 @@ test.afterAll(async () => {
   await app?.close().catch(() => {});
   if (tempRoot) {
     try {
-      rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+      await removeTempRoot(tempRoot);
     } catch {
       // Windows file handle teardown race in Playwright Electron runner
     }

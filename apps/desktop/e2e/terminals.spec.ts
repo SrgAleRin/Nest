@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
-import { pinWideWindow, startHarness } from './helpers';
+import { pinWideWindow, removeTempRoot, startHarness } from './helpers';
 
 const appDir = path.resolve(__dirname, '..');
 let tempRoot = '';
@@ -35,7 +35,7 @@ test.afterAll(async () => {
   // product's, so it must not turn a green scenario red.
   if (!tempRoot) return;
   try {
-    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+    await removeTempRoot(tempRoot);
   } catch (error) {
     test.info().annotations.push({
       type: 'environment',

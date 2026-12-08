@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { ElectronApplication } from 'playwright';
-import { addProject, launchNest } from './helpers';
+import { addProject, launchNest, removeTempRoot } from './helpers';
 
 /**
  * Composite projects end to end.
@@ -442,7 +442,7 @@ test('imports a composite folder, nests repositories, labels workspaces and surv
     expect(existsSync(linkedWorktree)).toBe(true);
   } finally {
     await app.close().catch(() => {});
-    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+    await removeTempRoot(root);
   }
 });
 
@@ -530,6 +530,6 @@ test('removes a folder grouping without touching projects, tasks or disk', async
     ).toBe(0);
   } finally {
     await app.close().catch(() => {});
-    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+    await removeTempRoot(root);
   }
 });
