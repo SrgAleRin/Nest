@@ -18,6 +18,7 @@ import { Button, EmptyState } from '@nest/ui';
 import { BranchIcon, DiffSplitIcon, HarnessIcon, TerminalIcon } from './Icons';
 import { onSessionData, onSessionReset } from '../state/terminalBus';
 import { replayTerminal } from '../state/chunkReplay';
+import { TerminalInputModeTracker, resolveModifiedEnterSequence } from '../terminalInputMode';
 import { loadHarnessHistory } from './HarnessHistory';
 import {
   errorMessage,
@@ -172,6 +173,17 @@ export function resolveTerminalKeyAction(
   if (mod && !event.shiftKey && isLetter('f', 'KeyF')) return 'find';
   if (event.key === 'Escape' && state.findOpen) return 'close-find';
   return 'pass-to-term';
+}
+
+/**
+ * Whether the PTY behind the terminal is a Windows ConPTY. ConPTY never
+ * forwards a real `Shift+Enter`, so the sequence has to be synthesized there.
+ */
+export function isWindowsPlatform(): boolean {
+  const platform = typeof window === 'undefined' ? undefined : window.nest?.platform;
+  if (platform === 'win32') return true;
+  if (platform !== undefined) return false;
+  return typeof navigator !== 'undefined' && navigator.userAgent.includes('Windows');
 }
 
 interface TerminalPaneProps {
@@ -589,6 +601,14 @@ function TerminalView({
   const warnedRef = useRef(false);
   const statusRef = useRef(session.status);
   statusRef.current = session.status;
+  /**
+   * Read through refs, not the effect closure: the effect runs once per
+   * `session.id` and would otherwise keep a stale harness or resume flag.
+   */
+  const canResumeRef = useRef(canResume);
+  canResumeRef.current = canResume;
+  const harnessIdRef = useRef(session.harnessId);
+  harnessIdRef.current = session.harnessId;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const onOpenPaletteRef = useRef(onOpenPalette);
@@ -802,6 +822,73 @@ function TerminalView({
         .catch((error) => onErrorRef.current(`Paste: ${errorMessage(error)}`));
     };
 
+    /**
+     * The keyboard protocol the program in this PTY has switched on. Agents
+     * negotiate it on startup, so the modified-Enter encoding below follows the
+     * live stream instead of a fixed guess.
+     */
+    const inputMode = new TerminalInputModeTracker();
+    const isWindows = isWindowsPlatform();
+    /**
+     * The key whose companion `keypress`/`keyup` events belong to a modified
+     * Enter this handler already sent. xterm would otherwise emit a second,
+     * plain `\r` for the same keystroke.
+     */
+    let suppressedEnterCode: string | null = null;
+
+    const sendInput = (data: string): void => {
+      if (statusRef.current === 'exited' || statusRef.current === 'failed') {
+        if (!warnedRef.current) {
+          warnedRef.current = true;
+          onErrorRef.current(
+            canResumeRef.current
+              ? 'This session is paused. Press Resume or New session to continue in this tab.'
+              : 'This session ended. Press New session to start a fresh session in this tab.',
+          );
+        }
+        return;
+      }
+      void client
+        .invoke('sessions.write', { sessionId: session.id, data })
+        .catch((error) => onErrorRef.current(`Terminal input: ${errorMessage(error)}`));
+    };
+
+    /**
+     * Intercepts `Shift+Enter`, `Ctrl+Enter` and — while xterm's
+     * `modifyOtherKeys` is active — `Alt+Enter`, and writes the encoding the
+     * harness understands. Plain Enter and IME compositions fall through to
+     * xterm untouched.
+     */
+    const handleModifiedEnter = (event: KeyboardEvent): boolean => {
+      if (event.type === 'keydown') {
+        const sequence = resolveModifiedEnterSequence(event, {
+          harnessId: harnessIdRef.current,
+          isWindows,
+          kittyFlags: inputMode.flags,
+          modifyOtherKeys: inputMode.modifyOtherKeys,
+        });
+        if (sequence !== null) {
+          event.preventDefault();
+          suppressedEnterCode = event.code || 'Enter';
+          // Written straight to the PTY: letting xterm encode it would lose the
+          // modifier and submit the prompt instead of breaking the line.
+          sendInput(sequence);
+          return false;
+        }
+        // Any keydown that is not an intercepted modified Enter ends the
+        // suppression window: a lost `keyup` (focus moved away mid-press) must
+        // never leave a plain Enter suppressed.
+        suppressedEnterCode = null;
+        return true;
+      }
+      if (suppressedEnterCode !== null && (event.code || event.key) === suppressedEnterCode) {
+        if (event.type === 'keyup') suppressedEnterCode = null;
+        event.preventDefault();
+        return false;
+      }
+      return true;
+    };
+
     term.attachCustomKeyEventHandler((event) => {
       const action = resolveTerminalKeyAction(event, {
         hasSelection: term.hasSelection(),
@@ -834,7 +921,7 @@ function TerminalView({
         case 'pass-to-app':
           return false;
         case 'pass-to-term':
-          return true;
+          return handleModifiedEnter(event);
       }
     });
 
@@ -857,6 +944,10 @@ function TerminalView({
       let remaining = data.length;
       const cancel = replayTerminal((chunk) => {
         remaining -= chunk.length;
+        // Track the keyboard protocol before xterm consumes the chunk: a
+        // sequence split across slices is stitched back together by the
+        // tracker's own scan tail.
+        inputMode.scan(chunk);
         term.write(chunk);
         if (remaining > 0) return;
         replaying = false;
@@ -887,6 +978,10 @@ function TerminalView({
       pendingOutput = '';
       replay.dispose();
       term.reset();
+      // A restarted session starts a fresh stream, so the protocol state of the
+      // old one no longer applies.
+      inputMode.reset();
+      suppressedEnterCode = null;
       warnedRef.current = false;
       lastSizeRef.current = null;
       replay = new TerminalReplay((data) => {
@@ -896,20 +991,7 @@ function TerminalView({
       replay.attach({ data: '', position: 0 });
     });
     const input = term.onData((data) => {
-      if (statusRef.current === 'exited' || statusRef.current === 'failed') {
-        if (!warnedRef.current) {
-          warnedRef.current = true;
-          onErrorRef.current(
-            canResume
-              ? 'This session is paused. Press Resume or New session to continue in this tab.'
-              : 'This session ended. Press New session to start a fresh session in this tab.',
-          );
-        }
-        return;
-      }
-      void client
-        .invoke('sessions.write', { sessionId: session.id, data })
-        .catch((error) => onErrorRef.current(`Terminal input: ${errorMessage(error)}`));
+      sendInput(data);
     });
 
     void client

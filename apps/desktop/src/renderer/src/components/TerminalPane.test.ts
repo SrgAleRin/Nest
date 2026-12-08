@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { NestClient, Session, Task } from '@nest/shared';
@@ -6,6 +6,7 @@ import { DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
 import {
   MOUNT_LIMIT,
   TerminalPane,
+  isWindowsPlatform,
   pruneMountedSessions,
   pushMountedSession,
   resolveActiveSessionId,
@@ -196,6 +197,41 @@ describe('TerminalPane first render', () => {
     // list, and the first render of the pane has not warmed the other task yet.
     expect(views(html)).toBe(1);
     expect(html).toContain('class="terminal-view active"');
+  });
+});
+
+/** Runs `isWindowsPlatform` with a stubbed bridge and user agent. */
+function detectWindows(options: { platform?: string; userAgent?: string }): boolean {
+  vi.stubGlobal(
+    'window',
+    options.platform === undefined ? undefined : { nest: { platform: options.platform } },
+  );
+  vi.stubGlobal(
+    'navigator',
+    options.userAgent === undefined ? undefined : { userAgent: options.userAgent },
+  );
+  try {
+    return isWindowsPlatform();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}
+
+describe('isWindowsPlatform', () => {
+  it('trusts the preload bridge over the user agent', () => {
+    expect(detectWindows({ platform: 'win32', userAgent: 'Mozilla/5.0 (Macintosh)' })).toBe(true);
+    expect(detectWindows({ platform: 'darwin', userAgent: 'Mozilla/5.0 (Windows NT 10.0)' })).toBe(
+      false,
+    );
+  });
+
+  it('falls back to the user agent without a bridge', () => {
+    expect(detectWindows({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' })).toBe(true);
+    expect(detectWindows({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' })).toBe(false);
+  });
+
+  it('reports no Windows where neither exists', () => {
+    expect(detectWindows({})).toBe(false);
   });
 });
 
