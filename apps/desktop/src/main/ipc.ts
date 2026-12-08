@@ -27,6 +27,12 @@ export interface IpcContext {
   onTasksChanged?: () => void;
   /** Called before a task worktree is removed so Windows directory watch handles are released. */
   beforeRemoveTask?: (taskId: string) => Promise<void>;
+  /**
+   * Called once a task removal attempt is over, successful or not, so the
+   * watcher can reconcile the task again instead of keeping it out of the
+   * watched set forever.
+   */
+  afterRemoveTask?: (taskId: string) => void | Promise<void>;
   showNotification?: (input: NotificationInput) => boolean;
   setBadge?: (count: number) => void;
   /** Sandboxed plugin runtime; absent in tests and when plugins are off. */
@@ -142,6 +148,10 @@ export function registerIpc(context: IpcContext): void {
       try {
         await core.tasks.remove(taskId, { force, deleteBranch });
       } finally {
+        // Lifted before the reconciliation: a removal that failed must get its
+        // watch back on that sync, and one that succeeded has no row left to
+        // reconcile.
+        await context.afterRemoveTask?.(taskId);
         tasksChanged();
       }
     },

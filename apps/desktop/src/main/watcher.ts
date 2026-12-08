@@ -158,6 +158,14 @@ export class WorkspaceWatcher {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly pendingEventCounts = new Map<string, number>();
   private readonly gitDirs = new Map<string, Promise<string | null>>();
+  /**
+   * Task ids whose workspace is being removed. A removal runs git and then a
+   * fallback `rm`, and the row disappears only at the end, so a `sync` that
+   * lands in between still lists the task. Subscribing it again would put a
+   * fresh native handle on the directory the removal is trying to delete, and
+   * on Windows that makes the removal fail on every attempt.
+   */
+  private readonly removing = new Set<string>();
   private readonly debounceMs: number;
   private readonly largeBurstDebounceMs: number;
   private readonly largeBurstThreshold: number;
@@ -188,11 +196,23 @@ export class WorkspaceWatcher {
    * first.
    */
   unwatchTask(taskId: string): Promise<void> {
+    // Marked before the queued drop so any `sync` that runs from now on, even
+    // one that was already queued, leaves the workspace alone.
+    this.removing.add(taskId);
     this.pending = this.pending.then(() => this.dropWorkspace(taskId)).catch(() => {});
     // Even a step ahead of the drop that never settles (a native call, or a
     // future await) cannot keep the removal pending: git then reports a busy
     // directory and keeps the task, which still gives the user an answer.
     return withTimeout(this.pending, this.nativeCallTimeoutMs).then(() => {});
+  }
+
+  /**
+   * Lifts the removal tombstone of `unwatchTask`. Called once the removal is
+   * settled: a failed one gets its watch back on the next `sync`, a successful
+   * one is gone from the task list and nothing is watched for it.
+   */
+  releaseTask(taskId: string): void {
+    this.removing.delete(taskId);
   }
 
   private async dropWorkspace(taskId: string): Promise<void> {
@@ -224,14 +244,20 @@ export class WorkspaceWatcher {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.pendingEventCounts.clear();
+    this.removing.clear();
     const targets = [...this.targets.values()];
     this.targets.clear();
     this.gitDirs.clear();
     await Promise.all(targets.map((target) => this.unsubscribe(target.subscription)));
   }
 
-  private async reconcile(tasks: Task[]): Promise<void> {
+  private async reconcile(allTasks: Task[]): Promise<void> {
     if (this.closed) return;
+
+    // A task being removed is invisible here: no workspace watch is created for
+    // it and its entry in a shared git dir watch is dropped, so the removal is
+    // never racing a native handle the watcher opened itself.
+    const tasks = allTasks.filter((task) => !this.removing.has(task.id));
 
     const desired = new Map<string, DesiredTarget>();
     for (const task of tasks) {

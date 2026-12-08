@@ -463,6 +463,105 @@ describe('WorkspaceWatcher debounce', () => {
   });
 });
 
+describe('WorkspaceWatcher removal tombstone', () => {
+  const WORKTREE_PATH = 'C:/repo/worktrees/fix-login';
+  const registrations: WatchRegistration[] = [];
+
+  function makeWorktree(overrides: Partial<Task> = {}): Task {
+    return makeCheckout({
+      id: 'task-work',
+      kind: 'worktree',
+      slug: 'fix-login',
+      title: 'Fix login',
+      branch: 'nest/fix-login',
+      workspacePath: WORKTREE_PATH,
+      ...overrides,
+    });
+  }
+
+  function registrationFor(dir: string): WatchRegistration {
+    const found = registrations.find((entry) => entry.dir === dir);
+    if (!found) throw new Error(`no watcher registered for ${dir}`);
+    return found;
+  }
+
+  /** Directories the watcher subscribed to, in order. */
+  function watchedDirs(): string[] {
+    return registrations.map((entry) => entry.dir);
+  }
+
+  beforeEach(() => {
+    registrations.length = 0;
+    mocks.subscribe.mockReset();
+    mocks.gitDir.mockReset();
+    mocks.subscribe.mockImplementation(
+      async (dir: string, callback: WatchCallback, options: { ignore: string[] }) => {
+        registrations.push({ dir, callback, ignore: options.ignore });
+        return { unsubscribe: async () => {} };
+      },
+    );
+    mocks.gitDir.mockImplementation(async () => GIT_DIR);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('does not subscribe the directory of a task being removed', async () => {
+    const watcher = new WorkspaceWatcher(() => {});
+    const tasks = [makeCheckout(), makeWorktree()];
+    await watcher.sync(tasks);
+    expect(watchedDirs()).toEqual([REPO_PATH, WORKTREE_PATH, GIT_DIR]);
+
+    await watcher.unwatchTask('task-work');
+    // The row survives until git has finished, so a sync that runs while the
+    // removal is in flight still lists the task: it must not open a fresh
+    // native handle on the directory the removal is deleting.
+    await watcher.sync(tasks);
+
+    expect(watchedDirs()).toEqual([REPO_PATH, WORKTREE_PATH, GIT_DIR]);
+
+    await watcher.close();
+  });
+
+  it('watches the task again once the removal is released', async () => {
+    const watcher = new WorkspaceWatcher(() => {});
+    const tasks = [makeCheckout(), makeWorktree()];
+    await watcher.sync(tasks);
+    await watcher.unwatchTask('task-work');
+    await watcher.sync(tasks);
+
+    // The removal failed and the task is kept, so its watch comes back.
+    watcher.releaseTask('task-work');
+    await watcher.sync(tasks);
+
+    expect(watchedDirs()).toEqual([REPO_PATH, WORKTREE_PATH, GIT_DIR, WORKTREE_PATH]);
+
+    await watcher.close();
+  });
+
+  it('drops a tombstoned task from a watch it still shares with its project', async () => {
+    vi.useFakeTimers();
+    const emit = vi.fn();
+    const watcher = new WorkspaceWatcher(emit, { debounceMs: 20 });
+    const tasks = [makeCheckout(), makeWorktree()];
+    await watcher.sync(tasks);
+
+    await watcher.unwatchTask('task-work');
+    await watcher.sync(tasks);
+
+    // The shared git dir watch stays, because the checkout still uses it, but
+    // the removed task is no longer reported from it.
+    registrationFor(GIT_DIR).callback(null, [{ path: `${GIT_DIR}/HEAD`, type: 'update' }]);
+    await vi.advanceTimersByTimeAsync(21);
+
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith({ type: 'git:changed', taskId: 'task-1' });
+
+    await watcher.close();
+  });
+});
+
 describe('WorkspaceWatcher removal with a stalled native call', () => {
   const nativeCallTimeoutMs = 100;
 
@@ -500,6 +599,8 @@ describe('WorkspaceWatcher removal with a stalled native call', () => {
     // The serialized chain moved on: a later sync watches the task again
     // instead of queueing behind the stalled native call forever.
     mocks.subscribe.mockImplementation(async () => ({ unsubscribe: async () => {} }));
+    // The removal is over (here it failed), so the watch comes back.
+    watcher.releaseTask('task-1');
     await watcher.sync([makeCheckout()]);
     // One workspace watch plus the shared git dir watch, and the workspace
     // watch again after the removal: the chain kept moving.
@@ -526,6 +627,10 @@ describe('WorkspaceWatcher removal with a stalled native call', () => {
 
     vi.useFakeTimers();
     const sync = watcher.sync([makeCheckout()]);
+    // Let the reconcile reach the stalled native subscribe before the removal
+    // starts: a sync queued behind the tombstone would not subscribe at all.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.subscribe).toHaveBeenCalled();
     let unwatched = false;
     const unwatch = watcher.unwatchTask('task-1').then(() => {
       unwatched = true;
