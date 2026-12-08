@@ -11,6 +11,7 @@ import type {
 import { ConflictResolvePanel, useConflictDraft } from './ConflictResolvePanel';
 import { ConfirmAction } from './ConfirmAction';
 import type { ConfirmRequest } from '../confirm';
+import type { Notify } from '../hooks/useAppBootstrap';
 import { DiffPanel } from './DiffPanel';
 import { FilePreviewPanel } from './FilePreviewPanel';
 import { GitGraphPanel, type GraphActions } from './GitGraphPanel';
@@ -81,7 +82,7 @@ export interface CenterPaneProps {
   onOpenSettings: () => void;
   onAddProject: () => void;
   onGitChanged: () => void;
-  onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
+  onNotify: Notify;
   onActivateSurface: (surface: CenterSurface) => void;
   onCloseTab: (tab: CenterTabId) => void;
   /** `Back to graph` of a historical diff; the graph tab takes the center. */
@@ -329,6 +330,7 @@ export function CenterPane(props: CenterPaneProps) {
               refreshKey={props.refreshKey}
               sessions={props.sessions}
               selectedSessionId={props.selectedSessionId}
+              onNotify={props.onNotify}
               askAgent={{
                 harnesses: props.harnesses,
                 newSessionDefault: props.newSessionDefault,

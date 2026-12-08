@@ -132,20 +132,12 @@ export interface AskAgentDraft {
   sessionId: string | null;
 }
 
-/** One prompt that reached a session, so the dialog can offer `Open session`. */
-export interface AskAgentDelivery {
-  sessionId: string;
-  sessionTitle: string;
-  /** The exact text that was handed to the PTY. */
-  prompt: string;
-}
-
+/** The composer of one request: the draft, the send in flight and a refusal. */
 export interface AskAgentState {
   draft: AskAgentDraft;
   sending: boolean;
   /** Why the last send did not leave; the draft above is untouched. */
   refusal: string | null;
-  delivery: AskAgentDelivery | null;
 }
 
 /** Why a send did not leave, in codes rather than sentences. */
@@ -618,7 +610,6 @@ export function openAskAgent(input: {
     },
     sending: false,
     refusal: null,
-    delivery: null,
   };
 }
 
@@ -638,12 +629,7 @@ export function askAgentRefused(state: AskAgentState, message: string): AskAgent
   return { ...state, sending: false, refusal: message };
 }
 
-/** A delivered prompt; the draft stays so the dialog still shows what it sent. */
-export function askAgentDelivered(state: AskAgentState, delivery: AskAgentDelivery): AskAgentState {
-  return { ...state, sending: false, refusal: null, delivery };
-}
-
-/** The confirmation the dialog shows above the preview after a send. */
-export function askAgentDeliveryNotice(delivery: AskAgentDelivery): string {
-  return `Sent to ${delivery.sessionTitle}. Nothing in the workspace changed.`;
+/** The state of one send in flight; a second click must not send again. */
+export function askAgentSending(state: AskAgentState): AskAgentState {
+  return { ...state, sending: true, refusal: null };
 }

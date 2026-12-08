@@ -71,6 +71,7 @@ import {
   type DiffRequest,
 } from '../diffTarget';
 import { changeNavigation, rowKeyIndex } from '../diffChangeNavigation';
+import type { Notify } from '../hooks/useAppBootstrap';
 import {
   countSides,
   describeDiff,
@@ -146,7 +147,7 @@ interface DiffPanelProps {
   selectedSessionId: string | null;
   refreshKey: number;
   onChanged: () => void;
-  onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
+  onNotify: Notify;
   /**
    * File and side the change list selected. When set, the panel asks git for
    * that one file and opens on that side; `null` keeps the whole patch.
@@ -431,6 +432,7 @@ function WorkingDiffPanel({
     onSelectSession: askAgent?.onSelectSession ?? (() => undefined),
     onStartSession: askAgent?.onStartSession ?? (() => undefined),
     onActivateSurface: askAgent?.onActivateSurface ?? (() => undefined),
+    onNotify,
   });
 
   /** Exactly what the view asks git for: task, comparison and (maybe) one file. */
@@ -2719,7 +2721,7 @@ function HistoryDiffPanel({
   sessions: Session[];
   selectedSessionId: string | null;
   askAgent: AskAgentHost | null;
-  onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
+  onNotify: Notify;
   returnToGraph: boolean;
   onBackToGraph?: (() => void) | undefined;
   onOpenTarget?: ((target: HistoryDiffTarget) => void) | undefined;
@@ -2804,6 +2806,7 @@ function HistoryDiffPanel({
     onSelectSession: askAgent?.onSelectSession ?? (() => undefined),
     onStartSession: askAgent?.onStartSession ?? (() => undefined),
     onActivateSurface: askAgent?.onActivateSurface ?? (() => undefined),
+    onNotify,
   });
 
   /** The commit as the prompt names it, with the summary of all its files. */
@@ -3142,7 +3145,7 @@ function CompareDiffPanel({
   task: Task | null;
   compareTarget: CompareDiffTarget;
   refreshKey: number;
-  onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
+  onNotify: Notify;
   onOpenFile?: ((target: FilePreviewTarget) => void) | undefined;
   showWhitespace: boolean;
   onToggleWhitespace: () => void;

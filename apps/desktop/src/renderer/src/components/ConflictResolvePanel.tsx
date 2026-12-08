@@ -12,6 +12,7 @@ import { ConfirmAction } from './ConfirmAction';
 import { ConflictDelegationDialog } from './ConflictDelegationDialog';
 import { ConflictProposalReview } from './ConflictProposalReview';
 import type { ConfirmRequest } from '../confirm';
+import { sessionLabels } from '../sessionLabels';
 import type { CenterSurface } from '../state/centerTabs';
 import {
   EMPTY_CONFLICT_DRAFT,
@@ -161,6 +162,15 @@ export function ConflictResolvePanel({
   const eligibleSessions = useMemo(
     () => eligibleDelegationSessions(sessions, taskId),
     [sessions, taskId],
+  );
+  /**
+   * How the delegation selector names a session: the same agent CLI, tab label,
+   * status and active marker the `Ask Agent` composer prints, computed over
+   * every session of the task so the tab numbering matches the strip.
+   */
+  const delegationLabels = useMemo(
+    () => sessionLabels(sessions, harnesses, selectedSessionId).options,
+    [harnesses, selectedSessionId, sessions],
   );
   /** The profile the "start a session" button launches; shell is never one. */
   const startProfile = useMemo(() => {
@@ -845,6 +855,8 @@ export function ConflictResolvePanel({
           blockCount={selectedIds.length}
           sessions={eligibleSessions}
           selectedSessionId={delegate.sessionId}
+          sessionLabels={delegationLabels}
+          activeSessionId={selectedSessionId}
           startHarnessId={startProfile?.id ?? null}
           startHarnessLabel={startProfile?.label ?? null}
           prompt={delegationPreview}

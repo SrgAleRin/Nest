@@ -1,12 +1,12 @@
 import type { HarnessProfile, Session } from '@nest/shared';
 import {
   ASK_AGENT_INTENTS,
-  askAgentDeliveryNotice,
   askAgentTitle,
   type AskAgentIntent,
   type AskAgentState,
   type AskAgentTarget,
 } from '../state/askAgent';
+import { fallbackSessionOptionLabel } from '../sessionLabels';
 
 /**
  * The composer of one `Ask Agent` request from the Git Graph: which session
@@ -31,6 +31,14 @@ export interface AskAgentDialogProps {
    * list them only ever shows the single `Start <agent>` button.
    */
   agentHarnesses?: readonly HarnessProfile[];
+  /**
+   * The prepared option text per session id: harness, tab label, status and
+   * the active marker. Optional, so a host without the full task list still
+   * names every session in the same shape.
+   */
+  sessionLabels?: Readonly<Record<string, string>>;
+  /** The session the workspace currently shows; it is marked `active`. */
+  activeSessionId?: string | null;
   onSelectSession: (sessionId: string) => void;
   /** Picks the agent the next `Start new session` launches. */
   onPickHarness?: (harnessId: string) => void;
@@ -43,18 +51,8 @@ export interface AskAgentDialogProps {
   onStartSession: (harnessId?: string) => void;
   onSend: () => void;
   onCopyPrompt: () => void;
-  /** Closes the dialog and shows the terminal tab of the session that got it. */
-  onOpenSession: () => void;
   onClose: () => void;
 }
-
-const STATUS_LABEL: Record<Session['status'], string> = {
-  starting: 'starting',
-  running: 'running',
-  idle: 'idle',
-  exited: 'exited',
-  failed: 'failed',
-};
 
 /**
  * What the instruction box suggests. A file of the workspace is not a commit:
@@ -168,6 +166,8 @@ export function AskAgentDialog({
   startHarnessId,
   startHarnessLabel,
   agentHarnesses,
+  sessionLabels,
+  activeSessionId = null,
   onSelectSession,
   onPickHarness,
   onIntent,
@@ -175,12 +175,11 @@ export function AskAgentDialog({
   onStartSession,
   onSend,
   onCopyPrompt,
-  onOpenSession,
   onClose,
 }: AskAgentDialogProps) {
-  const { draft, sending, refusal, delivery } = state;
+  const { draft, sending, refusal } = state;
   const chosen = sessions.find((session) => session.id === draft.sessionId) ?? null;
-  const canSend = chosen !== null && !sending && delivery === null;
+  const canSend = chosen !== null && !sending;
 
   return (
     <div className="conflict-dialog-backdrop ask-agent-backdrop">
@@ -241,7 +240,8 @@ export function AskAgentDialog({
               >
                 {sessions.map((session) => (
                   <option key={session.id} value={session.id}>
-                    {session.title} ({STATUS_LABEL[session.status]})
+                    {sessionLabels?.[session.id] ??
+                      fallbackSessionOptionLabel(session, activeSessionId)}
                   </option>
                 ))}
               </select>
@@ -306,21 +306,6 @@ export function AskAgentDialog({
           </pre>
         </div>
 
-        {delivery !== null ? (
-          <div className="conflict-note info" data-testid="ask-agent-sent" role="status">
-            <span>{askAgentDeliveryNotice(delivery)}</span>
-            <button
-              type="button"
-              className="mini-btn"
-              data-testid="ask-agent-open-session"
-              title="Show the terminal tab of the session that received the prompt"
-              onClick={onOpenSession}
-            >
-              Open session
-            </button>
-          </div>
-        ) : null}
-
         {refusal !== null ? (
           <div className="conflict-note warn" data-testid="ask-agent-refusal" role="status">
             <span>{refusal}</span>
@@ -346,11 +331,7 @@ export function AskAgentDialog({
             data-testid="ask-agent-send-btn"
             disabled={!canSend}
             title={
-              chosen === null
-                ? 'Pick an agent session first'
-                : delivery !== null
-                  ? 'The prompt already reached this session'
-                  : 'Send the prompt to this session'
+              chosen === null ? 'Pick an agent session first' : 'Send the prompt to this session'
             }
             onClick={onSend}
           >

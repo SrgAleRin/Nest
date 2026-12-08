@@ -5286,6 +5286,9 @@ code,
 }
 
 .toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   position: fixed;
   right: 16px;
   /* Sits above the status bar, which grows with the density. */
@@ -5300,6 +5303,23 @@ code,
   font-size: calc(11.5px * var(--density));
   white-space: pre-wrap;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.toast-message {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.toast-action {
+  flex: 0 0 auto;
+  align-self: center;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(10px * var(--density)) var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .toast-error {

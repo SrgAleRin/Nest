@@ -3,13 +3,12 @@ import type { DiffFile, DiffHunk, GitCommit, Session } from '@nest/shared';
 import {
   ASK_AGENT_INTENTS,
   ROOT_COMMIT_LABEL,
-  askAgentDelivered,
-  askAgentDeliveryNotice,
   askAgentDraftChanged,
   askAgentFailureMessage,
   askAgentPrompt,
   askAgentRefused,
   askAgentSessions,
+  askAgentSending,
   askAgentTargetKey,
   askAgentTitle,
   askCommitContext,
@@ -356,7 +355,7 @@ describe('ask agent sessions', () => {
     expect(state.draft.instruction).toBe('');
     expect(state.draft.sessionId).toBe('running-agent');
     expect(state.refusal).toBeNull();
-    expect(state.delivery).toBeNull();
+    expect(state.sending).toBe(false);
   });
 });
 
@@ -380,22 +379,15 @@ describe('ask agent draft preservation', () => {
     expect(refused.draft.instruction).toBe('Apply the rename here.');
     expect(refused.draft.intent).toBe('task');
     expect(refused.draft.sessionId).toBe('agent-a');
-    // Nothing was delivered, so no `Open session` action is offered.
-    expect(refused.delivery).toBeNull();
   });
 
-  it('remembers a delivered prompt and keeps the draft for the preview', () => {
+  it('marks the state as sending while a send is in flight', () => {
     const drafted = askAgentDraftChanged(opened(), { instruction: 'Why this loop?' });
-    const delivered = askAgentDelivered(drafted, {
-      sessionId: 'agent-a',
-      sessionTitle: 'Claude 1',
-      prompt: 'the prompt',
-    });
+    const sending = askAgentSending(drafted);
 
-    expect(delivered.delivery?.sessionId).toBe('agent-a');
-    expect(delivered.refusal).toBeNull();
-    expect(delivered.draft.instruction).toBe('Why this loop?');
-    expect(askAgentDeliveryNotice(delivered.delivery!)).toContain('Claude 1');
+    expect(sending.sending).toBe(true);
+    expect(sending.refusal).toBeNull();
+    expect(sending.draft.instruction).toBe('Why this loop?');
   });
 
   it('explains every refusal code in words', () => {

@@ -4,6 +4,7 @@ import type { FileBlameRange, FileContent, NestClient, Session } from '@nest/sha
 import { ErrorState } from '@nest/ui';
 import type { ThemedToken } from 'shiki/core';
 import { highlightLines, tokenStyle } from '../highlight';
+import type { Notify } from '../hooks/useAppBootstrap';
 import type { FilePreviewTarget } from '../state/centerTabs';
 import { errorMessage } from '../utils';
 import { AskAgentDialog } from './AskAgentDialog';
@@ -74,6 +75,7 @@ export function FilePreviewPanel({
   sessions = [],
   selectedSessionId = null,
   askAgent = null,
+  onNotify,
 }: {
   client: NestClient;
   taskId: string;
@@ -84,6 +86,8 @@ export function FilePreviewPanel({
   selectedSessionId?: string | null;
   /** The `Ask Agent` hand-off; absent, the preview simply shows no action. */
   askAgent?: AskAgentHost | null;
+  /** Shows the toast a successful send leaves behind. */
+  onNotify?: Notify;
 }) {
   const { path, ref, line: targetLine = null, lineNonce = 0 } = target;
   const [content, setContent] = useState<FileContent | null>(null);
@@ -154,6 +158,7 @@ export function FilePreviewPanel({
     onSelectSession: askAgent?.onSelectSession ?? (() => undefined),
     onStartSession: askAgent?.onStartSession ?? (() => undefined),
     onActivateSurface: askAgent?.onActivateSurface ?? (() => undefined),
+    onNotify,
   });
   const openAsk = ask.open;
   /** The line the last `+` clicked, so `Shift+click` asks about a range. */

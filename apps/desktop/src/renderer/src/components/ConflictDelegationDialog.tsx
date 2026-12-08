@@ -1,5 +1,6 @@
 import type { Session } from '@nest/shared';
 import type { ConflictDelegationMode } from '../state/conflictDelegation';
+import { fallbackSessionOptionLabel } from '../sessionLabels';
 
 /**
  * The composer of one delegation: which session answers, what the user adds,
@@ -17,6 +18,13 @@ export interface ConflictDelegationDialogProps {
   /** Agent sessions of the task that can answer, already filtered. */
   sessions: readonly Session[];
   selectedSessionId: string | null;
+  /**
+   * The prepared option text per session id: harness, tab label, status and
+   * the active marker, exactly as the `Ask Agent` selector names it.
+   */
+  sessionLabels?: Readonly<Record<string, string>>;
+  /** The session the workspace currently shows; it is marked `active`. */
+  activeSessionId?: string | null;
   /** Harness the "start a session" button launches; null when none exists. */
   startHarnessId: string | null;
   startHarnessLabel: string | null;
@@ -34,20 +42,14 @@ export interface ConflictDelegationDialogProps {
   onClose: () => void;
 }
 
-const STATUS_LABEL: Record<Session['status'], string> = {
-  starting: 'starting',
-  running: 'running',
-  idle: 'idle',
-  exited: 'exited',
-  failed: 'failed',
-};
-
 export function ConflictDelegationDialog({
   mode,
   path,
   blockCount,
   sessions,
   selectedSessionId,
+  sessionLabels,
+  activeSessionId = null,
   startHarnessId,
   startHarnessLabel,
   prompt,
@@ -125,7 +127,8 @@ export function ConflictDelegationDialog({
             >
               {sessions.map((session) => (
                 <option key={session.id} value={session.id}>
-                  {session.title} ({STATUS_LABEL[session.status]})
+                  {sessionLabels?.[session.id] ??
+                    fallbackSessionOptionLabel(session, activeSessionId)}
                 </option>
               ))}
             </select>

@@ -80,8 +80,17 @@ export const EMPTY_PLUGIN_SNAPSHOT: PluginSlotSnapshot = {
   commands: [],
 };
 
-/** Shows a non-blocking message; the shell owns the toast corner. */
-export type Notify = (level: NoticeLevel, message: string) => void;
+/** A button the toast offers, e.g. `Open` the session that received a prompt. */
+export interface NoticeAction {
+  label: string;
+  onClick: () => void;
+}
+
+/**
+ * Shows a non-blocking message; the shell owns the toast corner. The action is
+ * optional, so a plain notice stays a plain notice.
+ */
+export type Notify = (level: NoticeLevel, message: string, action?: NoticeAction) => void;
 
 /**
  * The task to fall back to: the one that was selected while it still exists and

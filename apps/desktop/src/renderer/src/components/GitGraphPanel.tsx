@@ -84,6 +84,7 @@ import {
 } from '../state/centerTabs';
 import { askCommitContext, type AskCommitContext } from '../state/askAgent';
 import type { ConfirmRequest } from '../confirm';
+import type { Notify } from '../hooks/useAppBootstrap';
 import { absoluteTime, errorMessage, relativeTime, shortHash } from '../utils';
 
 /** A page of commits; the graph pages through history with `skip`/`limit`. */
@@ -263,7 +264,7 @@ export interface GitGraphPanelProps {
   onSelectSession?: (sessionId: string) => void;
   onStartSession?: (harnessId: string) => void;
   onActivateSurface?: (surface: CenterSurface) => void;
-  onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
+  onNotify: Notify;
   onGitChanged: () => void;
   actions: GraphActions;
 }
@@ -590,6 +591,7 @@ export function GitGraphPanel({
     onSelectSession,
     onStartSession,
     onActivateSurface,
+    onNotify,
   });
 
   /** The branch to offer in `Return to <branch>`, when it still exists. */

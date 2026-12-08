@@ -17,7 +17,7 @@ import { DeleteTaskDialog } from './components/sidebar/DeleteTaskDialog';
 import { ImportProjectsDialog } from './components/sidebar/ImportProjectsDialog';
 import { RemoveProjectDialog } from './components/sidebar/RemoveProjectDialog';
 import { ProjectSettingsDialog } from './components/sidebar/ProjectSettingsDialog';
-import { applyAppearance, useAppBootstrap } from './hooks/useAppBootstrap';
+import { applyAppearance, useAppBootstrap, type NoticeAction } from './hooks/useAppBootstrap';
 import { usePaletteCommands } from './hooks/usePaletteCommands';
 import { useSessionLifecycle } from './hooks/useSessionLifecycle';
 import { useTaskLifecycle } from './hooks/useTaskLifecycle';
@@ -54,6 +54,7 @@ interface Toast {
   id: number;
   level: 'info' | 'warn' | 'error';
   message: string;
+  action?: NoticeAction;
 }
 
 export function App() {
@@ -97,9 +98,12 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   const [graphPickerNonce, setGraphPickerNonce] = useState(0);
   const [gitVersions, setGitVersions] = useState<Record<string, number>>({});
 
-  const notify = useCallback((level: 'info' | 'warn' | 'error', message: string) => {
-    setToast({ id: Date.now(), level, message });
-  }, []);
+  const notify = useCallback(
+    (level: 'info' | 'warn' | 'error', message: string, action?: NoticeAction) => {
+      setToast({ id: Date.now(), level, message, action });
+    },
+    [],
+  );
 
   const reportError = useCallback((message: string) => notify('error', message), [notify]);
 
@@ -1151,8 +1155,27 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       ) : null}
 
       {toast ? (
-        <div className={`toast toast-${toast.level}`} key={toast.id} role="status">
-          {toast.message}
+        <div
+          className={`toast toast-${toast.level}`}
+          key={toast.id}
+          data-testid="toast"
+          role="status"
+        >
+          <span className="toast-message">{toast.message}</span>
+          {toast.action ? (
+            <button
+              type="button"
+              className="mini-btn toast-action"
+              data-testid="toast-action"
+              onClick={() => {
+                const run = toast.action?.onClick;
+                setToast(null);
+                run?.();
+              }}
+            >
+              {toast.action.label}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

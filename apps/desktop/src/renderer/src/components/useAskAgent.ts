@@ -2,18 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { HarnessProfile, NestClient, Session } from '@nest/shared';
 import type { CenterSurface } from '../state/centerTabs';
 import {
-  askAgentDelivered,
   askAgentDraftChanged,
   askAgentFailureMessage,
   askAgentPrompt,
   askAgentRefused,
+  askAgentSending,
   askAgentSessions,
   openAskAgent,
   type AskAgentIntent,
   type AskAgentState,
   type AskAgentTarget,
 } from '../state/askAgent';
+import { sessionLabels } from '../sessionLabels';
 import type { AskAgentDialogProps } from './AskAgentDialog';
+import type { NoticeAction, Notify } from '../hooks/useAppBootstrap';
 import { errorMessage } from '../utils';
 
 /**
@@ -22,12 +24,14 @@ import { errorMessage } from '../utils';
  *
  * All places open the same composer over the same task, so the rules live here
  * once: which sessions may answer, what the preview is, what a refusal keeps,
- * which agent a new session launches, and what `Open session` does. The panels
- * only render `dialog` and call `open` with the selection the user asked about.
+ * which agent a new session launches, and what a successful send leaves behind.
+ * The panels only render `dialog` and call `open` with the selection the user
+ * asked about.
  *
  * A send never moves the workspace: it reaches a session PTY through
- * `sessions.askAgent` and nothing else, so the caller can leave the diff, the
- * graph or the preview exactly where the user left it.
+ * `sessions.askAgent` and nothing else. On success the dialog closes and a
+ * toast offers `Open`, so the user keeps reading the Diff, Graph or File tab
+ * they were on until they ask for the terminal.
  */
 export interface UseAskAgentInput {
   client: NestClient;
@@ -41,6 +45,8 @@ export interface UseAskAgentInput {
   onSelectSession: (sessionId: string) => void;
   onStartSession: (harnessId: string) => void;
   onActivateSurface: (surface: CenterSurface) => void;
+  /** Shows the toast a successful send leaves behind; optional. */
+  onNotify?: Notify;
 }
 
 export interface AskAgentController {
@@ -69,6 +75,71 @@ export function askAgentEscapeHandler(close: () => void): (event: KeyboardEvent)
   };
 }
 
+/**
+ * The action of the toast a successful send leaves: `Open` shows the terminal
+ * tab of the session that received the prompt. Nothing switches on its own, so
+ * the user keeps reading the Diff, Graph or File tab they were on.
+ */
+export function askAgentOpenAction(input: {
+  sessionId: string;
+  onSelectSession: (sessionId: string) => void;
+  onActivateSurface: (surface: CenterSurface) => void;
+}): NoticeAction {
+  return {
+    label: 'Open',
+    onClick: () => {
+      input.onSelectSession(input.sessionId);
+      input.onActivateSurface('terminal');
+    },
+  };
+}
+
+export interface AskAgentDeliveryInput {
+  client: NestClient;
+  taskId: string;
+  /** The session that receives the prompt. */
+  session: Session;
+  /** How the toast names the session, e.g. `Codex #2`. */
+  displayName: string;
+  prompt: string;
+  /** Closes the composer on success only; a refusal keeps it open. */
+  onClose: () => void;
+  onSelectSession: (sessionId: string) => void;
+  onActivateSurface: (surface: CenterSurface) => void;
+  onNotify?: Notify;
+}
+
+/**
+ * Sends one prompt and reports what the composer does next.
+ *
+ * A success closes the dialog and leaves a toast whose `Open` action is the
+ * only way to the terminal: the workspace stays on its current tab. A failure
+ * returns the reason and changes nothing, so the draft and its refusal stay on
+ * screen and the user can retry or copy the prompt.
+ */
+export async function deliverAskAgent(input: AskAgentDeliveryInput): Promise<string | null> {
+  try {
+    await input.client.invoke('sessions.askAgent', {
+      taskId: input.taskId,
+      sessionId: input.session.id,
+      prompt: input.prompt,
+    });
+  } catch (error) {
+    return errorMessage(error);
+  }
+  input.onClose();
+  input.onNotify?.(
+    'info',
+    `Sent to ${input.displayName}`,
+    askAgentOpenAction({
+      sessionId: input.session.id,
+      onSelectSession: input.onSelectSession,
+      onActivateSurface: input.onActivateSurface,
+    }),
+  );
+  return null;
+}
+
 export function useAskAgent(input: UseAskAgentInput): AskAgentController {
   const {
     client,
@@ -80,12 +151,24 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
     onSelectSession,
     onStartSession,
     onActivateSurface,
+    onNotify,
   } = input;
   const [state, setState] = useState<AskAgentState | null>(null);
 
   const eligible = useMemo(
     () => (taskId === null ? [] : askAgentSessions(sessions, taskId)),
     [sessions, taskId],
+  );
+
+  /**
+   * How the selector and the toast name a session: agent CLI, tab label and
+   * status. Computed over every session of the task, not only the eligible
+   * ones, so `#2` here is the same `#2` the tab strip prints even when a shell
+   * or an exited session sits between two live agents.
+   */
+  const labels = useMemo(
+    () => sessionLabels(sessions, harnesses, selectedSessionId),
+    [harnesses, selectedSessionId, sessions],
   );
 
   /**
@@ -199,41 +282,39 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
       );
       return;
     }
-    setState((current) =>
-      current === null ? current : { ...current, sending: true, refusal: null },
-    );
-    void client
-      .invoke('sessions.askAgent', { taskId, sessionId: target.id, prompt })
-      .then(() => {
-        setState((current) =>
-          current === null
-            ? current
-            : askAgentDelivered(current, {
-                sessionId: target.id,
-                sessionTitle: target.title,
-                prompt,
-              }),
-        );
-      })
-      .catch((error: unknown) => {
-        // The instruction and the intent stay exactly as the user wrote them.
-        setState((current) =>
-          current === null ? current : askAgentRefused(current, errorMessage(error)),
-        );
-      });
-  }, [client, eligible, prompt, state, taskId]);
+    setState((current) => (current === null ? current : askAgentSending(current)));
+    void deliverAskAgent({
+      client,
+      taskId,
+      session: target,
+      displayName: labels.displayNames[target.id] ?? target.title,
+      prompt,
+      // The dialog closes at once; only the toast keeps the way to the session.
+      onClose: close,
+      onSelectSession,
+      onActivateSurface,
+      onNotify,
+    }).then((refusal: string | null): void => {
+      // The instruction and the intent stay exactly as the user wrote them.
+      if (refusal === null) return;
+      setState((current) => (current === null ? current : askAgentRefused(current, refusal)));
+    });
+  }, [
+    client,
+    close,
+    eligible,
+    labels,
+    onActivateSurface,
+    onNotify,
+    onSelectSession,
+    prompt,
+    state,
+    taskId,
+  ]);
 
   const copyPrompt = useCallback((): void => {
     void client.invoke('clipboard.write', { text: prompt }).catch(() => undefined);
   }, [client, prompt]);
-
-  /** `Open session` is the only action that switches tabs, and only on click. */
-  const openSession = useCallback((): void => {
-    if (state?.delivery == null) return;
-    onSelectSession(state.delivery.sessionId);
-    onActivateSurface('terminal');
-    setState(null);
-  }, [onActivateSurface, onSelectSession, state]);
 
   /** Starts a session of the chosen agent; the prompt waits for `Send`. */
   const startSession = useCallback(
@@ -254,6 +335,8 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
         : {
             state,
             sessions: eligible,
+            sessionLabels: labels.options,
+            activeSessionId: selectedSessionId,
             prompt,
             startHarnessId: chosenHarness?.id ?? null,
             startHarnessLabel: chosenHarness?.label ?? null,
@@ -278,7 +361,6 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
             onStartSession: startSession,
             onSend: send,
             onCopyPrompt: copyPrompt,
-            onOpenSession: openSession,
             onClose: close,
           },
     [
@@ -287,8 +369,9 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
       close,
       copyPrompt,
       eligible,
-      openSession,
+      labels.options,
       prompt,
+      selectedSessionId,
       send,
       startSession,
       state,

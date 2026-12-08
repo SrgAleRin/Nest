@@ -1,11 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { askAgentEscapeHandler } from './useAskAgent';
+import type { NestClient, Session } from '@nest/shared';
+import { askAgentEscapeHandler, askAgentOpenAction, deliverAskAgent } from './useAskAgent';
+import type { NoticeAction } from '../hooks/useAppBootstrap';
 
-/**
- * `Escape` inside the composer. The center pane closes the active Diff, File or
- * Graph tab on the same key, so the dialog has to claim the event: these tests
- * check the claim itself, and `AskAgentDialog.test.tsx` checks the markup.
- */
+/** Stable session fixture: a live agent session of the task. */
+function session(patch: Partial<Session> & { id: string }): Session {
+  return {
+    taskId: 'task-a',
+    harnessId: 'codex',
+    title: patch.id,
+    status: 'running',
+    cwd: 'D:/nest/task-a',
+    exitCode: null,
+    harnessSessionId: null,
+    resumeMode: 'latest',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...patch,
+  };
+}
+
+/** Minimal IPC client double for the send transition. */
+function client(invoke: (method: string, params: unknown) => Promise<unknown>): NestClient {
+  return { invoke } as unknown as NestClient;
+}
 
 function keyEvent(key: string): { event: KeyboardEvent; calls: string[] } {
   const calls: string[] = [];
@@ -50,5 +68,82 @@ describe('ask agent escape handler', () => {
       expect(calls).toEqual([]);
     }
     expect(closed).toBe(0);
+  });
+});
+
+describe('ask agent open action', () => {
+  it('opens the terminal tab of the session that received the prompt', () => {
+    const calls: string[] = [];
+    const action = askAgentOpenAction({
+      sessionId: 'agent-1',
+      onSelectSession: (sessionId) => calls.push(`select:${sessionId}`),
+      onActivateSurface: (surface) => calls.push(`surface:${surface}`),
+    });
+
+    expect(action.label).toBe('Open');
+    action.onClick();
+    expect(calls).toEqual(['select:agent-1', 'surface:terminal']);
+  });
+});
+
+describe('deliver ask agent', () => {
+  it('closes the dialog and leaves a toast with an Open action', async () => {
+    const calls: string[] = [];
+    const sent: unknown[] = [];
+    const notices: {
+      level: string;
+      message: string;
+      action: NoticeAction | undefined;
+    }[] = [];
+
+    const refusal = await deliverAskAgent({
+      client: client(async (method, params) => {
+        if (method === 'sessions.askAgent') sent.push(params);
+      }),
+      taskId: 'task-a',
+      session: session({ id: 'agent-1', title: 'Codex' }),
+      displayName: 'Codex #2',
+      prompt: 'the prompt',
+      onClose: () => calls.push('close'),
+      onSelectSession: (sessionId) => calls.push(`select:${sessionId}`),
+      onActivateSurface: (surface) => calls.push(`surface:${surface}`),
+      onNotify: (level, message, action) => notices.push({ level, message, action }),
+    });
+
+    expect(refusal).toBeNull();
+    // The dialog closes at once; only the toast keeps the way to the session.
+    expect(calls).toEqual(['close']);
+    expect(sent).toEqual([{ taskId: 'task-a', sessionId: 'agent-1', prompt: 'the prompt' }]);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.level).toBe('info');
+    expect(notices[0]?.message).toBe('Sent to Codex #2');
+
+    const action = notices[0]?.action;
+    expect(action?.label).toBe('Open');
+    action?.onClick();
+    expect(calls).toEqual(['close', 'select:agent-1', 'surface:terminal']);
+  });
+
+  it('keeps the dialog open and never notifies when the send fails', async () => {
+    const calls: string[] = [];
+    const notices: unknown[] = [];
+
+    const refusal = await deliverAskAgent({
+      client: client(async () => {
+        throw new Error('That session is not running.');
+      }),
+      taskId: 'task-a',
+      session: session({ id: 'agent-1' }),
+      displayName: 'Codex #2',
+      prompt: 'the prompt',
+      onClose: () => calls.push('close'),
+      onSelectSession: (sessionId) => calls.push(`select:${sessionId}`),
+      onActivateSurface: (surface) => calls.push(`surface:${surface}`),
+      onNotify: () => notices.push('notified'),
+    });
+
+    expect(refusal).toBe('That session is not running.');
+    expect(calls).toEqual([]);
+    expect(notices).toEqual([]);
   });
 });

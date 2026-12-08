@@ -3,20 +3,20 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { HarnessProfile, Session } from '@nest/shared';
 import { AskAgentDialog, type AskAgentDialogProps } from './AskAgentDialog';
 import {
-  askAgentDelivered,
   askAgentPrompt,
   askAgentRefused,
   openAskAgent,
   type AskAgentState,
   type AskAgentTarget,
 } from '../state/askAgent';
+import { sessionLabels } from '../sessionLabels';
 
 /**
- * The `Ask Agent` composer as markup: the toggle, the preview, the refusal that
- * keeps the draft and the confirmation that offers `Open session`.
+ * The `Ask Agent` composer as markup: the toggle, the preview and the refusal
+ * that keeps the draft.
  *
- * The send rules live in `state/askAgent` and are checked there; this file only
- * checks that the dialog draws the state it is handed.
+ * The send rules live in `state/askAgent` and `useAskAgent` and are checked
+ * there; this file only checks that the dialog draws the state it is handed.
  */
 
 function session(patch: Partial<Session> & { id: string }): Session {
@@ -74,7 +74,6 @@ function props(patch: Partial<AskAgentDialogProps> = {}): AskAgentDialogProps {
     onStartSession: () => undefined,
     onSend: () => undefined,
     onCopyPrompt: () => undefined,
-    onOpenSession: () => undefined,
     onClose: () => undefined,
     ...patch,
   };
@@ -153,19 +152,67 @@ describe('ask agent dialog', () => {
     expect(html).toContain('data-testid="ask-agent-start-session"');
     expect(html).toContain('why this loop?');
     expect(tag(html, 'ask-agent-send-btn')).not.toContain('disabled');
+    // A refusal never notifies: the dialog stays open with the draft intact.
+    expect(html).toContain('data-testid="ask-agent-instruction"');
   });
 
-  it('confirms a delivery with Open session and blocks a second send', () => {
-    const delivered = askAgentDelivered(state(), {
-      sessionId: 'agent-1',
-      sessionTitle: 'the model',
-      prompt: 'the prompt',
+  it('leaves no stale post-send banner: a success closes the dialog', () => {
+    // The composer no longer carries a delivery banner; the toast with `Open`
+    // replaces it, so neither id may come back into the markup.
+    const html = render();
+    expect(html).not.toContain('data-testid="ask-agent-sent"');
+    expect(html).not.toContain('data-testid="ask-agent-open-session"');
+  });
+});
+
+describe('ask agent dialog session labels', () => {
+  const fullTask = [
+    session({ id: 'codex-1', title: 'Codex', harnessId: 'codex' }),
+    session({ id: 'shell-1', title: 'Terminal', harnessId: 'shell', status: 'idle' }),
+    session({ id: 'codex-2', title: 'Codex', harnessId: 'codex', status: 'idle' }),
+    session({ id: 'claude-1', title: 'Fix retry loop', harnessId: 'claude' }),
+  ];
+  const harness = (id: HarnessProfile['id'], label: string): HarnessProfile => ({
+    id,
+    label,
+    description: '',
+    command: id,
+    args: [],
+    resumeArgs: [],
+    available: true,
+    source: 'builtin',
+  });
+  const labels = sessionLabels(
+    fullTask,
+    [harness('codex', 'Codex'), harness('claude', 'Claude Code'), harness('shell', 'Terminal')],
+    'codex-2',
+  );
+
+  it('shows harness, tab label and status, numbered like the tab strip', () => {
+    const html = render({
+      sessions: fullTask.filter((item) => item.id !== 'shell-1'),
+      sessionLabels: labels.options,
+      activeSessionId: 'codex-2',
+      state: { ...state(), draft: { ...state().draft, sessionId: 'codex-2' } },
     });
-    const html = render({ state: delivered });
-    expect(html).toContain('data-testid="ask-agent-sent"');
-    expect(html).toContain('data-testid="ask-agent-open-session"');
-    expect(html).toContain('the model');
-    expect(tag(html, 'ask-agent-send-btn')).toContain('disabled');
+    // The shell tab in the strip is why the second agent tab is `#2`.
+    expect(html).toContain('Codex · running');
+    expect(html).toContain('Codex #2 · idle · active');
+    // A custom title keeps the agent CLI in front of it.
+    expect(html).toContain('Claude Code — Fix retry loop · running');
+    expect(html).not.toContain('<option value="shell-1"');
+  });
+
+  it('marks the active tab once and only for the session the workspace shows', () => {
+    const html = render({
+      sessions: fullTask,
+      sessionLabels: labels.options,
+      activeSessionId: 'codex-2',
+      state: { ...state(), draft: { ...state().draft, sessionId: 'codex-1' } },
+    });
+    expect(html).toContain('Codex · running</option>');
+    expect(html).toContain('Codex #2 · idle · active</option>');
+    expect(html).toContain('Claude Code — Fix retry loop · running</option>');
   });
 });
 
