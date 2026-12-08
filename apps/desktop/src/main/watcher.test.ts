@@ -385,3 +385,90 @@ describe('WorkspaceWatcher debounce', () => {
     expect(emit).not.toHaveBeenCalled();
   });
 });
+
+describe('WorkspaceWatcher removal with a stalled native call', () => {
+  const nativeCallTimeoutMs = 100;
+
+  beforeEach(() => {
+    mocks.subscribe.mockReset();
+    mocks.gitDir.mockReset();
+    mocks.gitDir.mockImplementation(async () => GIT_DIR);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('does not let an unsubscribe that never settles keep a removal pending', async () => {
+    const stalled = new Promise<void>(() => {});
+    const unsubscribe = vi.fn(() => stalled);
+    mocks.subscribe.mockImplementation(async () => ({ unsubscribe }));
+
+    const watcher = new WorkspaceWatcher(() => {}, { nativeCallTimeoutMs });
+    await watcher.sync([makeCheckout()]);
+
+    vi.useFakeTimers();
+    let unwatched = false;
+    const unwatch = watcher.unwatchTask('task-1').then(() => {
+      unwatched = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(nativeCallTimeoutMs - 1);
+    expect(unwatched).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await unwatch;
+    expect(unwatched).toBe(true);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    // The serialized chain moved on: a later sync watches the task again
+    // instead of queueing behind the stalled native call forever.
+    mocks.subscribe.mockImplementation(async () => ({ unsubscribe: async () => {} }));
+    await watcher.sync([makeCheckout()]);
+    // One workspace watch plus the shared git dir watch, and the workspace
+    // watch again after the removal: the chain kept moving.
+    expect(mocks.subscribe).toHaveBeenCalledTimes(3);
+
+    // The shared git dir watch still carries the stalled subscription, so
+    // close is bounded by the same limit instead of waiting forever.
+    const closing = watcher.close();
+    await vi.advanceTimersByTimeAsync(nativeCallTimeoutMs);
+    await closing;
+  });
+
+  it('does not let a subscribe that never settles keep a removal pending', async () => {
+    let resolveLate: ((subscription: { unsubscribe: () => Promise<void> }) => void) | undefined;
+    mocks.subscribe.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    const lateUnsubscribe = vi.fn(async () => {});
+
+    const watcher = new WorkspaceWatcher(() => {}, { nativeCallTimeoutMs });
+
+    vi.useFakeTimers();
+    const sync = watcher.sync([makeCheckout()]);
+    let unwatched = false;
+    const unwatch = watcher.unwatchTask('task-1').then(() => {
+      unwatched = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(nativeCallTimeoutMs - 1);
+    expect(unwatched).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await unwatch;
+    expect(unwatched).toBe(true);
+    // Both the workspace and the git dir watch wait on the same stalled mock.
+    await vi.advanceTimersByTimeAsync(nativeCallTimeoutMs);
+    await sync;
+
+    // A subscription that arrives after the deadline is released at once.
+    expect(resolveLate).toBeTypeOf('function');
+    resolveLate?.({ unsubscribe: lateUnsubscribe });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lateUnsubscribe).toHaveBeenCalledTimes(1);
+
+    await watcher.close();
+  });
+});
