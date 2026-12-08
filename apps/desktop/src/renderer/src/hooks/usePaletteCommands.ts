@@ -52,6 +52,7 @@ export interface PaletteCommandDeps {
   resumeSession: (session: Session) => Promise<void>;
   openNewTask: (projectId: string, baseRef?: string | null) => void;
   addProject: () => Promise<void>;
+  rescanWorktrees: (projectId?: string) => Promise<void>;
   updateTask: (
     task: Task,
     patch: {
@@ -109,6 +110,7 @@ export function usePaletteCommands({
   resumeSession,
   openNewTask,
   addProject,
+  rescanWorktrees,
   updateTask,
   archiveTask,
   setupTask,
@@ -290,6 +292,14 @@ export function usePaletteCommands({
       keywords: 'open folder repository',
       kind: 'action',
       run: () => void addProject(),
+    });
+    paletteCommands.push({
+      id: 'worktree:rescan',
+      title: 'Rescan worktrees',
+      detail: 'register worktrees created outside Nest',
+      keywords: 'refresh sync discover worktree external repository',
+      kind: 'action',
+      run: () => void rescanWorktrees(),
     });
     paletteCommands.push({
       id: 'app:settings',
@@ -488,6 +498,7 @@ export function usePaletteCommands({
     pluginCommands,
     projects,
     resumableHarnesses,
+    rescanWorktrees,
     resumeSession,
     rightLayout,
     selectSession,

@@ -1359,6 +1359,16 @@ export function createMockClient(): NestClient {
           truncated: false,
           complete: true,
         };
+        // A folder named `*-worktree` stands in for a linked worktree, so the
+        // preview can show the adopt flow without a filesystem.
+        if (/-worktree$/i.test(mockPathKey(rootPath))) {
+          const owner = projects[0];
+          discovery.rootIsLinkedWorktree = true;
+          discovery.enclosingRepoPath = owner?.path ?? null;
+          discovery.enclosingProjectId = owner?.id ?? null;
+        } else {
+          discovery.rootIsLinkedWorktree = false;
+        }
         return discovery;
       }
       case 'projects.import': {
@@ -1540,6 +1550,41 @@ export function createMockClient(): NestClient {
         if (!checkout) throw new Error('checkout not found');
         return { ...checkout };
       }
+      case 'tasks.adoptWorktree': {
+        const path = String(params.path ?? '');
+        const existing = tasks.find(
+          (task) => mockPathKey(task.workspacePath) === mockPathKey(path),
+        );
+        if (existing) return { ...existing };
+        const project = projects[0];
+        if (!project) throw new Error('no project to adopt a worktree into');
+        const folder = path.split(/[\\/]/).filter(Boolean).pop() ?? 'worktree';
+        const slug = folder.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        const adopted: Task = {
+          id: `task-${tasks.length + 1}`,
+          projectId: project.id,
+          kind: 'worktree',
+          slug,
+          title: folder,
+          branch: `nest/${slug}`,
+          baseRef: null,
+          workspacePath: path,
+          status: 'active',
+          setupError: null,
+          workflowStatus: 'in_progress',
+          pinned: false,
+          sortOrder: 0,
+          notes: null,
+          archivedAt: null,
+          unread: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        tasks.push(adopted);
+        return { ...adopted };
+      }
+      case 'tasks.syncWorktrees':
+        return { changed: false };
       case 'tasks.preview': {
         const project = projects.find((candidate) => candidate.id === params.projectId);
         if (!project) throw new Error('project not found');

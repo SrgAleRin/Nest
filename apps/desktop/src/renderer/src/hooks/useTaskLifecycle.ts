@@ -46,7 +46,7 @@ export interface TaskLifecycleDeps {
 }
 
 /** Which state the import dialog is in. */
-export type ImportDialogMode = 'preview' | 'no-results' | 'partial';
+export type ImportDialogMode = 'preview' | 'no-results' | 'partial' | 'linked-worktree';
 
 /**
  * What the import dialog shows: the discovery preview, the explanation of a
@@ -104,6 +104,8 @@ export interface TaskLifecycle {
   confirmImport: (selectedPaths: string[]) => Promise<void>;
   addEnclosingRepository: () => Promise<void>;
   closeImportDialog: () => void;
+  /** Registers the linked worktrees git reports, then reloads the tree. */
+  rescanWorktrees: (projectId?: string) => Promise<void>;
   removeRoot: (rootIds: string[], label: string) => Promise<void>;
   confirmRemoveProject: () => Promise<void>;
   saveProjectSettings: (patch: ProjectSettingsPatch) => Promise<void>;
@@ -239,6 +241,29 @@ export function useTaskLifecycle({
     async (path: string) => {
       try {
         const discovery = await client.invoke('projects.discover', { path });
+
+        // The picked folder is a linked worktree: it is adopted as a task of
+        // the repository that owns it, never added as a project of its own.
+        if (discovery.rootIsLinkedWorktree === true) {
+          if (discovery.enclosingProjectId) {
+            const task = await client.invoke('tasks.adoptWorktree', { path: discovery.rootPath });
+            setTasks((prev) => upsert(prev, task));
+            setSelectedTaskId(task.id);
+            const project = projects.find((candidate) => candidate.id === task.projectId);
+            notify('info', `Added worktree ${task.title} to ${project?.name ?? 'the project'}`);
+            return;
+          }
+          setImportProjects({
+            mode: 'linked-worktree',
+            discovery,
+            selectedPaths: [],
+            busy: false,
+            error: null,
+            result: null,
+          });
+          return;
+        }
+
         const candidates = discovery.candidates;
         const first = candidates[0];
 
@@ -290,7 +315,7 @@ export function useTaskLifecycle({
         notify('error', errorMessage(error));
       }
     },
-    [client, notify, selectExistingCheckout, setProjects, setSelectedTaskId, setTasks],
+    [client, notify, projects, selectExistingCheckout, setProjects, setSelectedTaskId, setTasks],
   );
 
   const addProject = useCallback(async () => {
@@ -374,13 +399,43 @@ export function useTaskLifecycle({
     [client, importProjects, notify, refreshAll, setSelectedTaskId],
   );
 
-  /** The no-results dialog offers the checkout that contains the folder. */
+  /**
+   * The no-results and linked-worktree dialogs offer the repository that
+   * contains the folder. Adding it also registers its worktrees, so the one the
+   * user picked is selected afterwards instead of being left unregistered.
+   */
   const addEnclosingRepository = useCallback(async () => {
     const enclosing = importProjects?.discovery.enclosingRepoPath ?? null;
     if (!enclosing) return;
+    const worktreePath = importProjects?.discovery.rootIsLinkedWorktree
+      ? importProjects.discovery.rootPath
+      : null;
     setImportProjects(null);
     await addProjectPath(enclosing);
-  }, [addProjectPath, importProjects]);
+    if (!worktreePath) return;
+    try {
+      const task = await client.invoke('tasks.adoptWorktree', { path: worktreePath });
+      setTasks((prev) => upsert(prev, task));
+      setSelectedTaskId(task.id);
+    } catch (error) {
+      // The repository is registered either way; a failed adopt is a toast.
+      notify('error', errorMessage(error));
+    }
+  }, [addProjectPath, client, importProjects, notify, setSelectedTaskId, setTasks]);
+
+  /** Registers worktrees created outside Nest, then reloads the tree. */
+  const rescanWorktrees = useCallback(
+    async (projectId?: string) => {
+      try {
+        const result = await client.invoke('tasks.syncWorktrees', projectId ? { projectId } : {});
+        await refreshAll();
+        notify('info', result.changed ? 'Found new worktrees' : 'No new worktrees');
+      } catch (error) {
+        notify('error', errorMessage(error));
+      }
+    },
+    [client, notify, refreshAll],
+  );
 
   /**
    * Removes saved folder groupings only. Projects, tasks and the folders on
@@ -1135,6 +1190,7 @@ export function useTaskLifecycle({
     confirmImport,
     addEnclosingRepository,
     closeImportDialog,
+    rescanWorktrees,
     removeRoot,
     confirmRemoveProject,
     saveProjectSettings,

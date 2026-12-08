@@ -193,3 +193,65 @@ describe('mock usage', () => {
     expect(await client.invoke('usage.get', { force: true })).toEqual(usage);
   });
 });
+
+/**
+ * A worktree created outside Nest shows up in the preview through the same two
+ * calls the app uses: discovery says the folder is a linked worktree, and
+ * adopting it is idempotent, so a second pick never duplicates the row.
+ */
+describe('mock external worktrees', () => {
+  it('reports a folder ending in -worktree as a linked worktree of the first project', async () => {
+    const client = createMockClient();
+
+    const linked = await client.invoke('projects.discover', {
+      path: 'D:\\dev\\nest-worktrees\\nest-demo\\external-worktree',
+    });
+    expect(linked.rootIsLinkedWorktree).toBe(true);
+    expect(linked.enclosingProjectId).toBe('project-nest');
+    expect(linked.enclosingRepoPath).toBe('D:\\dev\\nest-demo');
+
+    const plain = await client.invoke('projects.discover', { path: 'D:\\dev\\nest-demo' });
+    expect(plain.rootIsLinkedWorktree).toBe(false);
+    expect(plain.enclosingProjectId).toBeNull();
+  });
+
+  it('returns the task that already claims the adopted path', async () => {
+    const client = createMockClient();
+    const before = await client.invoke('tasks.list', {});
+    const path = 'D:\\dev\\nest-worktrees\\nest-demo\\terminal-reconnect';
+
+    const adopted = await client.invoke('tasks.adoptWorktree', { path });
+
+    expect(adopted.id).toBe('task-term');
+    expect(adopted.kind).toBe('worktree');
+    expect(await client.invoke('tasks.list', {})).toHaveLength(before.length);
+  });
+
+  it('creates one task for a path no task claims yet', async () => {
+    const client = createMockClient();
+    const before = await client.invoke('tasks.list', {});
+    const path = 'D:\\dev\\nest-worktrees\\nest-demo\\external';
+
+    const first = await client.invoke('tasks.adoptWorktree', { path });
+    const second = await client.invoke('tasks.adoptWorktree', { path });
+
+    expect(first.kind).toBe('worktree');
+    expect(first.projectId).toBe('project-nest');
+    expect(first.slug).toBe('external');
+    expect(first.title).toBe('external');
+    expect(first.branch).toBe('nest/external');
+    expect(first.baseRef).toBeNull();
+    expect(first.workspacePath).toBe(path);
+    expect(second.id).toBe(first.id);
+    expect(await client.invoke('tasks.list', {})).toHaveLength(before.length + 1);
+  });
+
+  it('reports no change when worktrees are rescanned', async () => {
+    const client = createMockClient();
+
+    expect(await client.invoke('tasks.syncWorktrees', {})).toEqual({ changed: false });
+    expect(await client.invoke('tasks.syncWorktrees', { projectId: 'project-nest' })).toEqual({
+      changed: false,
+    });
+  });
+});
