@@ -135,17 +135,19 @@ describe('tasks.adoptWorktree', () => {
     });
   });
 
-  it('rejects a worktree that is already a task', async () => {
+  it('returns the existing task when a worktree is already a task', async () => {
     const core = makeCore('adopt-twice');
     const parent = scratch('adopt-twice');
     const repo = repoWithCommit(path.join(parent, 'main'));
     const { project } = await core.projects.add(repo);
     const worktree = linkedWorktree(repo, path.join(parent, 'twice'), 'twice');
 
-    await core.tasks.adoptWorktree(worktree);
-    await expect(core.tasks.adoptWorktree(worktree)).rejects.toMatchObject({
-      code: 'worktree_already_registered',
-    });
+    const first = await core.tasks.adoptWorktree(worktree);
+    const before = core.tasks.list(project.id).length;
+    const second = await core.tasks.adoptWorktree(worktree);
+
+    expect(second.id).toBe(first.id);
+    expect(core.tasks.list(project.id)).toHaveLength(before);
     expect(
       core.tasks.list(project.id).filter((task) => task.workspacePath === worktree),
     ).toHaveLength(1);
