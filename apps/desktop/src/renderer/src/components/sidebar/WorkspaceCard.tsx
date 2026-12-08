@@ -14,7 +14,7 @@ import {
   HarnessIcon,
   MoreHorizontalIcon,
 } from '../Icons';
-import { sessionTabLabels } from '../TerminalTabs';
+import { sessionDotClass, sessionTabLabels } from '../TerminalTabs';
 import { TaskNotesPopover } from './TaskNotesPopover';
 import { WorkflowStatusIcon, WorkspaceStatusSlot } from './WorkspaceStatusSlot';
 
@@ -744,7 +744,7 @@ export function WorkspaceCard({
                   onSelectSession(session);
                 }}
               >
-                <span className={`dot dot-${session.status}`} />
+                <span className={sessionDotClass(session.status, unreadCount)} />
                 <HarnessIcon id={session.harnessId} size={12} />
                 <span className="ws-live-session-title">
                   {liveSessionLabels[index] ?? session.title}

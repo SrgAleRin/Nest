@@ -336,12 +336,13 @@ describe('WorkspaceCard live sessions', () => {
     });
 
     expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('ws-status-dot ws-dot-waiting');
     const list = divByClass(html, 'ws-live-sessions');
     expect(list).not.toBeNull();
     expect(countClass(list ?? '', 'ws-live-session"')).toBe(2);
     expect(countClass(list ?? '', 'ws-live-session selected')).toBe(1);
     expect(list).toContain('dot dot-running');
-    expect(list).toContain('dot dot-idle');
+    expect(list).toContain('dot dot-waiting');
     expect(list).toContain('dot dot-starting');
     // One harness glyph per row, next to the status dot.
     expect((list ?? '').split('<svg').length - 1).toBe(3);
@@ -351,6 +352,23 @@ describe('WorkspaceCard live sessions', () => {
     expect(list).toContain('ws-live-session-status');
     expect(list).toContain('ws-live-session-unread');
     expect(list).toContain('>4<');
+  });
+
+  it('uses distinct dots for idle, waiting and inactive unread states', () => {
+    const idleCard = renderCard({
+      item: item(task(), [
+        session({ id: 's1', title: 'Terminal', harnessId: 'shell', status: 'idle' }),
+        session({ id: 's2', title: 'Codex', harnessId: 'codex', status: 'idle' }),
+      ]),
+      sessionsExpanded: true,
+    });
+    expect(idleCard).toContain('ws-status-dot ws-dot-live ws-dot-idle');
+    expect(divByClass(idleCard, 'ws-live-sessions')).toContain('dot dot-idle');
+
+    const unreadInactiveCard = renderCard({
+      item: item(task({ unread: true }), []),
+    });
+    expect(unreadInactiveCard).toContain('ws-status-dot ws-dot-unread');
   });
 
   it('renders the list under the meta row of a detailed card', () => {

@@ -682,8 +682,13 @@ code,
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 12%, transparent);
 }
 
-.dot-idle {
+.dot-waiting {
   background: var(--amber);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 18%, transparent);
+}
+
+.dot-idle {
+  background: var(--teal);
 }
 
 .dot-exited {
@@ -4104,7 +4109,7 @@ code,
 }
 
 .status-idle {
-  color: var(--amber);
+  color: var(--teal);
 }
 
 .status-starting {
@@ -8932,6 +8937,11 @@ code,
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
 }
 
+.ws-dot-waiting {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 20%, transparent);
+}
+
 .ws-workflow-icon {
   display: inline-flex;
   color: var(--dim);
@@ -10343,7 +10353,7 @@ button.status-plugin-item:hover {
 }
 
 .ws-dot-idle {
-  background: color-mix(in srgb, var(--green) 65%, var(--dim));
+  background: var(--teal);
 }
 
 @keyframes ws-live-pulse {

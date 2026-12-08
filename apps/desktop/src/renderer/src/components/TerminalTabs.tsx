@@ -21,6 +21,17 @@ export function sessionTabLabels(sessions: readonly Session[]): string[] {
   });
 }
 
+/**
+ * Dot class for a single session row or tab. Unread live sessions (e.g. an
+ * agent that rang the bell / sent a notification asking for attention) take
+ * priority over plain `running`/`idle`, so every indicator shares one palette.
+ */
+export function sessionDotClass(status: Session['status'], unreadCount = 0): string {
+  const live = status === 'starting' || status === 'running' || status === 'idle';
+  if (live && unreadCount > 0) return 'dot dot-waiting';
+  return `dot dot-${status}`;
+}
+
 /** `Terminal #2` -> `['Terminal', '#2']`; a unique title has an empty suffix. */
 function splitTabLabel(label: string): [string, string] {
   const match = /^(.*) (#\d+)$/.exec(label);
@@ -233,7 +244,7 @@ export function SessionTabStrip({
             }}
             title={sessionTabTitle(session, index)}
           >
-            <span className={`dot dot-${session.status}`} />
+            <span className={sessionDotClass(session.status, unread[session.id] ?? 0)} />
             <span className="terminal-tab-harness">
               <HarnessIcon id={session.harnessId} size={12} />
             </span>

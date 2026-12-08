@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { Session } from '@nest/shared';
 import { EmptyState } from '@nest/ui';
 import { StopIcon, TerminalIcon } from './Icons';
+import { sessionDotClass } from './TerminalTabs';
 import { relativeTime, resumeActionLabel, resumeShortLabel, resumeTone } from '../utils';
 
 export type SessionsView = 'history' | 'tabs';
@@ -99,7 +100,7 @@ export function SessionsPanelView({
                   key={session.id}
                 >
                   <div className="session-card-head">
-                    <span className={`dot dot-${session.status}`} />
+                    <span className={sessionDotClass(session.status, unread[session.id] ?? 0)} />
                     <TerminalIcon size={14} />
                     <span className="session-card-title">{session.title}</span>
                     {unread[session.id] ? (

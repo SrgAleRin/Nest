@@ -44,19 +44,22 @@ export function WorkspaceStatusSlot({
   onToggleUnread,
 }: WorkspaceStatusSlotProps) {
   if (status === 'unread') {
+    const waiting = agentState === 'waiting';
     return (
       <span className="ws-status-slot">
         <button
           type="button"
           className="ws-status-btn ws-status-unread"
-          title="Mark as read"
+          title={waiting ? 'Waiting for input — click to mark as read' : 'Mark as read'}
           aria-label={unreadCount > 1 ? `Mark as read (${unreadCount} unread)` : 'Mark as read'}
           onClick={(event) => {
             event.stopPropagation();
             onToggleUnread?.();
           }}
         >
-          <span className="ws-status-dot ws-dot-unread" />
+          <span
+            className={`ws-status-dot ${waiting ? 'ws-dot-waiting' : 'ws-dot-unread'}`}
+          />
         </button>
       </span>
     );

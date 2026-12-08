@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { HarnessProfile, Session } from '@nest/shared';
-import { NewTabControl, SessionTabStrip, sessionTabLabels } from './TerminalTabs';
+import { NewTabControl, SessionTabStrip, sessionDotClass, sessionTabLabels } from './TerminalTabs';
 
 /**
  * The header strip as markup. The e2e specs match `.terminal-tab`,
@@ -51,6 +51,18 @@ function renderStrip(
     />,
   );
 }
+
+describe('sessionDotClass', () => {
+  it('promotes live sessions with unread attention to dot-waiting', () => {
+    expect(sessionDotClass('running', 0)).toBe('dot dot-running');
+    expect(sessionDotClass('idle', 0)).toBe('dot dot-idle');
+    expect(sessionDotClass('running', 1)).toBe('dot dot-waiting');
+    expect(sessionDotClass('idle', 2)).toBe('dot dot-waiting');
+    expect(sessionDotClass('starting', 1)).toBe('dot dot-waiting');
+    expect(sessionDotClass('exited', 1)).toBe('dot dot-exited');
+    expect(sessionDotClass('failed', 1)).toBe('dot dot-failed');
+  });
+});
 
 describe('sessionTabLabels', () => {
   it('keeps unique titles as they are', () => {
