@@ -115,6 +115,8 @@ export const ProjectDiscoveryResultSchema = z.object({
   warnings: z.array(DiscoveryWarningSchema),
   truncated: z.boolean(),
   complete: z.boolean(),
+  /** True when the selected folder is a linked git worktree rather than a checkout. */
+  rootIsLinkedWorktree: z.boolean().optional(),
 });
 export type ProjectDiscoveryResult = z.infer<typeof ProjectDiscoveryResultSchema>;
 

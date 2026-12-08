@@ -110,6 +110,14 @@ export const TaskPreviewSchema = z.object({
   branchAvailable: z.boolean(),
   /** Human-readable reason when `branchAvailable` is false, else null. */
   branchError: z.string().min(1).nullable(),
+  /** True when the explicit branch name already exists in git. */
+  branchExists: z.boolean().optional(),
+  /** True when the branch is checked out in a worktree or claimed by a task. */
+  branchInUse: z.boolean().optional(),
+  /** Workspace that holds the branch, when known. */
+  branchWorktreePath: z.string().min(1).nullable().optional(),
+  /** True when the branch exists and nobody holds it, so a worktree can use it. */
+  branchReusable: z.boolean().optional(),
 });
 export type TaskPreview = z.infer<typeof TaskPreviewSchema>;
 
@@ -190,6 +198,8 @@ export const rpcMethods = {
       folderName: z.string().trim().min(1).max(200).optional(),
       /** Explicit new git branch name; separate from `folderName`. */
       branch: z.string().trim().min(1).max(250).optional(),
+      /** Create the worktree on an existing local branch instead of creating a new one. */
+      reuseBranch: z.boolean().optional(),
     }),
     result: TaskPreviewSchema,
   },
@@ -205,6 +215,8 @@ export const rpcMethods = {
       folderName: z.string().trim().min(1).max(200).optional(),
       /** Explicit new git branch name; separate from `folderName`. */
       branch: z.string().trim().min(1).max(250).optional(),
+      /** Create the worktree on an existing local branch instead of creating a new one. */
+      reuseBranch: z.boolean().optional(),
       setupScript: z.string().max(2000).nullable().optional(),
       /** Renderer-generated handle for `task:progress` and `tasks.abort`. */
       operationId: z.string().min(1).max(200),
@@ -249,6 +261,16 @@ export const rpcMethods = {
     result: z.void(),
   },
   'tasks.openCheckout': { params: z.object({ projectId: id }), result: TaskSchema },
+  /** Registers one existing linked worktree as a task. */
+  'tasks.adoptWorktree': {
+    params: z.object({ path: z.string().min(1).max(2000) }),
+    result: TaskSchema,
+  },
+  /** Registers every live linked worktree git reports for a project, or for all projects. */
+  'tasks.syncWorktrees': {
+    params: z.object({ projectId: id.optional() }),
+    result: z.object({ changed: z.boolean() }),
+  },
   'tasks.reveal': { params: z.object({ taskId: id }), result: z.void() },
 
   'git.status': { params: z.object({ taskId: id }), result: GitStatusSchema },
