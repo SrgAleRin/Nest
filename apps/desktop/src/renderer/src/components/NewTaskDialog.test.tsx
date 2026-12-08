@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { HarnessProfile, NestClient, Project } from '@nest/shared';
+import type { HarnessProfile, NestClient, Project, TaskProgressStep } from '@nest/shared';
 import { NewTaskDialog } from './NewTaskDialog';
 
 /**
@@ -61,6 +61,32 @@ function render(): string {
   );
 }
 
+/** The same dialog with a creation in flight, which changes the whole footer. */
+function renderBusy(step: TaskProgressStep | null): string {
+  return renderToStaticMarkup(
+    <NewTaskDialog
+      client={client}
+      project={project}
+      harnesses={harnesses}
+      newSessionDefault="ask"
+      busy
+      step={step}
+      error={null}
+      retryStart={null}
+      onCreate={() => undefined}
+      onCancel={() => undefined}
+      onClose={() => undefined}
+      onRetryStart={() => undefined}
+    />,
+  );
+}
+
+/** The footer only, because field hints elsewhere name the create buttons too. */
+function footer(html: string): string {
+  const index = html.indexOf('<footer');
+  return index === -1 ? '' : html.slice(index);
+}
+
 /** The whole tag of one element, so attributes can be checked in any order. */
 function tag(html: string, testId: string): string {
   const index = html.indexOf(`data-testid="${testId}"`);
@@ -117,5 +143,37 @@ describe('new task dialog', () => {
     expect(html).toContain('aria-label="Agent"');
     expect(html).toContain('aria-label="Setup script"');
     expect(html).toContain('modal-new-task');
+  });
+
+  it('offers to run the creation in the background while it is busy', () => {
+    const html = renderBusy('worktree');
+    expect(html).toContain('Run in background');
+    expect(html).toContain('Cancel creation');
+    expect(html).toContain('Creating worktree…');
+    expect(html).toContain(
+      'Creating keeps running after you close this window — watch the row in the tree.',
+    );
+    expect(html).toContain('task-spinner');
+    // While a creation runs the footer has only those two buttons.
+    expect(footer(html)).not.toContain('Create task');
+    expect(footer(html)).not.toContain('Create &amp; start');
+    expect(footer(html)).not.toContain('Close');
+  });
+
+  it('shows the starting label while the first step is unknown', () => {
+    const html = renderBusy(null);
+    expect(html).toContain('Starting…');
+  });
+
+  it('keeps the create buttons when nothing is running', () => {
+    const html = render();
+    expect(footer(html)).toContain('Create &amp; start');
+    expect(footer(html)).not.toContain('Run in background');
+    expect(footer(html)).not.toContain('Cancel creation');
+  });
+
+  it('marks the form busy only while a creation runs', () => {
+    expect(renderBusy('worktree')).toContain('aria-busy="true"');
+    expect(render()).toContain('aria-busy="false"');
   });
 });

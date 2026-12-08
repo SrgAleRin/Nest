@@ -103,6 +103,17 @@ export function NewTaskDialog({
     inputRef.current?.focus();
   }, []);
 
+  // Escape closes the dialog in both states: while a creation runs, closing
+  // only hides the dialog and the row in the tree keeps reporting progress.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      onClose();
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose]);
+
   // The base ref can arrive with the dialog (a branch was inspected first) or
   // right after it mounts; seed it once and never overwrite the user's edit.
   useEffect(() => {
@@ -201,6 +212,7 @@ export function NewTaskDialog({
     <div className="modal-overlay" onMouseDown={onClose}>
       <form
         className="modal modal-new-task"
+        aria-busy={busy}
         onMouseDown={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault();
@@ -445,36 +457,56 @@ export function NewTaskDialog({
         {warning ? <p className="modal-note warn">{warning}</p> : null}
         {error ? <p className="modal-note error">{error}</p> : null}
 
+        {busy ? (
+          <>
+            <div className="field-input-row">
+              <span className="task-spinner" aria-hidden="true" />
+              <span className="modal-step">{step ? STEP_LABELS[step] : 'Starting…'}</span>
+            </div>
+            <p className="modal-note">
+              Creating keeps running after you close this window — watch the row in the tree.
+            </p>
+          </>
+        ) : null}
+
         <footer className="modal-foot">
-          {busy && step ? <span className="modal-step">{STEP_LABELS[step]}</span> : null}
-          <Button type="button" variant="ghost" onClick={onClose}>
-            Close
-          </Button>
           {busy ? (
-            <Button type="button" variant="ghost" onClick={onCancel}>
-              Cancel
-            </Button>
-          ) : retryStart ? (
-            <Button type="button" variant="primary" onClick={onRetryStart}>
-              Retry start
-            </Button>
-          ) : worktree ? (
             <>
-              <Button
-                type="button"
-                disabled={busy || blocked !== null}
-                onClick={() => onCreate(worktreeSubmission(false))}
-              >
-                Create task
+              <Button type="button" variant="primary" onClick={onClose}>
+                Run in background
               </Button>
-              <Button type="button" variant="primary" disabled={startDisabled} onClick={submit}>
-                Create &amp; start
+              <Button type="button" variant="ghost" onClick={onCancel}>
+                Cancel creation
               </Button>
             </>
           ) : (
-            <Button type="button" variant="primary" onClick={submit}>
-              Open checkout
-            </Button>
+            <>
+              <Button type="button" variant="ghost" onClick={onClose}>
+                Close
+              </Button>
+              {retryStart ? (
+                <Button type="button" variant="primary" onClick={onRetryStart}>
+                  Retry start
+                </Button>
+              ) : worktree ? (
+                <>
+                  <Button
+                    type="button"
+                    disabled={busy || blocked !== null}
+                    onClick={() => onCreate(worktreeSubmission(false))}
+                  >
+                    Create task
+                  </Button>
+                  <Button type="button" variant="primary" disabled={startDisabled} onClick={submit}>
+                    Create &amp; start
+                  </Button>
+                </>
+              ) : (
+                <Button type="button" variant="primary" onClick={submit}>
+                  Open checkout
+                </Button>
+              )}
+            </>
           )}
         </footer>
       </form>
