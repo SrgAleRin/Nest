@@ -26,6 +26,13 @@ function candidateReason(candidate: ProjectDiscoveryCandidate): string | null {
   return reason ? (INELIGIBLE_LABELS[reason] ?? reason) : 'Cannot be added';
 }
 
+/** Last segment of a path, without importing `node:path` into the renderer. */
+function baseName(value: string): string {
+  const trimmed = value.replace(/[\\/]+$/, '');
+  const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return index >= 0 ? trimmed.slice(index + 1) : trimmed;
+}
+
 /**
  * The composite-folder dialog.
  *
@@ -98,13 +105,19 @@ export function ImportProjectsDialog({
         </button>
       );
     }
-    if (mode === 'no-results') {
+    if (mode === 'no-results' || mode === 'linked-worktree') {
       return (
         <>
           <button type="button" className="btn btn-ghost btn-sm" ref={cancelRef} onClick={onClose}>
             Close
           </button>
-          {discovery.enclosingRepoPath && !discovery.complete ? (
+          {mode === 'linked-worktree' ? (
+            discovery.enclosingRepoPath ? (
+              <button type="button" className="btn btn-primary btn-sm" onClick={onAddEnclosing}>
+                Add {baseName(discovery.enclosingRepoPath)} and its worktree
+              </button>
+            ) : null
+          ) : discovery.enclosingRepoPath && !discovery.complete ? (
             <button type="button" className="btn btn-primary btn-sm" onClick={onAddEnclosing}>
               Add enclosing repository
             </button>
@@ -164,7 +177,9 @@ export function ImportProjectsDialog({
                 ? 'Import finished with problems'
                 : mode === 'no-results'
                   ? `No Git repositories in ${discovery.rootName}`
-                  : `Add repositories from ${discovery.rootName}`}
+                  : mode === 'linked-worktree'
+                    ? 'This folder is a git worktree'
+                    : `Add repositories from ${discovery.rootName}`}
             </h2>
             <p>
               <code title={discovery.rootPath}>{discovery.rootPath}</code>
@@ -209,6 +224,18 @@ export function ImportProjectsDialog({
                   <code title={discovery.enclosingRepoPath}>{discovery.enclosingRepoPath}</code>.
                 </p>
               ) : null}
+            </div>
+          ) : null}
+
+          {mode === 'linked-worktree' ? (
+            <div className="import-projects-empty">
+              <p>
+                It belongs to{' '}
+                <code title={discovery.enclosingRepoPath ?? undefined}>
+                  {discovery.enclosingRepoPath ?? 'another repository'}
+                </code>
+                . Add that repository to Nest and its worktrees appear in the tree.
+              </p>
             </div>
           ) : null}
 

@@ -259,6 +259,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     revealTask,
     copyText,
     abortOperation,
+    rescanWorktrees,
   } = useTaskLifecycle({
     client,
     notify,
@@ -532,6 +533,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     resumeSession,
     openNewTask,
     addProject,
+    rescanWorktrees,
     updateTask,
     archiveTask,
     setupTask,
@@ -937,6 +939,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onAddProject={() => void addProject()}
           onAddProjectPath={(path) => void addProjectPath(path)}
           onOpenCheckout={(projectId) => void openCheckout(projectId)}
+          onRescanWorktrees={(projectId) => void rescanWorktrees(projectId)}
           onUpdateProject={(project, patch) => void updateProject(project, patch)}
           onOpenProjectSettings={(project) => {
             setProjectSettingsError(null);

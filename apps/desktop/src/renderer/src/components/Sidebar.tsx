@@ -104,6 +104,8 @@ export interface SidebarProps {
   /** A folder dropped on the panel: register it without the picker. */
   onAddProjectPath: (directoryPath: string) => void;
   onOpenCheckout: (projectId: string) => void;
+  /** Registers the worktrees git reports for a project, or for all of them. */
+  onRescanWorktrees: (projectId: string) => void;
   onUpdateProject: (project: Project, patch: { hidden?: boolean }) => void;
   onOpenProjectSettings: (project: Project) => void;
   onRemoveProject: (project: Project) => void;
@@ -1019,6 +1021,10 @@ export function Sidebar(props: SidebarProps) {
             : {})}
           onNewTask={() => props.onNewTask(project.id)}
           onOpenCheckout={() => props.onOpenCheckout(project.id)}
+          onRescanWorktrees={() => {
+            setContextMenu(null);
+            props.onRescanWorktrees(project.id);
+          }}
           onOpenSettings={() => props.onOpenProjectSettings(project)}
           onReveal={() => props.onRevealProject(project)}
           onCopyPath={() => props.onCopyText(project.path, 'Path')}

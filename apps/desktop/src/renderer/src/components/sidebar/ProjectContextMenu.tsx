@@ -1,6 +1,14 @@
 import type { Project } from '@nest/shared';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
-import { FolderOpenIcon, GearIcon, GitMergeIcon, PlusIcon, SlidersIcon, TrashIcon } from '../Icons';
+import {
+  FolderOpenIcon,
+  GearIcon,
+  GitMergeIcon,
+  PlusIcon,
+  RefreshIcon,
+  SlidersIcon,
+  TrashIcon,
+} from '../Icons';
 
 /**
  * The cleanup item's label: `null` when there is nothing to clean, singular for
@@ -30,12 +38,14 @@ export interface ProjectContextMenuProps {
   mergedCount?: number;
   /** Removes the merged worktrees; shown only while `mergedCount > 0`. */
   onCleanUpMerged?: () => void;
+  /** Registers worktrees created outside Nest for this repository. */
+  onRescanWorktrees?: () => void;
 }
 
 /**
  * The right-click menu of a project header: create work, open the main
- * checkout, change the project's own settings, or take the project out of the
- * sidebar without touching anything on disk.
+ * checkout, rescan its worktrees, change the project's own settings, or take
+ * the project out of the sidebar without touching anything on disk.
  */
 export function ProjectContextMenu({
   project,
@@ -51,6 +61,7 @@ export function ProjectContextMenu({
   onRemoveGrouping,
   mergedCount = 0,
   onCleanUpMerged,
+  onRescanWorktrees,
 }: ProjectContextMenuProps) {
   const cleanupLabel = mergedCleanupLabel(mergedCount);
   const items: ContextMenuItem[] = [
@@ -65,6 +76,15 @@ export function ProjectContextMenu({
       icon: <FolderOpenIcon size={12} />,
       onSelect: onOpenCheckout,
     },
+    ...(onRescanWorktrees
+      ? [
+          {
+            label: 'Rescan worktrees',
+            icon: <RefreshIcon size={12} />,
+            onSelect: onRescanWorktrees,
+          },
+        ]
+      : []),
     ...(cleanupLabel && onCleanUpMerged
       ? [
           {
