@@ -342,9 +342,10 @@ export class TaskService {
   /**
    * Registers one existing linked worktree of a registered project as a task.
    * Nothing is created on disk: git has to list the worktree and its main
-   * checkout has to be a project already. The row is inserted through the same
-   * per-project queue a creation uses, so two adoptions cannot race for a slug
-   * or a workspace path.
+   * checkout has to be a project already. A worktree that is already registered
+   * returns its existing task instead of an error. The row is inserted through
+   * the same per-project queue a creation uses, so two adoptions cannot race for
+   * a slug or a workspace path.
    */
   async adoptWorktree(worktreePath: string): Promise<Task> {
     const inspected = await inspectGitDirectory(worktreePath);
@@ -374,12 +375,8 @@ export class TaskService {
     return this.queueRegistration(project.id, async () => {
       const tasks = this.list(project.id);
       const claimed = normalizePath(root);
-      if (tasks.some((task) => normalizePath(task.workspacePath) === claimed)) {
-        throw new NestError(
-          'worktree_already_registered',
-          `${root} is already a task of ${project.name}`,
-        );
-      }
+      const existing = tasks.find((task) => normalizePath(task.workspacePath) === claimed);
+      if (existing) return existing;
 
       // Git decides whether the folder is still a live worktree; it may also
       // answer with an alias of the path, so only normalized paths are compared.
