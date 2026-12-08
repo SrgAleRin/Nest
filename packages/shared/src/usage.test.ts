@@ -140,6 +140,18 @@ describe('UsageSnapshotSchema', () => {
     expect(parsed.windows[1]?.percentRemaining).toBe(0);
   });
 
+  it('parses a Claude snapshot with rolling and monthly windows', () => {
+    const parsed = ProviderUsageSchema.parse({
+      ...provider({ provider: 'claude', label: 'Claude', plan: 'Max 5x' }),
+      windows: [
+        window({ id: 'primary', label: '5h window', percentRemaining: 82 }),
+        window({ id: 'secondary', label: 'Weekly', percentRemaining: 64 }),
+      ],
+    });
+    expect(parsed.provider).toBe('claude');
+    expect(parsed.plan).toBe('Max 5x');
+  });
+
   it('parses unavailable and error providers', () => {
     const unavailable = ProviderUsageSchema.parse(
       provider({

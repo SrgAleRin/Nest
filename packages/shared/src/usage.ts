@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** Providers the usage monitor knows how to read. */
-export const UsageProviderIdSchema = z.enum(['codex', 'copilot']);
+export const UsageProviderIdSchema = z.enum(['codex', 'copilot', 'claude']);
 export type UsageProviderId = z.infer<typeof UsageProviderIdSchema>;
 
 /** Overall availability of a provider reading. */

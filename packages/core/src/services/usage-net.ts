@@ -24,6 +24,7 @@ export interface UsageExecFileOptions {
   windowsHide?: boolean;
   timeout?: number;
   signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
 }
 
 export type UsageExecFile = (
@@ -37,6 +38,8 @@ export interface UsageProviderOptions {
   homeDir?: string;
   /** Defaults to `process.env`; the source of `GH_TOKEN`, provider keys. */
   env?: NodeJS.ProcessEnv;
+  /** Defaults to `process.platform`; injected so platform paths are testable. */
+  platform?: NodeJS.Platform;
   /** Defaults to `new Date()`; injected so tests get stable timestamps. */
   now?: () => Date;
   /** Defaults to the global `fetch`, guarded to HTTPS and a short timeout. */

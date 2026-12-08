@@ -1,3 +1,4 @@
+import { getClaudeUsage } from './usage-claude.js';
 import { getCodexUsage } from './usage-codex.js';
 import { getCopilotUsage } from './usage-copilot.js';
 import { failedProviderUsage, type UsageProviderOptions } from './usage-net.js';
@@ -10,10 +11,20 @@ export interface UsageServiceOptions extends UsageProviderOptions {
   cacheTtlMs?: number;
 }
 
+const PROVIDER_LABELS: Record<UsageProviderId, string> = {
+  codex: 'Codex',
+  copilot: 'Copilot',
+  claude: 'Claude',
+};
+
 /**
  * One place the panel asks for usage. Providers are independent: a broken
- * Codex install never hides the Copilot quota, and nothing here throws — a
- * failure becomes a provider entry with `status: 'error'`.
+ * Codex install never hides the Copilot or Claude quota, and nothing here
+ * throws — a failure becomes a provider entry with `status: 'error'`.
+ *
+ * Unconfigured (`unavailable` with no local data) providers are omitted from
+ * the snapshot so the status bar and popover only show agents actually present
+ * on this machine.
  */
 export class UsageService {
   private readonly options: UsageServiceOptions;
@@ -76,22 +87,34 @@ export class UsageService {
 
   private async refresh(signal: AbortSignal): Promise<UsageSnapshot> {
     const fetchedAt = this.now().toISOString();
-    const [codex, copilot] = await Promise.all([
+    const collected = await Promise.all([
       this.collect('codex', signal),
       this.collect('copilot', signal),
+      this.collect('claude', signal),
     ]);
-    return { providers: [codex, copilot], fetchedAt };
+    const providers = collected.filter(isPresentProvider);
+    return { providers, fetchedAt };
   }
 
   private async collect(provider: UsageProviderId, signal: AbortSignal): Promise<ProviderUsage> {
-    const label = provider === 'codex' ? 'Codex' : 'Copilot';
+    const label = PROVIDER_LABELS[provider];
     const providerOptions = { ...this.options, signal };
     try {
-      return provider === 'codex'
-        ? await getCodexUsage(providerOptions)
-        : await getCopilotUsage(providerOptions);
+      if (provider === 'codex') return await getCodexUsage(providerOptions);
+      if (provider === 'copilot') return await getCopilotUsage(providerOptions);
+      return await getClaudeUsage(providerOptions);
     } catch (error) {
       return failedProviderUsage(provider, label, this.now().toISOString(), error);
     }
   }
+}
+
+/**
+ * Only show providers that are actually present: working, errored after an
+ * authenticated attempt, or carrying local token metrics. Unconfigured tools
+ * (`status: 'unavailable'`, no windows, no local tokens) stay hidden.
+ */
+function isPresentProvider(entry: ProviderUsage): boolean {
+  if (entry.status !== 'unavailable') return true;
+  return entry.windows.length > 0 || entry.todayTokens !== null;
 }

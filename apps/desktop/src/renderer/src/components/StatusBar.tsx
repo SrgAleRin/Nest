@@ -54,7 +54,11 @@ export interface StatusBarViewProps extends StatusBarProps {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-const PROVIDER_SHORT_NAMES: Record<string, string> = { codex: 'Codex', copilot: 'Copilot' };
+const PROVIDER_SHORT_NAMES: Record<string, string> = {
+  codex: 'Codex',
+  copilot: 'Copilot',
+  claude: 'Claude',
+};
 
 /**
  * Live counts for the sessions of the selected workspace. `starting` counts as

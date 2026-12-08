@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -30,6 +31,8 @@ const ROLLOUT_TAIL_BYTES = 256 * 1024;
 const ROLLOUT_FALLBACK_BYTES = 4 * 1024 * 1024;
 /** Yesterday and the day before cover a session that ran past local midnight. */
 const ROLLOUT_LOOKBACK_DAYS = 2;
+/** Bound on the optional `codex app-server` JSON-RPC probe. */
+const APP_SERVER_TIMEOUT_MS = 8_000;
 
 /** ChatGPT OAuth usage endpoint used by Codex itself. */
 const OFFICIAL_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
@@ -71,10 +74,27 @@ interface CodexLocalUsage {
   scannedFiles: number;
 }
 
+interface OfficialQuotaReading {
+  windows: UsageWindow[];
+  planType: string | null;
+}
+
 interface CustomBilling {
   windows: UsageWindow[];
   primaryPercent: number | null;
   summaryText: string;
+}
+
+/** Optional RPC override used in tests; defaults to spawning `codex app-server`. */
+export type CodexAppServerProbe = (options: {
+  codexDir: string;
+  env: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}) => Promise<OfficialQuotaReading | null>;
+
+export interface CodexUsageOptions extends UsageProviderOptions {
+  /** Overrides the `codex app-server` RPC fallback in tests. */
+  probeAppServer?: CodexAppServerProbe;
 }
 
 function clamp(value: number, low: number, high: number): number {
@@ -157,6 +177,12 @@ export function parseCodexConfig(source: string): CodexConfig {
     config.providers.set(id, provider);
   }
   return config;
+}
+
+function resolveCodexDir(homeDir: string, env: NodeJS.ProcessEnv): string {
+  const configured = text(env.CODEX_HOME);
+  if (configured && path.isAbsolute(configured)) return configured;
+  return path.join(homeDir, '.codex');
 }
 
 function dayKey(date: Date, utc: boolean): string {
@@ -289,6 +315,10 @@ async function collectRollouts(sessionsDir: string, now: Date): Promise<RolloutF
   return files.slice(0, ROLLOUT_SCAN_LIMIT);
 }
 
+function hasUsableRateLimits(raw: Record<string, unknown>): boolean {
+  return windowsFromRateLimits(raw).length > 0;
+}
+
 /** Newest rollouts first, capped, so a hundred sessions still refresh fast. */
 async function scanRollouts(codexDir: string, now: Date): Promise<CodexLocalUsage> {
   const files = await collectRollouts(path.join(codexDir, 'sessions'), now);
@@ -339,10 +369,7 @@ async function scanRollouts(codexDir: string, now: Date): Promise<CodexLocalUsag
       if (!raw) continue;
       planType ??= text(raw.plan_type);
       if (rateLimits) continue;
-      const primary = asRecord(raw.primary);
-      const secondary = asRecord(raw.secondary);
-      const credits = asRecord(raw.credits);
-      if (primary || secondary || credits) {
+      if (hasUsableRateLimits(raw)) {
         rateLimits = raw;
         planType = text(raw.plan_type) ?? planType;
       }
@@ -389,15 +416,15 @@ function formatWindowLabel(minutes: number | null): string {
 
 function percentWindow(
   id: string,
-  raw: Record<string, unknown>,
+  usedPercent: number | null,
   minutes: number | null,
   resetsAt: unknown,
+  labelOverride?: string,
 ): UsageWindow | null {
-  const usedPercent = num(raw.used_percent);
   if (usedPercent === null) return null;
   return {
     id,
-    label: formatWindowLabel(minutes),
+    label: labelOverride ?? formatWindowLabel(minutes),
     percentRemaining: clamp(100 - usedPercent, 0, 100),
     used: null,
     remaining: null,
@@ -408,14 +435,51 @@ function percentWindow(
   };
 }
 
-function creditsWindow(raw: Record<string, unknown>): UsageWindow {
+/**
+ * Enterprise / Business workspaces (e.g. `ent26`) omit the rolling 5h/weekly
+ * windows and report a monthly spend-control `individual_limit` instead.
+ */
+function monthlyIndividualWindow(raw: Record<string, unknown> | null): UsageWindow | null {
+  if (!raw) return null;
+  const remainingPercent = num(raw.remaining_percent) ?? num(raw.remainingPercent);
+  const usedPercent = num(raw.used_percent) ?? num(raw.usedPercent);
+  const resolvedRemaining =
+    remainingPercent !== null
+      ? clamp(remainingPercent, 0, 100)
+      : usedPercent !== null
+        ? clamp(100 - usedPercent, 0, 100)
+        : null;
+  if (resolvedRemaining === null) return null;
+  return {
+    id: 'monthly',
+    label: 'Monthly',
+    percentRemaining: resolvedRemaining,
+    used: null,
+    remaining: null,
+    limit: null,
+    unit: 'percent',
+    resetsAt: toIsoTimestamp(raw.reset_at ?? raw.resets_at ?? raw.resetsAt),
+    unlimited: false,
+  };
+}
+
+/**
+ * Only emit a Credits row when the account actually has credits or unlimited
+ * billing; Enterprise responses include `{ has_credits: false, balance: null }`
+ * which would otherwise render an empty `Credits —` row.
+ */
+function creditsWindow(raw: Record<string, unknown>): UsageWindow | null {
   const unlimited = raw.unlimited === true;
+  const hasCredits = raw.has_credits === true || raw.hasCredits === true;
+  const balance = num(raw.balance);
+  if (!unlimited && !hasCredits) return null;
+  if (!unlimited && balance === null) return null;
   return {
     id: 'credits',
     label: 'Credits',
     percentRemaining: unlimited ? 100 : null,
     used: null,
-    remaining: num(raw.balance),
+    remaining: balance,
     limit: null,
     unit: 'currency',
     resetsAt: null,
@@ -430,9 +494,9 @@ function windowsFromRateLimits(raw: Record<string, unknown> | null): UsageWindow
   if (primary) {
     const window = percentWindow(
       'primary',
-      primary,
-      num(primary.window_minutes),
-      primary.resets_at,
+      num(primary.used_percent) ?? num(primary.usedPercent),
+      num(primary.window_minutes) ?? num(primary.windowDurationMins),
+      primary.resets_at ?? primary.resetsAt,
     );
     if (window) windows.push(window);
   }
@@ -440,30 +504,155 @@ function windowsFromRateLimits(raw: Record<string, unknown> | null): UsageWindow
   if (secondary) {
     const window = percentWindow(
       'secondary',
-      secondary,
-      num(secondary.window_minutes),
-      secondary.resets_at,
+      num(secondary.used_percent) ?? num(secondary.usedPercent),
+      num(secondary.window_minutes) ?? num(secondary.windowDurationMins),
+      secondary.resets_at ?? secondary.resetsAt,
     );
     if (window) windows.push(window);
   }
+  if (windows.length === 0) {
+    const individual = asRecord(raw.individual_limit) ?? asRecord(raw.individualLimit);
+    const monthly = monthlyIndividualWindow(individual);
+    if (monthly) windows.push(monthly);
+  }
   const credits = asRecord(raw.credits);
-  if (credits) windows.push(creditsWindow(credits));
+  const creditWindow = credits ? creditsWindow(credits) : null;
+  if (creditWindow) windows.push(creditWindow);
   return windows;
+}
+
+/**
+ * Parses `account/rateLimits/read` JSON-RPC result from `codex app-server`.
+ * Exported for unit testing.
+ */
+export function parseAppServerRateLimits(result: unknown): OfficialQuotaReading | null {
+  const root = asRecord(result);
+  const rateLimits = asRecord(root?.rateLimits) ?? root;
+  if (!rateLimits) return null;
+  const windows = windowsFromRateLimits(rateLimits);
+  const planType = text(rateLimits.planType) ?? text(rateLimits.plan_type);
+  if (windows.length === 0 && !planType) return null;
+  return { windows, planType };
+}
+
+/**
+ * Spawns `codex -c approval_policy=never app-server` and performs a single
+ * `account/rateLimits/read` JSON-RPC request. This works even when the local
+ * access token needs refresh by Codex itself or on Enterprise accounts whose
+ * quota comes back via `individualLimit`.
+ */
+async function defaultProbeAppServer(options: {
+  codexDir: string;
+  env: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}): Promise<OfficialQuotaReading | null> {
+  if (options.signal?.aborted) return null;
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdoutBuffer = '';
+    let initId: number | null = null;
+    let limitsId: number | null = null;
+    let nextId = 0;
+
+    const child = spawn('codex', ['-c', 'approval_policy=never', 'app-server'], {
+      env: { ...options.env, CODEX_HOME: options.codexDir },
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+
+    const finish = (value: OfficialQuotaReading | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+      try {
+        child.kill();
+      } catch {
+        // Ignore termination failures if the process already exited.
+      }
+      resolve(value);
+    };
+
+    const onAbort = () => finish(null);
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => finish(null), APP_SERVER_TIMEOUT_MS);
+
+    const sendRequest = (method: string, params: Record<string, unknown> = {}): number => {
+      const id = ++nextId;
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      return id;
+    };
+
+    const sendNotification = (method: string): void => {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params: {} })}\n`);
+    };
+
+    child.on('error', () => finish(null));
+    child.on('close', () => finish(null));
+    child.stdin.on('error', () => finish(null));
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdoutBuffer += chunk.toString('utf8');
+      let newlineIndex = stdoutBuffer.indexOf('\n');
+      while (newlineIndex !== -1) {
+        const line = stdoutBuffer.slice(0, newlineIndex).trim();
+        stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
+        newlineIndex = stdoutBuffer.indexOf('\n');
+        if (!line) continue;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        const message = asRecord(parsed);
+        if (!message || message.id == null) continue;
+        if (message.id === initId) {
+          try {
+            sendNotification('initialized');
+            limitsId = sendRequest('account/rateLimits/read');
+          } catch {
+            finish(null);
+          }
+          continue;
+        }
+        if (limitsId !== null && message.id === limitsId) {
+          if (message.error) {
+            finish(null);
+            return;
+          }
+          finish(parseAppServerRateLimits(message.result));
+          return;
+        }
+      }
+    });
+
+    try {
+      initId = sendRequest('initialize', {
+        clientInfo: { name: 'nest', version: '1.0.0' },
+      });
+    } catch {
+      finish(null);
+    }
+  });
 }
 
 /**
  * The live ChatGPT endpoint wins over stale rollout limits. It is optional by
  * design: offline, expired token or a changed payload all fall back silently to
- * what the rollouts recorded.
+ * `codex app-server` or what the rollouts recorded.
  */
 async function fetchOfficialUsage(
   auth: CodexAuth,
   fetchImpl: UsageFetch,
   signal?: AbortSignal,
-): Promise<{ windows: UsageWindow[]; planType: string | null } | null> {
+): Promise<OfficialQuotaReading | null> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${auth.accessToken}`,
     Accept: 'application/json',
+    'User-Agent': 'codex-cli',
+    'OpenAI-Beta': 'codex-1',
+    originator: 'Codex Desktop',
   };
   if (auth.accountId) headers['ChatGPT-Account-Id'] = auth.accountId;
   let body: unknown;
@@ -481,7 +670,7 @@ async function fetchOfficialUsage(
     const seconds = num(primary.limit_window_seconds);
     const window = percentWindow(
       'primary',
-      primary,
+      num(primary.used_percent),
       seconds === null ? null : seconds / 60,
       primary.reset_at,
     );
@@ -492,14 +681,21 @@ async function fetchOfficialUsage(
     const seconds = num(secondary.limit_window_seconds);
     const window = percentWindow(
       'secondary',
-      secondary,
+      num(secondary.used_percent),
       seconds === null ? null : seconds / 60,
       secondary.reset_at,
     );
     if (window) windows.push(window);
   }
+  if (windows.length === 0) {
+    const spendControl = asRecord(record.spend_control);
+    const individual = spendControl ? asRecord(spendControl.individual_limit) : null;
+    const monthly = monthlyIndividualWindow(individual);
+    if (monthly) windows.push(monthly);
+  }
   const credits = asRecord(record.credits);
-  if (credits) windows.push(creditsWindow(credits));
+  const creditWindow = credits ? creditsWindow(credits) : null;
+  if (creditWindow) windows.push(creditWindow);
   return { windows, planType: text(record.plan_type) };
 }
 
@@ -677,17 +873,21 @@ function applyLocalUsage(entry: ProviderUsage, local: CodexLocalUsage): void {
   entry.lastContextWindow = local.lastContextWindow;
 }
 
+function hasQuotaWindow(windows: readonly UsageWindow[]): boolean {
+  return windows.some((window) => window.percentRemaining !== null);
+}
+
 /**
  * Codex usage from local rollouts, with a live overlay when the account is an
  * official OpenAI one and a balance call when a known reseller is configured.
  */
-export async function getCodexUsage(options: UsageProviderOptions = {}): Promise<ProviderUsage> {
+export async function getCodexUsage(options: CodexUsageOptions = {}): Promise<ProviderUsage> {
   const now = options.now?.() ?? new Date();
   const fetchedAt = now.toISOString();
   const homeDir = options.homeDir ?? defaultHomeDir();
   const env = options.env ?? process.env;
   const fetchImpl = options.fetch ?? defaultUsageFetch;
-  const codexDir = path.join(homeDir, '.codex');
+  const codexDir = resolveCodexDir(homeDir, env);
   // Any token this refresh touches is offered to the sanitizer, so an
   // unexpected failure can never echo it into the panel.
   const secrets: string[] = [];
@@ -752,13 +952,41 @@ export async function getCodexUsage(options: UsageProviderOptions = {}): Promise
     applyLocalUsage(entry, local);
 
     const live = auth ? await fetchOfficialUsage(auth, fetchImpl, options.signal) : null;
+    // When `wham/usage` is unreachable or omits percentage windows (e.g. an
+    // expired token or an enterprise account whose quota only arrives through
+    // Codex's own app-server), try `codex app-server` before falling back to
+    // rollout files. Only probe when `auth.json` exists or the caller supplied
+    // an explicit probe, so unit tests without Codex never spawn a real binary.
+    const shouldProbeAppServer =
+      options.probeAppServer !== undefined || (auth !== null && !options.fetch);
+    const rpc =
+      (!live || !hasQuotaWindow(live.windows)) && shouldProbeAppServer
+        ? await (options.probeAppServer ?? defaultProbeAppServer)({
+            codexDir,
+            env,
+            ...(options.signal ? { signal: options.signal } : {}),
+          })
+        : null;
+
     const rolloutWindows = windowsFromRateLimits(local.rateLimits);
-    const windows = live && live.windows.length > 0 ? live.windows : rolloutWindows;
+    const windows =
+      live && hasQuotaWindow(live.windows)
+        ? live.windows
+        : rpc && hasQuotaWindow(rpc.windows)
+          ? rpc.windows
+          : live && live.windows.length > 0
+            ? live.windows
+            : rpc && rpc.windows.length > 0
+              ? rpc.windows
+              : rolloutWindows;
     entry.windows = windows;
-    entry.plan = live?.planType ?? local.planType;
+    entry.plan = live?.planType ?? rpc?.planType ?? local.planType;
 
     const primary =
-      windows.find((window) => window.id === 'primary') ?? (windows.length ? windows[0] : null);
+      windows.find((window) => window.id === 'primary') ??
+      windows.find((window) => window.id === 'monthly') ??
+      windows.find((window) => window.percentRemaining !== null) ??
+      (windows.length ? windows[0] : null);
     entry.primaryPercent = primary?.percentRemaining ?? null;
     entry.resetsAt = primary?.resetsAt ?? null;
     if (entry.primaryPercent !== null) {

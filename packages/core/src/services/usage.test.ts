@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { getCodexUsage, parseCodexConfig } from './usage-codex.js';
+import { getClaudeUsage } from './usage-claude.js';
+import { getCodexUsage, parseAppServerRateLimits, parseCodexConfig } from './usage-codex.js';
 import { formatCompactTokens, toneForPercentRemaining } from './usage-types.js';
 import { getCopilotUsage, parseJsonc } from './usage-copilot.js';
 import { UsageService } from './usage.js';
@@ -57,6 +58,7 @@ interface TokenCountOptions {
   contextWindow?: number | null;
   primary?: Record<string, unknown> | null;
   secondary?: Record<string, unknown> | null;
+  individualLimit?: Record<string, unknown> | null;
   credits?: Record<string, unknown> | null;
   planType?: string | null;
 }
@@ -85,6 +87,7 @@ function tokenCountEvent(options: TokenCountOptions = {}): Record<string, unknow
       limit_id: 'codex',
       primary: options.primary ?? null,
       secondary: options.secondary ?? null,
+      individual_limit: options.individualLimit ?? null,
       credits: options.credits ?? null,
       plan_type: options.planType ?? null,
     },
@@ -708,6 +711,150 @@ describe('Codex usage', () => {
     expect(usage.todayTokens).toBeNull();
     expect(usage.error).toBe('Codex is not configured or has no local sessions');
   });
+
+  it('reads Enterprise spend_control.individual_limit and hides empty credits', async () => {
+    const home = makeHome();
+    writeFile(path.join(home, '.codex', 'config.toml'), 'model = "gpt-5.4"\n');
+    writeFile(
+      path.join(home, '.codex', 'auth.json'),
+      JSON.stringify({ tokens: { access_token: 'ent_token', account_id: 'org_ent26' } }),
+    );
+    writeRollout(home, NOW, [
+      tokenCountEvent({
+        input: 5_000,
+        output: 1_000,
+        total: 6_000,
+        lastTotal: 500,
+        contextWindow: 400_000,
+        credits: { has_credits: false, unlimited: false, balance: null },
+        planType: 'ent26',
+      }),
+    ]);
+
+    const chatgpt = recorder(() =>
+      jsonResponse({
+        plan_type: 'ent26',
+        rate_limit: { primary_window: null, secondary_window: null },
+        spend_control: {
+          individual_limit: { remaining_percent: 68, reset_at: RESET_EPOCH },
+        },
+        credits: { has_credits: false, unlimited: false, balance: null },
+      }),
+    );
+
+    const usage = await getCodexUsage({
+      homeDir: home,
+      now: () => NOW,
+      env: {},
+      fetch: chatgpt.impl,
+    });
+
+    expect(chatgpt.calls[0]?.headers['User-Agent']).toBe('codex-cli');
+    expect(chatgpt.calls[0]?.headers['OpenAI-Beta']).toBe('codex-1');
+    expect(chatgpt.calls[0]?.headers.originator).toBe('Codex Desktop');
+    expect(usage.status).toBe('ok');
+    expect(usage.plan).toBe('ent26');
+    expect(usage.windows).toEqual([
+      {
+        id: 'monthly',
+        label: 'Monthly',
+        percentRemaining: 68,
+        used: null,
+        remaining: null,
+        limit: null,
+        unit: 'percent',
+        resetsAt: RESET_ISO,
+        unlimited: false,
+      },
+    ]);
+    expect(usage.primaryPercent).toBe(68);
+    expect(usage.summaryText).toBe('68%');
+    expect(usage.tone).toBe('ok');
+  });
+
+  it('reads Enterprise individual_limit from local rollout and app-server fallback', async () => {
+    const home = makeHome();
+    writeFile(path.join(home, '.codex', 'config.toml'), 'model = "gpt-5.4"\n');
+    writeRollout(home, NOW, [
+      tokenCountEvent({
+        input: 1_000,
+        total: 1_000,
+        individualLimit: { remaining_percent: 42, resets_at: RESET_EPOCH },
+        credits: { has_credits: false, unlimited: false, balance: null },
+        planType: 'ent26',
+      }),
+    ]);
+
+    const fromRollout = await getCodexUsage({ homeDir: home, now: () => NOW, env: {} });
+    expect(fromRollout.windows).toHaveLength(1);
+    expect(fromRollout.windows[0]).toMatchObject({
+      id: 'monthly',
+      label: 'Monthly',
+      percentRemaining: 42,
+      resetsAt: RESET_ISO,
+    });
+    expect(fromRollout.summaryText).toBe('42%');
+
+    const rpcResult = parseAppServerRateLimits({
+      rateLimits: {
+        planType: 'ent26',
+        individualLimit: { remainingPercent: 81, resetsAt: RESET_EPOCH },
+        credits: { hasCredits: false, unlimited: false, balance: null },
+      },
+    });
+    expect(rpcResult).toEqual({
+      planType: 'ent26',
+      windows: [
+        {
+          id: 'monthly',
+          label: 'Monthly',
+          percentRemaining: 81,
+          used: null,
+          remaining: null,
+          limit: null,
+          unit: 'percent',
+          resetsAt: RESET_ISO,
+          unlimited: false,
+        },
+      ],
+    });
+
+    const fromRpc = await getCodexUsage({
+      homeDir: home,
+      now: () => NOW,
+      env: {},
+      probeAppServer: async () => rpcResult,
+    });
+    expect(fromRpc.primaryPercent).toBe(81);
+    expect(fromRpc.summaryText).toBe('81%');
+  });
+
+  it('respects CODEX_HOME when set to an absolute path', async () => {
+    const home = makeHome();
+    const customCodexHome = path.join(home, 'custom-codex');
+    writeFile(path.join(customCodexHome, 'config.toml'), 'model = "gpt-5.4"\n');
+    writeFile(
+      path.join(customCodexHome, 'auth.json'),
+      JSON.stringify({ tokens: { access_token: 'custom_home_tok' } }),
+    );
+    const api = recorder(() =>
+      jsonResponse({
+        plan_type: 'team',
+        rate_limit: { primary_window: { used_percent: 20, limit_window_seconds: 18_000 } },
+      }),
+    );
+
+    const usage = await getCodexUsage({
+      homeDir: home,
+      now: () => NOW,
+      env: { CODEX_HOME: customCodexHome },
+      fetch: api.impl,
+    });
+
+    expect(usage.status).toBe('ok');
+    expect(usage.plan).toBe('team');
+    expect(usage.summaryText).toBe('80%');
+  });
 });
 
 describe('Copilot usage', () => {
@@ -746,7 +893,7 @@ describe('Copilot usage', () => {
     expect(github.calls[0]?.headers.Authorization).toBe('token ghp_token_from_cli');
     expect(usage.status).toBe('ok');
     expect(usage.mode).toBe('official');
-    expect(usage.plan).toBe('business');
+    expect(usage.plan).toBe('Business');
     expect(usage.account).toBe('octocat');
     expect(usage.windows[0]).toMatchObject({
       id: 'premium_interactions',
@@ -947,10 +1094,294 @@ describe('Copilot usage', () => {
     expect(usage.error).not.toContain('ghp_leaky_secret');
     expect(usage.error).toContain('[redacted]');
   });
+
+  it('falls back to Copilot CLI user cache when gh is unavailable', async () => {
+    const home = makeHome();
+    const localAppData = path.join(home, 'AppData', 'Local');
+    writeFile(
+      path.join(home, '.copilot', 'config.json'),
+      JSON.stringify({
+        lastLoggedInUser: { host: 'https://github.com', login: 'biz-user' },
+      }),
+    );
+    writeFile(
+      path.join(localAppData, 'copilot', 'copilot-user-cache.json'),
+      [
+        '// Disposable cache for Copilot user responses.',
+        JSON.stringify({
+          copilotUserCache: {
+            'v1:entry': {
+              retrievedAt: new Date(NOW.getTime() - 60_000).toISOString(),
+              response: {
+                login: 'biz-user',
+                copilot_plan: 'copilot_for_business',
+                endpoints: { api: 'https://api.business.githubcopilot.com' },
+                quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+                quota_snapshots: {
+                  premium_interactions: {
+                    has_quota: true,
+                    entitlement: 300,
+                    remaining: 210,
+                    percent_remaining: 70,
+                    unlimited: false,
+                  },
+                },
+              },
+            },
+          },
+        }),
+      ].join('\n'),
+    );
+
+    const usage = await getCopilotUsage({
+      homeDir: home,
+      now: () => NOW,
+      platform: 'win32',
+      env: { LOCALAPPDATA: localAppData },
+      execFile: async () => {
+        throw new Error('gh: not found');
+      },
+    });
+
+    expect(usage.status).toBe('ok');
+    expect(usage.mode).toBe('official');
+    expect(usage.plan).toBe('Business');
+    expect(usage.account).toBe('biz-user');
+    expect(usage.primaryPercent).toBe(70);
+    expect(usage.summaryText).toBe('70%');
+    expect(usage.windows[0]).toMatchObject({
+      id: 'premium_interactions',
+      remaining: 210,
+      limit: 300,
+    });
+  });
+
+  it('prefers the Copilot CLI cache when gh is signed in to a different account', async () => {
+    const home = makeHome();
+    const localAppData = path.join(home, 'AppData', 'Local');
+    writeFile(
+      path.join(home, '.copilot', 'config.json'),
+      JSON.stringify({
+        lastLoggedInUser: { host: 'https://github.com', login: 'work-user' },
+      }),
+    );
+    writeFile(
+      path.join(localAppData, 'copilot', 'copilot-user-cache.json'),
+      JSON.stringify({
+        copilotUserCache: {
+          work: {
+            retrievedAt: NOW.toISOString(),
+            response: {
+              login: 'work-user',
+              copilot_plan: 'copilot_for_enterprise',
+              quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+              quota_snapshots: {
+                premium_interactions: {
+                  has_quota: true,
+                  entitlement: 1000,
+                  remaining: 800,
+                  percent_remaining: 80,
+                },
+              },
+            },
+          },
+        },
+      }),
+    );
+    const personalGh = recorder(() =>
+      jsonResponse({
+        login: 'personal-user',
+        access_type_sku: 'free_limited_copilot',
+        copilot_plan: 'individual',
+        quota_snapshots: {
+          chat: { has_quota: true, entitlement: 50, remaining: 50, percent_remaining: 100 },
+        },
+      }),
+    );
+
+    const usage = await getCopilotUsage({
+      homeDir: home,
+      now: () => NOW,
+      platform: 'win32',
+      env: { LOCALAPPDATA: localAppData, GH_TOKEN: 'ghp_personal' },
+      fetch: personalGh.impl,
+    });
+
+    expect(usage.status).toBe('ok');
+    expect(usage.account).toBe('work-user');
+    expect(usage.plan).toBe('Enterprise');
+    expect(usage.summaryText).toBe('80%');
+  });
+
+  it('uses Windows GitHub CLI hosts.yml and Enterprise hostname when configured', async () => {
+    const home = makeHome();
+    const appData = path.join(home, 'AppData', 'Roaming');
+    writeFile(
+      path.join(home, '.copilot', 'config.json'),
+      JSON.stringify({
+        lastLoggedInUser: { host: 'https://acme.ghe.com', login: 'eng' },
+      }),
+    );
+    writeFile(
+      path.join(appData, 'GitHub CLI', 'hosts.yml'),
+      [
+        'github.com:',
+        '  oauth_token: gho_personal',
+        'acme.ghe.com:',
+        '  oauth_token: gho_ent',
+      ].join('\n'),
+    );
+    const api = recorder(() =>
+      jsonResponse({
+        login: 'eng',
+        copilot_plan: 'enterprise',
+        quota_snapshots: {
+          premium_interactions: {
+            has_quota: true,
+            entitlement: 500,
+            remaining: 250,
+            percent_remaining: 50,
+          },
+        },
+      }),
+    );
+
+    const usage = await getCopilotUsage({
+      homeDir: home,
+      now: () => NOW,
+      platform: 'win32',
+      env: { APPDATA: appData },
+      execFile: async () => {
+        throw new Error('gh unavailable');
+      },
+      fetch: api.impl,
+    });
+
+    expect(api.calls[0]?.url).toBe('https://acme.ghe.com/api/v3/copilot_internal/user');
+    expect(api.calls[0]?.headers.Authorization).toBe('token gho_ent');
+    expect(usage.plan).toBe('Enterprise');
+    expect(usage.summaryText).toBe('50%');
+  });
+});
+
+describe('Claude usage', () => {
+  it('reads rolling windows and plan tier from OAuth credentials', async () => {
+    const home = makeHome();
+    writeFile(
+      path.join(home, '.claude', '.credentials.json'),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: 'claude_oauth_secret',
+          refreshToken: 'claude_refresh_secret',
+          subscriptionType: 'max',
+          rateLimitTier: 'default_claude_max_5x',
+        },
+      }),
+    );
+    const anthropic = recorder(() =>
+      jsonResponse({
+        five_hour: { utilization: 24, resets_at: '2026-12-05T15:00:00.000Z' },
+        seven_day: { utilization: 40, resets_at: '2026-12-10T00:00:00.000Z' },
+        extra_usage: {
+          is_enabled: true,
+          monthly_limit: 5000,
+          used_credits: 1250,
+          decimal_places: 2,
+          currency: 'USD',
+        },
+      }),
+    );
+
+    const usage = await getClaudeUsage({
+      homeDir: home,
+      now: () => NOW,
+      platform: 'win32',
+      env: {},
+      fetch: anthropic.impl,
+    });
+
+    expect(anthropic.calls[0]?.url).toBe('https://api.anthropic.com/api/oauth/usage');
+    expect(anthropic.calls[0]?.headers.Authorization).toBe('Bearer claude_oauth_secret');
+    expect(anthropic.calls[0]?.headers['anthropic-beta']).toBe('oauth-2025-04-20');
+    expect(usage.status).toBe('ok');
+    expect(usage.mode).toBe('official');
+    expect(usage.plan).toBe('Max 5x');
+    expect(usage.primaryPercent).toBe(76);
+    expect(usage.summaryText).toBe('76%');
+    expect(usage.windows.map((window) => window.id)).toEqual([
+      'primary',
+      'secondary',
+      'extra_usage',
+    ]);
+    expect(usage.windows[2]).toMatchObject({
+      used: 12.5,
+      limit: 50,
+      remaining: 37.5,
+      percentRemaining: 75,
+    });
+    expect(JSON.stringify(usage)).not.toContain('claude_oauth_secret');
+  });
+
+  it('uses monthly spend as primary window on spend-only Team/Enterprise plans', async () => {
+    const home = makeHome();
+    writeFile(
+      path.join(home, '.claude', '.credentials.json'),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: 'claude_ent_secret',
+          subscriptionType: 'enterprise',
+        },
+      }),
+    );
+    const anthropic = recorder(() =>
+      jsonResponse({
+        spend: {
+          enabled: true,
+          used: { amount_minor: 3000, exponent: 2, currency: 'USD' },
+          limit: { amount_minor: 10000, exponent: 2, currency: 'USD' },
+        },
+      }),
+    );
+
+    const usage = await getClaudeUsage({
+      homeDir: home,
+      now: () => NOW,
+      platform: 'win32',
+      env: {},
+      fetch: anthropic.impl,
+    });
+
+    expect(usage.status).toBe('ok');
+    expect(usage.plan).toBe('Enterprise');
+    expect(usage.windows).toHaveLength(1);
+    expect(usage.windows[0]).toMatchObject({
+      id: 'monthly',
+      label: 'Monthly',
+      percentRemaining: 70,
+      used: 30,
+      limit: 100,
+    });
+    expect(usage.primaryPercent).toBe(70);
+    expect(usage.summaryText).toBe('70%');
+  });
+
+  it('returns unavailable when Claude Code is not signed in', async () => {
+    const home = makeHome();
+    const usage = await getClaudeUsage({
+      homeDir: home,
+      now: () => NOW,
+      platform: 'win32',
+      env: {},
+    });
+
+    expect(usage.status).toBe('unavailable');
+    expect(usage.mode).toBe('none');
+    expect(usage.summaryText).toBe('n/a');
+  });
 });
 
 describe('UsageService', () => {
-  it('caches a snapshot, honors force and shares one in-flight refresh', async () => {
+  it('caches a snapshot, honors force, shares one refresh and omits unconfigured providers', async () => {
     const home = makeHome();
     let requests = 0;
     const github: UsageFetch = async () => {
@@ -965,6 +1396,7 @@ describe('UsageService', () => {
     };
     const service = new UsageService({
       homeDir: home,
+      platform: 'win32',
       env: { GH_TOKEN: 'ghp_cache_secret' },
       now: () => NOW,
       fetch: github,
@@ -973,9 +1405,8 @@ describe('UsageService', () => {
     const [first, concurrent] = await Promise.all([service.getSnapshot(), service.getSnapshot()]);
     expect(requests).toBe(1);
     expect(first).toBe(concurrent);
-    expect(first.providers.map((provider) => provider.provider)).toEqual(['codex', 'copilot']);
-    expect(first.providers[0]?.status).toBe('unavailable');
-    expect(first.providers[1]?.summaryText).toBe('75%');
+    expect(first.providers.map((provider) => provider.provider)).toEqual(['copilot']);
+    expect(first.providers[0]?.summaryText).toBe('75%');
 
     const cached = await service.getSnapshot();
     expect(cached).toBe(first);
@@ -984,13 +1415,18 @@ describe('UsageService', () => {
     const refreshed = await service.getSnapshot({ force: true });
     expect(requests).toBe(2);
     expect(refreshed).not.toBe(first);
-    expect(refreshed.providers[1]?.status).toBe('ok');
+    expect(refreshed.providers[0]?.status).toBe('ok');
   });
 
-  it('never throws when a provider dependency explodes', async () => {
+  it('returns every configured provider and never throws when a dependency explodes', async () => {
     const home = makeHome();
+    writeFile(
+      path.join(home, '.claude', '.credentials.json'),
+      JSON.stringify({ claudeAiOauth: { accessToken: 'claude_boom_token' } }),
+    );
     const service = new UsageService({
       homeDir: home,
+      platform: 'win32',
       env: { GH_TOKEN: 'ghp_secret' },
       now: () => NOW,
       execFile: async () => {
@@ -1003,7 +1439,9 @@ describe('UsageService', () => {
 
     const snapshot = await service.getSnapshot();
     expect(snapshot.fetchedAt).toBe(NOW.toISOString());
-    expect(snapshot.providers).toHaveLength(2);
-    expect(snapshot.providers.every((provider) => provider.status !== 'ok')).toBe(true);
+    // Codex has no config/sessions so it stays hidden; Copilot and Claude are
+    // configured and surface their transport errors without throwing.
+    expect(snapshot.providers.map((provider) => provider.provider)).toEqual(['copilot', 'claude']);
+    expect(snapshot.providers.every((provider) => provider.status === 'error')).toBe(true);
   });
 });
