@@ -5,7 +5,7 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { centerTab, pinWideWindow, removeTempRoot } from './helpers';
+import { centerTab, electronArgs, pinWideWindow, removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -77,7 +77,7 @@ test('shows inline panel errors and recovers after a retry', async () => {
   delete env.ELECTRON_RUN_AS_NODE;
 
   app = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,

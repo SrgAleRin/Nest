@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
-import { pinWideWindow, removeTempRoot, startHarness } from './helpers';
+import { electronArgs, pinWideWindow, removeTempRoot, startHarness } from './helpers';
 
 const appDir = path.resolve(__dirname, '..');
 let tempRoot = '';
@@ -52,7 +52,7 @@ test('keeps at most sixteen terminals mounted and replays scrollback for the res
   delete env.ELECTRON_RUN_AS_NODE;
 
   app = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,
@@ -106,7 +106,7 @@ test('opens a plain terminal and closes tabs for good', async () => {
   mkdirSync(closeRoot, { recursive: true });
 
   app = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,
@@ -221,7 +221,7 @@ test('the plus button follows the configured default', async () => {
   mkdirSync(defaultRoot, { recursive: true });
 
   app = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,

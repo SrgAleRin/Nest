@@ -6,7 +6,7 @@ import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import type { NestBridge } from '@nest/shared';
 import { DEFAULT_DIFF_APPEARANCE, DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
-import { openNewTabPicker, removeTempRoot } from './helpers';
+import { electronArgs, openNewTabPicker, removeTempRoot } from './helpers';
 
 declare global {
   interface Window {
@@ -64,7 +64,7 @@ test('lists installed fonts and remembers the selected families', async () => {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const app = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,
@@ -111,7 +111,7 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
   delete env.ELECTRON_RUN_AS_NODE;
 
   const app: ElectronApplication = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,
@@ -260,7 +260,7 @@ test('previews, saves, and restores UI appearance settings (theme, density, acce
   delete env.ELECTRON_RUN_AS_NODE;
 
   const app: ElectronApplication = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,

@@ -4,7 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
-import { centerTab, pinWideWindow, removeTempRoot, runPaletteCommand } from './helpers';
+import {
+  centerTab,
+  electronArgs,
+  pinWideWindow,
+  removeTempRoot,
+  runPaletteCommand,
+} from './helpers';
 
 /**
  * The diff viewer virtualizes rows, highlights syntax, supports multi-line
@@ -67,7 +73,7 @@ test('virtualizes a large diff, keeps comments working and highlights syntax', a
   delete env.ELECTRON_RUN_AS_NODE;
 
   app = await electron.launch({
-    args: ['.'],
+    args: electronArgs(),
     cwd: appDir,
     env: {
       ...env,
