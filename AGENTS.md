@@ -24,7 +24,8 @@ pnpm build        # emit apps/desktop/out
 pnpm typecheck    # tsc across all packages
 pnpm lint         # eslint
 pnpm test         # vitest, all packages
-pnpm test:e2e     # build + playwright (Windows, slow)
+pnpm test:e2e     # package the app, then playwright (Windows, slow)
+pnpm test:e2e:dev # build without packaging, then playwright (fast loop; packaged specs skip)
 pnpm format       # prettier --write
 ```
 
