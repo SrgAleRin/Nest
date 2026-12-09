@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { DEFAULT_DIFF_MODE } from '@nest/shared';
+import { DEFAULT_DIFF_MODE, isProtectedBranch } from '@nest/shared';
 import type {
   ConflictReadResult,
   ConflictSaveResult,
@@ -1092,6 +1092,189 @@ export class GitService {
   }
 
   /**
+   * Replays the commits of the current branch onto `onto` with
+   * `git rebase --no-autostash`. The working tree must be clean and no other
+   * operation may be halfway done, because the replay rewrites every patch on
+   * top of a tree nobody has edited yet.
+   *
+   * A conflict does not throw: git stops with the rebase still queued, and
+   * `operationContinue` or `operationAbort` ends it.
+   */
+  async rebase(
+    taskId: string,
+    onto: string,
+    options: SequenceOptions = {},
+  ): Promise<GitSequenceResult> {
+    this.assertNotRemoving(taskId);
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    const target = assertRef(onto, 'branch');
+
+    return this.mutations.run(cwd, async () => {
+      await assertSequenceReady(cwd, options);
+      // A rebase rewrites the branch the checkout is on, so a detached HEAD has
+      // nothing to rewrite and no branch to move afterwards.
+      const currentBranch = await gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+      if (!currentBranch) {
+        throw new NestError(
+          'detached_head',
+          'Cannot rebase in detached HEAD; switch to a branch first',
+        );
+      }
+      if (currentBranch === target) {
+        throw new NestError('same_branch', `Branch ${target} is already checked out`);
+      }
+      await assertRevision(cwd, target, 'branch');
+
+      try {
+        await git(cwd, ['rebase', '--no-autostash', target]);
+      } catch (error) {
+        // Git exits non-zero for a conflict and leaves the rebase queued. Any
+        // other failure (a missing object, a hook) is the caller's to see.
+        const state = await readOperationState(cwd);
+        if (state.operation === 'rebase' || state.conflicts.length > 0) {
+          this.emit({ type: 'git:changed', taskId });
+          return {
+            status: await this.readAndSync(task),
+            completed: false,
+            conflicted: true,
+            operation: state.operation ?? 'rebase',
+          };
+        }
+        throw error;
+      }
+
+      this.emit({ type: 'git:changed', taskId });
+      return {
+        status: await this.readAndSync(task),
+        completed: true,
+        conflicted: false,
+        operation: null,
+      };
+    });
+  }
+
+  /**
+   * Merges `branch` into the current one with `git merge --no-edit`. The
+   * pre-checks and the conflict handling match the rebase: a merge that stops
+   * on a conflict is a state, not a failed call.
+   */
+  async merge(
+    taskId: string,
+    branch: string,
+    options: SequenceOptions = {},
+  ): Promise<GitSequenceResult> {
+    this.assertNotRemoving(taskId);
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    const target = assertRef(branch, 'branch');
+
+    return this.mutations.run(cwd, async () => {
+      await assertSequenceReady(cwd, options);
+      // A merge commits on the current branch, so a detached HEAD has nowhere
+      // to put the result.
+      const currentBranch = await gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+      if (!currentBranch) {
+        throw new NestError(
+          'detached_head',
+          'Cannot merge in detached HEAD; switch to a branch first',
+        );
+      }
+      if (currentBranch === target) {
+        throw new NestError('same_branch', `Branch ${target} is already checked out`);
+      }
+      await assertRevision(cwd, target, 'branch');
+
+      try {
+        await git(cwd, ['merge', '--no-edit', target]);
+      } catch (error) {
+        const state = await readOperationState(cwd);
+        if (state.operation === 'merge' || state.conflicts.length > 0) {
+          this.emit({ type: 'git:changed', taskId });
+          return {
+            status: await this.readAndSync(task),
+            completed: false,
+            conflicted: true,
+            operation: state.operation ?? 'merge',
+          };
+        }
+        throw error;
+      }
+
+      this.emit({ type: 'git:changed', taskId });
+      return {
+        status: await this.readAndSync(task),
+        completed: true,
+        conflicted: false,
+        operation: null,
+      };
+    });
+  }
+
+  /**
+   * Deletes a local branch. Four refusals run before git does anything: the
+   * branch the checkout is on, a protected one, one that another worktree
+   * holds, and — through git itself — one whose commits are not merged.
+   */
+  async deleteBranch(
+    taskId: string,
+    branch: string,
+    options: { force?: boolean } = {},
+  ): Promise<GitBranches> {
+    this.assertNotRemoving(taskId);
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    const name = assertRef(branch, 'branch');
+
+    return this.mutations.run(cwd, async () => {
+      if (!(await revisionExists(cwd, `refs/heads/${name}`))) {
+        throw new NestError('branch_missing', `Branch ${name} was not found`);
+      }
+      const currentBranch = await gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+      if (currentBranch === name) {
+        throw new NestError(
+          'branch_is_current',
+          `Cannot delete the currently checked out branch ${name}`,
+        );
+      }
+      if (isProtectedBranch(name, this.projectBaseRef(task.projectId))) {
+        throw new NestError('branch_protected', `Cannot delete protected branch ${name}`);
+      }
+      // A branch checked out in another worktree belongs to that checkout; git
+      // would refuse it anyway, but naming the holder is the useful answer.
+      const worktreePath = await branchWorktreePath(cwd, name);
+      if (worktreePath !== null) {
+        throw new NestError(
+          'branch_in_worktree',
+          `Branch ${name} is checked out in ${worktreePath}`,
+        );
+      }
+
+      try {
+        await git(cwd, ['branch', options.force ? '-D' : '-d', name]);
+      } catch (error) {
+        // `-d` refuses a branch whose commits are in no other ref; that refusal
+        // is the confirmation the panel needs, so it gets its own code.
+        if (
+          !options.force &&
+          error instanceof NestError &&
+          /not fully merged/i.test(`${error.details ?? ''}\n${error.message}`)
+        ) {
+          throw new NestError(
+            'branch_not_merged',
+            `Branch ${name} is not fully merged`,
+            error.details,
+          );
+        }
+        throw error;
+      }
+
+      this.emit({ type: 'git:changed', taskId });
+      return this.branches(taskId);
+    });
+  }
+
+  /**
    * Whether the selected commits may be dropped from the current branch, and
    * the exact range the rewrite would touch. Read-only: the panel asks this
    * before it shows a confirmation, and the answer explains a refusal instead
@@ -1684,6 +1867,22 @@ function combineOutput(result: { stdout: string; stderr: string }): string {
 
 async function revisionExists(cwd: string, revision: string): Promise<boolean> {
   return Boolean(await gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', revision]));
+}
+
+/**
+ * The checkout that already holds a local branch, or null when no worktree has
+ * it. `%(worktreepath)` needs Git 2.23: an older Git rejects the atom, and the
+ * answer stays null, so the deletion falls back to git's own refusal instead of
+ * guessing that the branch is free.
+ */
+async function branchWorktreePath(cwd: string, name: string): Promise<string | null> {
+  const raw = await gitReadOrNull(cwd, [
+    'for-each-ref',
+    '--format=%(worktreepath)',
+    `refs/heads/${name}`,
+  ]);
+  const trimmed = raw?.trim() ?? '';
+  return trimmed === '' ? null : trimmed;
 }
 
 /** The commit HEAD resolves to, or null in an unborn repository. */

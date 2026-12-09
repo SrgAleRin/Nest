@@ -241,6 +241,9 @@ export function registerIpc(context: IpcContext): void {
     'git.createBranch': async ({ taskId, name, from, checkout }) =>
       core.git.createBranch(taskId, name, from, { checkout }),
 
+    'git.deleteBranch': async ({ taskId, branch, force }) =>
+      core.git.deleteBranch(taskId, branch, { force }),
+
     'git.discard': async ({ taskId, paths, side }) => core.git.discard(taskId, paths, side),
     'git.discardChange': ({ taskId, ...change }) => core.git.discardChange(taskId, change),
     'git.readDiffEdit': ({ taskId, path, mode, oldPath }) =>
@@ -254,6 +257,12 @@ export function registerIpc(context: IpcContext): void {
 
     'git.revert': async ({ taskId, hashes, expectedHead, expectedBranch }) =>
       core.git.revert(taskId, hashes, { expectedHead, expectedBranch }),
+
+    'git.rebase': async ({ taskId, onto, expectedHead, expectedBranch }) =>
+      core.git.rebase(taskId, onto, { expectedHead, expectedBranch }),
+
+    'git.merge': async ({ taskId, branch, expectedHead, expectedBranch }) =>
+      core.git.merge(taskId, branch, { expectedHead, expectedBranch }),
 
     'git.dropPreview': async ({ taskId, hashes }) => core.git.dropPreview(taskId, hashes),
 

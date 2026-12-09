@@ -1000,6 +1000,38 @@ export function createMockClient(): NestClient {
   };
 
   /**
+   * The branch a rebase or a merge moves the checkout onto. The preview has no
+   * patch to apply, so both operations only need the tip the branch ends up
+   * holding; the refusals are the same ones core throws, in the same order.
+   */
+  function sequenceTarget(
+    params: Record<string, unknown>,
+    key: 'onto' | 'branch',
+    verb: 'rebase' | 'merge',
+  ): { name: string; tip: string } {
+    const name = String(params[key]);
+    const tip = branches.local.find((branch) => branch.current)?.tip ?? null;
+    if (params.expectedHead !== undefined && params.expectedHead !== tip) {
+      throw new Error('HEAD moved since the history was read; refresh and try again');
+    }
+    if (operation !== null) {
+      throw new Error(`A ${operation} is in progress; finish or abort it first`);
+    }
+    if (status.files.length > 0) {
+      throw new Error('The working tree has uncommitted changes');
+    }
+    if (branches.detached || branches.current === null) {
+      throw new Error(`Cannot ${verb} in detached HEAD; switch to a branch first`);
+    }
+    if (branches.current === name) {
+      throw new Error(`Branch ${name} is already checked out`);
+    }
+    const target = [...branches.local, ...branches.remote].find((branch) => branch.name === name);
+    if (!target) throw new Error(`Unknown branch: ${name}`);
+    return { name, tip: target.tip };
+  }
+
+  /**
    * The mock's stand-in for `analyzeDrop`: the same refusals in the same order,
    * read from the fixture instead of git. The fixture sits on `main` with
    * uncommitted changes, so it demonstrates the refusal path honestly.
@@ -2209,6 +2241,34 @@ export function createMockClient(): NestClient {
         emit({ type: 'git:changed', taskId: String(params.taskId) });
         return branches;
       }
+      case 'git.deleteBranch': {
+        const name = String(params.branch);
+        const force = params.force === true;
+        if (branches.current === name) {
+          throw new Error(`Cannot delete the currently checked out branch ${name}`);
+        }
+        if (isProtectedBranch(name, branches.baseRef)) {
+          throw new Error(`Cannot delete protected branch ${name}`);
+        }
+        const index = branches.local.findIndex((branch) => branch.name === name);
+        const branch = index < 0 ? undefined : branches.local[index];
+        if (!branch) throw new Error(`Branch ${name} was not found`);
+        if (branch.worktreePath !== null) {
+          throw new Error(`Branch ${name} is checked out in ${branch.worktreePath}`);
+        }
+        if (!force) {
+          // `-d` only accepts a branch whose tip the current branch already
+          // reaches; anything else needs the explicit `force` confirmation.
+          const tip = branches.local.find((item) => item.current)?.tip ?? null;
+          const head = tip === null ? undefined : commitByHash.get(tip);
+          if (head && !reachableFrom([head]).has(branch.tip)) {
+            throw new Error(`Branch ${name} is not fully merged`);
+          }
+        }
+        branches.local.splice(index, 1);
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return branches;
+      }
       case 'git.discard': {
         const paths = new Set((params.paths as string[] | undefined) ?? []);
         const side = (params.side as 'staged' | 'unstaged' | 'both' | undefined) ?? 'both';
@@ -2271,6 +2331,45 @@ export function createMockClient(): NestClient {
         // once; the conflict state the fixture opens with is where the banner
         // and the conflict editor are demonstrated.
         operation = null;
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return { status, completed: true, conflicted: false, operation: null };
+      }
+      case 'git.rebase': {
+        const target = sequenceTarget(params, 'onto', 'rebase');
+        // No patches are replayed in the preview: the branch simply lands on the
+        // target tip, which is what a clean rebase leaves behind.
+        for (const branch of branches.local) if (branch.current) branch.tip = target.tip;
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return { status, completed: true, conflicted: false, operation: null };
+      }
+      case 'git.merge': {
+        const target = sequenceTarget(params, 'branch', 'merge');
+        const tip = branches.local.find((branch) => branch.current)?.tip ?? null;
+        const current = tip === null ? undefined : commitByHash.get(tip);
+        if (current && reachableFrom([current]).has(target.tip)) {
+          // The branch is already an ancestor, so git reports `Already up to
+          // date` and nothing moves.
+          emit({ type: 'git:changed', taskId: String(params.taskId) });
+          return { status, completed: true, conflicted: false, operation: null };
+        }
+        if (tip !== null) {
+          // A clean merge joins the two tips; the preview does not replay the
+          // patches in between, so the merge commit is the whole result.
+          const merge: GitCommit = {
+            hash: mockHash(`merge:${tip}:${target.tip}`),
+            parents: [tip, target.tip],
+            authorName: 'Nest Dev',
+            authorEmail: 'dev@example.com',
+            authoredAt: now,
+            committedAt: now,
+            subject: `Merge branch '${target.name}'`,
+            body: '',
+            refs: [],
+          };
+          commits.unshift(merge);
+          commitByHash.set(merge.hash, merge);
+          for (const branch of branches.local) if (branch.current) branch.tip = merge.hash;
+        }
         emit({ type: 'git:changed', taskId: String(params.taskId) });
         return { status, completed: true, conflicted: false, operation: null };
       }

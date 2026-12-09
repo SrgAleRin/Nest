@@ -220,3 +220,270 @@ describe('a removal in flight', () => {
     expect(status.branch).toBe(task.branch);
   });
 });
+
+/** An isolated repository with its own project row, so one case cannot leak state. */
+interface Sandbox {
+  repo: string;
+  projectId: string;
+  taskId: string;
+}
+
+let sandboxCount = 0;
+
+async function sandbox(name: string): Promise<Sandbox> {
+  sandboxCount += 1;
+  const repo = path.join(tempRoot, `${name}-${sandboxCount}`);
+  mkdirSync(repo, { recursive: true });
+  git(['init', '-b', 'main'], repo);
+  writeFileSync(path.join(repo, 'base.txt'), 'base\n', 'utf8');
+  commit(repo, 'init');
+  const { project } = await core!.projects.add(repo);
+  return { repo, projectId: project.id, taskId: core!.tasks.ensureCheckout(project.id).id };
+}
+
+/** The rejection a call must produce, asserted to be a coded `NestError`. */
+async function failure(promise: Promise<unknown>): Promise<NestError> {
+  const error = await promise.then(
+    () => null,
+    (reason: unknown) => reason,
+  );
+  expect(error).toBeInstanceOf(NestError);
+  return error as NestError;
+}
+
+function headOf(repo: string): string {
+  return git(['rev-parse', 'HEAD'], repo);
+}
+
+/** `git merge-base --is-ancestor` exits non-zero when the answer is no. */
+function isAncestor(repo: string, ancestor: string, descendant: string): boolean {
+  try {
+    git(['merge-base', '--is-ancestor', ancestor, descendant], repo);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('rebase', () => {
+  it('replays the current branch onto another one and moves HEAD', async () => {
+    const box = await sandbox('rebase-clean');
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'feature.txt'), 'feature\n', 'utf8');
+    commit(box.repo, 'feature work');
+    const before = headOf(box.repo);
+
+    git(['checkout', 'main'], box.repo);
+    writeFileSync(path.join(box.repo, 'main.txt'), 'main\n', 'utf8');
+    commit(box.repo, 'main work');
+    const mainTip = headOf(box.repo);
+    git(['checkout', 'feature'], box.repo);
+
+    const result = await core!.git.rebase(box.taskId, 'main');
+
+    expect(result.completed).toBe(true);
+    expect(result.conflicted).toBe(false);
+    expect(result.operation).toBeNull();
+    expect(result.status.branch).toBe('feature');
+    expect(headOf(box.repo)).not.toBe(before);
+    expect(isAncestor(box.repo, mainTip, 'HEAD')).toBe(true);
+    // Only the feature commit is replayed on top of main.
+    expect(git(['rev-list', '--count', 'main..HEAD'], box.repo)).toBe('1');
+  });
+
+  it('reports a conflict as a state that can be aborted', async () => {
+    const box = await sandbox('rebase-conflict');
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'base.txt'), 'feature\n', 'utf8');
+    commit(box.repo, 'feature edit');
+    const before = headOf(box.repo);
+
+    git(['checkout', 'main'], box.repo);
+    writeFileSync(path.join(box.repo, 'base.txt'), 'main\n', 'utf8');
+    commit(box.repo, 'main edit');
+    git(['checkout', 'feature'], box.repo);
+
+    const result = await core!.git.rebase(box.taskId, 'main');
+
+    expect(result.completed).toBe(false);
+    expect(result.conflicted).toBe(true);
+    expect(result.operation).toBe('rebase');
+    expect(result.status.files.some((file) => file.conflict)).toBe(true);
+    expect((await core!.git.operationStatus(box.taskId)).operation).toBe('rebase');
+
+    const aborted = await core!.git.operationAbort(box.taskId);
+    expect(aborted.branch).toBe('feature');
+    expect(headOf(box.repo)).toBe(before);
+    expect((await core!.git.operationStatus(box.taskId)).operation).toBeNull();
+  });
+
+  it('refuses a dirty worktree, the same branch, a stale head and a detached HEAD', async () => {
+    const box = await sandbox('rebase-refusals');
+    git(['checkout', '-b', 'feature'], box.repo);
+
+    writeFileSync(path.join(box.repo, 'base.txt'), 'dirty\n', 'utf8');
+    expect((await failure(core!.git.rebase(box.taskId, 'main'))).code).toBe('dirty_worktree');
+    git(['checkout', '--', 'base.txt'], box.repo);
+
+    expect((await failure(core!.git.rebase(box.taskId, 'feature'))).code).toBe('same_branch');
+
+    const stale = await failure(
+      core!.git.rebase(box.taskId, 'main', { expectedHead: 'f'.repeat(40) }),
+    );
+    expect(stale.code).toBe('stale_head');
+
+    const moved = await failure(core!.git.rebase(box.taskId, 'main', { expectedBranch: 'main' }));
+    expect(moved.code).toBe('stale_head');
+
+    git(['checkout', '--detach'], box.repo);
+    expect((await failure(core!.git.rebase(box.taskId, 'main'))).code).toBe('detached_head');
+
+    git(['checkout', 'feature'], box.repo);
+    expect((await failure(core!.git.rebase(box.taskId, 'no-such-branch'))).code).toBe('ref_missing');
+  });
+});
+
+describe('merge', () => {
+  it('fast-forwards the current branch when it has no commits of its own', async () => {
+    const box = await sandbox('merge-fast-forward');
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'feature.txt'), 'feature\n', 'utf8');
+    commit(box.repo, 'feature work');
+    const featureTip = headOf(box.repo);
+    git(['checkout', 'main'], box.repo);
+
+    const result = await core!.git.merge(box.taskId, 'feature');
+
+    expect(result.completed).toBe(true);
+    expect(result.conflicted).toBe(false);
+    expect(result.operation).toBeNull();
+    expect(result.status.branch).toBe('main');
+    expect(headOf(box.repo)).toBe(featureTip);
+  });
+
+  it('makes a merge commit when both branches moved', async () => {
+    const box = await sandbox('merge-three-way');
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'feature.txt'), 'feature\n', 'utf8');
+    commit(box.repo, 'feature work');
+    const featureTip = headOf(box.repo);
+    git(['checkout', 'main'], box.repo);
+    writeFileSync(path.join(box.repo, 'main.txt'), 'main\n', 'utf8');
+    commit(box.repo, 'main work');
+    const mainTip = headOf(box.repo);
+
+    const result = await core!.git.merge(box.taskId, 'feature');
+
+    expect(result.completed).toBe(true);
+    expect(result.conflicted).toBe(false);
+    expect(headOf(box.repo)).not.toBe(mainTip);
+    // The new commit joins exactly the two tips, in `HEAD first-parent` order.
+    const parents = git(['rev-list', '--parents', '-n', '1', 'HEAD'], box.repo).split(' ').slice(1);
+    expect(parents).toEqual([mainTip, featureTip]);
+  });
+
+  it('reports a conflict as a state that can be aborted', async () => {
+    const box = await sandbox('merge-conflict');
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'base.txt'), 'feature\n', 'utf8');
+    commit(box.repo, 'feature edit');
+    git(['checkout', 'main'], box.repo);
+    writeFileSync(path.join(box.repo, 'base.txt'), 'main\n', 'utf8');
+    commit(box.repo, 'main edit');
+    const before = headOf(box.repo);
+
+    const result = await core!.git.merge(box.taskId, 'feature');
+
+    expect(result.completed).toBe(false);
+    expect(result.conflicted).toBe(true);
+    expect(result.operation).toBe('merge');
+    expect(result.status.files.some((file) => file.conflict)).toBe(true);
+
+    await core!.git.operationAbort(box.taskId);
+    expect(headOf(box.repo)).toBe(before);
+    expect((await core!.git.operationStatus(box.taskId)).operation).toBeNull();
+  });
+
+  it('refuses a dirty worktree, the same branch and a detached HEAD', async () => {
+    const box = await sandbox('merge-refusals');
+    git(['checkout', '-b', 'feature'], box.repo);
+
+    writeFileSync(path.join(box.repo, 'base.txt'), 'dirty\n', 'utf8');
+    expect((await failure(core!.git.merge(box.taskId, 'main'))).code).toBe('dirty_worktree');
+    git(['checkout', '--', 'base.txt'], box.repo);
+
+    expect((await failure(core!.git.merge(box.taskId, 'feature'))).code).toBe('same_branch');
+
+    git(['checkout', '--detach'], box.repo);
+    expect((await failure(core!.git.merge(box.taskId, 'main'))).code).toBe('detached_head');
+  });
+});
+
+describe('deleteBranch', () => {
+  it('deletes a merged branch and returns the new branch list', async () => {
+    const box = await sandbox('delete-merged');
+    git(['branch', 'merged', 'main'], box.repo);
+
+    const branches = await core!.git.deleteBranch(box.taskId, 'merged');
+
+    expect(branches.local.map((branch) => branch.name)).not.toContain('merged');
+    expect(branches.current).toBe('main');
+    expect(git(['branch', '--list', 'merged'], box.repo)).toBe('');
+  });
+
+  it('refuses an unmerged branch until it is forced', async () => {
+    const box = await sandbox('delete-unmerged');
+    git(['checkout', '-b', 'unmerged'], box.repo);
+    writeFileSync(path.join(box.repo, 'unmerged.txt'), 'unmerged\n', 'utf8');
+    commit(box.repo, 'unmerged work');
+    git(['checkout', 'main'], box.repo);
+
+    const refused = await failure(core!.git.deleteBranch(box.taskId, 'unmerged'));
+    expect(refused.code).toBe('branch_not_merged');
+    expect(refused.message).toBe('Branch unmerged is not fully merged');
+    // The git refusal is kept, so the panel can show what git said.
+    expect(refused.details ?? '').toContain('not fully merged');
+
+    const branches = await core!.git.deleteBranch(box.taskId, 'unmerged', { force: true });
+    expect(branches.local.map((branch) => branch.name)).not.toContain('unmerged');
+    expect(git(['branch', '--list', 'unmerged'], box.repo)).toBe('');
+  });
+
+  it('refuses the current branch, a protected branch and a missing branch', async () => {
+    const box = await sandbox('delete-refusals');
+
+    const current = await failure(core!.git.deleteBranch(box.taskId, 'main'));
+    expect(current.code).toBe('branch_is_current');
+    expect(current.message).toBe('Cannot delete the currently checked out branch main');
+
+    expect((await failure(core!.git.deleteBranch(box.taskId, 'nope'))).code).toBe('branch_missing');
+
+    // `master` is protected even though nothing checks it out here.
+    git(['branch', 'master', 'main'], box.repo);
+    const protectedBranch = await failure(core!.git.deleteBranch(box.taskId, 'master'));
+    expect(protectedBranch.code).toBe('branch_protected');
+    expect(protectedBranch.message).toBe('Cannot delete protected branch master');
+
+    // In a detached HEAD the current-branch check cannot match, so `main` is
+    // refused for being protected instead.
+    git(['checkout', '--detach'], box.repo);
+    expect((await failure(core!.git.deleteBranch(box.taskId, 'main'))).code).toBe(
+      'branch_protected',
+    );
+  });
+
+  it('refuses a branch another worktree has checked out', async () => {
+    const box = await sandbox('delete-worktree');
+    const holder = await core!.tasks.create({
+      projectId: box.projectId,
+      title: 'Branch holder',
+      baseRef: 'main',
+    });
+
+    const refused = await failure(core!.git.deleteBranch(box.taskId, holder.branch));
+
+    expect(refused.code).toBe('branch_in_worktree');
+    expect(refused.message).toContain(holder.branch);
+    expect(refused.message).toContain(path.basename(holder.workspacePath));
+  });
+});

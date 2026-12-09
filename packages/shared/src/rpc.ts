@@ -416,6 +416,22 @@ export const rpcMethods = {
     }),
     result: GitBranchesSchema,
   },
+
+  /**
+   * `git branch -d|-D <branch>`. The answer is the branch list after the
+   * deletion, so the panel repaints from one source instead of guessing which
+   * row left.
+   */
+  'git.deleteBranch': {
+    params: z.object({
+      taskId: id,
+      branch: z.string().min(1).max(250),
+      /** `-D`: delete even though the commits are not merged anywhere. */
+      force: z.boolean().optional(),
+    }),
+    result: GitBranchesSchema,
+  },
+
   'git.discard': {
     params: z.object({
       taskId: id,
@@ -489,6 +505,33 @@ export const rpcMethods = {
     params: z.object({
       taskId: id,
       hashes: z.array(z.string().min(1).max(250)).min(1).max(64),
+      expectedHead: z.string().min(1).max(250).optional(),
+      expectedBranch: z.string().min(1).max(250).nullable().optional(),
+    }),
+    result: GitSequenceResultSchema,
+  },
+
+  /**
+   * One `git rebase --no-autostash <onto>` of the current branch. A conflict
+   * stops the rebase with the commits still queued, which is a state the user
+   * resolves rather than a failed call.
+   */
+  'git.rebase': {
+    params: z.object({
+      taskId: id,
+      /** Branch or ref the current branch is replayed onto. */
+      onto: z.string().min(1).max(250),
+      expectedHead: z.string().min(1).max(250).optional(),
+      expectedBranch: z.string().min(1).max(250).nullable().optional(),
+    }),
+    result: GitSequenceResultSchema,
+  },
+
+  /** One `git merge --no-edit <branch>`; same contract as the rebase. */
+  'git.merge': {
+    params: z.object({
+      taskId: id,
+      branch: z.string().min(1).max(250),
       expectedHead: z.string().min(1).max(250).optional(),
       expectedBranch: z.string().min(1).max(250).nullable().optional(),
     }),
