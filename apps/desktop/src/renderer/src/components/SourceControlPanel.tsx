@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { GitStatus, NestClient, Session, Task } from '@nest/shared';
+import type {
+  ConflictOperation,
+  GitStatus,
+  HarnessProfile,
+  NestClient,
+  Session,
+  Task,
+} from '@nest/shared';
 import { EmptyState, ErrorState } from '@nest/ui';
 import { ChangeList } from './ChangeSections';
+import { ConflictDelegationDialog } from './ConflictDelegationDialog';
+import { useConflictDelegation } from './useConflictDelegation';
 import { CommitBox } from './CommitBox';
 import { ConfirmAction } from './ConfirmAction';
 import { SourceControlHeader } from './SourceControlHeader';
@@ -20,6 +29,8 @@ import {
   type ConflictRow,
 } from '../sourceControl';
 import type { ConfirmRequest } from '../confirm';
+import type { Notify } from '../hooks/useAppBootstrap';
+import type { CenterSurface } from '../state/centerTabs';
 import type { GitFileView, GitSelection, GitSide } from '../state/gitSnapshot';
 import {
   CompareArrowsIcon,
@@ -54,7 +65,7 @@ interface SourceControlPanelProps {
   task: Task | null;
   refreshKey: number;
   onChanged: () => void;
-  onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
+  onNotify: Notify;
   /** Opens the stored selection as a patch, without resizing the panel. */
   onOpenPatch: () => void;
   /** Opens or activates the center `Diff` tab; never resizes the panel. */
@@ -86,6 +97,16 @@ interface SourceControlPanelProps {
   sessions?: Session[];
   /** The tab the user has selected, so a send lands where they are looking. */
   selectedSessionId?: string | null;
+  /** Agent profiles a new session may launch, for the delegation dialog. */
+  harnesses?: HarnessProfile[];
+  /** The configured default profile, as the settings store it. */
+  newSessionDefault?: string;
+  /** Switches the workspace to the session that received a delegated request. */
+  onSelectSession?: (sessionId: string) => void;
+  /** Starts an agent session from the delegation dialog. */
+  onStartSession?: (harnessId: string) => void;
+  /** Shows the terminal tab a delegated request was sent to. */
+  onActivateSurface?: (surface: CenterSurface) => void;
 }
 
 /** What the change list controls need; every value comes from the panel's memory. */
@@ -330,6 +351,11 @@ export function SourceControlPanel({
   initialFocus = null,
   sessions = [],
   selectedSessionId = null,
+  harnesses = [],
+  newSessionDefault = 'ask',
+  onSelectSession,
+  onStartSession,
+  onActivateSurface,
 }: SourceControlPanelProps) {
   const taskId = task?.id ?? null;
   const store = useGitSnapshotStore();
@@ -373,6 +399,23 @@ export function SourceControlPanel({
       void store.requestStatus(taskId);
       void store.requestBranches(taskId);
     },
+  });
+
+  /**
+   * The `all` delegation: every conflicted file of the worktree goes to one
+   * agent session, which edits the files on disk and leaves them unstaged.
+   */
+  const conflictDelegation = useConflictDelegation({
+    client,
+    taskId,
+    sessions,
+    selectedSessionId,
+    harnesses,
+    newSessionDefault,
+    ...(onSelectSession === undefined ? {} : { onSelectSession }),
+    ...(onStartSession === undefined ? {} : { onStartSession }),
+    ...(onActivateSurface === undefined ? {} : { onActivateSurface }),
+    onNotify,
   });
 
   // Branches are a separate slice: read them once, retry on demand, and never
@@ -777,6 +820,27 @@ export function SourceControlPanel({
     [store, taskId],
   );
 
+  /**
+   * `Resolve all with Agent`: every conflicted path of the worktree. The
+   * sequencer state names them while a merge, rebase, cherry-pick or revert is
+   * open; the change list is the fallback, so the action also works for a
+   * conflict set that git no longer reports as a sequencer step.
+   */
+  const resolveAllConflictsWithAgent = useCallback(() => {
+    const paths =
+      sequencer.conflicts.length > 0
+        ? sequencer.conflicts
+        : sections.conflicts.map((row) => row.path);
+    if (paths.length === 0) return;
+    conflictDelegation.open({
+      mode: 'all',
+      paths,
+      ...(sequencer.operation === null
+        ? {}
+        : { operation: sequencer.operation as ConflictOperation }),
+    });
+  }, [conflictDelegation, sections.conflicts, sequencer.conflicts, sequencer.operation]);
+
   const createBranch = useCallback(
     (name: string) => {
       if (!taskId) return;
@@ -852,6 +916,7 @@ export function SourceControlPanel({
           onContinue={sequencer.continueSequence}
           onAbort={sequencer.abortSequence}
           {...(onOpenConflict ? { onOpenConflict } : {})}
+          onResolveAllWithAgent={resolveAllConflictsWithAgent}
         />
       ) : null}
 
@@ -935,6 +1000,7 @@ export function SourceControlPanel({
           onUnstage={unstage}
           onDiscard={discard}
           onClearSelection={() => taskId && store.updateMemory(taskId, { selection: null })}
+          onResolveAllConflicts={resolveAllConflictsWithAgent}
           scrollRef={changeScrollRef}
         />
       </div>
@@ -959,6 +1025,10 @@ export function SourceControlPanel({
         onCommit={commit}
         onSync={(kind) => void runSync(kind)}
       />
+
+      {conflictDelegation.dialog !== null ? (
+        <ConflictDelegationDialog {...conflictDelegation.dialog} />
+      ) : null}
 
       {confirm ? (
         <ConfirmAction

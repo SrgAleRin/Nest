@@ -28,6 +28,8 @@ export interface SequenceBannerProps {
   onAbort: () => void;
   /** Opens one conflicted path in the conflict editor, when the shell has one. */
   onOpenConflict?: (path: string) => void;
+  /** Hands every conflicted file to an agent session, which edits them on disk. */
+  onResolveAllWithAgent?: () => void;
 }
 
 /**
@@ -43,6 +45,7 @@ export function SequenceBanner({
   onContinue,
   onAbort,
   onOpenConflict,
+  onResolveAllWithAgent,
 }: SequenceBannerProps) {
   return (
     <div
@@ -74,6 +77,18 @@ export function SequenceBanner({
             </button>
           ))}
         </span>
+      ) : null}
+      {conflicts.length > 0 && onResolveAllWithAgent ? (
+        <button
+          type="button"
+          className="mini-btn primary"
+          data-testid="sequence-resolve-all-agent"
+          disabled={busy}
+          title="Ask an agent to resolve all conflicted files directly on disk"
+          onClick={onResolveAllWithAgent}
+        >
+          Resolve all with Agent
+        </button>
       ) : null}
       <button
         type="button"

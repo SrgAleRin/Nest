@@ -44,6 +44,11 @@ interface ChangeSectionsProps {
   onUnstage: (paths: string[]) => void;
   onDiscard: (row: AnyRow) => void;
   onClearSelection: () => void;
+  /**
+   * Hands every conflicted file to an agent session, which edits them on disk.
+   * Optional: without it the `Conflicts` header keeps its hint instead.
+   */
+  onResolveAllConflicts?: () => void;
   /** The scrolling element around the list; a long section virtualizes in it. */
   scrollRef?: RefObject<HTMLElement | null>;
 }
@@ -69,6 +74,7 @@ export function ChangeList({
   onUnstage,
   onDiscard,
   onClearSelection,
+  onResolveAllConflicts,
   scrollRef,
 }: ChangeSectionsProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -206,6 +212,17 @@ export function ChangeList({
                   onClick={() => group.action?.run(group.rows.map((row) => row.path))}
                 >
                   {group.action.label}
+                </button>
+              ) : group.id === 'conflicts' && onResolveAllConflicts ? (
+                <button
+                  type="button"
+                  className="mini-btn subtle group-action-btn"
+                  data-testid="conflicts-resolve-all-agent"
+                  disabled={busy}
+                  title="Ask an agent to resolve all conflicted files directly on disk"
+                  onClick={onResolveAllConflicts}
+                >
+                  Resolve all with Agent
                 </button>
               ) : (
                 <span className="change-group-hint">

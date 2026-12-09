@@ -1063,6 +1063,13 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onOpenFile={openFilePreview}
           activeFile={centerState.active === 'file' ? centerState.fileTarget : null}
           onOpenConflict={openConflict}
+          newSessionDefault={settings?.newSessionDefault ?? 'ask'}
+          onSelectSession={selectSessionTab}
+          onStartSession={(harnessId) => void startSession(harnessId)}
+          onActivateSurface={(surface) => {
+            if (!selectedTaskId) return;
+            centerTabs.activateCenterSurface(selectedTaskId, surface);
+          }}
           pluginPanels={pluginSnapshot.panels}
           onRunPluginCommand={runPluginCommand}
         />

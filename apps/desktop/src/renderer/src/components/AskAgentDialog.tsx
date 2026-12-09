@@ -7,6 +7,7 @@ import {
   type AskAgentTarget,
 } from '../state/askAgent';
 import { fallbackSessionOptionLabel } from '../sessionLabels';
+import { NewAgentSessionControl } from './NewAgentSessionControl';
 
 /**
  * The composer of one `Ask Agent` request from the Git Graph: which session
@@ -117,58 +118,6 @@ export function askAgentFooterNote(target: AskAgentTarget, intent: AskAgentInten
     : 'The agent may edit the current working tree; the selected history stays read-only context.';
 }
 
-/**
- * The agent picker plus the `Start <agent>` button. It is shown when nobody can
- * answer yet, and again next to the session selector so a brand new agent
- * session is always one click away, even while other sessions are open.
- */
-function NewSessionControl({
-  startHarnessId,
-  startHarnessLabel,
-  agentHarnesses,
-  onPickHarness,
-  onStartSession,
-}: Pick<
-  AskAgentDialogProps,
-  'startHarnessId' | 'startHarnessLabel' | 'agentHarnesses' | 'onPickHarness' | 'onStartSession'
->) {
-  // Only a real choice is worth a control of its own.
-  const choices = agentHarnesses ?? [];
-  return (
-    <div className="ask-agent-new-session">
-      {choices.length > 1 ? (
-        <select
-          className="conflict-dialog-select ask-agent-harness-select"
-          data-testid="ask-agent-harness-select"
-          aria-label="Agent profile for new session"
-          value={startHarnessId ?? ''}
-          onChange={(event) => onPickHarness?.(event.target.value)}
-        >
-          {choices.map((harness) => (
-            <option key={harness.id} value={harness.id}>
-              {harness.label}
-            </option>
-          ))}
-        </select>
-      ) : null}
-      <button
-        type="button"
-        className="mini-btn"
-        data-testid="ask-agent-start-session"
-        disabled={startHarnessId === null}
-        title={
-          startHarnessId === null
-            ? 'No agent profile is available on this machine'
-            : 'Start a new session of this task; the prompt is only sent when you click Send'
-        }
-        onClick={() => onStartSession(startHarnessId ?? undefined)}
-      >
-        {startHarnessLabel === null ? 'Start new agent session' : `Start ${startHarnessLabel}`}
-      </button>
-    </div>
-  );
-}
-
 export function AskAgentDialog({
   state,
   sessions,
@@ -228,7 +177,7 @@ export function AskAgentDialog({
               >
                 Copy Prompt
               </button>
-              <NewSessionControl
+              <NewAgentSessionControl
                 startHarnessId={startHarnessId}
                 startHarnessLabel={startHarnessLabel}
                 agentHarnesses={agentHarnesses}
@@ -255,7 +204,7 @@ export function AskAgentDialog({
                   </option>
                 ))}
               </select>
-              <NewSessionControl
+              <NewAgentSessionControl
                 startHarnessId={startHarnessId}
                 startHarnessLabel={startHarnessLabel}
                 agentHarnesses={agentHarnesses}

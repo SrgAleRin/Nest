@@ -1,21 +1,27 @@
-import type { Session } from '@nest/shared';
-import type { ConflictDelegationMode } from '../state/conflictDelegation';
+import type { ConflictDelegationMode, HarnessProfile, Session } from '@nest/shared';
 import { fallbackSessionOptionLabel } from '../sessionLabels';
+import { NewAgentSessionControl } from './NewAgentSessionControl';
 
 /**
- * The composer of one delegation: which session answers, what the user adds,
- * and exactly what text leaves the app.
+ * The composer of one delegation: which session acts, what the user adds, and
+ * exactly what text leaves the app.
  *
  * It is presentational on purpose. Eligibility, the prompt and the send itself
- * live in the panel and in `state/conflictDelegation`, so the dialog can be
- * checked as markup and the send rules can be checked without a DOM.
+ * live in `useConflictDelegation` and in `state/conflictDelegation`, so the
+ * dialog can be checked as markup and the send rules can be checked without a
+ * DOM.
+ *
+ * Three targets share this dialog: every conflicted file (`all`), one whole file
+ * (`file`) and the blocks the user ticked (`blocks`). A new agent session is
+ * always one click away, even while other sessions are open.
  */
 export interface ConflictDelegationDialogProps {
   mode: ConflictDelegationMode;
-  path: string;
-  /** Number of blocks the request covers, for the title. */
+  /** The conflicted paths the agent is asked about. */
+  paths: readonly string[];
+  /** Number of blocks the request covers, for the title of `mode: 'blocks'`. */
   blockCount: number;
-  /** Agent sessions of the task that can answer, already filtered. */
+  /** Agent sessions of the task that can act, already filtered. */
   sessions: readonly Session[];
   selectedSessionId: string | null;
   /**
@@ -28,6 +34,8 @@ export interface ConflictDelegationDialogProps {
   /** Harness the "start a session" button launches; null when none exists. */
   startHarnessId: string | null;
   startHarnessLabel: string | null;
+  /** Every agent profile a new session may launch. */
+  agentHarnesses?: readonly HarnessProfile[];
   /** The exact text the session would receive. */
   prompt: string;
   instruction: string;
@@ -35,16 +43,38 @@ export interface ConflictDelegationDialogProps {
   /** Why the last send did not leave, with the prompt kept for the clipboard. */
   refusal: string | null;
   onSelectSession: (sessionId: string) => void;
+  /** Picks the agent the next `Start new session` launches. */
+  onPickHarness?: (harnessId: string) => void;
   onInstruction: (value: string) => void;
-  onStartSession: () => void;
+  onStartSession: (harnessId?: string) => void;
   onSend: () => void;
   onCopyPrompt: () => void;
   onClose: () => void;
 }
 
+/** The head of the dialog, which names the exact target of the request. */
+export function conflictDelegationTitle(
+  mode: ConflictDelegationMode,
+  paths: readonly string[],
+  blockCount: number,
+): string {
+  switch (mode) {
+    case 'all':
+      return `Resolve ${paths.length} conflicted file${paths.length === 1 ? '' : 's'} with Agent`;
+    case 'file':
+      return `Ask an agent to resolve ${paths[0] ?? 'file'}`;
+    case 'blocks':
+      return `Ask an agent to resolve ${blockCount} selected block${blockCount === 1 ? '' : 's'}`;
+  }
+}
+
+/** The footer promise: the agent writes the files, the user keeps the index. */
+export const CONFLICT_DELEGATION_FOOTER =
+  'The agent edits the file(s) directly on disk and leaves them unstaged for your review.';
+
 export function ConflictDelegationDialog({
   mode,
-  path,
+  paths,
   blockCount,
   sessions,
   selectedSessionId,
@@ -52,11 +82,13 @@ export function ConflictDelegationDialog({
   activeSessionId = null,
   startHarnessId,
   startHarnessLabel,
+  agentHarnesses,
   prompt,
   instruction,
   sending,
   refusal,
   onSelectSession,
+  onPickHarness,
   onInstruction,
   onStartSession,
   onSend,
@@ -65,6 +97,7 @@ export function ConflictDelegationDialog({
 }: ConflictDelegationDialogProps) {
   const chosen = sessions.find((session) => session.id === selectedSessionId) ?? null;
   const canSend = chosen !== null && !sending;
+  const title = conflictDelegationTitle(mode, paths, blockCount);
 
   return (
     <div className="conflict-dialog-backdrop">
@@ -73,18 +106,10 @@ export function ConflictDelegationDialog({
         data-testid="conflict-delegate-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label={
-          mode === 'file' ? 'Ask an agent to resolve the file' : 'Ask an agent to resolve blocks'
-        }
+        aria-label={title}
       >
         <div className="conflict-dialog-head">
-          <span className="section-label">
-            {mode === 'file'
-              ? `Ask an agent to resolve ${path}`
-              : `Ask an agent to resolve ${blockCount} selected block${
-                  blockCount === 1 ? '' : 's'
-                }`}
-          </span>
+          <span className="section-label">{title}</span>
           <button
             type="button"
             className="link-btn"
@@ -98,41 +123,57 @@ export function ConflictDelegationDialog({
         {sessions.length === 0 ? (
           <div className="conflict-dialog-empty" data-testid="conflict-delegate-no-session">
             <p>
-              No agent session of this task is running or idle, so there is nobody to ask. A plain
-              shell cannot answer a proposal; start an agent session first.
+              No agent session of this task is starting, running or idle, so there is nobody to ask.
+              A plain shell cannot resolve conflicts; start an agent session first.
             </p>
-            <button
-              type="button"
-              className="mini-btn"
-              data-testid="conflict-delegate-start-session"
-              disabled={startHarnessId === null}
-              title={
-                startHarnessId === null
-                  ? 'No agent profile is available on this machine'
-                  : 'Start a session of this task and delegate afterwards'
-              }
-              onClick={onStartSession}
-            >
-              {startHarnessLabel === null ? 'Start an agent session' : `Start ${startHarnessLabel}`}
-            </button>
+            <div className="ask-agent-empty-actions">
+              <button
+                type="button"
+                className="mini-btn"
+                data-testid="conflict-delegate-copy-prompt"
+                title="Copy the prompt so it can be pasted into any session"
+                onClick={onCopyPrompt}
+              >
+                Copy Prompt
+              </button>
+              <NewAgentSessionControl
+                testIdPrefix="conflict-delegate"
+                startHarnessId={startHarnessId}
+                startHarnessLabel={startHarnessLabel}
+                agentHarnesses={agentHarnesses}
+                onPickHarness={onPickHarness}
+                onStartSession={onStartSession}
+              />
+            </div>
           </div>
         ) : (
-          <label className="conflict-dialog-field">
+          <div className="conflict-dialog-field">
             <span className="section-label">Session</span>
-            <select
-              className="conflict-dialog-select"
-              data-testid="conflict-delegate-session"
-              value={chosen?.id ?? ''}
-              onChange={(event) => onSelectSession(event.target.value)}
-            >
-              {sessions.map((session) => (
-                <option key={session.id} value={session.id}>
-                  {sessionLabels?.[session.id] ??
-                    fallbackSessionOptionLabel(session, activeSessionId)}
-                </option>
-              ))}
-            </select>
-          </label>
+            <div className="ask-agent-session-row">
+              <select
+                className="conflict-dialog-select"
+                data-testid="conflict-delegate-session"
+                aria-label="Agent session"
+                value={chosen?.id ?? ''}
+                onChange={(event) => onSelectSession(event.target.value)}
+              >
+                {sessions.map((session) => (
+                  <option key={session.id} value={session.id}>
+                    {sessionLabels?.[session.id] ??
+                      fallbackSessionOptionLabel(session, activeSessionId)}
+                  </option>
+                ))}
+              </select>
+              <NewAgentSessionControl
+                testIdPrefix="conflict-delegate"
+                startHarnessId={startHarnessId}
+                startHarnessLabel={startHarnessLabel}
+                agentHarnesses={agentHarnesses}
+                onPickHarness={onPickHarness}
+                onStartSession={onStartSession}
+              />
+            </div>
+          </div>
         )}
 
         <label className="conflict-dialog-field">
@@ -145,6 +186,12 @@ export function ConflictDelegationDialog({
             spellCheck={false}
             value={instruction}
             onChange={(event) => onInstruction(event.target.value)}
+            onKeyDown={(event) => {
+              // Ctrl+Enter (Cmd+Enter on macOS) sends from the keyboard.
+              if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+              event.preventDefault();
+              if (canSend) onSend();
+            }}
           />
         </label>
 
@@ -171,9 +218,8 @@ export function ConflictDelegationDialog({
         ) : null}
 
         <div className="conflict-dialog-foot">
-          <span className="conflict-dialog-note">
-            The agent returns a proposal; nothing is written to the file or staged until you accept
-            it and save.
+          <span className="conflict-dialog-note" data-testid="conflict-delegate-foot-note">
+            {CONFLICT_DELEGATION_FOOTER}
           </span>
           <button
             type="button"

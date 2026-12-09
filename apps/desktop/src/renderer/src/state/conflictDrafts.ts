@@ -5,14 +5,6 @@ import {
   type ConflictReadResult,
   type ConflictSnapshot,
 } from '@nest/shared';
-import {
-  proposalIsStale,
-  proposalRemainingBlocks,
-  reviewConflictProposal,
-  type ConflictDelegationRequest,
-  type ConflictProposalState,
-  type ProposalReviewResult,
-} from './conflictDelegation';
 
 /**
  * Unsaved drafts of the manual conflict editor, one entry per
@@ -35,11 +27,7 @@ export interface ConflictDraftEntry {
   readResult: ConflictReadResult | null;
   /** The text the editor holds; the file text while the draft is clean. */
   draftText: string;
-  /**
-   * Monotone counter of the draft text of this editor. A delegation request
-   * records it when it is sent, so an answer can be refused once the text moved
-   * even when the file on disk did not.
-   */
+  /** Monotone counter of the draft text of this editor. */
   revision: number;
   /** The text that was last read from or written to disk. */
   savedText: string;
@@ -55,10 +43,6 @@ export interface ConflictDraftEntry {
   error: string | null;
   /** `Mark Resolved` succeeded: git no longer reports the path as unmerged. */
   staged: boolean;
-  /** The request whose answer the user is still waiting for, if any. */
-  delegation: ConflictDelegationRequest | null;
-  /** A validated agent answer waiting for accept or reject. */
-  proposal: ConflictProposalState | null;
 }
 
 /** Shared default of a path whose editor was never opened. */
@@ -74,8 +58,6 @@ export const EMPTY_CONFLICT_DRAFT: ConflictDraftEntry = Object.freeze({
   loading: false,
   error: null,
   staged: false,
-  delegation: null,
-  proposal: null,
 });
 
 /** Undo of a long edit session stays bounded: the older steps fall off. */
@@ -144,14 +126,12 @@ export function loadedConflictDraft(result: ConflictReadResult, revision = 0): C
     loading: false,
     error: null,
     staged: false,
-    delegation: null,
-    proposal: null,
   };
 }
 
 /**
  * A reload the user asked for: the disk replaces the draft. The revision keeps
- * climbing, so a delegation request of the old text cannot be answered here.
+ * climbing, so nothing that read the old text keeps addressing it.
  */
 export function reloadedConflictDraft(
   entry: ConflictDraftEntry,
@@ -312,91 +292,6 @@ export function acceptedConflictBlock(
   return editedConflictDraft(entry, replaced.text);
 }
 
-/**
- * A delegation request left for an agent session. The entry keeps it so the
- * answer can be checked against the exact text and snapshot it was asked about.
- */
-export function requestedConflictDelegation(
-  entry: ConflictDraftEntry,
-  request: ConflictDelegationRequest,
-): ConflictDraftEntry {
-  return { ...entry, delegation: request, proposal: null };
-}
-
-/** The user gave up on the request: no answer is expected any more. */
-export function clearedConflictDelegation(entry: ConflictDraftEntry): ConflictDraftEntry {
-  if (entry.delegation === null) return entry;
-  return { ...entry, delegation: null };
-}
-
-/** A validated answer waiting for the user, without touching the draft. */
-export function reviewedConflictProposal(
-  entry: ConflictDraftEntry,
-  proposal: ConflictProposalState,
-): ConflictDraftEntry {
-  return { ...entry, proposal };
-}
-
-/**
- * `Reject`: the pending answer goes away and the draft stays exactly as it is.
- * The request survives, so the same agent answer can be replaced by another
- * paste or a better one.
- */
-export function rejectedConflictProposal(entry: ConflictDraftEntry): ConflictDraftEntry {
-  if (entry.proposal === null) return entry;
-  return { ...entry, proposal: null };
-}
-
-/**
- * Writes a proposal into the draft through the same replace/undo path as the
- * block buttons: nothing is saved and nothing is staged here.
- *
- * Without `blockId` every remaining block (or the whole file) is applied. With
- * one, only that block moves, and the rest of the answer stays for review.
- */
-export function acceptedConflictProposal(
-  entry: ConflictDraftEntry,
-  blockId?: string,
-): ConflictDraftEntry {
-  const proposal = entry.proposal;
-  if (proposal === null) return entry;
-  // The draft moved after the review, so the ids of the answer are meaningless.
-  if (proposalIsStale(proposal, entry.revision)) return entry;
-  const markerLength =
-    entry.readResult !== null && entry.readResult.supported ? entry.readResult.markerLength : 7;
-
-  if (proposal.value.mode === 'file') {
-    if (blockId !== undefined) return entry;
-    const applied = editedConflictDraft(entry, proposal.value.replacementText);
-    if (applied === entry) return entry;
-    return { ...applied, proposal: null, delegation: null };
-  }
-
-  const remaining = proposalRemainingBlocks(proposal);
-  const chosen =
-    blockId === undefined ? remaining : remaining.filter((item) => item.blockId === blockId);
-  if (chosen.length === 0) return entry;
-
-  const replaced = replaceConflictBlocks(
-    entry.draftText,
-    chosen.map((item) => ({ blockId: item.blockId, replacement: item.replacement })),
-    markerLength,
-  );
-  if (!replaced.ok) return entry;
-
-  const applied = editedConflictDraft(entry, replaced.text);
-  if (applied === entry) return entry;
-
-  const appliedBlockIds = [...proposal.appliedBlockIds, ...chosen.map((item) => item.blockId)];
-  if (remaining.length === chosen.length) {
-    return { ...applied, proposal: null, delegation: null };
-  }
-  return {
-    ...applied,
-    proposal: { ...proposal, appliedBlockIds, draftRevision: applied.revision },
-  };
-}
-
 /** The save went through: the draft becomes what disk holds. */
 export function savedConflictDraft(
   entry: ConflictDraftEntry,
@@ -414,7 +309,6 @@ export function savedConflictDraft(
     pendingResult: null,
     loading: false,
     error: null,
-    // A saved draft is what the agent was shown: the request stays answerable.
   };
 }
 
@@ -431,8 +325,6 @@ export function stagedConflictDraft(entry: ConflictDraftEntry): ConflictDraftEnt
     loading: false,
     error: null,
     staged: true,
-    delegation: null,
-    proposal: null,
   };
 }
 
@@ -458,15 +350,6 @@ export interface ConflictDraftsStore {
   edit(taskId: string, path: string, text: string): void;
   undo(taskId: string, path: string): void;
   acceptBlock(taskId: string, path: string, blockId: string, choice: ConflictBlockChoice): void;
-  /** Records the request an agent answer has to match. */
-  requestDelegation(taskId: string, path: string, request: ConflictDelegationRequest): void;
-  /** Drops the request without touching the draft. */
-  clearDelegation(taskId: string, path: string): void;
-  /** Validates a pasted answer; a refusal changes nothing. */
-  reviewProposal(taskId: string, path: string, rawJson: string): ProposalReviewResult;
-  /** Applies one block of the reviewed answer, or all of them without an id. */
-  acceptProposal(taskId: string, path: string, blockId?: string): void;
-  rejectProposal(taskId: string, path: string): void;
   saved(taskId: string, path: string, snapshot: ConflictSnapshot): void;
   staged(taskId: string, path: string): void;
   markExternal(taskId: string, path: string): void;
@@ -550,42 +433,6 @@ export function createConflictDraftsStore(): ConflictDraftsStore {
     },
     acceptBlock(taskId, path, blockId, choice) {
       apply(taskId, path, (current) => acceptedConflictBlock(current, blockId, choice));
-    },
-    requestDelegation(taskId, path, request) {
-      apply(taskId, path, (current) => requestedConflictDelegation(current, request));
-    },
-    clearDelegation(taskId, path) {
-      apply(taskId, path, clearedConflictDelegation);
-    },
-    reviewProposal(taskId, path, rawJson) {
-      const key = conflictDraftKey(taskId, path);
-      const current = state[key] ?? EMPTY_CONFLICT_DRAFT;
-      const markerLength =
-        current.readResult !== null && current.readResult.supported
-          ? current.readResult.markerLength
-          : 7;
-      const reviewed = reviewConflictProposal(
-        {
-          delegation: current.delegation,
-          draftText: current.draftText,
-          revision: current.revision,
-          markerLength,
-          readResult: current.readResult,
-          externalChange: current.externalChange,
-        },
-        rawJson,
-      );
-      if (!reviewed.ok) return reviewed;
-      const next = reviewedConflictProposal(current, reviewed.proposal);
-      state = { ...state, [key]: next };
-      emit();
-      return { ok: true, proposal: reviewed.proposal };
-    },
-    acceptProposal(taskId, path, blockId) {
-      apply(taskId, path, (current) => acceptedConflictProposal(current, blockId));
-    },
-    rejectProposal(taskId, path) {
-      apply(taskId, path, rejectedConflictProposal);
     },
     saved(taskId, path, snapshot) {
       apply(taskId, path, (current) => savedConflictDraft(current, snapshot));

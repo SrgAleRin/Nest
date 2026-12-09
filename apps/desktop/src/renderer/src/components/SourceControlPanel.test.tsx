@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { GitFile } from '@nest/shared';
 import type {
   ChangeToolbarProps,
   SourceControlWorkbenchBarProps,
   StatusLimitsNoticeProps,
 } from './SourceControlPanel';
 import { ChangeToolbar, SourceControlWorkbenchBar, StatusLimitsNotice } from './SourceControlPanel';
+import { ChangeList } from './ChangeSections';
+import { projectChanges } from '../sourceControl';
 import type { GitFileView } from '../state/gitSnapshot';
 
 /**
@@ -293,5 +296,93 @@ describe('source control workbench bar', () => {
   it('names the patch a selected row opens', () => {
     expect(markup(barTree(false).tree)).toContain('title="Open the worktree diff of this task"');
     expect(markup(barTree(true).tree)).toContain('title="Open the patch of the selected file"');
+  });
+});
+
+/** One unmerged entry of the status; the change list shows it as a conflict. */
+function conflicted(path: string): GitFile {
+  return {
+    path,
+    oldPath: null,
+    copied: false,
+    indexStatus: 'U',
+    worktreeStatus: 'U',
+    conflict: true,
+    staged: false,
+    unstaged: false,
+    untracked: false,
+    additions: 1,
+    deletions: 1,
+    stagedAdditions: 1,
+    stagedDeletions: 1,
+    unstagedAdditions: 1,
+    unstagedDeletions: 1,
+  };
+}
+
+/** The `Conflicts` section of the change list, with or without the agent action. */
+function conflictsListMarkup(onResolveAllConflicts?: () => void): string {
+  const props = {
+    sections: projectChanges([conflicted('src/a.ts'), conflicted('src/b.ts')]),
+    filter: '',
+    view: 'list' as const,
+    selection: null,
+    busy: false,
+    stale: false,
+    hasHead: true,
+    stagedPaths: new Set<string>(),
+    onOpen: () => undefined,
+    onOpenConflict: () => undefined,
+    onStage: () => undefined,
+    onUnstage: () => undefined,
+    onDiscard: () => undefined,
+    onClearSelection: () => undefined,
+    ...(onResolveAllConflicts === undefined ? {} : { onResolveAllConflicts }),
+  };
+  // A hook-carrying component has to be rendered, not called: the list holds a
+  // ref of its own for the keyboard walk.
+  return renderToStaticMarkup(<ChangeList {...props} />);
+}
+
+describe('conflicts group action', () => {
+  it('offers Resolve all with Agent in the Conflicts header', () => {
+    const html = conflictsListMarkup(() => undefined);
+    expect(html).toContain('data-testid="changes-conflicts"');
+    expect(html).toContain('data-testid="conflicts-resolve-all-agent"');
+    expect(html).toContain('Resolve all with Agent');
+    expect(html).toContain('title="Ask an agent to resolve all conflicted files directly on disk"');
+    // The action belongs to the group header, not to a row.
+    expect(html.indexOf('conflicts-resolve-all-agent')).toBeLessThan(
+      html.indexOf('data-testid="change-row"'),
+    );
+  });
+
+  it('keeps the plain hint when the host offers no action', () => {
+    const html = conflictsListMarkup();
+    expect(html).not.toContain('conflicts-resolve-all-agent');
+    expect(html).toContain('Resolve the conflict, then stage the result');
+  });
+
+  it('disables the action while the panel is busy', () => {
+    const html = renderToStaticMarkup(
+      <ChangeList
+        sections={projectChanges([conflicted('src/a.ts')])}
+        filter=""
+        view="list"
+        selection={null}
+        busy={true}
+        stale={false}
+        hasHead={true}
+        stagedPaths={new Set<string>()}
+        onOpen={() => undefined}
+        onOpenConflict={() => undefined}
+        onStage={() => undefined}
+        onUnstage={() => undefined}
+        onDiscard={() => undefined}
+        onClearSelection={() => undefined}
+        onResolveAllConflicts={() => undefined}
+      />,
+    );
+    expect(html).toMatch(/data-testid="conflicts-resolve-all-agent"[^>]*disabled=""/);
   });
 });

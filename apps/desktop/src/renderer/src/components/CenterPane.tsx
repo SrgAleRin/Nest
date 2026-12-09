@@ -615,8 +615,10 @@ export function CenterPane(props: CenterPaneProps) {
               selectedSessionId={props.selectedSessionId}
               harnesses={props.harnesses}
               newSessionDefault={props.newSessionDefault}
+              onSelectSession={props.onSelectSession}
               onStartSession={props.onStart}
               onActivateSurface={props.onActivateSurface}
+              onNotify={props.onNotify}
               onGitChanged={props.onGitChanged}
             />
           </div>

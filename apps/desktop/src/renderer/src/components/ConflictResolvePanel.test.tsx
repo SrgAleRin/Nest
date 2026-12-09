@@ -89,13 +89,23 @@ function read(text: string): ConflictReadResult {
   };
 }
 
+/** A conflict the editor cannot resolve as text, e.g. `modify/delete`. */
+function unsupported(reason: 'modify_delete' | 'binary'): ConflictReadResult {
+  return {
+    supported: false,
+    snapshot: snapshot(),
+    reason,
+    message: `Git cannot show ${reason} here.`,
+  };
+}
+
 const paths: string[] = [];
 
 /** Seeds the shared store, because the panel renders what it already holds. */
-function renderPanel(text: string = TWO_BLOCKS): string {
+function renderPanel(result: ConflictReadResult = read(TWO_BLOCKS)): string {
   const path = `src/server-${paths.length}.ts`;
   paths.push(path);
-  conflictDrafts.reload('task-a', path, read(text));
+  conflictDrafts.reload('task-a', path, result);
   return renderToStaticMarkup(
     <ConflictResolvePanel
       client={client}
@@ -106,8 +116,10 @@ function renderPanel(text: string = TWO_BLOCKS): string {
       selectedSessionId={agent.id}
       harnesses={[]}
       newSessionDefault="ask"
+      onSelectSession={() => undefined}
       onStartSession={() => undefined}
       onActivateSurface={() => undefined}
+      onNotify={() => undefined}
       onGitChanged={() => undefined}
     />,
   );
@@ -131,15 +143,23 @@ describe('conflict panel delegation triggers', () => {
   });
 
   it('cannot select a block whose markers are ambiguous', () => {
-    const html = renderPanel(NESTED);
+    const html = renderPanel(read(NESTED));
     expect(html).toMatch(/data-testid="conflict-block-select-0"[^>]*disabled/);
     expect(html).toContain('ambiguous markers');
   });
 
-  it('carries the review area and the session note', () => {
+  it('offers the whole-file delegation for a conflict it cannot edit', () => {
+    const html = renderPanel(unsupported('modify_delete'));
+    expect(html).toContain('data-testid="conflict-unsupported"');
+    expect(html).toContain('data-testid="conflict-ask-file-btn"');
+    expect(html).toContain('data-testid="conflict-open-terminal"');
+  });
+
+  it('drops the proposal review and keeps the session note', () => {
     const html = renderPanel();
-    expect(html).toContain('data-testid="conflict-proposal-input"');
-    expect(html).toContain('data-testid="conflict-review-proposal-btn"');
+    expect(html).not.toContain('data-testid="conflict-proposal-input"');
+    expect(html).not.toContain('data-testid="conflict-review-proposal-btn"');
+    expect(html).not.toContain('data-testid="conflict-delegation-request"');
     expect(html).toContain('1 session in this task, selected: Claude 1');
     // No delegation was sent, so no dialog is open.
     expect(html).not.toContain('data-testid="conflict-delegate-dialog"');

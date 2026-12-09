@@ -10,9 +10,7 @@ import {
 import { ErrorState } from '@nest/ui';
 import { ConfirmAction } from './ConfirmAction';
 import { ConflictDelegationDialog } from './ConflictDelegationDialog';
-import { ConflictProposalReview } from './ConflictProposalReview';
 import type { ConfirmRequest } from '../confirm';
-import { sessionLabels } from '../sessionLabels';
 import type { CenterSurface } from '../state/centerTabs';
 import {
   EMPTY_CONFLICT_DRAFT,
@@ -24,17 +22,11 @@ import {
 } from '../state/conflictDrafts';
 import {
   delegationBlocksForSelection,
-  delegationFailureMessage,
-  delegationPrompt,
-  delegationSentNotice,
-  eligibleDelegationSessions,
   liveBlockSelection,
-  newDelegationRequestId,
-  pickDelegationSession,
   toggledBlockSelection,
-  type ConflictDelegationMode,
-  type ConflictDelegationRequest,
 } from '../state/conflictDelegation';
+import { useConflictDelegation } from './useConflictDelegation';
+import type { Notify } from '../hooks/useAppBootstrap';
 import { basename, errorCode, errorMessage } from '../utils';
 
 /** What the panel says about a conflict it cannot edit here. */
@@ -79,26 +71,19 @@ export interface ConflictResolvePanelProps {
   harnesses: HarnessProfile[];
   /** The configured default profile, as the settings store it. */
   newSessionDefault: string;
-  /** Reserved for the agent hand-off: the panel starts a session here. */
-  onStartSession: (harnessId: string) => void;
+  /** The session the workspace shows; the dialog marks it `active`. */
+  onSelectSession?: (sessionId: string) => void;
+  /** Starts a session of the given agent from the delegation dialog. */
+  onStartSession?: (harnessId: string) => void;
   onActivateSurface: (surface: CenterSurface) => void;
+  /** Toast of a delegated request; the dialog closes and the toast offers `Open`. */
+  onNotify?: Notify;
   onGitChanged: () => void;
 }
 
 interface Notice {
   tone: 'info' | 'warn' | 'error';
   text: string;
-}
-
-/** The composer of one delegation, while it is open. */
-interface DelegateDialogState {
-  mode: ConflictDelegationMode;
-  /** Generated when the dialog opens, so the preview names the request it sends. */
-  requestId: string;
-  sessionId: string | null;
-  instruction: string;
-  sending: boolean;
-  refusal: string | null;
 }
 
 /**
@@ -120,8 +105,10 @@ export function ConflictResolvePanel({
   selectedSessionId,
   harnesses,
   newSessionDefault,
+  onSelectSession,
   onStartSession,
   onActivateSurface,
+  onNotify,
   onGitChanged,
 }: ConflictResolvePanelProps) {
   const drafts = conflictDrafts;
@@ -131,9 +118,23 @@ export function ConflictResolvePanel({
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [selected, setSelected] = useState(0);
   const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
-  const [delegate, setDelegate] = useState<DelegateDialogState | null>(null);
-  const [reviewError, setReviewError] = useState<string | null>(null);
   const blockRefs = useRef<Array<HTMLDivElement | null>>([]);
+  /**
+   * One composer for this file: `blocks` sends the ticked blocks and `file`
+   * sends only the path, because the agent reads and edits the file itself.
+   */
+  const delegation = useConflictDelegation({
+    client,
+    taskId,
+    sessions,
+    selectedSessionId,
+    harnesses,
+    newSessionDefault,
+    ...(onSelectSession === undefined ? {} : { onSelectSession }),
+    ...(onStartSession === undefined ? {} : { onStartSession }),
+    onActivateSurface,
+    ...(onNotify === undefined ? {} : { onNotify }),
+  });
 
   const readResult = entry.readResult;
   const markerLength = readResult !== null && readResult.supported ? readResult.markerLength : 7;
@@ -159,183 +160,37 @@ export function ConflictResolvePanel({
     () => liveBlockSelection(entry.draftText, selectedBlockIds, markerLength),
     [entry.draftText, selectedBlockIds, markerLength],
   );
-  const eligibleSessions = useMemo(
-    () => eligibleDelegationSessions(sessions, taskId),
-    [sessions, taskId],
-  );
   /**
-   * How the delegation selector names a session: the same agent CLI, tab label,
-   * status and active marker the `Ask Agent` composer prints, computed over
-   * every session of the task so the tab numbering matches the strip.
+   * The blocks the selection action sends: both sides plus a little context. The
+   * whole file never goes out for a block request.
    */
-  const delegationLabels = useMemo(
-    () => sessionLabels(sessions, harnesses, selectedSessionId).options,
-    [harnesses, selectedSessionId, sessions],
-  );
-  /** The profile the "start a session" button launches; shell is never one. */
-  const startProfile = useMemo(() => {
-    const agents = harnesses.filter((harness) => harness.id !== 'shell');
-    const available = agents.filter((harness) => harness.available);
-    // The configured default while it names an available agent, else the first.
-    const preferred = available.find((harness) => harness.id === newSessionDefault);
-    return preferred ?? available[0] ?? agents[0] ?? null;
-  }, [harnesses, newSessionDefault]);
-
-  const openDelegation = useCallback(
-    (mode: ConflictDelegationMode): void => {
-      const picked = pickDelegationSession(sessions, taskId, selectedSessionId);
-      setReviewError(null);
-      setDelegate({
-        mode,
-        requestId: newDelegationRequestId(),
-        sessionId: picked?.id ?? null,
-        instruction: '',
-        sending: false,
-        refusal: null,
-      });
-    },
-    [selectedSessionId, sessions, taskId],
+  const delegationBlocks = useMemo(
+    () => delegationBlocksForSelection(entry.draftText, selectedIds, markerLength),
+    [entry.draftText, markerLength, selectedIds],
   );
 
-  /** The exact text the dialog shows and the send hands to the session. */
-  const delegationPreview = useMemo(() => {
-    if (delegate === null) return '';
-    const picked =
-      delegate.mode === 'blocks'
-        ? delegationBlocksForSelection(entry.draftText, selectedIds, markerLength)
-        : undefined;
-    return delegationPrompt({
-      requestId: delegate.requestId,
-      path,
-      mode: delegate.mode,
-      instruction: delegate.instruction,
-      ...(picked === undefined ? { fileText: entry.draftText } : { blocks: picked }),
+  /** Hands the ticked blocks to an agent session, which edits the file itself. */
+  const askForSelection = useCallback((): void => {
+    if (entry.externalChange || delegationBlocks.length === 0) return;
+    delegation.open({
+      mode: 'blocks',
+      paths: [path],
+      ...(snapshot === null ? {} : { operation: snapshot.operation }),
+      blocks: delegationBlocks,
     });
-  }, [delegate, entry.draftText, markerLength, path, selectedIds]);
+  }, [delegation, delegationBlocks, entry.externalChange, path, snapshot]);
 
-  const sendDelegation = useCallback((): void => {
-    if (delegate === null) return;
-    const current = delegate;
-    const fail = (text: string): void => {
-      setDelegate({ ...current, sending: false, refusal: text });
-    };
-    if (entry.externalChange) {
-      fail(
-        'The file or its index changed on disk since this draft was read. Reload the conflict before sending.',
-      );
-      return;
-    }
-    if (readResult === null || !readResult.supported) {
-      fail('The conflict cannot be read here, so there is nothing to send.');
-      return;
-    }
-    // Re-checked here, not only when the dialog opened: sessions die and stop.
-    const session =
-      eligibleSessions.find((candidate) => candidate.id === current.sessionId) ?? null;
-    if (session === null) {
-      fail('Pick a running or idle agent session of this task first.');
-      return;
-    }
-    const ids =
-      current.mode === 'blocks'
-        ? liveBlockSelection(entry.draftText, selectedIds, markerLength)
-        : [];
-    if (current.mode === 'blocks' && ids.length === 0) {
-      fail('Select at least one conflict block first.');
-      return;
-    }
-    const sentBlocks =
-      current.mode === 'blocks'
-        ? delegationBlocksForSelection(entry.draftText, ids, markerLength)
-        : [];
-    const request: ConflictDelegationRequest = {
-      requestId: current.requestId,
-      mode: current.mode,
-      selectedBlockIds: ids,
-      instruction: current.instruction.trim(),
-      snapshotRef: conflictSnapshotRef(readResult),
-      draftRevision: entry.revision,
-      blocks: sentBlocks,
-      fileText: current.mode === 'file' ? entry.draftText : null,
-    };
-    drafts.requestDelegation(taskId, path, request);
-    setDelegate({ ...current, sending: true, refusal: null });
-    void (async () => {
-      try {
-        const result = await client.invoke('git.conflict.delegate', {
-          taskId,
-          sessionId: session.id,
-          path,
-          requestId: request.requestId,
-          mode: request.mode,
-          ...(request.instruction.length > 0 ? { instruction: request.instruction } : {}),
-          ...(request.mode === 'blocks' ? { blocks: sentBlocks } : { fileText: entry.draftText }),
-        });
-        if (!result.sent) {
-          setDelegate({
-            ...current,
-            sending: false,
-            refusal: delegationFailureMessage(result.reason),
-          });
-          return;
-        }
-        setDelegate(null);
-        setNotice({ tone: 'info', text: delegationSentNotice(session.title) });
-      } catch (error) {
-        setDelegate({ ...current, sending: false, refusal: errorMessage(error) });
-      }
-    })();
-  }, [
-    client,
-    delegate,
-    eligibleSessions,
-    entry.draftText,
-    entry.externalChange,
-    entry.revision,
-    markerLength,
-    path,
-    readResult,
-    selectedIds,
-    taskId,
-  ]);
-
-  const copyDelegationPrompt = useCallback((): void => {
-    void client.invoke('clipboard.write', { text: delegationPreview }).catch(() => undefined);
-  }, [client, delegationPreview]);
-
-  const reviewProposal = useCallback(
-    (raw: string): boolean => {
-      const result = drafts.reviewProposal(taskId, path, raw);
-      if (result.ok) {
-        setReviewError(null);
-        return true;
-      }
-      setReviewError(result.error);
-      return false;
-    },
-    [drafts, path, taskId],
-  );
-
-  const acceptProposal = useCallback(
-    (blockId?: string): void => {
-      drafts.acceptProposal(taskId, path, blockId);
-      setReviewError(null);
-      setNotice({
-        tone: 'info',
-        text: 'The proposal is in the draft. Nothing reaches the file until you save it.',
-      });
-    },
-    [drafts, path, taskId],
-  );
-
-  const rejectProposal = useCallback((): void => {
-    drafts.rejectProposal(taskId, path);
-    setReviewError(null);
-    setNotice({
-      tone: 'info',
-      text: 'Proposal rejected. The draft was not changed and the request is still open.',
+  /**
+   * Hands the whole file to an agent session. Only the path travels: the agent
+   * reads the working file itself, markers and all.
+   */
+  const askForFile = useCallback((): void => {
+    delegation.open({
+      mode: 'file',
+      paths: [path],
+      ...(snapshot === null ? {} : { operation: snapshot.operation }),
     });
-  }, [drafts, path, taskId]);
+  }, [delegation, path, snapshot]);
 
   const read = useCallback(
     async (mode: 'silent' | 'reload'): Promise<void> => {
@@ -604,8 +459,19 @@ export function ConflictResolvePanel({
           {readResult.reason === 'not_unmerged' ? null : (
             <>
               <p className="conflict-unsupported-detail">
-                Resolve this path in the terminal, then stage the result with git.
+                An agent session can also resolve this path directly on disk, or you can resolve it
+                in the terminal and stage the result with git.
               </p>
+              <button
+                type="button"
+                className="mini-btn"
+                data-testid="conflict-ask-file-btn"
+                disabled={entry.externalChange}
+                title="Ask an agent session of this task to resolve this path directly on disk"
+                onClick={askForFile}
+              >
+                Ask Agent to Resolve File
+              </button>
               <button
                 type="button"
                 className="mini-btn"
@@ -667,7 +533,7 @@ export function ConflictResolvePanel({
                   ? 'Tick one or more conflict blocks first'
                   : 'Send the selected blocks to an agent session of this task'
               }
-              onClick={() => openDelegation('blocks')}
+              onClick={askForSelection}
             >
               Ask Agent to Resolve Selection
             </button>
@@ -676,26 +542,11 @@ export function ConflictResolvePanel({
               className="mini-btn"
               data-testid="conflict-ask-file-btn"
               disabled={!readResult.supported}
-              title="Send the whole file to an agent session of this task"
-              onClick={() => openDelegation('file')}
+              title="Ask an agent session of this task to resolve the whole file on disk"
+              onClick={askForFile}
             >
               Ask Agent to Resolve File
             </button>
-            {entry.delegation !== null ? (
-              <span
-                className="conflict-agent-request"
-                data-testid="conflict-delegation-request"
-                title={entry.delegation.requestId}
-              >
-                waiting for{' '}
-                {entry.delegation.mode === 'file'
-                  ? 'the whole file'
-                  : `${entry.delegation.selectedBlockIds.length} block${
-                      entry.delegation.selectedBlockIds.length === 1 ? '' : 's'
-                    }`}{' '}
-                · {entry.delegation.requestId}
-              </span>
-            ) : null}
           </div>
 
           <div className="conflict-blocks">
@@ -822,16 +673,6 @@ export function ConflictResolvePanel({
               onChange={(event) => drafts.edit(taskId, path, event.target.value)}
             />
           </div>
-
-          <ConflictProposalReview
-            entry={entry}
-            markerLength={markerLength}
-            onReview={reviewProposal}
-            onAcceptAll={() => acceptProposal()}
-            onAcceptBlock={(blockId) => acceptProposal(blockId)}
-            onReject={rejectProposal}
-            error={reviewError}
-          />
         </div>
       ) : null}
 
@@ -848,35 +689,7 @@ export function ConflictResolvePanel({
         </button>
       </div>
 
-      {delegate !== null ? (
-        <ConflictDelegationDialog
-          mode={delegate.mode}
-          path={path}
-          blockCount={selectedIds.length}
-          sessions={eligibleSessions}
-          selectedSessionId={delegate.sessionId}
-          sessionLabels={delegationLabels}
-          activeSessionId={selectedSessionId}
-          startHarnessId={startProfile?.id ?? null}
-          startHarnessLabel={startProfile?.label ?? null}
-          prompt={delegationPreview}
-          instruction={delegate.instruction}
-          sending={delegate.sending}
-          refusal={delegate.refusal}
-          onSelectSession={(sessionId) =>
-            setDelegate((current) => (current === null ? current : { ...current, sessionId }))
-          }
-          onInstruction={(instruction) =>
-            setDelegate((current) => (current === null ? current : { ...current, instruction }))
-          }
-          onStartSession={() => {
-            if (startProfile !== null) onStartSession(startProfile.id);
-          }}
-          onSend={sendDelegation}
-          onCopyPrompt={copyDelegationPrompt}
-          onClose={() => setDelegate(null)}
-        />
-      ) : null}
+      {delegation.dialog !== null ? <ConflictDelegationDialog {...delegation.dialog} /> : null}
 
       {confirm !== null ? (
         <ConfirmAction

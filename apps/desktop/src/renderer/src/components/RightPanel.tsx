@@ -21,7 +21,13 @@ import { PluginPanelView } from './PluginPanelView';
 import { SessionsPanel } from './SessionsPanel';
 import { SourceControlPanel } from './SourceControlPanel';
 import { ChevronIcon, FolderIcon, PluginIcon, SourceControlIcon, TerminalIcon } from './Icons';
-import type { CompareDiffTarget, FilePreviewTarget, GraphFocus } from '../state/centerTabs';
+import type {
+  CompareDiffTarget,
+  CenterSurface,
+  FilePreviewTarget,
+  GraphFocus,
+} from '../state/centerTabs';
+import type { Notify } from '../hooks/useAppBootstrap';
 import {
   RIGHT_PANEL_MIN_WIDTH,
   rightPanelMaxWidth,
@@ -101,7 +107,7 @@ export interface RightPanelProps {
   onTabChange: (tab: RightTab) => void;
   refreshKey: number;
   onGitChanged: () => void;
-  onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
+  onNotify: Notify;
   /** Unique changed paths of this task, for the section badge and the rail. */
   changeCount: number;
   /** Opens (or switches to) the task's own patch in the center. Never resizes this panel. */
@@ -120,6 +126,17 @@ export interface RightPanelProps {
   activeFile?: FilePreviewTarget | null;
   /** Opens the center `Resolve Conflict` tab of one unmerged path. */
   onOpenConflict?: (path: string) => void;
+  /**
+   * Switches the workspace to a session that received a delegated conflict
+   * task; the panels hand it to `useConflictDelegation`.
+   */
+  onSelectSession?: (sessionId: string) => void;
+  /** Starts an agent session from the delegation dialog. */
+  onStartSession?: (harnessId: string) => void;
+  /** The configured default profile, as the settings store it. */
+  newSessionDefault?: string;
+  /** Shows the terminal tab a delegated request was sent to. */
+  onActivateSurface?: (surface: CenterSurface) => void;
   // Layout: the width and the collapsed state are local UI preferences.
   open: boolean;
   drawer: boolean;
@@ -345,6 +362,11 @@ export function RightPanel(props: RightPanelProps) {
             onNotify={props.onNotify}
             sessions={props.sessions}
             selectedSessionId={props.selectedSessionId}
+            harnesses={props.harnesses}
+            newSessionDefault={props.newSessionDefault ?? 'ask'}
+            onSelectSession={props.onSelectSession}
+            onStartSession={props.onStartSession}
+            onActivateSurface={props.onActivateSurface}
             onOpenPatch={props.onOpenWorkingDiff}
             onOpenDiff={props.onOpenWholeDiff}
             onOpenConflict={props.onOpenConflict}
