@@ -319,6 +319,42 @@ describe('diff modes', () => {
     // The baseline comes from the source path, which still holds `baseline 5`.
     expect(opened.originalText).toBe(baselineText());
   });
+
+  it('edits mixed CRLF/LF files while preserving untouched line endings and BOM', async () => {
+    const service = core!.git;
+    const name = 'mixed-eol.cs';
+    write('\uFEFFline1\r\nline2\nline3\r\nline4\r\n', name);
+    git(['add', '--', name], workspace);
+    write('\uFEFFline1\r\nline2\nline3 changed\r\nline4\r\n', name);
+
+    const opened = await service.readDiffEdit(worktreeId, name, 'unstaged');
+    expect(opened.text).toBe('line1\nline2\nline3 changed\nline4\n');
+    expect(opened.originalText).toBe('line1\nline2\nline3\nline4\n');
+
+    const saved = await service.saveDiffEdit(worktreeId, {
+      path: name,
+      mode: 'unstaged',
+      expectedHash: opened.fileHash,
+      text: 'line1\nline2\nline3 edited\ninserted\nline4\n',
+    });
+
+    // Line 2 keeps its original LF; untouched CRLF lines keep CRLF; new/edited
+    // lines pick the dominant ending (CRLF) and BOM stays intact.
+    expect(read(name)).toBe('\uFEFFline1\r\nline2\nline3 edited\r\ninserted\r\nline4\r\n');
+    expect(saved.fileHash).toBe(
+      createHash('sha256')
+        .update(readFileSync(path.join(workspace, name)))
+        .digest('hex'),
+    );
+  });
+
+  it('still rejects invalid UTF-8 files in the diff editor', async () => {
+    const name = 'latin1.txt';
+    writeFileSync(path.join(workspace, name), Buffer.from([0x61, 0xff, 0x62, 0x0a]));
+    await expect(core!.git.readDiffEdit(worktreeId, name, 'unstaged')).rejects.toMatchObject({
+      code: 'diff_edit_unsupported',
+    });
+  });
 });
 
 describe('stage and unstage from the diff panel', () => {
