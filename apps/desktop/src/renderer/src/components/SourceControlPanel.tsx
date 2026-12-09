@@ -33,6 +33,7 @@ import type { Notify } from '../hooks/useAppBootstrap';
 import type { CenterSurface } from '../state/centerTabs';
 import type { GitFileView, GitSelection, GitSide } from '../state/gitSnapshot';
 import {
+  BranchIcon,
   CompareArrowsIcon,
   DiffSplitIcon,
   ListFlatIcon,
@@ -88,6 +89,8 @@ interface SourceControlPanelProps {
   onInspectBranch?: (ref: string) => void;
   onOpenHistory: () => void;
   onOpenCompare: () => void;
+  /** Opens the `Branches` subview of this section; omitted without subviews. */
+  onOpenBranches?: () => void;
   /**
    * A row the list should focus after coming back from a patch. Optional now
    * that the list stays on screen next to the patch in the center.
@@ -263,17 +266,21 @@ export interface SourceControlWorkbenchBarProps {
   onOpenDiff: () => void;
   onOpenGraph: () => void;
   onOpenCompare: () => void;
+  /** Opens the `Branches` subview; omitted when the panel has none. */
+  onOpenBranches?: () => void;
 }
 
 /**
- * `Open diff`, `Graph` and `Compare` as three equal quiet buttons above the
- * commit block: each one opens a center surface instead of widening the panel.
+ * `Open diff`, `Graph`, `Compare` and `Branches` as four equal quiet buttons
+ * above the commit block: each one opens a center surface or a subview instead
+ * of widening the panel.
  */
 export function SourceControlWorkbenchBar({
   hasSelection,
   onOpenDiff,
   onOpenGraph,
   onOpenCompare,
+  onOpenBranches,
 }: SourceControlWorkbenchBarProps) {
   return (
     <div className="sc-workbench-bar" role="group" aria-label="Workbench">
@@ -308,6 +315,18 @@ export function SourceControlWorkbenchBar({
         <CompareArrowsIcon size={12} />
         <span>Compare</span>
       </button>
+      {onOpenBranches ? (
+        <button
+          type="button"
+          className="sc-nav-btn"
+          data-testid="sc-open-branches"
+          title="Browse and manage local and remote branches"
+          onClick={onOpenBranches}
+        >
+          <BranchIcon size={12} />
+          <span>Branches</span>
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -348,6 +367,7 @@ export function SourceControlPanel({
   onInspectBranch,
   onOpenHistory,
   onOpenCompare,
+  onOpenBranches,
   initialFocus = null,
   sessions = [],
   selectedSessionId = null,
@@ -749,6 +769,20 @@ export function SourceControlPanel({
     [hasHead, performDiscard, stagedPaths, taskId],
   );
 
+  /**
+   * The branch name is copied through the client, so the toast names exactly
+   * what landed on the clipboard, wherever the header and the switcher ask.
+   */
+  const copyBranch = useCallback(
+    (branch: string) => {
+      void client
+        .invoke('clipboard.write', { text: branch })
+        .then(() => onNotify('info', `Copied ${branch}`))
+        .catch((error: unknown) => onNotify('error', errorMessage(error)));
+    },
+    [client, onNotify],
+  );
+
   const commit = useCallback(() => {
     if (!taskId) return;
     const message = memory.draft.trim();
@@ -904,8 +938,10 @@ export function SourceControlPanel({
         onInspectBranch={inspectBranch}
         onOpenHistory={onOpenHistory}
         onOpenCompare={onOpenCompare}
+        onOpenBranches={onOpenBranches}
         onSwitchBranch={switchBranch}
         onCreateBranch={createBranch}
+        onCopyBranch={copyBranch}
       />
 
       {sequencer.operation !== null ? (
@@ -1010,6 +1046,7 @@ export function SourceControlPanel({
         onOpenDiff={onOpenDiff}
         onOpenGraph={openGraph}
         onOpenCompare={onOpenCompare}
+        {...(onOpenBranches ? { onOpenBranches } : {})}
       />
 
       <CommitBox

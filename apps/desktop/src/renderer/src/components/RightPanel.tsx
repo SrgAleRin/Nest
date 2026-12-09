@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -15,6 +16,7 @@ import type {
   Task,
 } from '@nest/shared';
 import { ComparePanel } from './ComparePanel';
+import { BranchesPanel } from './BranchesPanel';
 import { FilesPanel } from './FilesPanel';
 import { HarnessHistory } from './HarnessHistory';
 import { PluginPanelView } from './PluginPanelView';
@@ -40,7 +42,7 @@ import {
  * the center workbench owns them now, so the column keeps the change list next
  * to the patch instead of replacing it.
  */
-export type BuiltInRightTab = 'files' | 'source-control' | 'sessions' | 'compare';
+export type BuiltInRightTab = 'files' | 'source-control' | 'sessions' | 'compare' | 'branches';
 
 /** A tab that shows one plugin panel: `plugin:<extensionId>/<panelId>`. */
 export type PluginRightTab = `plugin:${string}`;
@@ -154,7 +156,16 @@ export function RightPanel(props: RightPanelProps) {
   const tab = props.tab;
   const setTab = props.onTabChange;
   const taskId = props.task?.id ?? null;
-  const subview = tab === 'compare' ? tab : null;
+  const subview = tab === 'compare' || tab === 'branches' ? tab : null;
+  /**
+   * The pair `Compare with current` in `Branches` asked for. The nonce makes the
+   * same pair apply again once the user changed the pickers by hand.
+   */
+  const [compareSeed, setCompareSeed] = useState<{
+    base: string;
+    head: string;
+    nonce: number;
+  } | null>(null);
   const railButtonRef = useRef<HTMLButtonElement | null>(null);
   const wasOpen = useRef(props.open);
 
@@ -343,12 +354,14 @@ export function RightPanel(props: RightPanelProps) {
         role="tabpanel"
         aria-labelledby={labelledBy}
       >
-        {subview === 'compare' ? (
+        {subview !== null ? (
           <div className="right-subhead">
             <button type="button" className="mini-btn" onClick={backToList}>
               ← Source Control
             </button>
-            <span className="right-subhead-title">Compare</span>
+            <span className="right-subhead-title">
+              {subview === 'branches' ? 'Branches' : 'Compare'}
+            </span>
           </div>
         ) : null}
 
@@ -373,6 +386,7 @@ export function RightPanel(props: RightPanelProps) {
             onOpenGraph={() => props.onOpenGraph()}
             onOpenHistory={() => props.onOpenGraph({ scope: 'head' })}
             onOpenCompare={() => setTab('compare')}
+            onOpenBranches={() => setTab('branches')}
           />
         ) : null}
 
@@ -414,6 +428,35 @@ export function RightPanel(props: RightPanelProps) {
             onOpenCommit={(hash) => props.onOpenGraph({ commitHash: hash })}
             onOpenDiff={props.onOpenCompareDiff}
             onNotify={props.onNotify}
+            initialSelection={compareSeed}
+          />
+        ) : null}
+
+        {subview === 'branches' ? (
+          <BranchesPanel
+            key={`${taskId ?? 'none'}:branches`}
+            client={props.client}
+            task={props.task}
+            refreshKey={props.refreshKey}
+            onChanged={props.onGitChanged}
+            onNotify={props.onNotify}
+            sessions={props.sessions}
+            selectedSessionId={props.selectedSessionId}
+            harnesses={props.harnesses}
+            newSessionDefault={props.newSessionDefault ?? 'ask'}
+            onSelectSession={props.onSelectSession}
+            onStartSession={props.onStartSession}
+            onActivateSurface={props.onActivateSurface}
+            onOpenGraph={props.onOpenGraph}
+            onOpenCompare={(base, head) => {
+              setCompareSeed((previous) => ({
+                base,
+                head,
+                nonce: (previous?.nonce ?? 0) + 1,
+              }));
+              setTab('compare');
+            }}
+            {...(props.onOpenConflict ? { onOpenConflict: props.onOpenConflict } : {})}
           />
         ) : null}
 

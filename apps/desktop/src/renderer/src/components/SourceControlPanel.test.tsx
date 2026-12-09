@@ -125,11 +125,15 @@ function noticeMarkup(patch: Partial<StatusLimitsNoticeProps> = {}): string {
   return markup(StatusLimitsNotice(props));
 }
 
-function barTree(hasSelection = false): {
+function barTree(
+  hasSelection = false,
+  onOpenBranches?: () => void,
+): {
   tree: unknown;
   onOpenDiff: ReturnType<typeof vi.fn>;
   onOpenGraph: ReturnType<typeof vi.fn>;
   onOpenCompare: ReturnType<typeof vi.fn>;
+  onOpenBranches: (() => void) | undefined;
 } {
   const onOpenDiff = vi.fn();
   const onOpenGraph = vi.fn();
@@ -139,12 +143,14 @@ function barTree(hasSelection = false): {
     onOpenDiff,
     onOpenGraph,
     onOpenCompare,
+    ...(onOpenBranches === undefined ? {} : { onOpenBranches }),
   };
   return {
     tree: SourceControlWorkbenchBar(props),
     onOpenDiff,
     onOpenGraph,
     onOpenCompare,
+    onOpenBranches,
   };
 }
 
@@ -296,6 +302,19 @@ describe('source control workbench bar', () => {
   it('names the patch a selected row opens', () => {
     expect(markup(barTree(false).tree)).toContain('title="Open the worktree diff of this task"');
     expect(markup(barTree(true).tree)).toContain('title="Open the patch of the selected file"');
+  });
+
+  it('adds the Branches shortcut only when the panel has a subview to open', () => {
+    expect(markup(barTree().tree)).not.toContain('sc-open-branches');
+
+    const onOpenBranches = vi.fn();
+    const bar = barTree(false, onOpenBranches);
+    const html = markup(bar.tree);
+    expect(html).toContain('data-testid="sc-open-branches"');
+    expect(html).toContain('>Branches<');
+    expect(html).toContain('title="Browse and manage local and remote branches"');
+    clickable(bar.tree, 'Branches')?.();
+    expect(onOpenBranches).toHaveBeenCalledTimes(1);
   });
 });
 

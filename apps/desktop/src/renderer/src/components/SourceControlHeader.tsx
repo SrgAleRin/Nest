@@ -29,6 +29,8 @@ interface SourceControlHeaderProps {
   onInspectBranch?: (ref: string) => void;
   onOpenHistory: () => void;
   onOpenCompare: () => void;
+  /** Opens the `Branches` subview; omitted when the panel has no subviews. */
+  onOpenBranches?: () => void;
   onSwitchBranch: (branch: string) => void;
   onCreateBranch: (name: string) => void;
   /** Copies the current branch name; omitted when the panel has no clipboard. */
@@ -57,6 +59,7 @@ export function SourceControlHeader({
   onInspectBranch,
   onOpenHistory,
   onOpenCompare,
+  onOpenBranches,
   onSwitchBranch,
   onCreateBranch,
   onCopyBranch,
@@ -125,6 +128,16 @@ export function SourceControlHeader({
               { id: 'graph', label: 'Git graph (all branches)', onSelect: onOpenGraph },
               { id: 'history', label: 'History', onSelect: onOpenHistory },
               { id: 'compare', label: 'Compare branches', onSelect: onOpenCompare },
+              ...(onOpenBranches
+                ? [
+                    {
+                      id: 'branches',
+                      label: 'Branches',
+                      detail: 'Checkout, rebase, merge, cherry-pick and delete',
+                      onSelect: onOpenBranches,
+                    },
+                  ]
+                : []),
               {
                 id: 'fetch',
                 label: 'Fetch from remote',

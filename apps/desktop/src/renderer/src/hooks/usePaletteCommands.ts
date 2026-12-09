@@ -347,6 +347,17 @@ export function usePaletteCommands({
         setRightTab('compare');
       },
     });
+    paletteCommands.push({
+      id: 'panel:branches',
+      title: 'Show Branches panel',
+      detail: 'right column',
+      keywords: 'tab switch right column branches checkout rebase merge cherry-pick',
+      kind: 'action',
+      run: () => {
+        rightLayout.openPanel();
+        setRightTab('branches');
+      },
+    });
     if (selectedTask) {
       paletteCommands.push({
         id: 'center:diff',

@@ -1090,6 +1090,11 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           setRightTab('sessions');
           rightLayout.openPanel();
         }}
+        onCopyBranch={(branch) => copyText(branch, 'Branch name')}
+        onOpenBranches={() => {
+          setRightTab('branches');
+          rightLayout.openPanel();
+        }}
         onRevealWorkspace={() => {
           if (selectedTask) revealTask(selectedTask);
         }}

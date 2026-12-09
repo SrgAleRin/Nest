@@ -33,6 +33,11 @@ interface ComparePanelProps {
    * `Diff`. Omitted when the panel runs on its own: the rows then stay inert.
    */
   onOpenDiff?: (target: CompareDiffTarget) => void;
+  /**
+   * A pair another panel asked for — `Compare with current` in `Branches`.
+   * `nonce` makes the same pair apply again after the user changed it by hand.
+   */
+  initialSelection?: { base: string; head: string; nonce: number } | null;
 }
 
 type Selection = CompareSelection;
@@ -50,6 +55,7 @@ export function ComparePanel({
   onOpenCommit,
   onNotify,
   onOpenDiff,
+  initialSelection = null,
 }: ComparePanelProps) {
   const taskId = task?.id ?? null;
   const store = useGitSnapshotStore();
@@ -127,6 +133,22 @@ export function ComparePanel({
     setSelection(next);
     void runCompare(next);
   }, [branches, runCompare]);
+
+  /**
+   * A seed from another panel wins over the branch-derived pair and over a pair
+   * the user picked by hand: they asked for this exact comparison. The nonce is
+   * what re-applies a pair whose two sides did not change.
+   */
+  const seedNonce = useRef(0);
+  useEffect(() => {
+    if (!initialSelection || initialSelection.nonce === seedNonce.current) return;
+    seedNonce.current = initialSelection.nonce;
+    touched.current = true;
+    const next: Selection = { base: initialSelection.base, head: initialSelection.head };
+    current.current = next;
+    setSelection(next);
+    void runCompare(next);
+  }, [initialSelection, runCompare]);
 
   /** Re-reads the comparison; the branch list refreshes with the snapshot. */
   const refresh = useCallback(() => {

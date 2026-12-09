@@ -84,6 +84,7 @@ function render(patch: {
   stale?: boolean;
   branchesError?: string | null;
   onCopyBranch?: (branch: string) => void;
+  onOpenBranches?: () => void;
 }): string {
   return renderToStaticMarkup(
     <SourceControlHeader
@@ -105,6 +106,7 @@ function render(patch: {
       onSwitchBranch={noop}
       onCreateBranch={noop}
       {...(patch.onCopyBranch ? { onCopyBranch: patch.onCopyBranch } : {})}
+      {...(patch.onOpenBranches ? { onOpenBranches: patch.onOpenBranches } : {})}
     />,
   );
 }
@@ -212,5 +214,13 @@ describe('source control head markup', () => {
       status: status({ branch: 'HEAD' }),
     });
     expect(html).not.toContain('data-testid="copy-current-branch"');
+  });
+
+  it('keeps the menu trigger when the panel can open the Branches subview', () => {
+    // The menu items only exist once the menu is open, so the trigger is what
+    // the head promises: the entry list itself is `PanelMenu`'s own contract.
+    const top = topRow(render({ onOpenBranches: noop }));
+    expect(top).toContain('class="icon-btn panel-menu-trigger"');
+    expect(top).toContain('aria-label="More source control actions"');
   });
 });
