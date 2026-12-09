@@ -58,6 +58,16 @@ export function relativeTime(iso: string): string {
   return `${days}d ago`;
 }
 
+/** Full commit message: subject, plus body separated by a blank line when present. */
+export function formatCommitMessage(commit: { subject: string; body?: string }): string {
+  const subject = commit.subject.trim();
+  const body = (commit.body ?? '').trim();
+  if (!subject && !body) return '';
+  if (!body) return subject;
+  if (!subject) return body;
+  return `${subject}\n\n${body}`;
+}
+
 /**
  * `exact` promises one specific conversation, `heuristic` is a guess that the
  * user may still ask for, `latest` has no id at all.
