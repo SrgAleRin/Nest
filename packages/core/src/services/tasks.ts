@@ -1228,6 +1228,17 @@ export class TaskService {
     if (task.branch === checkout?.branch) return;
     if (task.branch === project.defaultBaseRef) return;
     if (!(await branchExists(project.path, task.branch))) return;
+    // An interrupted removal leaves the metadata of a worktree whose directory
+    // is gone, and that entry still names this branch as checked out there.
+    // Prune drops entries of missing directories — a locked worktree survives
+    // prune and keeps blocking the delete — so the listing is read afterwards.
+    await gitOrNull(project.path, ['worktree', 'prune']);
+    if (await this.branchInUse(project.path, task.branch, project.id)) return;
+    await gitOrNull(project.path, ['branch', '-D', task.branch]);
+    // A ref lock git could not take on the first try leaves the branch behind
+    // without an error worth reporting; one more attempt settles it.
+    if (!(await branchExists(project.path, task.branch))) return;
+    await gitOrNull(project.path, ['worktree', 'prune']);
     if (await this.branchInUse(project.path, task.branch, project.id)) return;
     await gitOrNull(project.path, ['branch', '-D', task.branch]);
   }

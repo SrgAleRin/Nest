@@ -285,6 +285,33 @@ describe('task removal', () => {
     );
   });
 
+  it('deletes the branch even when stale worktree metadata still names it', async () => {
+    if (!core) throw new Error('core was not created');
+    const { project, repoPath } = await addProject('stale-branch-metadata');
+    const task = await core.tasks.create({
+      projectId: project.id,
+      title: 'Stale branch metadata',
+      setupScript: null,
+    });
+
+    // An interrupted removal can leave git's admin directory of a worktree whose
+    // folder is already gone; that entry keeps naming the branch as checked out
+    // there, which used to keep `git branch -D` away from it forever.
+    const adminDir = path.join(repoPath, '.git', 'worktrees', 'ghost');
+    mkdirSync(adminDir, { recursive: true });
+    writeFileSync(path.join(adminDir, 'gitdir'), path.join(repoPath, 'ghost', '.git'), 'utf8');
+    writeFileSync(path.join(adminDir, 'HEAD'), `ref: refs/heads/${task.branch}
+`, 'utf8');
+    expect(git(['worktree', 'list', '--porcelain'], repoPath)).toContain(
+      `branch refs/heads/${task.branch}`,
+    );
+
+    await core.tasks.remove(task.id, { force: true, deleteBranch: true });
+
+    expect(() => core!.tasks.get(task.id)).toThrow(/not found/);
+    expect(git(['branch', '--list', task.branch], repoPath)).toBe('');
+  });
+
   it('refuses to remove the main checkout', async () => {
     if (!core) throw new Error('core was not created');
     const { project } = await addProject('immutable-checkout');
