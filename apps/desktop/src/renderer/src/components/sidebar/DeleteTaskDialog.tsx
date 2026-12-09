@@ -59,7 +59,8 @@ export function summarizeDeleteRisk(
     warning,
     canDeleteBranch: branchBlockedReason === null,
     branchBlockedReason,
-    confirmLabel: dirtyFiles.length > 0 ? 'Force delete worktree' : 'Delete worktree',
+    confirmLabel:
+      dirtyFiles.length > 0 || status === null ? 'Force delete worktree' : 'Delete worktree',
     statusUnknown: status === null,
   };
 }
@@ -244,7 +245,7 @@ export function DeleteTaskDialog({
             onClick={() => {
               if (loading) return;
               onConfirm({
-                force: risk.dirtyFiles.length > 0,
+                force: risk.dirtyFiles.length > 0 || risk.statusUnknown,
                 deleteBranch: deleteBranch && risk.canDeleteBranch,
               });
             }}

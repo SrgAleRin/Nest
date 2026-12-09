@@ -210,6 +210,81 @@ describe('task removal', () => {
     expect(core.tasks.get(task.id).id).toBe(task.id);
   });
 
+  it('removes an empty leftover folder that git no longer registers', async () => {
+    if (!core) throw new Error('core was not created');
+    const { project, repoPath } = await addProject('empty-remnant');
+    const task = await core.tasks.create({
+      projectId: project.id,
+      title: 'Empty remnant',
+      setupScript: null,
+    });
+
+    // Simulate a previous Windows removal where git stripped the worktree and
+    // unregistered it, leaving only an empty root folder behind.
+    git(['worktree', 'remove', '--force', task.workspacePath], repoPath);
+    mkdirSync(task.workspacePath, { recursive: true });
+    expect(git(['worktree', 'list', '--porcelain'], repoPath)).not.toContain(
+      gitPath(task.workspacePath),
+    );
+
+    await core.tasks.remove(task.id);
+
+    expect(existsSync(task.workspacePath)).toBe(false);
+    expect(() => core!.tasks.get(task.id)).toThrow(/not found/);
+  });
+
+  it('keeps a non-empty unregistered folder without force, and removes it with force', async () => {
+    if (!core) throw new Error('core was not created');
+    const { project, repoPath } = await addProject('non-empty-remnant');
+    const task = await core.tasks.create({
+      projectId: project.id,
+      title: 'Non-empty remnant',
+      setupScript: null,
+    });
+
+    git(['worktree', 'remove', '--force', task.workspacePath], repoPath);
+    mkdirSync(task.workspacePath, { recursive: true });
+    writeFileSync(path.join(task.workspacePath, 'untracked.txt'), 'keep me\n', 'utf8');
+
+    const failure = await failureOf(core.tasks.remove(task.id));
+    expect(failure.code).toBe('worktree_status_failed');
+    expect(existsSync(task.workspacePath)).toBe(true);
+    expect(core.tasks.get(task.id).id).toBe(task.id);
+
+    await core.tasks.remove(task.id, { force: true });
+
+    expect(existsSync(task.workspacePath)).toBe(false);
+    expect(() => core!.tasks.get(task.id)).toThrow(/not found/);
+  });
+
+  it('cleans up a broken worktree whose .git marker disappeared when forced, unless locked', async () => {
+    if (!core) throw new Error('core was not created');
+    const { project, repoPath } = await addProject('broken-registered-force');
+    const task = await core.tasks.create({
+      projectId: project.id,
+      title: 'Broken registered force',
+      setupScript: null,
+    });
+
+    // Locked + missing .git must still refuse removal so locks are respected.
+    git(['worktree', 'lock', task.workspacePath], repoPath);
+    rmSync(path.join(task.workspacePath, '.git'), { force: true });
+    const lockedFailure = await failureOf(core.tasks.remove(task.id, { force: true }));
+    expect(lockedFailure.code).toBe('worktree_remove_failed');
+    expect(existsSync(task.workspacePath)).toBe(true);
+    expect(core.tasks.get(task.id).id).toBe(task.id);
+
+    // Once unlocked, force removal prunes git's stale entry and removes the folder.
+    git(['worktree', 'unlock', task.workspacePath], repoPath);
+    await core.tasks.remove(task.id, { force: true });
+
+    expect(existsSync(task.workspacePath)).toBe(false);
+    expect(() => core!.tasks.get(task.id)).toThrow(/not found/);
+    expect(git(['worktree', 'list', '--porcelain'], repoPath)).not.toContain(
+      gitPath(task.workspacePath),
+    );
+  });
+
   it('refuses to remove the main checkout', async () => {
     if (!core) throw new Error('core was not created');
     const { project } = await addProject('immutable-checkout');

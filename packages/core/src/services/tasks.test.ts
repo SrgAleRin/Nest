@@ -50,4 +50,18 @@ describe('removeDirectoryBounded', () => {
     expect((error as NestError).code).toBe('worktree_remove_failed');
     expect((error as NestError).message).toContain(WORKTREE_PATH);
   });
+
+  it('wraps filesystem errors from rm as worktree_remove_failed', async () => {
+    mocks.rm.mockRejectedValue(Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }));
+
+    const error = await removeDirectoryBounded(WORKTREE_PATH).then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(NestError);
+    expect((error as NestError).code).toBe('worktree_remove_failed');
+    expect((error as NestError).message).toContain(WORKTREE_PATH);
+    expect((error as NestError).details).toContain('EBUSY');
+  });
 });

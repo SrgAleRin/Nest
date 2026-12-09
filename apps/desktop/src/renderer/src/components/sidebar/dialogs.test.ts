@@ -134,11 +134,11 @@ describe('summarizeDeleteRisk', () => {
     expect(risk.canDeleteBranch).toBe(true);
   });
 
-  it('reports an unreadable status without blocking the deletion', () => {
+  it('reports an unreadable status as a force delete without blocking the deletion', () => {
     const risk = summarizeDeleteRisk(null, project(), task());
     expect(risk.statusUnknown).toBe(true);
     expect(risk.dirtyFiles).toEqual([]);
-    expect(risk.confirmLabel).toBe('Delete worktree');
+    expect(risk.confirmLabel).toBe('Force delete worktree');
     expect(risk.warning).toBeNull();
   });
 });
