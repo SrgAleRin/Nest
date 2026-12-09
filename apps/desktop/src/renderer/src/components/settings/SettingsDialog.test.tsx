@@ -654,6 +654,18 @@ describe('placeSchemePopover', () => {
     expect(placement.maxHeight).toBeGreaterThan(200);
   });
 
+  it('caps maxHeight at the configured list ceiling so a long list scrolls instead of spanning the viewport', () => {
+    const placement = placeSchemePopover(
+      { left: 300, right: 500, top: 620, bottom: 650 },
+      { width: 320, height: 640 },
+      { width: 1440, height: 900 },
+    );
+    expect(placement.maxHeight).toBeLessThanOrEqual(280);
+    // Above the trigger, capped at 280px: 620 - 4 - 280 = 336 (never overlaps the trigger).
+    expect(placement.side).toBe('above');
+    expect(placement.top).toBe(336);
+  });
+
   it('clamps both edges to the window margin', () => {
     expect(
       placeSchemePopover(

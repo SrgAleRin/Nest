@@ -66,11 +66,13 @@ export function placeSchemePopover(
 ): PopoverPlacement {
   const roomBelow = viewport.height - anchor.bottom - POPOVER_GAP - POPOVER_MARGIN;
   const roomAbove = anchor.top - POPOVER_GAP - POPOVER_MARGIN;
-  const side = size.height <= roomBelow || roomBelow >= roomAbove ? 'below' : 'above';
+  const preferredHeight = Math.min(size.height, POPOVER_MAX_HEIGHT);
+  const side = preferredHeight <= roomBelow || roomBelow >= roomAbove ? 'below' : 'above';
   const room = side === 'below' ? roomBelow : roomAbove;
+  const maxHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(POPOVER_MIN_HEIGHT, room));
   const width = Math.min(size.width, Math.max(120, viewport.width - POPOVER_MARGIN * 2));
   const maxWidth = Math.max(POPOVER_MARGIN, viewport.width - width - POPOVER_MARGIN);
-  const height = Math.min(size.height, Math.max(POPOVER_MIN_HEIGHT, room));
+  const height = Math.min(size.height, maxHeight);
   const rawTop = side === 'below' ? anchor.bottom + POPOVER_GAP : anchor.top - POPOVER_GAP - height;
   return {
     left: Math.min(Math.max(POPOVER_MARGIN, anchor.right - width), maxWidth),
@@ -78,7 +80,7 @@ export function placeSchemePopover(
       Math.max(POPOVER_MARGIN, rawTop),
       Math.max(POPOVER_MARGIN, viewport.height - height - POPOVER_MARGIN),
     ),
-    maxHeight: Math.max(POPOVER_MIN_HEIGHT, room),
+    maxHeight,
     side,
   };
 }
