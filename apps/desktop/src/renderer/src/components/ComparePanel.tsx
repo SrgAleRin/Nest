@@ -7,7 +7,13 @@ import { TreeFileIcon } from './Icons';
 import { applyCompareSeed, type CompareSelection } from '../comparePanel';
 import { panelPhase } from '../panelState';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
-import { diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
+import {
+  diffStatusLetter,
+  diffStatusTone,
+  errorMessage,
+  formatCommitMessage,
+  shortHash,
+} from '../utils';
 
 /** The two revisions a file patch is opened between. */
 export interface CompareDiffTarget {
@@ -200,6 +206,17 @@ export function ComparePanel({
     onOpenDiff({ base: compare.base, head: compare.head, path: file.path });
   };
 
+  /** Copies a row's hash or full message; a refusal is a notification. */
+  async function copyText(text: string, message: string): Promise<void> {
+    if (text === '') return;
+    try {
+      await client.invoke('clipboard.write', { text });
+      onNotify('info', message);
+    } catch (copyError) {
+      onNotify('error', errorMessage(copyError));
+    }
+  }
+
   return (
     <div className="panel-scroll compare-panel">
       <div className="diff-head">
@@ -290,6 +307,10 @@ export function ComparePanel({
                   commit={commit}
                   compact
                   onSelect={() => onOpenCommit(commit.hash)}
+                  onCopyMessage={(row) =>
+                    void copyText(formatCommitMessage(row), 'Commit message copied')
+                  }
+                  onCopyHash={(row) => void copyText(row.hash, 'Commit hash copied')}
                 />
               ))
             )}

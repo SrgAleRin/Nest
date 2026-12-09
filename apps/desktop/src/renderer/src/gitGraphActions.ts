@@ -13,6 +13,8 @@ import { selectedInGraphOrder, selectionCount } from './gitGraphSelection';
 export type GraphActionId =
   | 'open-commit-diff'
   | 'ask-agent'
+  | 'copy-hash'
+  | 'copy-message'
   | 'checkout-commit'
   | 'create-branch'
   | 'cherry-pick'
@@ -179,6 +181,10 @@ export function graphActions(context: GraphActionContext): GraphActionDescriptor
   // working tree, on HEAD or on a merge in progress: one commit is enough.
   const askReason = count === 0 ? 'Select at least one commit to ask about it' : null;
 
+  // Copying reads the loaded rows and writes the clipboard, so it needs a
+  // selection and nothing else: no working tree, no HEAD, no operation.
+  const copyReason = count === 0 ? 'Select at least one commit to copy' : null;
+
   // A drop rewrites the branch ref itself, so it needs the same quiet workspace
   // as a series plus a local branch nobody shares.
   const branch = context.status?.branch ?? null;
@@ -223,6 +229,28 @@ export function graphActions(context: GraphActionContext): GraphActionDescriptor
           : `Ask an agent about the ${count} selected commits, in graph order`),
       enabled: askReason === null,
       disabledReason: askReason,
+    },
+    {
+      id: 'copy-hash',
+      label: count <= 1 ? 'Copy commit hash' : 'Copy commit hashes',
+      hint:
+        copyReason ??
+        (count <= 1
+          ? 'Copy the full commit hash to the clipboard'
+          : `Copy ${count} commit hashes to the clipboard`),
+      enabled: copyReason === null,
+      disabledReason: copyReason,
+    },
+    {
+      id: 'copy-message',
+      label: count <= 1 ? 'Copy commit message' : 'Copy commit messages',
+      hint:
+        copyReason ??
+        (count <= 1
+          ? 'Copy the full commit message to the clipboard'
+          : `Copy ${count} commit messages to the clipboard`),
+      enabled: copyReason === null,
+      disabledReason: copyReason,
     },
     {
       id: 'checkout-commit',

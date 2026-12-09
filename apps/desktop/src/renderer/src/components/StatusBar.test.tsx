@@ -222,7 +222,6 @@ function viewProps(patch: Partial<StatusBarViewProps> = {}): StatusBarViewProps 
     ...patch,
   };
 }
-
 const markup = (patch: Partial<StatusBarViewProps> = {}) =>
   renderToStaticMarkup(<StatusBarView {...viewProps(patch)} />);
 
@@ -410,6 +409,28 @@ describe('StatusBarView workspace side', () => {
     const button = findElement(branch, (props) => props.title === 'Open git graph')!;
     click(button.props)!();
     expect(onOpenGraph).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for the branch menu on a right click, and only when there is one', () => {
+    const onBranchMenu = vi.fn();
+    const element = tree({ onBranchMenu });
+    const branch = allByClass(element, 'status-item')[0]!;
+    const button = findElement(branch, (props) => props.title === 'Open git graph')!;
+    const open = button.props.onContextMenu as (event: {
+      preventDefault: () => void;
+      clientX: number;
+      clientY: number;
+    }) => void;
+    const preventDefault = vi.fn();
+    open({ preventDefault, clientX: 40, clientY: 12 });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(onBranchMenu).toHaveBeenCalledWith({ x: 40, y: 12 });
+
+    // Without the menu the button keeps its single left-click behaviour.
+    const plain = tree({});
+    const plainBranch = allByClass(plain, 'status-item')[0]!;
+    const plainButton = findElement(plainBranch, (props) => props.title === 'Open git graph')!;
+    expect(plainButton.props.onContextMenu).toBeUndefined();
   });
 
   it('renders the branch as a plain label when no workspace is selected', () => {

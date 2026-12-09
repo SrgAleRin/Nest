@@ -1867,6 +1867,18 @@ code,
   margin-left: auto;
 }
 
+/* Copy controls are quiet until the pointer is near them. */
+.branch-copy-btn {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  color: var(--dim);
+}
+
+.branch-copy-btn:hover {
+  color: var(--text);
+}
+
 .source-control-head-actions .sync-action {
   flex: 0 0 auto;
   height: calc(26px * var(--density));
@@ -2998,6 +3010,39 @@ code,
 
 .commit-row:hover {
   background: var(--panel-2);
+}
+
+/* A row with copy controls: the button keeps the width, the copies sit beside
+   it so a copy click never selects the commit. */
+.commit-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.commit-row-wrap > .commit-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.commit-row-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  opacity: 0.45;
+}
+
+.commit-row-wrap:hover .commit-row-actions,
+.commit-row-wrap:focus-within .commit-row-actions {
+  opacity: 1;
+}
+
+.commit-row-copy {
+  color: var(--dim);
+}
+
+.commit-row-copy:hover:not(:disabled) {
+  color: var(--text);
 }
 
 .commit-subject {
@@ -5780,6 +5825,15 @@ code,
   font-size: calc(11.5px * var(--text-scale));
 }
 
+.branch-row .branch-copy {
+  flex: 0 0 auto;
+  color: var(--dim);
+}
+
+.branch-row .branch-copy:hover:not(:disabled) {
+  color: var(--text);
+}
+
 .branch-menu-search {
   padding: 2px 2px 6px;
 }
@@ -6875,6 +6929,28 @@ code,
   cursor: pointer;
 }
 
+/* One picker row: the option keeps the width, the copy control sits beside it. */
+.graph-ref-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.graph-ref-row > .graph-ref-option {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.graph-ref-copy {
+  flex: 0 0 auto;
+  color: var(--dim);
+}
+
+.graph-ref-copy:hover:not(:disabled) {
+  color: var(--text);
+}
+
 .graph-ref-option:hover,
 .graph-ref-option:focus-visible {
   background: var(--surface-hover);
@@ -7599,6 +7675,28 @@ code,
 }
 
 .graph-copy-hash:hover {
+  color: var(--text);
+}
+
+/* The hash keeps its own line; the message copy sits beside it. */
+.graph-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.graph-copy-row > .graph-copy-hash {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.graph-copy-message {
+  flex: 0 0 auto;
+  color: var(--dim);
+}
+
+.graph-copy-message:hover:not(:disabled) {
   color: var(--text);
 }
 

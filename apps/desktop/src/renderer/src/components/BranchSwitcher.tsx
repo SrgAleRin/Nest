@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GitBranch, GitBranches } from '@nest/shared';
-import { BranchIcon, ChevronIcon } from './Icons';
+import { BranchIcon, ChevronIcon, CopyIcon } from './Icons';
 
 interface BranchSwitcherProps {
   branches: GitBranches | null;
@@ -9,6 +9,8 @@ interface BranchSwitcherProps {
   onCreate: (name: string) => void;
   /** Opens a branch read-only in the center `Graph`, without switching. */
   onInspect?: (ref: string) => void;
+  /** Copies a branch name; the panel that owns the clipboard passes it. */
+  onCopyBranch?: (branch: string) => void;
 }
 
 /**
@@ -23,6 +25,7 @@ export function BranchSwitcher({
   onSwitch,
   onCreate,
   onInspect,
+  onCopyBranch,
 }: BranchSwitcherProps) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
@@ -89,6 +92,7 @@ export function BranchSwitcher({
         branch.worktreePath && !branch.current ? refuse(branch) : choose(branch.name)
       }
       {...(onInspect ? { onInspect: () => inspect(branch.name) } : {})}
+      {...(onCopyBranch ? { onCopy: () => onCopyBranch(branch.name) } : {})}
     />
   );
 
@@ -175,16 +179,23 @@ export function BranchSwitcher({
   );
 }
 
-function BranchRow({
+/**
+ * One branch row: the switch target, the `Inspect` way around a taken branch
+ * and, when the panel has a clipboard, a copy of the name. Exported so the
+ * markup of a row can be pinned without opening the menu.
+ */
+export function BranchRow({
   branch,
   busy,
   onSelect,
   onInspect,
+  onCopy,
 }: {
   branch: GitBranch;
   busy: boolean;
   onSelect: () => void;
   onInspect?: () => void;
+  onCopy?: () => void;
 }) {
   const taken = branch.worktreePath !== null && !branch.current;
   return (
@@ -213,6 +224,22 @@ function BranchRow({
           onClick={onInspect}
         >
           Inspect
+        </button>
+      ) : null}
+      {onCopy ? (
+        <button
+          type="button"
+          className="icon-btn tiny branch-copy"
+          data-testid="branch-copy"
+          title={`Copy ${branch.name}`}
+          aria-label={`Copy branch name ${branch.name}`}
+          onClick={(event) => {
+            // The menu stays open: copying is not a choice of branch.
+            event.stopPropagation();
+            onCopy();
+          }}
+        >
+          <CopyIcon size={11} />
         </button>
       ) : null}
     </div>

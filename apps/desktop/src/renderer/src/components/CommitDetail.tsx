@@ -10,12 +10,24 @@ import type {
   NestClient,
 } from '@nest/shared';
 import { FileTree } from './FileTree';
-import { FileTextIcon, TreeFileIcon } from './Icons';
+import { CopyIcon, FileTextIcon, TreeFileIcon } from './Icons';
 import { highlightHunk, tokenStyle, type HunkHighlight } from '../highlight';
-import { absoluteTime, diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
+import {
+  absoluteTime,
+  diffStatusLetter,
+  diffStatusTone,
+  errorMessage,
+  formatCommitMessage,
+  shortHash,
+} from '../utils';
 
 /** One commit with an aria-label and a copyable hash. */
 const MAX_PATCH_LINES = 2000;
+
+/** The ref without the decorations `git log --decorate` adds. */
+function refName(ref: string): string {
+  return ref.replace(/^(HEAD -> |tag: )/, '');
+}
 
 /** A summary row has no patch; the History view still passes full `DiffFile`s. */
 export type CommitDetailFile = CommitFileChange | DiffFile;
@@ -103,6 +115,31 @@ export function CommitDetailView({
     }
   }
 
+  /** The whole message: subject, a blank line, then the body when it has one. */
+  async function copyMessage(): Promise<void> {
+    const text = formatCommitMessage(commit);
+    if (!text) return;
+    try {
+      await client.invoke('clipboard.write', { text });
+      onNotify('info', 'Commit message copied');
+    } catch (error) {
+      onNotify('error', errorMessage(error));
+    }
+  }
+
+  /** A ref badge copies its plain name: no `HEAD -> ` and no `tag: ` prefix. */
+  async function copyRef(ref: string): Promise<void> {
+    const text = refName(ref);
+    try {
+      await client.invoke('clipboard.write', { text });
+      onNotify('info', 'Branch name copied');
+    } catch (error) {
+      onNotify('error', errorMessage(error));
+    }
+  }
+
+  const messageCopyable = formatCommitMessage(commit) !== '';
+
   if (inspector) {
     return (
       <div className="panel-scroll commit-detail graph-inspector" ref={scrollRef}>
@@ -130,26 +167,29 @@ export function CommitDetailView({
             <br />
             {absoluteTime(commit.authoredAt)}
           </div>
-          <button
-            type="button"
-            className="commit-detail-hash graph-copy-hash"
-            title="Copy commit hash"
-            aria-label={`Copy commit hash ${commit.hash}`}
-            onClick={() => void copyHash()}
-          >
-            <code>{commit.hash}</code>
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              aria-hidden="true"
+          <div className="graph-copy-row">
+            <button
+              type="button"
+              className="commit-detail-hash graph-copy-hash"
+              title="Copy commit hash"
+              aria-label={`Copy commit hash ${commit.hash}`}
+              onClick={() => void copyHash()}
             >
-              <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
-              <path d="M3.5 10.5h-.1A1.4 1.4 0 0 1 2 9.1V3.4A1.4 1.4 0 0 1 3.4 2h5.7a1.4 1.4 0 0 1 1.4 1.4v.1" />
-            </svg>
-          </button>
+              <code>{commit.hash}</code>
+              <CopyIcon size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn tiny graph-copy-message"
+              data-testid="commit-copy-message"
+              title="Copy commit message"
+              aria-label="Copy commit message"
+              disabled={!messageCopyable}
+              onClick={() => void copyMessage()}
+            >
+              <CopyIcon size={12} />
+            </button>
+          </div>
           {commit.parents.length > 0 ? (
             <div className="graph-inspector-parents">
               <span>{commit.parents.length === 1 ? 'Parent' : 'Parents'}</span>
@@ -167,9 +207,16 @@ export function CommitDetailView({
                   key={ref}
                   type="button"
                   className="graph-badge"
+                  title={`${refName(ref)} — right-click to copy the name`}
                   onClick={() => onOpenRef(ref)}
+                  onContextMenu={(event) => {
+                    // The right click copies the name; the left one opens it.
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void copyRef(ref);
+                  }}
                 >
-                  {ref.replace(/^(HEAD -> |tag: )/, '')}
+                  {refName(ref)}
                 </button>
               ))}
             </div>
@@ -252,6 +299,17 @@ export function CommitDetailView({
           onClick={() => void copyHash()}
         >
           {shortHash(commit.hash, 10)}
+        </button>
+        <button
+          type="button"
+          className="icon-btn tiny"
+          data-testid="commit-copy-message"
+          title="Copy commit message"
+          aria-label="Copy commit message"
+          disabled={!messageCopyable}
+          onClick={() => void copyMessage()}
+        >
+          <CopyIcon size={12} />
         </button>
         {actionsMenu ? <div className="commit-detail-menu">{actionsMenu}</div> : null}
       </div>

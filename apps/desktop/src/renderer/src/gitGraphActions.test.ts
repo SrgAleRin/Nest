@@ -113,6 +113,8 @@ describe('graph action availability', () => {
     expect(list.map((action) => action.id)).toEqual([
       'open-commit-diff',
       'ask-agent',
+      'copy-hash',
+      'copy-message',
       'checkout-commit',
       'create-branch',
       'cherry-pick',
@@ -211,6 +213,55 @@ describe('graph action availability', () => {
     expect(byId('open-commit-diff')).toBeDefined();
     expect(runnableAction(actions(), 'open-commit-diff')?.id).toBe('open-commit-diff');
     expect(runnableAction(actions(EMPTY_GRAPH_SELECTION), 'open-commit-diff')).toBeNull();
+  });
+});
+
+describe('copy actions', () => {
+  function copyAction(
+    id: 'copy-hash' | 'copy-message',
+    selection: GraphSelection = selectSingle(EMPTY_GRAPH_SELECTION, 'c9'),
+    status: GitStatus | null = CLEAN,
+    extra: { operation?: string | null; detached?: boolean } = {},
+  ) {
+    return graphActions({ selection, commits: COMMITS, status, ...extra }).find(
+      (action) => action.id === id,
+    );
+  }
+
+  it('is unavailable without a selection', () => {
+    for (const id of ['copy-hash', 'copy-message'] as const) {
+      const action = copyAction(id, EMPTY_GRAPH_SELECTION);
+      expect(action?.enabled).toBe(false);
+      expect(action?.disabledReason).toBe('Select at least one commit to copy');
+    }
+  });
+
+  it('stays available on a dirty tree, a detached HEAD and a merge in progress', () => {
+    for (const status of [DIRTY, CONFLICTED, null]) {
+      const action = copyAction('copy-message', undefined, status, {
+        detached: true,
+        operation: 'rebase',
+      });
+      expect(action?.enabled).toBe(true);
+      expect(action?.disabledReason).toBeNull();
+    }
+  });
+
+  it('names one commit in the singular and several in the plural', () => {
+    expect(copyAction('copy-hash')?.label).toBe('Copy commit hash');
+    expect(copyAction('copy-hash')?.hint).toBe('Copy the full commit hash to the clipboard');
+    expect(copyAction('copy-message')?.label).toBe('Copy commit message');
+    expect(copyAction('copy-message')?.hint).toBe('Copy the full commit message to the clipboard');
+
+    const many: GraphSelection = {
+      activeHash: 'c7',
+      selectedHashes: ['c9', 'c8', 'c7'],
+      anchorHash: 'c9',
+    };
+    expect(copyAction('copy-hash', many)?.label).toBe('Copy commit hashes');
+    expect(copyAction('copy-hash', many)?.hint).toBe('Copy 3 commit hashes to the clipboard');
+    expect(copyAction('copy-message', many)?.label).toBe('Copy commit messages');
+    expect(copyAction('copy-message', many)?.hint).toBe('Copy 3 commit messages to the clipboard');
   });
 });
 

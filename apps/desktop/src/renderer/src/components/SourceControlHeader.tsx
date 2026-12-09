@@ -2,7 +2,7 @@ import type { GitBranches, GitStatus, Task } from '@nest/shared';
 import { Badge } from '@nest/ui';
 import { BranchSwitcher } from './BranchSwitcher';
 import { PanelMenu } from './PanelMenu';
-import { RefreshIcon } from './Icons';
+import { CopyIcon, RefreshIcon } from './Icons';
 import {
   syncBusyLabel,
   trackSummary,
@@ -31,6 +31,8 @@ interface SourceControlHeaderProps {
   onOpenCompare: () => void;
   onSwitchBranch: (branch: string) => void;
   onCreateBranch: (name: string) => void;
+  /** Copies the current branch name; omitted when the panel has no clipboard. */
+  onCopyBranch?: (branch: string) => void;
 }
 
 /**
@@ -57,12 +59,17 @@ export function SourceControlHeader({
   onOpenCompare,
   onSwitchBranch,
   onCreateBranch,
+  onCopyBranch,
 }: SourceControlHeaderProps) {
   const remoteCount = branches?.remotes.length ?? 0;
   const canPush = remoteCount > 0 && !(branches?.detached ?? false) && !(branches?.unborn ?? false);
   const canPublish = canPush && !status?.upstream;
   const track = trackSummary(status);
   const note = plan.disabledReason ?? plan.detail;
+  // A detached HEAD is no branch name, so there is nothing to copy.
+  const currentBranchName =
+    branches?.current ??
+    (status?.branch && status.branch !== 'HEAD' && !branches?.detached ? status.branch : null);
 
   return (
     <div className="source-control-head" data-testid="source-control-head">
@@ -73,7 +80,21 @@ export function SourceControlHeader({
           onSwitch={onSwitchBranch}
           onCreate={onCreateBranch}
           {...(onInspectBranch ? { onInspect: onInspectBranch } : {})}
+          {...(onCopyBranch ? { onCopyBranch } : {})}
         />
+
+        {onCopyBranch && currentBranchName !== null ? (
+          <button
+            type="button"
+            className="icon-btn branch-copy-btn"
+            data-testid="copy-current-branch"
+            title={`Copy branch name (${currentBranchName})`}
+            aria-label={`Copy branch name ${currentBranchName}`}
+            onClick={() => onCopyBranch(currentBranchName)}
+          >
+            <CopyIcon size={12} />
+          </button>
+        ) : null}
 
         <div className="source-control-head-actions">
           <button

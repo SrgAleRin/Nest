@@ -454,6 +454,16 @@ export function TagIcon({ size = 14 }: IconProps) {
   );
 }
 
+/** Two sheets: the clipboard copy of a branch name, a hash or a message. */
+export function CopyIcon({ size = 14, className }: IconProps) {
+  return (
+    <svg {...svgProps(size)} className={className}>
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path d="M3.5 10.5h-.1A1.4 1.4 0 0 1 2 9.1V3.4A1.4 1.4 0 0 1 3.4 2h5.7a1.4 1.4 0 0 1 1.4 1.4v.1" />
+    </svg>
+  );
+}
+
 /** Diagonal corner arrows: grow the small editor into the full one. */
 export function MaximizeIcon({ size = 14 }: IconProps) {
   return (

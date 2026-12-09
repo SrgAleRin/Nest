@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { GitBranches, GitStatus, Task } from '@nest/shared';
 import { SourceControlHeader } from './SourceControlHeader';
@@ -83,6 +83,7 @@ function render(patch: {
   pendingSync?: 'fetch' | 'pull' | 'push' | 'publish' | null;
   stale?: boolean;
   branchesError?: string | null;
+  onCopyBranch?: (branch: string) => void;
 }): string {
   return renderToStaticMarkup(
     <SourceControlHeader
@@ -103,6 +104,7 @@ function render(patch: {
       onOpenCompare={noop}
       onSwitchBranch={noop}
       onCreateBranch={noop}
+      {...(patch.onCopyBranch ? { onCopyBranch: patch.onCopyBranch } : {})}
     />,
   );
 }
@@ -190,5 +192,25 @@ describe('source control head markup', () => {
     expect(broken).toContain('Branches could not be read');
     expect(broken).toContain('>Retry<');
     expect(render({ stale: true })).toContain('Showing the last snapshot');
+  });
+
+  it('offers a copy of the current branch only when the panel can copy', () => {
+    // Without a clipboard there is no button: the panel never promises a copy.
+    expect(render({})).not.toContain('data-testid="copy-current-branch"');
+
+    const onCopyBranch = vi.fn();
+    const top = topRow(render({ onCopyBranch }));
+    expect(top).toContain('data-testid="copy-current-branch"');
+    expect(top).toContain('aria-label="Copy branch name main"');
+    expect(top).toContain('title="Copy branch name (main)"');
+  });
+
+  it('has no branch to copy on a detached HEAD', () => {
+    const html = render({
+      onCopyBranch: vi.fn(),
+      branches: branches({ current: null, detached: true }),
+      status: status({ branch: 'HEAD' }),
+    });
+    expect(html).not.toContain('data-testid="copy-current-branch"');
   });
 });

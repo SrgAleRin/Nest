@@ -12,6 +12,7 @@ import type {
 } from '@nest/shared';
 import { toneForPercentRemaining } from '@nest/shared';
 import { BranchIcon, CloseIcon, FolderIcon, RefreshIcon } from './Icons';
+import { ContextMenu, type ContextMenuItem } from './sidebar/ContextMenu';
 import { shortPath } from '../utils';
 import './StatusBar.css';
 
@@ -37,6 +38,10 @@ export interface StatusBarProps {
   onRefreshUsage?: () => void;
   onOpenGraph: () => void;
   onOpenSessions: () => void;
+  /** Copies the current branch name; omitted when the bar has no clipboard. */
+  onCopyBranch?: (branch: string) => void;
+  /** Opens the Branches panel; omitted when there is no panel to open. */
+  onOpenBranches?: () => void;
   onRevealWorkspace: (workspacePath: string) => void;
   onOpenSettings: () => void;
   onRunPluginCommand: (extensionId: string, command: string) => void;
@@ -48,6 +53,8 @@ export interface StatusBarViewProps extends StatusBarProps {
   usageOpen: boolean;
   onToggleUsage: () => void;
   onCloseUsage: () => void;
+  /** Right click on the branch button; the stateful bar draws the menu. */
+  onBranchMenu?: (anchor: { x: number; y: number }) => void;
 }
 
 /* ------------------------------------------------------------------ helpers */
@@ -203,7 +210,31 @@ function plural(count: number, one: string, many = `${one}s`): string {
  */
 export function StatusBar(props: StatusBarProps) {
   const [usageOpen, setUsageOpen] = useState(false);
+  /** Where the branch menu opens; `null` while it is closed. */
+  const [branchMenu, setBranchMenu] = useState<{ x: number; y: number } | null>(null);
   const hasProviders = (props.usage?.providers.length ?? 0) > 0;
+  const branch = props.task ? props.currentBranch : null;
+  const copyBranch = props.onCopyBranch;
+  const openBranches = props.onOpenBranches;
+
+  const branchItems: ContextMenuItem[] = [];
+  if (branch !== null && copyBranch) {
+    branchItems.push({
+      label: 'Copy branch name',
+      detail: branch,
+      onSelect: () => copyBranch(branch),
+    });
+  }
+  if (openBranches) {
+    branchItems.push({ label: 'Open Branches', onSelect: openBranches });
+  }
+  branchItems.push({ label: 'Open Git Graph', onSelect: props.onOpenGraph });
+  // A menu that only repeats the left click is noise: the right click is wired
+  // only when the bar has something the left click cannot do.
+  const openBranchMenu =
+    branch !== null && (copyBranch !== undefined || openBranches !== undefined)
+      ? (anchor: { x: number; y: number }) => setBranchMenu(anchor)
+      : undefined;
 
   useEffect(() => {
     if (!usageOpen) return;
@@ -226,12 +257,23 @@ export function StatusBar(props: StatusBarProps) {
   }, [usageOpen]);
 
   return (
-    <StatusBarView
-      {...props}
-      usageOpen={usageOpen && hasProviders}
-      onToggleUsage={() => setUsageOpen((open) => !open)}
-      onCloseUsage={() => setUsageOpen(false)}
-    />
+    <>
+      <StatusBarView
+        {...props}
+        usageOpen={usageOpen && hasProviders}
+        onToggleUsage={() => setUsageOpen((open) => !open)}
+        onCloseUsage={() => setUsageOpen(false)}
+        {...(openBranchMenu ? { onBranchMenu: openBranchMenu } : {})}
+      />
+      {branchMenu !== null ? (
+        <ContextMenu
+          anchor={branchMenu}
+          items={branchItems}
+          label="Branch actions"
+          onClose={() => setBranchMenu(null)}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -254,6 +296,7 @@ export function StatusBarView({
   usageOpen,
   onToggleUsage,
   onCloseUsage,
+  onBranchMenu,
 }: StatusBarViewProps) {
   const nowMs = now ?? Date.now();
   const counts = summarizeSessions(sessions);
@@ -266,7 +309,22 @@ export function StatusBarView({
       {/* First item: the branch is the one thing a wide status bar must show. */}
       <span className="status-item">
         {task ? (
-          <button type="button" className="status-btn" title="Open git graph" onClick={onOpenGraph}>
+          <button
+            type="button"
+            className="status-btn"
+            title="Open git graph"
+            onClick={onOpenGraph}
+            // The left click opens the graph; the right click asks what to do
+            // with the branch without leaving the bar.
+            onContextMenu={
+              onBranchMenu === undefined
+                ? undefined
+                : (event) => {
+                    event.preventDefault();
+                    onBranchMenu({ x: event.clientX, y: event.clientY });
+                  }
+            }
+          >
             <BranchIcon size={11} />
             <span className="status-btn-text">{currentBranch ?? '—'}</span>
           </button>

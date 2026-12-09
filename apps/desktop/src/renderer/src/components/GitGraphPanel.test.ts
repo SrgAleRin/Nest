@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { GitBranches, GitBranch, GitCommit, GitLog } from '@nest/shared';
@@ -212,5 +212,64 @@ describe('ref picker', () => {
   it('keeps the worktree a branch is already checked out in', () => {
     const taken = pickerRefs(branches(), 'nest/a');
     expect(taken[0]?.worktreePath).toBe('D:/nest/a');
+  });
+});
+
+/** Depth-first search of the element tree a row returns, by class name. */
+function byClass(node: unknown, className: string): { props: Record<string, unknown> } | null {
+  if (node === null || typeof node !== 'object') return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = byClass(child, className);
+      if (found) return found;
+    }
+    return null;
+  }
+  const element = node as { props?: Record<string, unknown> };
+  const props = element.props ?? {};
+  const own = typeof props.className === 'string' ? props.className.split(' ') : [];
+  if (own.includes(className)) return { props };
+  return byClass(props.children, className);
+}
+
+describe('ref badge copy', () => {
+  function renderBadge(report: { copied: string[]; opened: string[] }) {
+    const tip: GitCommit = { ...commit('a'), refs: ['HEAD -> main'] };
+    const [node] = buildGitGraph([tip], { headHash: null, hasMore: false });
+    if (!node) throw new Error('expected one row');
+    const tree = GraphRow({
+      node,
+      commit: tip,
+      width: 60,
+      selected: false,
+      onSelect: () => {},
+      onOpenRef: (ref) => report.opened.push(ref),
+      onCopyRef: (name) => report.copied.push(name),
+    });
+    const badge = byClass(tree, 'graph-badge');
+    if (!badge) throw new Error('expected one ref badge');
+    return badge.props;
+  }
+
+  it('copies the undecorated name on a right click and keeps the row menu shut', () => {
+    const report = { copied: [] as string[], opened: [] as string[] };
+    const props = renderBadge(report);
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    (props.onContextMenu as (event: unknown) => void)({ preventDefault, stopPropagation });
+
+    expect(report.copied).toEqual(['main']);
+    expect(report.opened).toEqual([]);
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+  });
+
+  it('still opens the ref on a left click', () => {
+    const report = { copied: [] as string[], opened: [] as string[] };
+    const props = renderBadge(report);
+    (props.onClick as (event: unknown) => void)({ stopPropagation: vi.fn() });
+
+    expect(report.opened).toEqual(['main']);
+    expect(report.copied).toEqual([]);
   });
 });

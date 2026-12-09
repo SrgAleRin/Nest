@@ -22,7 +22,7 @@ import type {
 } from '@nest/shared';
 import { EmptyState, ErrorState } from '@nest/ui';
 import { AskAgentDialog } from './AskAgentDialog';
-import { BranchIcon, GlobeIcon, RefreshIcon, SearchIcon, TagIcon } from './Icons';
+import { BranchIcon, CopyIcon, GlobeIcon, RefreshIcon, SearchIcon, TagIcon } from './Icons';
 import { CommitDetailView } from './CommitDetail';
 import { useCommitInspector } from './useCommitInspector';
 import { ConfirmAction } from './ConfirmAction';
@@ -85,7 +85,7 @@ import {
 import { askCommitContext, type AskCommitContext } from '../state/askAgent';
 import type { ConfirmRequest } from '../confirm';
 import type { Notify } from '../hooks/useAppBootstrap';
-import { absoluteTime, errorMessage, relativeTime, shortHash } from '../utils';
+import { absoluteTime, errorMessage, formatCommitMessage, relativeTime, shortHash } from '../utils';
 
 /** A page of commits; the graph pages through history with `skip`/`limit`. */
 export interface GraphLogPage {
@@ -799,6 +799,45 @@ export function GitGraphPanel({
     setContextMenu(position);
   }
 
+  /** Writes the clipboard and says what was copied; a refusal is a notification. */
+  async function copyText(text: string, message: string): Promise<void> {
+    try {
+      await client.invoke('clipboard.write', { text });
+      onNotify('info', message);
+    } catch (copyError) {
+      onNotify('error', errorMessage(copyError));
+    }
+  }
+
+  /**
+   * The selection as text: one full hash per line, or the whole commit message
+   * of every selected commit separated by a blank line, so pasting it reads as
+   * a list of commits rather than one run-on paragraph.
+   */
+  function copySelection(kind: 'hash' | 'message'): void {
+    const commits = selectedCommits(selection, page?.commits ?? []);
+    const count = commits.length;
+    if (count === 0) return;
+    if (kind === 'hash') {
+      void copyText(
+        commits.map((commit) => commit.hash).join('\n'),
+        count === 1 ? 'Commit hash copied' : `${count} commit hashes copied`,
+      );
+      return;
+    }
+    const text = commits
+      .map((commit) => formatCommitMessage(commit))
+      .filter((message) => message !== '')
+      .join('\n\n');
+    if (text === '') return;
+    void copyText(text, count === 1 ? 'Commit message copied' : `${count} commit messages copied`);
+  }
+
+  /** A ref badge or a picker row copies its plain branch name. */
+  function copyRefName(name: string): void {
+    void copyText(name, `Copied ${name}`);
+  }
+
   /** Arrow keys move, `Shift` extends, `Space` toggles and `Escape` clears. */
   function onListKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     if (event.target instanceof HTMLButtonElement) return;
@@ -837,6 +876,12 @@ export function GitGraphPanel({
 
   function runAction(id: GraphActionId): void {
     closeMenus();
+    // Copying the clipboard is the one pair of actions that never touches git
+    // and never needs an active row: the whole selection is enough.
+    if (id === 'copy-hash' || id === 'copy-message') {
+      copySelection(id === 'copy-hash' ? 'hash' : 'message');
+      return;
+    }
     const hash = selection.activeHash;
     if (hash === null) return;
     if (id === 'ask-agent') {
@@ -1226,29 +1271,43 @@ export function GitGraphPanel({
               {pickerRefs(branches, refQuery)
                 .slice(0, 40)
                 .map((branch) => (
-                  <button
+                  <div
+                    className="graph-ref-row"
                     key={`${branch.remote ? 'r' : 'l'}:${branch.name}`}
-                    type="button"
-                    role="option"
-                    aria-selected={inspected === branch.name}
-                    className="graph-ref-option"
-                    title={branch.worktreePath ?? branch.subject}
-                    onClick={() => {
-                      setRefQuery('');
-                      actions.onOpenRef(branch.name);
-                    }}
                   >
-                    {branch.remote ? <GlobeIcon size={10} /> : <BranchIcon size={10} />}
-                    <span className="graph-ref-option-name">{branch.name}</span>
-                    {branch.worktreePath ? (
-                      <span className="graph-ref-worktree" title={branch.worktreePath}>
-                        worktree
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={inspected === branch.name}
+                      className="graph-ref-option"
+                      title={branch.worktreePath ?? branch.subject}
+                      onClick={() => {
+                        setRefQuery('');
+                        actions.onOpenRef(branch.name);
+                      }}
+                    >
+                      {branch.remote ? <GlobeIcon size={10} /> : <BranchIcon size={10} />}
+                      <span className="graph-ref-option-name">{branch.name}</span>
+                      {branch.worktreePath ? (
+                        <span className="graph-ref-worktree" title={branch.worktreePath}>
+                          worktree
+                        </span>
+                      ) : null}
+                      <span className="graph-ref-option-meta">
+                        {shortHash(branch.tip)} · {relativeTime(branch.committedAt)}
                       </span>
-                    ) : null}
-                    <span className="graph-ref-option-meta">
-                      {shortHash(branch.tip)} · {relativeTime(branch.committedAt)}
-                    </span>
-                  </button>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn tiny graph-ref-copy"
+                      data-testid="graph-ref-copy"
+                      title={`Copy branch name (${branch.name})`}
+                      aria-label={`Copy branch name ${branch.name}`}
+                      onClick={() => copyRefName(branch.name)}
+                    >
+                      <CopyIcon size={11} />
+                    </button>
+                  </div>
                 ))}
               {pickerRefs(branches, refQuery).length === 0 ? (
                 <div className="graph-ref-empty">No branch or tag matches</div>
@@ -1478,6 +1537,7 @@ export function GitGraphPanel({
                       onSelect={(modifiers) => selectRow(node.hash, modifiers)}
                       onContextMenu={(position) => openContextMenu(node.hash, position)}
                       onOpenRef={(ref) => actions.onOpenRef(ref)}
+                      onCopyRef={copyRefName}
                     />
                   </div>
                 );
@@ -2073,6 +2133,7 @@ export function GraphRow({
   onSelect,
   onContextMenu,
   onOpenRef,
+  onCopyRef,
 }: {
   node: GraphNode;
   commit: GitCommit;
@@ -2084,6 +2145,9 @@ export function GraphRow({
   /** The right click point; the caller draws the menu there. */
   onContextMenu?: (position: { x: number; y: number }) => void;
   onOpenRef: (ref: string) => void;
+  /** A right click on a ref badge copies its plain name instead of opening the
+   * row menu, so the graph never hides a copy behind a dialog. */
+  onCopyRef?: (name: string) => void;
 }) {
   const date = new Date(commit.committedAt);
   return (
@@ -2121,6 +2185,13 @@ export function GraphRow({
               onClick={(event) => {
                 event.stopPropagation();
                 onOpenRef(refName(ref));
+              }}
+              onContextMenu={(event) => {
+                if (!onCopyRef) return;
+                // The row menu must not open as well: this click copies a name.
+                event.preventDefault();
+                event.stopPropagation();
+                onCopyRef(refName(ref));
               }}
             >
               {kind === 'remote' ? <GlobeIcon size={10} /> : null}
