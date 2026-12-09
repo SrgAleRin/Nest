@@ -47,6 +47,8 @@ import {
 import {
   ConflictDelegateBlockSchema,
   ConflictDelegateResultSchema,
+  ConflictDelegationModeSchema,
+  ConflictOperationSchema,
   ConflictReadResultSchema,
   ConflictSaveResultSchema,
   ConflictSnapshotRefSchema,
@@ -603,13 +605,12 @@ export const rpcMethods = {
     params: z.object({
       taskId: id,
       sessionId: id,
-      path: z.string().min(1).max(4096),
-      /** Matches the `requestId` the agent has to answer with. */
-      requestId: z.string().min(1).max(200),
-      mode: z.enum(['blocks', 'file']),
+      mode: ConflictDelegationModeSchema,
+      operation: ConflictOperationSchema.optional(),
+      /** All conflicted paths for 'all', exactly one for 'file' and 'blocks'. */
+      paths: z.array(z.string().min(1).max(4096)).min(1),
       instruction: z.string().max(4000).optional(),
       blocks: z.array(ConflictDelegateBlockSchema).optional(),
-      fileText: z.string().max(4_000_000).optional(),
     }),
     result: ConflictDelegateResultSchema,
   },

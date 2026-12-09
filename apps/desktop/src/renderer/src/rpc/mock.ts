@@ -19,6 +19,7 @@ import type {
   ConflictDelegateBlock,
   ConflictDelegateFailureReason,
   ConflictIndexEntry,
+  ConflictOperation,
   ConflictReadResult,
   ConflictSnapshot,
   ConflictSnapshotRef,
@@ -2519,9 +2520,11 @@ export function createMockClient(): NestClient {
       case 'git.conflict.delegate': {
         const taskId = String(params.taskId);
         const sessionId = String(params.sessionId);
-        const path = String(params.path);
-        const mode = params.mode === 'file' ? 'file' : 'blocks';
-        const requestId = String(params.requestId);
+        const mode =
+          params.mode === 'all' || params.mode === 'file' || params.mode === 'blocks'
+            ? params.mode
+            : 'blocks';
+        const paths = Array.isArray(params.paths) ? params.paths.map((entry) => String(entry)) : [];
         const refuse = (reason: ConflictDelegateFailureReason, text: string) => ({
           sent: false,
           reason,
@@ -2535,42 +2538,48 @@ export function createMockClient(): NestClient {
         if (session.taskId !== taskId) {
           return refuse('session_belongs_to_another_task', 'The session belongs to another task.');
         }
-        if (session.status !== 'running' && session.status !== 'idle') {
+        if (
+          session.status !== 'starting' &&
+          session.status !== 'running' &&
+          session.status !== 'idle'
+        ) {
           return refuse(
             'session_not_running',
             'The session is not running; resume it and try again.',
           );
         }
         if (session.harnessId === 'shell') {
-          return refuse('unsupported_harness', 'A plain shell cannot answer a proposal prompt.');
+          return refuse('unsupported_harness', 'A plain shell cannot resolve conflicts.');
         }
 
-        const file = conflictFiles.get(path);
-        const fileText = file?.text ?? '';
-        const lines = fileText.split('\n');
-        const derived: ConflictDelegateBlock[] =
-          file === undefined
-            ? []
-            : parseConflictBlocks(fileText).blocks.map((block) => ({
-                blockId: block.id,
-                startLine: block.startLine,
-                endLine: block.endLine,
-                currentText: block.currentText,
-                incomingText: block.incomingText,
-                baseText: block.baseText,
-                contextBefore: lines
-                  .slice(Math.max(0, block.startLine - 4), block.startLine - 1)
-                  .join('\n'),
-                contextAfter: lines.slice(block.endLine, block.endLine + 3).join('\n'),
-              }));
+        // The preview has no agent, so a block request without blocks falls back
+        // to every block of the stored file. No file body enters the prompt.
+        const derived: ConflictDelegateBlock[] = (() => {
+          const path = paths[0];
+          const file = path === undefined ? undefined : conflictFiles.get(path);
+          const text = file?.text ?? null;
+          if (text === null) return [];
+          const lines = text.split('\n');
+          return parseConflictBlocks(text).blocks.map((block) => ({
+            blockId: block.id,
+            startLine: block.startLine,
+            endLine: block.endLine,
+            currentText: block.currentText,
+            incomingText: block.incomingText,
+            baseText: block.baseText,
+            contextBefore: lines
+              .slice(Math.max(0, block.startLine - 4), block.startLine - 1)
+              .join('\n'),
+            contextAfter: lines.slice(block.endLine, block.endLine + 3).join('\n'),
+          }));
+        })();
 
         const text = formatConflictDelegationPrompt({
-          requestId,
-          path,
           mode,
+          operation: params.operation as ConflictOperation | undefined,
+          paths,
           instruction: params.instruction === undefined ? undefined : String(params.instruction),
           blocks: (params.blocks as ConflictDelegateBlock[] | undefined) ?? derived,
-          fileText: params.fileText === undefined ? fileText : String(params.fileText),
         });
         // The mock terminal shows exactly what was handed to the session.
         emitData(sessionId, `${text}\r\n`);

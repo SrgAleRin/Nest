@@ -281,27 +281,11 @@ export function registerIpc(context: IpcContext): void {
     'git.conflict.stage': ({ taskId, path, expectedSnapshot }) =>
       core.git.stageConflict(taskId, path, expectedSnapshot),
 
-    'git.conflict.delegate': ({
-      taskId,
-      sessionId,
-      path,
-      requestId,
-      mode,
-      instruction,
-      blocks,
-      fileText,
-    }) => {
+    'git.conflict.delegate': ({ taskId, sessionId, mode, operation, paths, instruction, blocks }) => {
       const task = core.tasks.get(taskId);
       // The prompt is built before the session is checked, so a refusal can
       // still show the user exactly what would have been sent.
-      const text = formatConflictDelegationPrompt({
-        requestId,
-        path,
-        mode,
-        instruction,
-        blocks,
-        fileText,
-      });
+      const text = formatConflictDelegationPrompt({ mode, operation, paths, instruction, blocks });
       const refuse = (reason: ConflictDelegateFailureReason) => ({ sent: false, reason, text });
 
       // A session that is gone is reported, not thrown: the editor stays usable
@@ -315,11 +299,16 @@ export function registerIpc(context: IpcContext): void {
       })();
       if (target === null) return refuse('no_active_session');
       if (target.taskId !== task.id) return refuse('session_belongs_to_another_task');
-      // A stopped or failed session has no PTY to write into.
-      if (target.status !== 'running' && target.status !== 'idle') {
+      // A session that is still starting already has its PTY, and `askAgent`
+      // writes to it the same way: only a stopped or failed one has nothing left.
+      if (
+        target.status !== 'starting' &&
+        target.status !== 'running' &&
+        target.status !== 'idle'
+      ) {
         return refuse('session_not_running');
       }
-      // A plain shell cannot answer the structured proposal the prompt asks for.
+      // A plain shell cannot act on the prompt the way an agent does.
       if (target.harnessId === 'shell') return refuse('unsupported_harness');
 
       core.sessions.writeText(target.id, text);

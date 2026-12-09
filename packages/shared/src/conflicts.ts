@@ -15,6 +15,13 @@ export const ConflictOperationSchema = z.enum(['merge', 'rebase', 'cherry-pick',
 export type ConflictOperation = z.infer<typeof ConflictOperationSchema>;
 
 /**
+ * What a delegation asks the agent to resolve: every conflicted file, one whole
+ * file, or only the conflict blocks the user picked in the editor.
+ */
+export const ConflictDelegationModeSchema = z.enum(['all', 'file', 'blocks']);
+export type ConflictDelegationMode = z.infer<typeof ConflictDelegationModeSchema>;
+
+/**
  * One unmerged index entry of the conflicted path. Stage 1/2/3 are the base,
  * current and incoming sides; stage 0 only appears for a resolved path.
  */
@@ -115,7 +122,8 @@ export type ConflictSaveResult = z.infer<typeof ConflictSaveResultSchema>;
 /**
  * One block as it is sent to an agent: the two sides, the optional base and a
  * limited amount of surrounding context. Block ids and line ranges are the
- * renderer's; the agent returns ids only and never offsets or paths.
+ * renderer's; the agent edits the file on disk and never sees a path it has to
+ * trust from this payload.
  */
 export const ConflictDelegateBlockSchema = z.object({
   blockId: z.string().min(1),
@@ -448,120 +456,6 @@ export function replaceConflictBlocks(
   return { ok: true, text: result };
 }
 
-export interface ProposalExpectation {
-  requestId: string;
-  mode: 'blocks' | 'file';
-  /**
-   * Blocks the request asked for. Omitted means the request did not restrict
-   * the ids; an id outside the list is always rejected.
-   */
-  selectedBlockIds?: readonly string[];
-  markerLength?: number;
-}
-
-export type ProposalValidationResult =
-  | { ok: true; mode: 'blocks'; blocks: Array<{ blockId: string; replacement: string }> }
-  | { ok: true; mode: 'file'; replacementText: string }
-  | { ok: false; error: string };
-
-/** A rejected proposal keeps the agent's whole answer out of memory. */
-const MAX_PROPOSAL_CHARS = 2_000_000;
-
-/** Strips an optional ```` ```json ... ``` ```` wrapper around the answer. */
-function stripCodeFence(value: string): string {
-  const fenced = /^```[\w-]*\s*\n([\s\S]*?)\n?```$/;
-  const match = fenced.exec(value);
-  if (match === null) return value;
-  return (match[1] ?? '').trim();
-}
-
-function shortId(value: string): string {
-  return sanitizeTerminalText(value).slice(0, 80);
-}
-
-/**
- * Validates an agent proposal against the request that produced it.
- *
- * The agent never sends paths or offsets: it answers with block ids of the
- * request, or with a whole replacement text. Every check here is about the
- * answer alone, so a caller can run it before touching the draft.
- */
-export function parseAndValidateProposal(
-  rawJson: string,
-  expected: ProposalExpectation,
-): ProposalValidationResult {
-  if (rawJson.length > MAX_PROPOSAL_CHARS) {
-    return { ok: false, error: `proposal is larger than ${MAX_PROPOSAL_CHARS} characters` };
-  }
-  const trimmed = stripCodeFence(rawJson.trim());
-  if (trimmed.length === 0) return { ok: false, error: 'proposal is empty' };
-
-  let payload: unknown;
-  try {
-    payload = JSON.parse(trimmed);
-  } catch {
-    return { ok: false, error: 'proposal is not valid JSON' };
-  }
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
-    return { ok: false, error: 'proposal must be a JSON object' };
-  }
-
-  const record = payload as Record<string, unknown>;
-  const requestId = record['requestId'];
-  if (typeof requestId !== 'string' || requestId !== expected.requestId) {
-    return { ok: false, error: 'proposal requestId does not match this request' };
-  }
-
-  const size = markerSize(expected.markerLength);
-
-  if (expected.mode === 'file') {
-    const replacement = record['replacementText'];
-    if (typeof replacement !== 'string') {
-      return { ok: false, error: 'a whole-file proposal needs a replacementText string' };
-    }
-    if (hasConflictMarkers(replacement, size)) {
-      return { ok: false, error: 'replacementText still contains conflict markers' };
-    }
-    return { ok: true, mode: 'file', replacementText: replacement };
-  }
-
-  const rawBlocks = record['blocks'];
-  if (!Array.isArray(rawBlocks)) {
-    return { ok: false, error: 'a block proposal needs a blocks array' };
-  }
-  const allowed = expected.selectedBlockIds === undefined ? null : new Set(expected.selectedBlockIds);
-  const blocks: Array<{ blockId: string; replacement: string }> = [];
-  const seen = new Set<string>();
-
-  for (const item of rawBlocks) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      return { ok: false, error: 'every block needs a blockId and a replacement' };
-    }
-    const entry = item as Record<string, unknown>;
-    const blockId = entry['blockId'];
-    const replacement = entry['replacement'];
-    if (typeof blockId !== 'string' || blockId.length === 0) {
-      return { ok: false, error: 'every block needs a blockId string' };
-    }
-    if (typeof replacement !== 'string') {
-      return { ok: false, error: `block ${shortId(blockId)} needs a replacement string` };
-    }
-    if (seen.has(blockId)) {
-      return { ok: false, error: `block ${shortId(blockId)} appears more than once` };
-    }
-    if (allowed !== null && !allowed.has(blockId)) {
-      return { ok: false, error: `block ${shortId(blockId)} was not part of the request` };
-    }
-    if (hasConflictMarkers(replacement, size)) {
-      return { ok: false, error: `replacement for ${shortId(blockId)} still contains conflict markers` };
-    }
-    seen.add(blockId);
-    blocks.push({ blockId, replacement });
-  }
-
-  return { ok: true, mode: 'blocks', blocks };
-}
-
 /**
  * Drops raw control characters before text goes into a terminal: the escape
  * byte and its friends become terminal commands, so an agent or a file must
@@ -583,12 +477,14 @@ export function sanitizeTerminalText(input: string): string {
 }
 
 export interface ConflictDelegationPromptInput {
-  requestId: string;
-  path: string;
-  mode: 'blocks' | 'file';
+  mode: ConflictDelegationMode;
+  /** Repository-relative paths of conflicted files. One path for 'file'/'blocks'; one or more for 'all'. */
+  paths: readonly string[];
+  /** Active git operation (merge, rebase, cherry-pick, revert, other). */
+  operation?: ConflictOperation;
   instruction?: string;
-  blocks?: ConflictDelegateBlock[];
-  fileText?: string;
+  /** Only used when mode === 'blocks'. */
+  blocks?: readonly ConflictDelegateBlock[];
 }
 
 /** Fenced content that cannot close the fence it sits in. */
@@ -601,81 +497,105 @@ function fenced(text: string): string[] {
 }
 
 /**
- * Builds the prompt that hands a conflict to the agent session of the task.
+ * Which side of the markers the agent is looking at. A rebase is the one
+ * operation where "ours" is not the branch the user is on, so the roles have to
+ * be spelled out instead of left to the marker labels.
+ */
+const OPERATION_CONTEXT: Record<ConflictOperation, string> = {
+  merge: 'This is a git merge. "Current" is HEAD and "Incoming" is the branch being merged.',
+  rebase:
+    'This is a git rebase. "Current" is the branch being rebased onto (the upstream) and "Incoming" is the commit being replayed.',
+  'cherry-pick':
+    'This is a git cherry-pick. "Current" is HEAD and "Incoming" is the cherry-picked commit.',
+  revert: 'This is a git revert. "Current" is HEAD and "Incoming" is the reverted commit.',
+  other: 'This workspace has unresolved merge conflicts.',
+};
+
+const OPENING_LINE: Record<ConflictDelegationMode, string> = {
+  all: 'Resolve all merge conflicts in the listed files in this Nest workspace.',
+  file: 'Resolve all merge conflicts in the specified file in this Nest workspace.',
+  blocks:
+    'Resolve only the selected merge conflict blocks in the specified file in this Nest workspace.',
+};
+
+/**
+ * Builds the prompt that hands conflicts to the agent session of the task.
  *
- * It asks for a single JSON object and forbids both editing files and running
- * git commands that change state: an existing CLI session can still write to
- * the worktree, so Nest only applies what it parsed itself. All file content
- * goes through {@link sanitizeTerminalText} first.
+ * The agent edits the working files itself: no file body travels in the prompt
+ * and no answer comes back, so the prompt has to be explicit about editing and
+ * about never touching the index or the sequencer. Only `mode: 'blocks'` sends
+ * text, and only the blocks the user selected. Every dynamic string goes
+ * through {@link sanitizeTerminalText} first.
  */
 export function formatConflictDelegationPrompt(input: ConflictDelegationPromptInput): string {
   const clean = sanitizeTerminalText;
-  const requestId = clean(input.requestId);
-  const blocks = input.blocks ?? [];
+  const paths = input.paths.map((path) => clean(path));
   const lines: string[] = [];
 
-  lines.push(
-    input.mode === 'file'
-      ? 'You are helping resolve one merge conflict. The whole conflicted file follows.'
-      : 'You are helping resolve one merge conflict. Only the selected conflict blocks follow.',
-  );
+  lines.push(OPERATION_CONTEXT[input.operation ?? 'other']);
+  lines.push('');
+  lines.push(OPENING_LINE[input.mode]);
   lines.push('');
   lines.push('Rules:');
-  lines.push('- Reply with ONE JSON object and nothing else: no prose, no markdown, no code fence.');
-  lines.push('- Do not edit, create or delete working files, and do not stage anything yourself.');
-  lines.push('- Do not run git commands that change state (merge, rebase, add, commit, checkout,');
-  lines.push('  reset, restore, stash). Reading is fine.');
-  lines.push('- Resolve only what was sent. Keep the surrounding code and its indentation style.');
-  lines.push('- Do not return conflict markers ("<<<<<<<", "=======", ">>>>>>>") in your answer.');
-  lines.push('');
-  lines.push(`Request id: ${requestId}`);
-  lines.push(`Path: ${clean(input.path)}`);
+  lines.push(
+    '- Edit and save the conflicted file(s) directly on disk. Do NOT just advise, explain, or output replacement snippets without applying them.',
+  );
+  lines.push(
+    '- Remove all conflict markers ("<<<<<<<", "=======", ">>>>>>>") from every resolved region and preserve surrounding code and formatting.',
+  );
+  lines.push(
+    '- Do NOT run git add, git commit, git merge/rebase/cherry-pick/revert --continue/--abort, git checkout, git reset, git restore, or git push. Leave all edited files unstaged so the user can review them and stage/continue manually.',
+  );
+  lines.push(
+    '- You may read any files in the workspace and run read-only git commands (git status, git diff, git log, git show) to understand both sides.',
+  );
+  lines.push('- After editing, briefly summarize what you changed in each file.');
+  if (input.mode === 'blocks') {
+    lines.push(
+      '- Modify only the selected conflict block(s) listed below; leave any other conflict blocks in the file untouched.',
+    );
+  }
   lines.push('');
 
-  if (input.mode === 'file') {
-    lines.push('Reply with exactly this shape, with the complete resolved file in replacementText:');
-    lines.push(`{ "requestId": ${JSON.stringify(requestId)}, "replacementText": "<resolved file>" }`);
+  if (input.mode === 'all') {
+    lines.push(`Conflicted files (${paths.length}):`);
+    for (const path of paths) lines.push(`- ${path}`);
+    lines.push('');
+    lines.push('File contents are not included; read each file directly in the workspace.');
   } else {
-    lines.push('Reply with exactly this shape, one entry per block id you were given:');
-    lines.push(
-      `{ "requestId": ${JSON.stringify(requestId)}, "blocks": [ { "blockId": "block-0", "replacement": "<resolved text>" } ] }`,
-    );
-    lines.push('An empty replacement string means the block disappears from the file.');
+    lines.push(`File: ${paths[0] ?? ''}`);
+    if (input.mode === 'file') {
+      lines.push('File contents are not included; read the file directly in the workspace.');
+    } else {
+      for (const block of input.blocks ?? []) {
+        lines.push('');
+        lines.push(`Block ${clean(block.blockId)} (lines ${block.startLine}-${block.endLine})`);
+        if (block.contextBefore.length > 0) {
+          lines.push('Context before:');
+          lines.push(...fenced(block.contextBefore));
+        }
+        lines.push('Current side:');
+        lines.push(...fenced(block.currentText));
+        lines.push('Incoming side:');
+        lines.push(...fenced(block.incomingText));
+        if (block.baseText !== null) {
+          lines.push('Base (common ancestor):');
+          lines.push(...fenced(block.baseText));
+        }
+        if (block.contextAfter.length > 0) {
+          lines.push('Context after:');
+          lines.push(...fenced(block.contextAfter));
+        }
+      }
+    }
   }
 
   const instruction = input.instruction === undefined ? '' : clean(input.instruction).trim();
   if (instruction.length > 0) {
     lines.push('');
-    lines.push('What the user wants:');
+    lines.push('Additional instructions:');
     lines.push(instruction);
   }
 
-  if (input.mode === 'file') {
-    lines.push('');
-    lines.push('Current file (conflict markers included):');
-    lines.push(...fenced(input.fileText ?? ''));
-    return lines.join('\n');
-  }
-
-  for (const block of blocks) {
-    lines.push('');
-    lines.push(`Block ${clean(block.blockId)} (lines ${block.startLine}-${block.endLine})`);
-    if (block.contextBefore.length > 0) {
-      lines.push('Context before:');
-      lines.push(...fenced(block.contextBefore));
-    }
-    lines.push('Current side:');
-    lines.push(...fenced(block.currentText));
-    lines.push('Incoming side:');
-    lines.push(...fenced(block.incomingText));
-    if (block.baseText !== null) {
-      lines.push('Base (common ancestor):');
-      lines.push(...fenced(block.baseText));
-    }
-    if (block.contextAfter.length > 0) {
-      lines.push('Context after:');
-      lines.push(...fenced(block.contextAfter));
-    }
-  }
   return lines.join('\n');
 }

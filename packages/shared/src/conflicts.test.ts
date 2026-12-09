@@ -5,7 +5,6 @@ import {
   encodeWithBomAndEol,
   formatConflictDelegationPrompt,
   hasConflictMarkers,
-  parseAndValidateProposal,
   parseConflictBlocks,
   replaceConflictBlocks,
   sanitizeTerminalText,
@@ -298,95 +297,6 @@ describe('replaceConflictBlocks', () => {
   });
 });
 
-describe('proposal validation', () => {
-  const request = { requestId: 'req-1', mode: 'blocks' as const, selectedBlockIds: ['block-0', 'block-1'] };
-
-  it('accepts a block proposal and trims a JSON code fence', () => {
-    const raw = '```json\n{ "requestId": "req-1", "blocks": [ { "blockId": "block-0", "replacement": "x" } ] }\n```';
-    expect(parseAndValidateProposal(raw, request)).toEqual({
-      ok: true,
-      mode: 'blocks',
-      blocks: [{ blockId: 'block-0', replacement: 'x' }],
-    });
-  });
-
-  it('rejects a mismatched requestId', () => {
-    const raw = '{ "requestId": "req-2", "blocks": [] }';
-    const result = parseAndValidateProposal(raw, request);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain('requestId');
-  });
-
-  it('rejects invalid JSON, a non-object answer and an oversized answer', () => {
-    expect(parseAndValidateProposal('not json', request).ok).toBe(false);
-    expect(parseAndValidateProposal('[]', request).ok).toBe(false);
-    expect(parseAndValidateProposal('', request).ok).toBe(false);
-    const oversized = `{"requestId":"req-1","blocks":[],"pad":"${'x'.repeat(2_000_001)}"}`;
-    const result = parseAndValidateProposal(oversized, request);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain('larger than');
-  });
-
-  it('rejects duplicate ids and ids that were not requested', () => {
-    const duplicate =
-      '{ "requestId": "req-1", "blocks": [ { "blockId": "block-0", "replacement": "x" }, { "blockId": "block-0", "replacement": "y" } ] }';
-    const duplicated = parseAndValidateProposal(duplicate, request);
-    expect(duplicated.ok).toBe(false);
-    if (!duplicated.ok) expect(duplicated.error).toContain('more than once');
-
-    const foreign = '{ "requestId": "req-1", "blocks": [ { "blockId": "block-7", "replacement": "x" } ] }';
-    const rejected = parseAndValidateProposal(foreign, request);
-    expect(rejected.ok).toBe(false);
-    if (!rejected.ok) expect(rejected.error).toContain('not part of the request');
-  });
-
-  it('rejects a replacement that keeps conflict markers', () => {
-    const raw = JSON.stringify({
-      requestId: 'req-1',
-      blocks: [{ blockId: 'block-0', replacement: '<<<<<<< HEAD\nmine\n' }],
-    });
-    const result = parseAndValidateProposal(raw, request);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).toContain('conflict markers');
-  });
-
-  it('rejects a malformed block entry', () => {
-    expect(
-      parseAndValidateProposal('{ "requestId": "req-1", "blocks": [ { "blockId": "block-0" } ] }', request)
-        .ok,
-    ).toBe(false);
-    expect(
-      parseAndValidateProposal('{ "requestId": "req-1", "blocks": "nope" }', request).ok,
-    ).toBe(false);
-  });
-
-  it('accepts ids without a selection list, which means no restriction', () => {
-    const raw = '{ "requestId": "req-1", "blocks": [ { "blockId": "block-3", "replacement": "x" } ] }';
-    expect(parseAndValidateProposal(raw, { requestId: 'req-1', mode: 'blocks' })).toEqual({
-      ok: true,
-      mode: 'blocks',
-      blocks: [{ blockId: 'block-3', replacement: 'x' }],
-    });
-  });
-
-  it('validates whole-file proposals', () => {
-    const file = { requestId: 'req-9', mode: 'file' as const };
-    expect(
-      parseAndValidateProposal('{ "requestId": "req-9", "replacementText": "resolved\\n" }', file),
-    ).toEqual({ ok: true, mode: 'file', replacementText: 'resolved\n' });
-
-    const missing = parseAndValidateProposal('{ "requestId": "req-9" }', file);
-    expect(missing.ok).toBe(false);
-    if (!missing.ok) expect(missing.error).toContain('replacementText');
-
-    const marked = parseAndValidateProposal(
-      JSON.stringify({ requestId: 'req-9', replacementText: 'a\n=======\nb\n' }),
-      file,
-    );
-    expect(marked.ok).toBe(false);
-  });
-});
-
 describe('sanitizeTerminalText', () => {
   it('strips control characters the terminal would execute', () => {
     const dirty = 'a\u0000b\u001bc[31mred\u001b[0m\u0007c\u007f';
@@ -410,52 +320,137 @@ describe('delegation prompt', () => {
     contextAfter: 'after\n',
   };
 
-  it('asks for JSON, names the request and shows the blocks', () => {
+  it('lists every conflicted file in all mode without copying a body', () => {
     const prompt = formatConflictDelegationPrompt({
-      requestId: 'req-7',
-      path: 'src/app.ts',
+      mode: 'all',
+      operation: 'merge',
+      paths: ['src/app.ts', 'src/server/main.ts', 'package.json'],
+    });
+
+    expect(prompt).toContain('Resolve all merge conflicts in the listed files in this Nest workspace.');
+    expect(prompt).toContain('Conflicted files (3):');
+    expect(prompt).toContain('- src/app.ts');
+    expect(prompt).toContain('- src/server/main.ts');
+    expect(prompt).toContain('- package.json');
+    expect(prompt).toContain('File contents are not included; read each file directly in the workspace.');
+    expect(prompt).toContain('Edit and save the conflicted file(s) directly on disk');
+    expect(prompt).toContain('Do NOT just advise, explain, or output replacement snippets');
+    expect(prompt).toContain('Do NOT run git add, git commit');
+    expect(prompt).toContain('--continue/--abort');
+    expect(prompt).toContain('Leave all edited files unstaged');
+    // Nothing of a file body may travel: no fenced block and no marker line.
+    expect(prompt).not.toContain('```');
+    expect(prompt.split('\n').some((line) => line.startsWith('<<<<<<<'))).toBe(false);
+  });
+
+  it('explains the marker roles of every operation, and a rebase swaps them', () => {
+    const context = (operation: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | undefined) =>
+      formatConflictDelegationPrompt({ mode: 'file', operation, paths: ['src/app.ts'] });
+
+    expect(context('merge')).toContain('git merge');
+    expect(context('merge')).toContain('"Current" is HEAD and "Incoming" is the branch being merged');
+    expect(context('rebase')).toContain('git rebase');
+    expect(context('rebase')).toContain('"Current" is the branch being rebased onto (the upstream)');
+    expect(context('rebase')).toContain('"Incoming" is the commit being replayed');
+    expect(context('cherry-pick')).toContain('"Incoming" is the cherry-picked commit');
+    expect(context('revert')).toContain('"Incoming" is the reverted commit');
+    expect(context(undefined)).toContain('unresolved merge conflicts');
+  });
+
+  it('names the single file in file mode without copying its body', () => {
+    const prompt = formatConflictDelegationPrompt({
+      mode: 'file',
+      operation: 'cherry-pick',
+      paths: ['src/app.ts'],
+    });
+
+    expect(prompt).toContain(
+      'Resolve all merge conflicts in the specified file in this Nest workspace.',
+    );
+    expect(prompt).toContain('File: src/app.ts');
+    expect(prompt).toContain('File contents are not included; read the file directly in the workspace.');
+    expect(prompt).toContain('Edit and save the conflicted file(s) directly on disk');
+    expect(prompt).toContain('Do NOT run git add, git commit');
+    expect(prompt).not.toContain('```');
+    expect(prompt).not.toContain('Conflicted files');
+  });
+
+  it('sends only the selected blocks, with their sides, base and context', () => {
+    const prompt = formatConflictDelegationPrompt({
       mode: 'blocks',
-      instruction: 'Keep both handlers',
+      operation: 'rebase',
+      paths: ['src/app.ts'],
       blocks: [block],
     });
 
-    expect(prompt).toContain('req-7');
-    expect(prompt).toContain('src/app.ts');
-    expect(prompt).toContain('"requestId": "req-7"');
-    expect(prompt).toContain('"blocks"');
+    expect(prompt).toContain(
+      'Resolve only the selected merge conflict blocks in the specified file in this Nest workspace.',
+    );
+    expect(prompt).toContain('File: src/app.ts');
     expect(prompt).toContain('Block block-0 (lines 3-7)');
-    expect(prompt).toContain('Keep both handlers');
-    expect(prompt).toContain('Do not edit, create or delete working files');
-    expect(prompt).toContain('Do not run git commands that change state');
-    expect(prompt).toContain('mine');
-    expect(prompt).toContain('yours');
-    expect(prompt).toContain('base');
-    expect(prompt).toContain('before');
-    expect(prompt).toContain('after');
+    expect(prompt).toContain('Context before:');
+    expect(prompt).toContain('Current side:');
+    expect(prompt).toContain('Incoming side:');
+    expect(prompt).toContain('Base (common ancestor):');
+    expect(prompt).toContain('Context after:');
+    for (const text of ['mine', 'yours', 'base', 'before', 'after']) {
+      expect(prompt).toContain(text);
+    }
+    expect(prompt).toContain('Modify only the selected conflict block(s) listed below');
+    expect(prompt).toContain('Edit and save the conflicted file(s) directly on disk');
+    expect(prompt).toContain('Do NOT run git add, git commit');
+    // A block without a base says nothing about one.
+    expect(
+      formatConflictDelegationPrompt({
+        mode: 'blocks',
+        paths: ['src/app.ts'],
+        blocks: [{ ...block, baseText: null, contextBefore: '', contextAfter: '' }],
+      }),
+    ).not.toContain('Base (common ancestor):');
   });
 
-  it('embeds the whole file in file mode', () => {
+  it('strips control characters from paths, instructions and block text', () => {
     const prompt = formatConflictDelegationPrompt({
-      requestId: 'req-8',
-      path: 'src/app.ts',
-      mode: 'file',
-      fileText: '<<<<<<< HEAD\nmine\n=======\nyours\n>>>>>>> other\n',
-    });
-    expect(prompt).toContain('"replacementText"');
-    expect(prompt).toContain('Current file (conflict markers included):');
-    expect(prompt).toContain('<<<<<<< HEAD');
-  });
-
-  it('strips control characters from file content and instructions', () => {
-    const prompt = formatConflictDelegationPrompt({
-      requestId: 'req-7',
-      path: 'src/app.ts',
       mode: 'blocks',
+      paths: ['src/app.ts'],
       instruction: 'hide\u001b[2Jthis',
       blocks: [{ ...block, currentText: 'evil\u001b[31mtext\n' }],
     });
     expect(prompt).not.toContain('\u001b');
     expect(prompt).toContain('evil[31mtext');
     expect(prompt).toContain('hide[2Jthis');
+  });
+
+  it('keeps a fence in block text from closing the block it sits in', () => {
+    const prompt = formatConflictDelegationPrompt({
+      mode: 'blocks',
+      paths: ['src/app.ts'],
+      blocks: [{ ...block, currentText: '```js\nconst a = 1;\n```\n' }],
+    });
+    const fences = prompt.split('\n').filter((line) => line.startsWith('```'));
+    // Every fence opens or closes a block of its own; none carries a language.
+    expect(fences.length % 2).toBe(0);
+    expect(fences.filter((line) => line === '```text').length).toBeGreaterThan(1);
+    expect(prompt).toContain('\u200b```js');
+  });
+
+  it('adds the user instruction only when it has content', () => {
+    const withInstruction = formatConflictDelegationPrompt({
+      mode: 'file',
+      paths: ['src/app.ts'],
+      instruction: '  Keep both handlers  ',
+    });
+    expect(withInstruction).toContain('Additional instructions:');
+    expect(withInstruction).toContain('Keep both handlers');
+    expect(withInstruction).not.toContain('  Keep both handlers  ');
+
+    for (const instruction of [undefined, '', '   \n\t ']) {
+      const prompt = formatConflictDelegationPrompt({
+        mode: 'file',
+        paths: ['src/app.ts'],
+        instruction,
+      });
+      expect(prompt).not.toContain('Additional instructions:');
+    }
   });
 });
