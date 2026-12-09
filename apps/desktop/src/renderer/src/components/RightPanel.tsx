@@ -61,7 +61,7 @@ export const RIGHT_SECTIONS: readonly RightSection[] = [
   {
     id: 'sessions',
     label: 'Sessions',
-    title: 'Saved conversations and terminal tabs in this workspace',
+    title: 'Saved conversations in this workspace',
   },
 ];
 
@@ -97,17 +97,11 @@ export interface RightPanelProps {
     targetHarnessId?: string,
   ) => Promise<void>;
   selectedSessionId: string | null;
-  unread: Record<string, number>;
   tab: RightTab;
   onTabChange: (tab: RightTab) => void;
   refreshKey: number;
   onGitChanged: () => void;
   onNotify: (level: 'info' | 'warn' | 'error', message: string) => void;
-  onSelectSession: (sessionId: string) => void;
-  onStopSession: (sessionId: string) => void;
-  onResumeSession: (session: Session) => void;
-  onNewSession: (session: Session) => void;
-  resumableHarnesses: ReadonlySet<string>;
   /** Unique changed paths of this task, for the section badge and the rail. */
   changeCount: number;
   /** Opens (or switches to) the task's own patch in the center. Never resizes this panel. */
@@ -257,12 +251,7 @@ export function RightPanel(props: RightPanelProps) {
         <div className="right-tabs" role="tablist" aria-label="Right panel sections">
           {RIGHT_SECTIONS.map((item) => {
             const selected = section === item.id;
-            const count =
-              item.id === 'source-control'
-                ? props.changeCount
-                : item.id === 'sessions'
-                  ? props.sessions.length
-                  : 0;
+            const count = item.id === 'source-control' ? props.changeCount : 0;
             return (
               <button
                 key={item.id}
@@ -378,7 +367,6 @@ export function RightPanel(props: RightPanelProps) {
 
         {section === 'sessions' ? (
           <SessionsPanel
-            sessions={props.sessions}
             hasTask={props.task !== null}
             history={
               taskId ? (
@@ -392,13 +380,6 @@ export function RightPanel(props: RightPanelProps) {
                 />
               ) : null
             }
-            selectedSessionId={props.selectedSessionId}
-            unread={props.unread}
-            resumableHarnesses={props.resumableHarnesses}
-            onSelect={props.onSelectSession}
-            onStop={props.onStopSession}
-            onResume={props.onResumeSession}
-            onNewSession={props.onNewSession}
           />
         ) : null}
 

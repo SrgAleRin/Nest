@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -20,6 +20,7 @@ import { onSessionData, onSessionReset } from '../state/terminalBus';
 import { replayTerminal } from '../state/chunkReplay';
 import { TerminalInputModeTracker, resolveModifiedEnterSequence } from '../terminalInputMode';
 import { loadHarnessHistory } from './HarnessHistory';
+import { harnessHistoryCache } from '../state/harnessHistoryCache';
 import {
   errorMessage,
   relativeTime,
@@ -372,29 +373,24 @@ const RECENT_LIMIT = 4;
 /**
  * The saved conversations of the workspace, newest first. It is a start-screen
  * nicety only: a failure leaves the list empty and never blocks the cards.
+ * The list comes from the shared cache, so opening the `Sessions` tab of the
+ * same task paints at once instead of scanning the harness directories again.
  */
 function useRecentConversations(
   client: NestClient,
   taskId: string,
   enabled: boolean,
 ): HarnessConversation[] {
-  const [entries, setEntries] = useState<HarnessConversation[]>([]);
+  const readCached = () => (enabled ? harnessHistoryCache.get(taskId) : null);
+  // The third argument is the server snapshot: the renderer tests draw the
+  // start screen with `renderToStaticMarkup`, which requires one.
+  const cached = useSyncExternalStore(harnessHistoryCache.subscribe, readCached, readCached);
   useEffect(() => {
-    if (!enabled) return;
-    let stale = false;
-    void loadHarnessHistory(client, taskId).then(
-      (found) => {
-        if (!stale) setEntries(found);
-      },
-      () => {
-        // A missing history is not an error the user has to see first.
-      },
-    );
-    return () => {
-      stale = true;
-    };
+    if (!enabled || harnessHistoryCache.isFresh(taskId)) return;
+    // The rejection is not shown: a missing history must not block the cards.
+    void loadHarnessHistory(client, taskId).catch(() => {});
   }, [client, taskId, enabled]);
-  return entries;
+  return cached?.entries ?? [];
 }
 
 export interface StartScreenProps {

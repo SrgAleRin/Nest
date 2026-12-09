@@ -1,6 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { HarnessConversation, HarnessProfile, NestClient } from '@nest/shared';
 import { RefreshIcon, TerminalIcon } from './Icons';
+import {
+  harnessHistoryCache,
+  type HarnessHistoryCache,
+  type HarnessHistoryLoadOptions,
+} from '../state/harnessHistoryCache';
 import { errorMessage, relativeTime } from '../utils';
 
 interface HarnessHistoryProps {
@@ -20,42 +25,79 @@ export interface HarnessHistoryViewProps {
   harnesses: HarnessProfile[];
   busy: boolean;
   error: string | null;
+  /** The first load of a task without a cached list; shows the loading line. */
   loading: boolean;
+  /** A background or manual refresh is in flight over a list already on screen. */
+  refreshing?: boolean;
   onRefresh: () => void;
   onOpen: (conversation: HarnessConversation, targetHarnessId?: string) => void;
 }
 
-/** One fetch of the saved conversations for a workspace; the refresh button re-runs it. */
+/**
+ * The saved conversations of a workspace, from the shared cache when it is
+ * fresh and from `sessions.history` otherwise. The refresh button forces a
+ * refetch; the 4th argument lets a test drive its own cache.
+ */
 export function loadHarnessHistory(
   client: NestClient,
   taskId: string,
+  options?: HarnessHistoryLoadOptions,
+  cache: HarnessHistoryCache = harnessHistoryCache,
 ): Promise<HarnessConversation[]> {
-  return client.invoke('sessions.history', { taskId });
+  return cache.load(client, taskId, options);
 }
 
 export function HarnessHistory({ taskId, client, harnesses, busy, onOpen }: HarnessHistoryProps) {
+  // Reading the cache through a store keeps the list in step with a refresh
+  // started elsewhere: the start screen of the same task writes the same entry.
+  // The third argument is the server snapshot, which the tests that draw this
+  // tree with `renderToStaticMarkup` require.
+  const readCached = () => harnessHistoryCache.get(taskId);
+  const cached = useSyncExternalStore(harnessHistoryCache.subscribe, readCached, readCached);
   const [revision, setRevision] = useState(0);
-  const [entries, setEntries] = useState<HarnessConversation[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  /** The task whose first load has settled, so a task switch keeps the spinner. */
+  const [settledTask, setSettledTask] = useState<string | null>(null);
+  /** Set by the refresh button: the next effect run must skip the cache. */
+  const forceRef = useRef(false);
+
   useEffect(() => {
     let stale = false;
-    void loadHarnessHistory(client, taskId).then(
-      (found) => {
+    const force = forceRef.current;
+    forceRef.current = false;
+    // A fresh entry is already on screen: asking again would be a duplicate
+    // request for a list the user can read right now.
+    if (!force && harnessHistoryCache.isFresh(taskId)) {
+      setRefreshing(false);
+      setSettledTask(taskId);
+      return;
+    }
+    setRefreshing(true);
+    if (force || harnessHistoryCache.get(taskId) === null) setError(null);
+    void loadHarnessHistory(client, taskId, force ? { force: true } : undefined).then(
+      () => {
         if (stale) return;
-        setEntries(found);
-        setLoading(false);
+        setRefreshing(false);
+        setSettledTask(taskId);
+        setError(null);
       },
       (reason: unknown) => {
         if (stale) return;
+        setRefreshing(false);
+        setSettledTask(taskId);
         setError(errorMessage(reason));
-        setLoading(false);
       },
     );
     return () => {
       stale = true;
     };
-  }, [client, taskId, revision]);
+  }, [client, taskId, cached?.stale, revision]);
+
+  const entries = cached?.entries ?? [];
+  // Without a cached list the panel has nothing to paint until the first fetch
+  // settles, so it must not claim the workspace has no conversations.
+  const loading = cached === null && (refreshing || settledTask !== taskId);
 
   return (
     <HarnessHistoryView
@@ -64,9 +106,11 @@ export function HarnessHistory({ taskId, client, harnesses, busy, onOpen }: Harn
       busy={busy}
       error={error}
       loading={loading}
+      refreshing={refreshing}
       onRefresh={() => {
-        setLoading(true);
+        forceRef.current = true;
         setError(null);
+        setRefreshing(true);
         setRevision((value) => value + 1);
       }}
       onOpen={(conversation, target) => void onOpen(taskId, conversation, target)}
@@ -85,6 +129,7 @@ export function HarnessHistoryView({
   busy,
   error,
   loading,
+  refreshing = false,
   onRefresh,
   onOpen,
 }: HarnessHistoryViewProps) {
@@ -97,7 +142,7 @@ export function HarnessHistoryView({
           className="icon-btn"
           aria-label="Refresh saved conversations"
           title="Refresh saved conversations"
-          disabled={loading}
+          disabled={loading || refreshing}
           onClick={onRefresh}
         >
           <RefreshIcon size={13} />
@@ -147,6 +192,7 @@ function ConversationCard({
   onOpen: (target?: string) => void;
 }) {
   const [target, setTarget] = useState('');
+  const sourceLabel = harnesses.find(({ id }) => id === entry.harnessId)?.label;
   const destinations = harnesses.filter(
     ({ id, available }) => available && id !== entry.harnessId && id !== 'shell' && id !== 'custom',
   );
@@ -163,7 +209,7 @@ function ConversationCard({
       </div>
       <div className="session-card-actions">
         <button className="mini-btn primary" disabled={busy} onClick={() => onOpen()}>
-          Open conversation
+          {sourceLabel ? `Open in ${sourceLabel}` : 'Open conversation'}
         </button>
         {entry.canCopyContext && destinations.length > 0 ? (
           <>
@@ -174,7 +220,7 @@ function ConversationCard({
               disabled={busy}
               onChange={(event) => setTarget(event.target.value)}
             >
-              <option value="">Continue in…</option>
+              <option value="">Continue in another…</option>
               {destinations.map(({ id, label }) => (
                 <option key={id} value={id}>
                   {label}

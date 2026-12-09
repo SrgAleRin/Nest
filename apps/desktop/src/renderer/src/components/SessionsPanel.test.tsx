@@ -1,24 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { HarnessConversation, HarnessProfile, NestClient, Session } from '@nest/shared';
-import {
-  SessionsPanel,
-  SessionsPanelView,
-  type SessionsPanelProps,
-  type SessionsPanelViewProps,
-} from './SessionsPanel';
+import type { HarnessConversation, HarnessProfile, NestClient } from '@nest/shared';
+import { SessionsPanel, type SessionsPanelProps } from './SessionsPanel';
 import {
   HarnessHistoryView,
   loadHarnessHistory,
   type HarnessHistoryViewProps,
 } from './HarnessHistory';
+import { createHarnessHistoryCache } from '../state/harnessHistoryCache';
 
 /**
  * The renderer tests run in a node environment (no `document`), so the markup is
  * checked with `renderToStaticMarkup` and the handlers of the pure views are
- * clicked through their element tree: `SessionsPanelView` and
- * `HarnessHistoryView` hold no state, and the wrappers around them are a single
- * `useState`/`useEffect` pair that only feeds the same props.
+ * clicked through their element tree: `HarnessHistoryView` holds no state, and
+ * the wrapper around it is a single `useState`/`useEffect` pair that only feeds
+ * the same props.
  */
 
 interface ElementLike {
@@ -62,20 +58,13 @@ function clickable(node: unknown, label: string): (() => void) | null {
   return found ? (found.props['onClick'] as () => void) : null;
 }
 
-function session(patch: Partial<Session> & { id: string }): Session {
-  return {
-    taskId: 'task-a',
-    harnessId: 'claude',
-    title: patch.id,
-    status: 'running',
-    cwd: 'D:/nest/task-a',
-    exitCode: null,
-    harnessSessionId: null,
-    resumeMode: 'latest',
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    ...patch,
-  };
+/** `true` when the first control with this label disables itself. */
+function disabledControl(node: unknown, label: string): boolean {
+  const found = findElement(
+    node,
+    (props) => props['aria-label'] === label || textOf(props.children).trim() === label,
+  );
+  return found?.props['disabled'] === true;
 }
 
 function conversation(patch: Partial<HarnessConversation> = {}): HarnessConversation {
@@ -89,50 +78,27 @@ function conversation(patch: Partial<HarnessConversation> = {}): HarnessConversa
   };
 }
 
-const HARNESSES: HarnessProfile[] = [
-  {
-    id: 'claude',
-    label: '[CC] Claude Code',
-    description: 'Anthropic CLI',
-    command: 'claude',
-    args: [],
-    resumeArgs: [],
-    available: true,
-    source: 'builtin',
-  },
-  {
-    id: 'codex',
-    label: '[CX] Codex',
-    description: 'OpenAI CLI',
-    command: 'codex',
-    args: [],
-    resumeArgs: [],
-    available: true,
-    source: 'builtin',
-  },
-];
-
-function panelProps(patch: Partial<SessionsPanelProps> = {}): SessionsPanelProps {
+function harness(patch: Partial<HarnessProfile> & { id: string; label: string }): HarnessProfile {
   return {
-    sessions: [],
-    hasTask: true,
-    history: <div data-testid="history-body">history</div>,
-    selectedSessionId: null,
-    unread: {},
-    resumableHarnesses: new Set<string>(),
-    onSelect: () => undefined,
-    onStop: () => undefined,
-    onResume: () => undefined,
-    onNewSession: () => undefined,
+    description: `${patch.label} CLI`,
+    command: patch.id,
+    args: [],
+    resumeArgs: [],
+    available: true,
+    source: 'builtin',
     ...patch,
   };
 }
 
-function viewProps(patch: Partial<SessionsPanelViewProps> = {}): SessionsPanelViewProps {
+const CLAUDE = harness({ id: 'claude', label: 'Claude Code', description: 'Anthropic CLI' });
+const CODEX = harness({ id: 'codex', label: 'Codex', description: 'OpenAI CLI' });
+
+const HARNESSES: HarnessProfile[] = [CLAUDE, CODEX];
+
+function panelProps(patch: Partial<SessionsPanelProps> = {}): SessionsPanelProps {
   return {
-    ...panelProps(patch),
-    view: 'history',
-    onViewChange: () => undefined,
+    hasTask: true,
+    history: <div data-testid="history-body">history</div>,
     ...patch,
   };
 }
@@ -141,79 +107,27 @@ describe('sessions panel', () => {
   it('asks for a workspace when no task is selected', () => {
     const html = renderToStaticMarkup(<SessionsPanel {...panelProps({ hasTask: false })} />);
     expect(html).toContain('No workspace selected');
-    expect(html).toContain('Select a task to see its saved conversations and terminal tabs.');
+    expect(html).toContain('Select a task to see its saved conversations.');
     expect(html).not.toContain('sessions-shell');
   });
 
-  it('opens on Harness history in a compact toolbar over a scrolling body', () => {
-    const html = renderToStaticMarkup(
-      <SessionsPanel
-        {...panelProps({ sessions: [session({ id: 'agent-1' }), session({ id: 'agent-2' })] })}
-      />,
-    );
+  it('renders the history in a scrolling body', () => {
+    const html = renderToStaticMarkup(<SessionsPanel {...panelProps()} />);
     expect(html).toContain('class="sessions-shell"');
-    expect(html).toContain('class="sessions-toolbar"');
     expect(html).toContain('class="sessions-scroll"');
-    expect(html).toContain('role="group" aria-label="Session view"');
-    // The count lives in the segmented control, and history is the active side.
-    expect(html).toMatch(/class="seg-btn active" aria-pressed="true"[^>]*>Harness history</);
-    expect(html).toMatch(/class="seg-btn" aria-pressed="false"[^>]*>Terminal tabs \(2\)</);
     expect(html).toContain('data-testid="history-body"');
-    expect(html).not.toContain('No terminal tabs');
-    // The switcher is outside the scrolling body, so it never scrolls away.
-    expect(html.indexOf('sessions-toolbar')).toBeLessThan(html.indexOf('sessions-scroll'));
+    // The shell wraps the scroll region, and the history lives inside it.
+    expect(html.indexOf('sessions-shell')).toBeLessThan(html.indexOf('sessions-scroll'));
+    expect(html.indexOf('sessions-scroll')).toBeLessThan(html.indexOf('history-body'));
+    expect(html).not.toContain('No workspace selected');
   });
 
-  it('switches side from the segmented control', () => {
-    const onViewChange = vi.fn();
-    const tree = SessionsPanelView(viewProps({ onViewChange }));
-    clickable(tree, 'Terminal tabs (0)')?.();
-    expect(onViewChange).toHaveBeenLastCalledWith('tabs');
-    clickable(tree, 'Harness history')?.();
-    expect(onViewChange).toHaveBeenLastCalledWith('history');
-  });
-
-  it('shows the tabs empty state without a session', () => {
-    const html = renderToStaticMarkup(<SessionsPanelView {...viewProps({ view: 'tabs' })} />);
-    expect(html).toContain('class="panel-empty-state"');
-    expect(html).toContain('<strong>No terminal tabs</strong>');
-    expect(html).toContain('Start a session with the plus button above the terminal.');
-    expect(html).toMatch(/class="seg-btn active" aria-pressed="true"[^>]*>Terminal tabs \(0\)</);
-    expect(html).not.toContain('data-testid="history-body"');
-  });
-
-  it('renders the session cards with their actions', () => {
-    const running = session({ id: 'agent-1', title: 'the running one' });
-    const exited = session({
-      id: 'agent-2',
-      title: 'the finished one',
-      status: 'exited',
-      exitCode: 0,
-      harnessSessionId: 'abcdef123456',
-      resumeMode: 'exact',
-    });
-    const html = renderToStaticMarkup(
-      <SessionsPanelView
-        {...viewProps({
-          view: 'tabs',
-          sessions: [running, exited],
-          selectedSessionId: 'agent-2',
-          resumableHarnesses: new Set(['claude']),
-        })}
-      />,
-    );
-    expect(html).toContain('the running one');
-    expect(html).toContain('the finished one');
-    expect(html).toContain('class="session-card selected"');
-    expect(html).toContain('class="session-card-meta"');
-    expect(html).toContain('Open');
-    expect(html).toContain('Stop');
-    expect(html).toContain('Resume exact');
-    expect(html).toContain('New session');
-    // The button restarts in place, so it says so before the user clears history.
-    expect(html).toContain('title="Start a fresh session in this tab (clears history)"');
-    expect(html).toContain('abcdef12');
-    expect(html).not.toContain('No terminal tabs');
+  it('has no terminal tabs and no segmented control', () => {
+    const html = renderToStaticMarkup(<SessionsPanel {...panelProps()} />);
+    expect(html).not.toContain('sessions-toolbar');
+    expect(html).not.toContain('segmented-control');
+    expect(html).not.toContain('seg-btn');
+    expect(html).not.toContain('Terminal tabs');
   });
 });
 
@@ -231,13 +145,24 @@ describe('harness history', () => {
     };
   }
 
-  it('loads conversations through sessions.history', async () => {
+  it('loads conversations through sessions.history and reuses the cache', async () => {
     const found = [conversation()];
     const invoke = vi.fn(async () => found);
     const client = { invoke, on: () => () => {} } as unknown as NestClient;
-    await expect(loadHarnessHistory(client, 'task-a')).resolves.toBe(found);
+    // An isolated cache keeps the case off the one the panels share.
+    const cache = createHarnessHistoryCache();
+    await expect(loadHarnessHistory(client, 'task-a', undefined, cache)).resolves.toBe(found);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith('sessions.history', { taskId: 'task-a' });
+
+    // A read inside the ttl is served from the cache, so a panel that reopens
+    // does not scan the harness directories again.
+    await expect(loadHarnessHistory(client, 'task-a', undefined, cache)).resolves.toBe(found);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // The refresh control is the one path that always asks again.
+    await expect(loadHarnessHistory(client, 'task-a', { force: true }, cache)).resolves.toBe(found);
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   it('shows the empty state and a refresh control', () => {
@@ -262,9 +187,47 @@ describe('harness history', () => {
     );
     expect(html).toContain('Fix the retry loop');
     expect(html).toContain('Second one');
-    expect(html).toContain('Open conversation');
-    expect(html).toContain('Continue in…');
+    expect(html).toContain('Open in Claude Code');
+    expect(html).toContain('Continue in another…');
     expect(html).not.toContain('No saved conversations');
+  });
+
+  it('names the source harness on the primary button', () => {
+    const html = renderToStaticMarkup(
+      <HarnessHistoryView {...historyProps({ entries: [conversation()] })} />,
+    );
+    expect(html).toContain('Open in Claude Code');
+    expect(html).not.toContain('Open conversation');
+  });
+
+  it('falls back to a plain label when the source harness is unknown', () => {
+    const html = renderToStaticMarkup(
+      <HarnessHistoryView {...historyProps({ entries: [conversation({ harnessId: 'pi' })] })} />,
+    );
+    expect(html).toContain('Open conversation');
+    expect(html).not.toContain('Open in ');
+  });
+
+  it('offers only the other real harnesses as destinations', () => {
+    const harnesses: HarnessProfile[] = [
+      CLAUDE,
+      CODEX,
+      harness({ id: 'shell', label: 'Shell' }),
+      harness({ id: 'custom', label: 'Custom command' }),
+      harness({ id: 'opencode', label: 'OpenCode', available: false }),
+    ];
+    const html = renderToStaticMarkup(
+      <HarnessHistoryView {...historyProps({ harnesses, entries: [conversation()] })} />,
+    );
+    // The source harness is already behind the primary button, and `shell` and
+    // `custom` cannot continue a conversation; an unavailable one cannot start.
+    expect(html).toContain('Continue in another…');
+    expect(html).not.toContain('Continue in…');
+    expect(html).toContain('<option value="codex">Codex</option>');
+    expect(html).not.toContain('<option value="claude">');
+    expect(html).not.toContain('<option value="shell">');
+    expect(html).not.toContain('<option value="custom">');
+    expect(html).not.toContain('<option value="opencode">');
   });
 
   it('reports loading and failure instead of the empty state', () => {
@@ -286,6 +249,31 @@ describe('harness history', () => {
     expect(failed).not.toMatch(/aria-label="Refresh saved conversations"[^>]*disabled=""/);
   });
 
+  it('keeps the cached cards usable while a background refresh runs', () => {
+    const props = historyProps({ entries: [conversation()], loading: false, refreshing: true });
+    const html = renderToStaticMarkup(<HarnessHistoryView {...props} />);
+    // The list is already on screen, so the first-load line must not replace it.
+    expect(html).not.toContain('Loading conversations…');
+    expect(html).toContain('Fix the retry loop');
+    expect(html).not.toContain('No saved conversations');
+
+    const tree = HarnessHistoryView(props);
+    // A duplicate refresh would stack requests on a list that is refreshing.
+    expect(disabledControl(tree, 'Refresh saved conversations')).toBe(true);
+    // A refresh in the background is not a reason to block the card actions.
+    expect(disabledControl(tree, 'Open in Claude Code')).toBe(false);
+  });
+
+  it('disables the cards and the refresh control during the first load', () => {
+    const props = historyProps({ loading: true, refreshing: true });
+    const html = renderToStaticMarkup(<HarnessHistoryView {...props} />);
+    expect(html).toContain('Loading conversations…');
+    expect(html).not.toContain('No saved conversations');
+
+    const tree = HarnessHistoryView(props);
+    expect(disabledControl(tree, 'Refresh saved conversations')).toBe(true);
+  });
+
   it('refreshes when the icon button is clicked', () => {
     const onRefresh = vi.fn();
     const tree = HarnessHistoryView(historyProps({ onRefresh }));
@@ -297,7 +285,7 @@ describe('harness history', () => {
     const onOpen = vi.fn();
     const tree = HarnessHistoryView(historyProps({ entries: [conversation()], onOpen }));
     // The card is a child component, so its element still holds the handler the
-    // list handed it: calling that is the card's own `Open conversation`.
+    // list handed it: calling that is the card's own `Open in <harness>`.
     const card = findElement(tree, (props) => props['entry'] !== undefined);
     expect(card).not.toBeNull();
     const openConversation = (card as ElementLike).props['onOpen'] as (target?: string) => void;

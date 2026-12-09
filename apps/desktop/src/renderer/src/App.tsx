@@ -35,6 +35,7 @@ import {
 } from './state/centerTabs';
 import { filesViewActions } from './state/filesView';
 import { graphMemory } from './state/graphMemory';
+import { harnessHistoryCache } from './state/harnessHistoryCache';
 import { createGitSnapshotStore, type GitSnapshotStore } from './state/gitSnapshot';
 import { GitSnapshotProvider, useGitSnapshotFor } from './state/GitSnapshotProvider';
 import { applyOperationProgress, settleOperation } from './state/taskOperations';
@@ -578,6 +579,11 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
 
           const ended = session.status === 'exited' || session.status === 'failed';
           const wasLive = previous === 'starting' || previous === 'running' || previous === 'idle';
+          // A session that just appeared or just finished changes what the saved
+          // conversations list of its task shows, so the cached list is stale.
+          if ((ended && wasLive) || previous === undefined) {
+            harnessHistoryCache.invalidate(session.taskId);
+          }
           if (ended && wasLive) {
             const effect = sessionEndEffect({
               session,
@@ -619,7 +625,13 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
             const taskId = event.taskId;
             setTasks((prev) => prev.filter((task) => task.id !== taskId));
             forgetTaskViews(
-              { git: gitStore, center: centerTabs, files: filesViewActions, graph: graphMemory },
+              {
+                git: gitStore,
+                center: centerTabs,
+                files: filesViewActions,
+                graph: graphMemory,
+                history: harnessHistoryCache,
+              },
               taskId,
             );
           }
@@ -1032,17 +1044,11 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           task={selectedTask}
           sessions={selectedSessions}
           selectedSessionId={selectedSessionId}
-          unread={unread}
           tab={rightTab}
           onTabChange={setRightTab}
           refreshKey={gitVersion}
           onGitChanged={bumpGit}
           onNotify={notify}
-          onSelectSession={selectSession}
-          onStopSession={(sessionId) => void stopSession(sessionId)}
-          onResumeSession={(session) => void resumeSession(session)}
-          onNewSession={(session) => void restartSession(session)}
-          resumableHarnesses={resumableHarnesses}
           changeCount={changeCount}
           open={rightLayout.open}
           drawer={rightLayout.drawer}

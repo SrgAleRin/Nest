@@ -12,6 +12,7 @@ import {
   serializeSidebarView,
   setGroupCollapsed,
   setInactiveGroupExpanded,
+  setLiveSessionsExpand,
   setTaskSessionsCollapsed,
   toggleCollapsedGroup,
   toggleInactiveGroupExpanded,
@@ -53,6 +54,7 @@ describe('defaults', () => {
     expect(DEFAULT_SIDEBAR_VIEW.projectOrderBy).toBe('manual');
     expect(DEFAULT_SIDEBAR_VIEW.cardLayout).toBe('detailed');
     expect(DEFAULT_SIDEBAR_VIEW.textSize).toBe('default');
+    expect(DEFAULT_SIDEBAR_VIEW.liveSessionsExpand).toBe('always');
     expect(DEFAULT_SIDEBAR_VIEW.collapsedGroups).toEqual({});
     expect(DEFAULT_SIDEBAR_VIEW.expandedInactiveGroups).toEqual({});
     expect(DEFAULT_SIDEBAR_VIEW.collapsedSessionTasks).toEqual({});
@@ -85,6 +87,7 @@ describe('persisted view', () => {
       sortBy: 'recent',
       cardLayout: 'compact',
       textSize: 'large',
+      liveSessionsExpand: 'selected',
       collapsedGroups: { 'status:active': true },
       expandedInactiveGroups: { 'project:p1': true },
       collapsedSessionTasks: { 'task-1': true },
@@ -127,6 +130,7 @@ describe('persisted view', () => {
         projectOrderBy: 'recent',
         cardLayout: 'huge',
         textSize: 'gigantic',
+        liveSessionsExpand: 'sometimes',
         shownProperties: { branch: true, gitChanges: 'yes' },
         collapsedGroups: { 'project:p1': true, 'project:p2': false },
         collapsedSessionTasks: { 'task-1': true, 'task-2': false },
@@ -141,6 +145,7 @@ describe('persisted view', () => {
       projectOrderBy: 'recent',
       cardLayout: 'detailed',
       textSize: 'default',
+      liveSessionsExpand: 'always',
       shownProperties: {
         branch: true,
         gitChanges: true,
@@ -202,6 +207,7 @@ describe('persisted view', () => {
     expect(parsed?.shownProperties.workflowStatus).toBe(false);
     expect(parsed?.shownProperties.relativeTime).toBe(false);
     expect(parsed?.textSize).toBe('default');
+    expect(parsed?.liveSessionsExpand).toBe('always');
     expect(parsed?.expandedInactiveGroups).toEqual({});
     expect(parsed?.collapsedSessionTasks).toEqual({});
     expect(parsed?.expandedSessionTasks).toEqual({});
@@ -212,6 +218,10 @@ describe('persisted view', () => {
     expect(parseSidebarView('{"textSize":"compact"}')).toEqual(view({ textSize: 'compact' }));
     expect(serializeSidebarView(DEFAULT_SIDEBAR_VIEW)).toContain('"cardLayout":"detailed"');
     expect(serializeSidebarView(DEFAULT_SIDEBAR_VIEW)).toContain('"textSize":"default"');
+    expect(serializeSidebarView(DEFAULT_SIDEBAR_VIEW)).toContain('"liveSessionsExpand":"always"');
+    expect(serializeSidebarView(view({ liveSessionsExpand: 'selected' }))).toContain(
+      '"liveSessionsExpand":"selected"',
+    );
   });
 });
 
@@ -373,22 +383,71 @@ describe('expanded inactive groups', () => {
 });
 
 describe('collapsed session lists', () => {
-  it('expands only the selected workspace by default', () => {
+  it('expands every workspace by default', () => {
     const current = view({});
+
+    expect(areTaskSessionsExpanded(current, 'task-1', true)).toBe(true);
+    expect(areTaskSessionsExpanded(current, 'task-1', false)).toBe(true);
+  });
+
+  it('expands only the selected workspace in selected mode', () => {
+    const current = view({ liveSessionsExpand: 'selected' });
 
     expect(areTaskSessionsExpanded(current, 'task-1', true)).toBe(true);
     expect(areTaskSessionsExpanded(current, 'task-1', false)).toBe(false);
   });
 
-  it('lets an explicit choice win over the selection default', () => {
+  it('lets an explicit collapse win over both modes', () => {
+    const always = view({ collapsedSessionTasks: { 'task-1': true } });
+    expect(areTaskSessionsExpanded(always, 'task-1', true)).toBe(false);
+    expect(areTaskSessionsExpanded(always, 'task-1', false)).toBe(false);
+
+    const selected = view({
+      liveSessionsExpand: 'selected',
+      collapsedSessionTasks: { 'task-1': true },
+    });
+    expect(areTaskSessionsExpanded(selected, 'task-1', true)).toBe(false);
+    expect(areTaskSessionsExpanded(selected, 'task-2', false)).toBe(false);
+  });
+
+  it('lets an explicit expansion win over both modes', () => {
+    const selected = view({
+      liveSessionsExpand: 'selected',
+      expandedSessionTasks: { 'task-1': true },
+    });
+    expect(areTaskSessionsExpanded(selected, 'task-1', false)).toBe(true);
+    expect(areTaskSessionsExpanded(selected, 'task-2', false)).toBe(false);
+
+    const always = view({ expandedSessionTasks: { 'task-1': true } });
+    expect(areTaskSessionsExpanded(always, 'task-1', false)).toBe(true);
+  });
+
+  it('switches the global mode and clears the per-task overrides', () => {
     const current = view({
       collapsedSessionTasks: { 'task-1': true },
       expandedSessionTasks: { 'task-2': true },
     });
+    const selected = setLiveSessionsExpand(current, 'selected');
 
-    expect(areTaskSessionsExpanded(current, 'task-1', true)).toBe(false);
-    expect(areTaskSessionsExpanded(current, 'task-2', false)).toBe(true);
-    expect(areTaskSessionsExpanded(current, 'task-3', false)).toBe(false);
+    expect(selected.liveSessionsExpand).toBe('selected');
+    // The new mode applies to every card instead of being shadowed.
+    expect(selected.collapsedSessionTasks).toEqual({});
+    expect(selected.expandedSessionTasks).toEqual({});
+    expect(areTaskSessionsExpanded(selected, 'task-1', false)).toBe(false);
+    // The original view stays untouched.
+    expect(current.collapsedSessionTasks).toEqual({ 'task-1': true });
+
+    const back = setLiveSessionsExpand(selected, 'always');
+    expect(back.liveSessionsExpand).toBe('always');
+    expect(areTaskSessionsExpanded(back, 'task-1', false)).toBe(true);
+  });
+
+  it('returns the same view when the mode does not change', () => {
+    const current = view({ collapsedSessionTasks: { 'task-1': true } });
+    expect(setLiveSessionsExpand(current, 'always')).toBe(current);
+
+    const selected = setLiveSessionsExpand(current, 'selected');
+    expect(setLiveSessionsExpand(selected, 'selected')).toBe(selected);
   });
 
   it('stores an explicit collapse and clears the opposite override', () => {
@@ -405,8 +464,23 @@ describe('collapsed session lists', () => {
     expect(expanded.expandedSessionTasks).toEqual({ 'task-1': true });
   });
 
-  it('toggles the visible state the chevron shows', () => {
+  it('toggles from the always-expanded default', () => {
     const current = view({});
+
+    // Every card starts open, so the first click collapses it.
+    const closed = toggleTaskSessionsExpanded(current, 'task-1', true);
+    expect(areTaskSessionsExpanded(closed, 'task-1', true)).toBe(false);
+    expect(areTaskSessionsExpanded(closed, 'task-1', false)).toBe(false);
+    // The other cards keep the global default.
+    expect(areTaskSessionsExpanded(closed, 'task-2', false)).toBe(true);
+
+    // The second click re-expands the same card.
+    const reopened = toggleTaskSessionsExpanded(closed, 'task-1', false);
+    expect(areTaskSessionsExpanded(reopened, 'task-1', false)).toBe(true);
+  });
+
+  it('toggles from the selected-only mode', () => {
+    const current = view({ liveSessionsExpand: 'selected' });
 
     // An unselected card starts closed; the first click opens it for good.
     const opened = toggleTaskSessionsExpanded(current, 'task-1', false);
@@ -416,7 +490,7 @@ describe('collapsed session lists', () => {
     expect(areTaskSessionsExpanded(closed, 'task-1', true)).toBe(false);
     expect(areTaskSessionsExpanded(closed, 'task-1', false)).toBe(false);
 
-    // The selection no longer decides: the override does.
+    // The mode no longer decides: the override does.
     const reopened = toggleTaskSessionsExpanded(closed, 'task-1', false);
     expect(areTaskSessionsExpanded(reopened, 'task-1', false)).toBe(true);
     expect(areTaskSessionsExpanded(reopened, 'task-2', false)).toBe(false);

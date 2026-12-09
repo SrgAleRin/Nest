@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   EMPTY_CENTER_STATE,
   activateCenterSurface,
@@ -483,6 +483,26 @@ describe('center tabs', () => {
       expect(center.getSnapshot()).not.toHaveProperty('task-a');
       // The other task keeps its own surface: only the removed one is dropped.
       expect(center.getTask('task-b').active).toBe('diff');
+    });
+
+    it('clears the cached conversation list of the removed task', () => {
+      const center = createCenterTabsStore();
+      const git = { forgetTask: () => undefined };
+      const files = { clear: () => undefined };
+      const history = { clear: vi.fn() };
+
+      forgetTaskViews({ git, center, files, history }, 'task-a');
+
+      expect(history.clear).toHaveBeenCalledTimes(1);
+      expect(history.clear).toHaveBeenCalledWith('task-a');
+    });
+
+    it('works without a history cache, so older callers keep their shape', () => {
+      const center = createCenterTabsStore();
+      const git = { forgetTask: () => undefined };
+      const files = { clear: () => undefined };
+
+      expect(() => forgetTaskViews({ git, center, files }, 'task-a')).not.toThrow();
     });
   });
 });

@@ -214,8 +214,9 @@ function rowHeight(
         ? ROW_HEIGHT_CARD_CHECKOUT
         : ROW_HEIGHT_CARD_DETAILED;
   const scaledBase = Math.round(base * scale);
-  // Only an expanded list adds rows, and only a selected or explicitly opened
-  // card expands: an unselected card is a single row.
+  // Only an expanded list adds rows, and the expansion follows the sidebar
+  // view: every card is open by default, or only the selected one when the
+  // view asks for that; a per-task override wins in both modes.
   const sessions = areTaskSessionsExpanded(view, item.task.id, item.task.id === selectedTaskId)
     ? item.summary.liveSessions.length
     : 0;

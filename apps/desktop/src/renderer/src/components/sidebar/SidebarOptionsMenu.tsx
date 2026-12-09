@@ -3,9 +3,11 @@ import type { ReactNode } from 'react';
 import {
   activeFilterCount,
   resetSidebarFilters,
+  setLiveSessionsExpand,
   type SidebarCardLayout,
   type SidebarFilters,
   type SidebarGroupBy,
+  type SidebarLiveSessionsExpand,
   type SidebarProjectOrderBy,
   type SidebarShownProperties,
   type SidebarSortBy,
@@ -40,6 +42,14 @@ const TEXT_SIZE_OPTIONS: ReadonlyArray<{ value: SidebarTextSize; label: string }
   { value: 'compact', label: 'Small' },
   { value: 'default', label: 'Default' },
   { value: 'large', label: 'Large' },
+];
+
+const LIVE_SESSIONS_EXPAND_OPTIONS: ReadonlyArray<{
+  value: SidebarLiveSessionsExpand;
+  label: string;
+}> = [
+  { value: 'always', label: 'Always expanded' },
+  { value: 'selected', label: 'Selected workspace only' },
 ];
 
 const SHOWN_PROPERTY_OPTIONS: ReadonlyArray<{
@@ -120,9 +130,9 @@ function CheckRow({ label, checked, disabled = false, onChange }: CheckRowProps)
 
 /**
  * The workspace view options behind the sliders button: grouping, sorting,
- * card layout, the properties a card shows and the filter rules. Every change
- * goes through `onUpdateView`, so the parent stays the single owner of the view
- * preference and its persistence.
+ * card layout, the live-session default, the properties a card shows and the
+ * filter rules. Every change goes through `onUpdateView`, so the parent stays
+ * the single owner of the view preference and its persistence.
  */
 export function SidebarOptionsMenu({
   view,
@@ -219,6 +229,19 @@ export function SidebarOptionsMenu({
             current={view.textSize}
             label={option.label}
             onSelect={(textSize) => onUpdateView((prev) => ({ ...prev, textSize }))}
+          />
+        ))}
+      </Section>
+
+      <Section label="Live sessions">
+        {LIVE_SESSIONS_EXPAND_OPTIONS.map((option) => (
+          <OptionRow
+            key={option.value}
+            name="sidebar-live-sessions"
+            value={option.value}
+            current={view.liveSessionsExpand}
+            label={option.label}
+            onSelect={(mode) => onUpdateView((prev) => setLiveSessionsExpand(prev, mode))}
           />
         ))}
       </Section>

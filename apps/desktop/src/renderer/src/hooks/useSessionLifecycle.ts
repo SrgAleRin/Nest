@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import type { HarnessConversation, NestClient, Session, SessionStatus, Task } from '@nest/shared';
 import { unreadTotal } from '../notifications';
+import { harnessHistoryCache } from '../state/harnessHistoryCache';
 import type { CenterTabsStore } from '../state/centerTabs';
 import {
   forgetSession,
@@ -171,6 +172,9 @@ export function useSessionLifecycle({
         setSessionState((prev) => upsertSession(prev, session));
         setSelectedTaskId(targetTaskId);
         setSessionTabs((prev) => rememberSession(prev, targetTaskId, session.id));
+        // The new session becomes a saved conversation, so the cached list of
+        // the task is stale until the next load picks it up.
+        harnessHistoryCache.invalidate(targetTaskId);
       } catch (error) {
         notify('error', errorMessage(error));
       } finally {
@@ -203,6 +207,8 @@ export function useSessionLifecycle({
         setSelectedTaskId(taskId);
         setSessionTabs((prev) => rememberSession(prev, taskId, session.id));
         centerTabs.activateCenterSurface(taskId, 'terminal');
+        // Continuing a conversation updates its timestamp and may create one.
+        harnessHistoryCache.invalidate(taskId);
       } catch (error) {
         notify('error', errorMessage(error));
       } finally {
@@ -228,6 +234,7 @@ export function useSessionLifecycle({
         setSelectedTaskId(session.taskId);
         setSessionTabs((prev) => rememberSession(prev, session.taskId, session.id));
         centerTabs.activateCenterSurface(session.taskId, 'terminal');
+        harnessHistoryCache.invalidate(session.taskId);
       } catch (error) {
         notify('error', errorMessage(error));
       } finally {
@@ -279,6 +286,8 @@ export function useSessionLifecycle({
           delete next[session.id];
           return next;
         });
+        // Closing a session drops or finalizes its saved conversation.
+        harnessHistoryCache.invalidate(session.taskId);
       } catch (error) {
         notify('error', errorMessage(error));
       }

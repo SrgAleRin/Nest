@@ -1,8 +1,8 @@
 import type { Project } from '@nest/shared';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { DEFAULT_SIDEBAR_VIEW } from '../../sidebarView';
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SIDEBAR_VIEW, type SidebarViewState } from '../../sidebarView';
 import { groupHeaderKind, groupHeaderKindClass, type GroupHeaderRowData } from './GroupHeaderRow';
 import { mergedCleanupLabel } from './ProjectContextMenu';
 import { SidebarOptionsMenu } from './SidebarOptionsMenu';
@@ -152,6 +152,78 @@ describe('mergedCleanupLabel', () => {
   });
 });
 
+interface ElementLike {
+  props: Record<string, unknown>;
+  type: unknown;
+}
+
+/** Depth-first search of the element tree a function component returns. */
+function findElement(
+  node: unknown,
+  match: (props: Record<string, unknown>) => boolean,
+): ElementLike | null {
+  if (node === null || typeof node !== 'object') return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findElement(child, match);
+      if (found) return found;
+    }
+    return null;
+  }
+  const element = node as ElementLike;
+  const props = element.props ?? {};
+  if (match(props)) return element;
+  return findElement(props.children, match);
+}
+
+/**
+ * Renders one child component the way React would, so a test can reach the
+ * element it returns instead of only the props it was given. Only stateless
+ * views may be expanded this way; `OptionRow` is one.
+ */
+function expand(element: ElementLike): unknown {
+  const type = element.type;
+  return typeof type === 'function'
+    ? (type as (props: Record<string, unknown>) => unknown)(element.props)
+    : element;
+}
+
+const LIVE_SESSIONS_RADIO_NAME = 'sidebar-live-sessions';
+
+function optionsTree(
+  view: SidebarViewState,
+  onUpdateView: (updater: (prev: SidebarViewState) => SidebarViewState) => void,
+): unknown {
+  return SidebarOptionsMenu({ view, projects: [], onUpdateView, onClose: () => undefined });
+}
+
+/** The radio input the user actually clicks for one live-session mode. */
+function liveSessionsRadio(tree: unknown, mode: 'always' | 'selected'): ElementLike {
+  const row = findElement(
+    tree,
+    (props) => props['name'] === LIVE_SESSIONS_RADIO_NAME && props['value'] === mode,
+  );
+  expect(row).not.toBeNull();
+  const input = findElement(
+    expand(row as ElementLike),
+    (props) => props['type'] === 'radio' && props['name'] === LIVE_SESSIONS_RADIO_NAME,
+  );
+  expect(input).not.toBeNull();
+  return input as ElementLike;
+}
+
+function changeRadio(input: ElementLike): void {
+  (input.props['onChange'] as () => void)();
+}
+
+/** The updater the menu handed to `onUpdateView` on its last radio change. */
+function lastUpdater(mock: {
+  mock: { calls: unknown[][] };
+}): (prev: SidebarViewState) => SidebarViewState {
+  expect(mock.mock.calls).toHaveLength(1);
+  return mock.mock.calls[0]?.[0] as (prev: SidebarViewState) => SidebarViewState;
+}
+
 describe('SidebarOptionsMenu', () => {
   const html = renderToStaticMarkup(
     createElement(SidebarOptionsMenu, {
@@ -170,9 +242,83 @@ describe('SidebarOptionsMenu', () => {
     expect(html).toContain('Large');
   });
 
+  it('offers the live-session expansion default', () => {
+    expect(html).toContain('Live sessions');
+    expect(html).toContain('name="sidebar-live-sessions"');
+    expect(html).toContain('Always expanded');
+    expect(html).toContain('Selected workspace only');
+  });
+
+  it('checks the always-expanded radio for the default view', () => {
+    // The section ends where the next one starts, so the `checked` attributes of
+    // the property checkboxes cannot be counted by accident.
+    const start = html.indexOf('Live sessions');
+    const end = html.indexOf('Show properties');
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const section = html.slice(start, end);
+
+    expect(section.match(/name="sidebar-live-sessions"/g)).toHaveLength(2);
+    expect(section.match(/checked=""/g)).toHaveLength(1);
+    // The checked radio comes first, next to its label.
+    const checked = section.indexOf('checked=""');
+    expect(checked).toBeLessThan(section.indexOf('Always expanded'));
+    expect(section.indexOf('Always expanded')).toBeLessThan(
+      section.indexOf('Selected workspace only'),
+    );
+  });
+
   it('offers the last activity property next to the other shown facts', () => {
     expect(html).toContain('Show properties');
     expect(html).toContain('Last activity');
     expect(html).toContain('Branch name');
+  });
+
+  it('switches to selected-only and drops the per-task overrides', () => {
+    const onUpdateView = vi.fn();
+    const radio = liveSessionsRadio(optionsTree(DEFAULT_SIDEBAR_VIEW, onUpdateView), 'selected');
+    changeRadio(radio);
+
+    const updater = lastUpdater(onUpdateView);
+    const previous: SidebarViewState = {
+      ...DEFAULT_SIDEBAR_VIEW,
+      collapsedSessionTasks: { 'task-1': true },
+      expandedSessionTasks: { 'task-2': true },
+    };
+    const next = updater(previous);
+
+    expect(next).not.toBe(previous);
+    expect(next.liveSessionsExpand).toBe('selected');
+    // The menu goes through `setLiveSessionsExpand`, so a global switch applies
+    // to every card instead of being shadowed by a stale per-task choice.
+    expect(next.collapsedSessionTasks).toEqual({});
+    expect(next.expandedSessionTasks).toEqual({});
+    expect(previous.collapsedSessionTasks).toEqual({ 'task-1': true });
+    // `setLiveSessionsExpand` keeps the same view when the mode already holds,
+    // which a plain `{ ...prev, liveSessionsExpand }` would not.
+    expect(updater(next)).toBe(next);
+  });
+
+  it('switches back to always expanded from selected-only', () => {
+    const onUpdateView = vi.fn();
+    const selectedView: SidebarViewState = {
+      ...DEFAULT_SIDEBAR_VIEW,
+      liveSessionsExpand: 'selected',
+    };
+    const radio = liveSessionsRadio(optionsTree(selectedView, onUpdateView), 'always');
+    changeRadio(radio);
+
+    const updater = lastUpdater(onUpdateView);
+    const previous: SidebarViewState = {
+      ...selectedView,
+      collapsedSessionTasks: { 'task-1': true },
+      expandedSessionTasks: { 'task-2': true },
+    };
+    const next = updater(previous);
+
+    expect(next.liveSessionsExpand).toBe('always');
+    expect(next.collapsedSessionTasks).toEqual({});
+    expect(next.expandedSessionTasks).toEqual({});
+    expect(updater(next)).toBe(next);
   });
 });

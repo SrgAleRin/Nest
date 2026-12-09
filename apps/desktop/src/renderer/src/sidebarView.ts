@@ -17,6 +17,11 @@ export type SidebarCardLayout = 'detailed' | 'compact';
  * choice only nudges `--sidebar-text-scale` on the panel root.
  */
 export type SidebarTextSize = 'compact' | 'default' | 'large';
+/**
+ * Which cards open their inline live-session list by default. `always` keeps
+ * every card open, `selected` keeps only the selected workspace open.
+ */
+export type SidebarLiveSessionsExpand = 'always' | 'selected';
 
 /**
  * The quick-filter pills above the list: every task, the ones that still have
@@ -63,6 +68,8 @@ export interface SidebarViewState {
   projectOrderBy: SidebarProjectOrderBy;
   cardLayout: SidebarCardLayout;
   textSize: SidebarTextSize;
+  /** The default state of every card's inline live-session list. */
+  liveSessionsExpand: SidebarLiveSessionsExpand;
   shownProperties: SidebarShownProperties;
   /** Group keys the user folded; a missing key means expanded. */
   collapsedGroups: Record<string, boolean>;
@@ -72,13 +79,14 @@ export interface SidebarViewState {
    */
   expandedInactiveGroups: Record<string, boolean>;
   /**
-   * Task ids whose inline live-session list the user collapsed. A missing key
-   * means the list follows the selection: only the selected workspace expands.
+   * Task ids whose inline live-session list the user collapsed on purpose. A
+   * missing key means the list follows `liveSessionsExpand`, so the card stays
+   * open while the global mode says so.
    */
   collapsedSessionTasks: Record<string, boolean>;
   /**
    * Task ids whose inline live-session list the user opened on purpose. This
-   * overrides the selection default, so an unselected card stays open.
+   * overrides the global mode, so a card stays open even in `'selected'` mode.
    */
   expandedSessionTasks: Record<string, boolean>;
   filters: SidebarFilters;
@@ -108,6 +116,7 @@ export const DEFAULT_SIDEBAR_VIEW: SidebarViewState = {
   projectOrderBy: 'manual',
   cardLayout: 'detailed',
   textSize: 'default',
+  liveSessionsExpand: 'always',
   shownProperties: DEFAULT_SIDEBAR_SHOWN_PROPERTIES,
   collapsedGroups: {},
   expandedInactiveGroups: {},
@@ -121,6 +130,7 @@ const SORT_BY_VALUES: readonly SidebarSortBy[] = ['smart', 'recent', 'name', 'ma
 const PROJECT_ORDER_BY_VALUES: readonly SidebarProjectOrderBy[] = ['manual', 'recent'];
 const CARD_LAYOUT_VALUES: readonly SidebarCardLayout[] = ['detailed', 'compact'];
 const TEXT_SIZE_VALUES: readonly SidebarTextSize[] = ['compact', 'default', 'large'];
+const LIVE_SESSIONS_EXPAND_VALUES: readonly SidebarLiveSessionsExpand[] = ['always', 'selected'];
 const QUICK_FILTER_VALUES: readonly SidebarQuickFilter[] = ['all', 'active', 'attention'];
 
 /** The subset of `Storage` the preference needs. */
@@ -135,6 +145,7 @@ interface SidebarViewShape {
   projectOrderBy: SidebarProjectOrderBy;
   cardLayout: SidebarCardLayout;
   textSize: SidebarTextSize;
+  liveSessionsExpand: SidebarLiveSessionsExpand;
   shownProperties: SidebarShownProperties;
   collapsedGroups: Record<string, boolean>;
   expandedInactiveGroups: Record<string, boolean>;
@@ -172,6 +183,11 @@ export function parseSidebarView(raw: string | null): SidebarViewState | null {
     ),
     cardLayout: asEnum(record.cardLayout, CARD_LAYOUT_VALUES, DEFAULT_SIDEBAR_VIEW.cardLayout),
     textSize: asEnum(record.textSize, TEXT_SIZE_VALUES, DEFAULT_SIDEBAR_VIEW.textSize),
+    liveSessionsExpand: asEnum(
+      record.liveSessionsExpand,
+      LIVE_SESSIONS_EXPAND_VALUES,
+      DEFAULT_SIDEBAR_VIEW.liveSessionsExpand,
+    ),
     shownProperties: parseShownProperties(shownProperties),
     collapsedGroups: parseBooleanMap(record.collapsedGroups),
     expandedInactiveGroups: parseBooleanMap(record.expandedInactiveGroups),
@@ -188,6 +204,7 @@ export function serializeSidebarView(view: SidebarViewState): string {
     projectOrderBy: view.projectOrderBy,
     cardLayout: view.cardLayout,
     textSize: view.textSize,
+    liveSessionsExpand: view.liveSessionsExpand,
     shownProperties: {
       branch: view.shownProperties.branch,
       gitChanges: view.shownProperties.gitChanges,
@@ -333,8 +350,9 @@ export function toggleInactiveGroupExpanded(
 
 /**
  * Whether a workspace shows its inline live-session list right now. An explicit
- * choice always wins; otherwise only the selected workspace expands, so the
- * unselected cards stay a single scannable row.
+ * per-task choice always wins; otherwise the global `liveSessionsExpand` mode
+ * decides: `'always'` keeps every card open, `'selected'` opens only the
+ * selected workspace so the other cards stay a single scannable row.
  */
 export function areTaskSessionsExpanded(
   view: SidebarViewState,
@@ -343,7 +361,21 @@ export function areTaskSessionsExpanded(
 ): boolean {
   if (view.collapsedSessionTasks[taskId] === true) return false;
   if (view.expandedSessionTasks[taskId] === true) return true;
-  return isSelected;
+  if (view.liveSessionsExpand === 'selected') return isSelected;
+  return true;
+}
+
+/**
+ * Switches the global default for the inline live-session lists. Both override
+ * maps are dropped on a real change, so the new mode applies to every card at
+ * once instead of being shadowed by a stale per-task choice.
+ */
+export function setLiveSessionsExpand(
+  view: SidebarViewState,
+  mode: SidebarLiveSessionsExpand,
+): SidebarViewState {
+  if (view.liveSessionsExpand === mode) return view;
+  return { ...view, liveSessionsExpand: mode, collapsedSessionTasks: {}, expandedSessionTasks: {} };
 }
 
 /**

@@ -334,9 +334,10 @@ export function activateCenterSurface(
 }
 
 /**
- * The cleanup a removed task needs. Its git snapshot (status, branches, memory)
- * and its center state are per-task caches; both go with the task, so a task id
- * that comes back — or a removed project's tasks — starts from nothing.
+ * The cleanup a removed task needs. Its git snapshot (status, branches, memory),
+ * its center state and its cached conversation list are per-task caches; all of
+ * them go with the task, so a task id that comes back — or a removed project's
+ * tasks — starts from nothing.
  */
 export function forgetTaskViews(
   targets: {
@@ -344,6 +345,7 @@ export function forgetTaskViews(
     center: { forgetTaskCenter(taskId: string): void };
     files: { clear(taskId: string): void };
     graph?: { forgetTask(taskId: string): void };
+    history?: { clear(taskId: string): void };
   },
   taskId: string,
 ): void {
@@ -351,6 +353,7 @@ export function forgetTaskViews(
   targets.center.forgetTaskCenter(taskId);
   targets.files.clear(taskId);
   targets.graph?.forgetTask(taskId);
+  targets.history?.clear(taskId);
 }
 
 /** Drops a task's center state; the next visit starts from the default. */
