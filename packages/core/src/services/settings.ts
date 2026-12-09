@@ -1,11 +1,12 @@
 import path from 'node:path';
-import type { AppSettings, AppSettingsPatch } from '@nest/shared';
+import type { AppSettings, AppSettingsPatch, TerminalColorOverrides } from '@nest/shared';
 import {
   AppSettingsSchema,
   DEFAULT_DIFF_APPEARANCE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   DEFAULT_UI_FONT_SIZE,
+  isSafeColor,
   normalizeTerminalFontFamily,
   UI_DENSITY_MAX,
   UI_DENSITY_MIN,
@@ -177,6 +178,13 @@ function upgradeLegacyTerminal(parsed: unknown): unknown {
   if ('linkToUiTheme' in next && typeof next.linkToUiTheme !== 'boolean') {
     delete next.linkToUiTheme;
   }
+  // A hand-edited row may carry anything under `colorOverrides`; keep the
+  // colours that survive validation and drop the rest, never the whole row.
+  if ('colorOverrides' in next) {
+    const overrides = cleanColorOverrides(next.colorOverrides);
+    if (overrides) next.colorOverrides = overrides;
+    else delete next.colorOverrides;
+  }
 
   return { ...row, terminal: next };
 }
@@ -186,7 +194,13 @@ function normalize(settings: AppSettings): AppSettings {
   // value disappears from the stored row and from every equality check.
   const uiThemeId = normalizeThemeId(settings.uiThemeId);
   const terminalThemeId = normalizeThemeId(settings.terminal.themeId);
-  const { themeId: _themeId, linkToUiTheme: _linkToUiTheme, ...terminal } = settings.terminal;
+  const colorOverrides = normalizeColorOverrides(settings.terminal.colorOverrides);
+  const {
+    themeId: _themeId,
+    linkToUiTheme: _linkToUiTheme,
+    colorOverrides: _colorOverrides,
+    ...terminal
+  } = settings.terminal;
 
   return {
     customCommand: settings.customCommand.trim(),
@@ -203,6 +217,7 @@ function normalize(settings: AppSettings): AppSettings {
       lineHeight: Math.min(2, Math.max(1, terminal.lineHeight)),
       ...(terminalThemeId ? { themeId: terminalThemeId } : {}),
       ...(settings.terminal.linkToUiTheme === true ? { linkToUiTheme: true } : {}),
+      ...(colorOverrides ? { colorOverrides } : {}),
     },
     worktreeRoot: settings.worktreeRoot.trim(),
     diffAppearance: { ...settings.diffAppearance },
@@ -229,6 +244,52 @@ function normalizeThemeId(value: string | null | undefined): string | null {
 /** A legacy row keeps a theme id only when it is a non-empty string. */
 function isUsableThemeId(value: unknown): boolean {
   return typeof value === 'string' && value.trim() !== '';
+}
+
+/** The four colours a terminal override may set. */
+const COLOR_OVERRIDE_KEYS = [
+  'background',
+  'foreground',
+  'selectionBackground',
+  'cursor',
+] as const satisfies ReadonlyArray<keyof TerminalColorOverrides>;
+
+/**
+ * Repairs a stored `colorOverrides` value: keeps a plain object holding only the
+ * four known keys with trimmed, safe colour literals, or null when nothing is
+ * left to keep.
+ */
+function cleanColorOverrides(value: unknown): Record<string, string> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+
+  const source = value as Record<string, unknown>;
+  const cleaned: Record<string, string> = {};
+  for (const key of COLOR_OVERRIDE_KEYS) {
+    const raw = source[key];
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || !isSafeColor(trimmed)) continue;
+    cleaned[key] = trimmed;
+  }
+
+  return Object.keys(cleaned).length > 0 ? cleaned : null;
+}
+
+/** Trimmed overrides, or null when every key is empty, so the field is omitted. */
+function normalizeColorOverrides(
+  overrides: TerminalColorOverrides | undefined,
+): TerminalColorOverrides | null {
+  if (!overrides) return null;
+
+  const cleaned: TerminalColorOverrides = {};
+  for (const key of COLOR_OVERRIDE_KEYS) {
+    const value = overrides[key];
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (trimmed) cleaned[key] = trimmed;
+  }
+
+  return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
 /** Keeps the scale inside what the slider and the CSS both expect. */

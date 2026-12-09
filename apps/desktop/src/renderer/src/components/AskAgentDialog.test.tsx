@@ -368,3 +368,50 @@ describe('ask agent dialog wording', () => {
     expect(html).toContain('address the review notes; this request makes no commit');
   });
 });
+
+describe('ask agent dialog terminal selection', () => {
+  const SELECTION: AskAgentTarget = {
+    kind: 'terminal-selection',
+    selection: {
+      sourceLabel: 'Claude #1',
+      excerpt: 'Error: connect ECONNREFUSED 127.0.0.1:5432',
+      sourceSessionId: 'agent-1',
+    },
+  };
+
+  function drafted(intent: 'question' | 'task'): AskAgentState {
+    const opened = openAskAgent({
+      target: SELECTION,
+      sessions: [session({ id: 'agent-1', title: 'the model' })],
+      taskId: 'task-a',
+      selectedSessionId: null,
+    });
+    return { ...opened, draft: { ...opened.draft, intent } };
+  }
+
+  it('asks a question about captured terminal output', () => {
+    const html = render({ state: drafted('question') });
+
+    expect(html).toContain('Ask an agent about output from Claude #1');
+    expect(html).toContain('What caused this output, and what does this error mean?');
+    expect(html).toContain(
+      'The agent answers in the chat. No file of the workspace is written by this request.',
+    );
+    // The preview is the exact prompt, captured output included.
+    expect(html).toContain('Terminal output:');
+    expect(html).toContain('Error: connect ECONNREFUSED 127.0.0.1:5432');
+    expect(html).toContain('Question:');
+    expect(html).not.toContain('the selected history stays read-only context');
+  });
+
+  it('assigns a task about captured terminal output', () => {
+    const html = render({ state: drafted('task') });
+
+    expect(html).toContain('Fix the issue shown in this terminal output.');
+    expect(html).toContain(
+      'The agent may edit the current working tree to address this terminal output; this request makes no commit.',
+    );
+    expect(html).toContain('Task:');
+    expect(html).not.toContain('No file of the workspace is written by this request.');
+  });
+});

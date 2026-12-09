@@ -75,6 +75,11 @@ export function askAgentPlaceholder(target: AskAgentTarget, intent: AskAgentInte
       ? 'What does this file do, and where would the retry loop fit?'
       : 'Add the retry loop to this file.';
   }
+  if (target.kind === 'terminal-selection') {
+    return intent === 'question'
+      ? 'What caused this output, and what does this error mean?'
+      : 'Fix the issue shown in this terminal output.';
+  }
   return intent === 'question'
     ? 'Which of these commits introduced the retry loop, and why?'
     : 'Apply the renamed helper from this commit to the current working tree.';
@@ -101,6 +106,11 @@ export function askAgentFooterNote(target: AskAgentTarget, intent: AskAgentInten
     return historical
       ? 'The agent may edit the current working tree; the file at this revision stays read-only context.'
       : 'The agent may edit this file in the current working tree; this request makes no commit.';
+  }
+  if (target.kind === 'terminal-selection') {
+    return intent === 'question'
+      ? 'The agent answers in the chat. No file of the workspace is written by this request.'
+      : 'The agent may edit the current working tree to address this terminal output; this request makes no commit.';
   }
   return intent === 'question'
     ? 'The agent answers in the chat. No file of the workspace is written by this request.'
@@ -296,6 +306,12 @@ export function AskAgentDialog({
             spellCheck={false}
             value={draft.instruction}
             onChange={(event) => onInstruction(event.target.value)}
+            onKeyDown={(event) => {
+              // Ctrl+Enter (Cmd+Enter on macOS) sends from the keyboard.
+              if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+              event.preventDefault();
+              if (canSend) onSend();
+            }}
           />
         </label>
 

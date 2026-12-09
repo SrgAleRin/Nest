@@ -1930,7 +1930,7 @@ export function createMockClient(): NestClient {
         ) {
           throw new Error(`The session is ${session.status}, so there is no agent to ask`);
         }
-        emitData(sessionId, `${prompt}\r\n`);
+        emitData(sessionId, params.submit === false ? prompt : `${prompt}\r\n`);
         return { delivered: true as const };
       }
       case 'sessions.scrollback': {

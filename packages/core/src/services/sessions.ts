@@ -42,6 +42,11 @@ export interface AskAgentInput {
   taskId: string;
   sessionId: string;
   prompt: string;
+  /**
+   * When false the text only fills the agent's input and no Enter follows it;
+   * a quick paste then needs no submit pause and reports delivery at once.
+   */
+  submit?: boolean;
 }
 
 const MAX_SCROLLBACK = 4 * 1024 * 1024;
@@ -921,11 +926,18 @@ export class SessionService {
   private writeTextAndSettle(
     sessionId: string,
     text: string,
-    options: { singleSubmission?: boolean } = {},
+    options: { singleSubmission?: boolean; submit?: boolean } = {},
   ): Promise<boolean> {
     const runtime = this.runtime(sessionId);
     const mode = this.harnesses.inputMode(this.get(sessionId).harnessId);
     const chunks = buildPasteChunks(text, mode, options);
+    if (options.submit === false) {
+      // A quick paste only fills the input: no Enter is written and none is
+      // awaited, so the text is already where the user wants it.
+      runtime.pty.write(chunks.body.replace(/\r$/, ''));
+      this.nudgeDiscovery(sessionId);
+      return Promise.resolve(true);
+    }
     runtime.pty.write(chunks.body);
     this.nudgeDiscovery(sessionId);
     const submit = chunks.submit;
@@ -1023,8 +1035,14 @@ export class SessionService {
     }
     // The prompt is one submission for line-mode profiles too, and awaiting
     // the short pause guarantees the Enter already reached the agent before
-    // the UI reports the prompt as sent.
-    if (!(await this.writeTextAndSettle(session.id, text, { singleSubmission: true }))) {
+    // the UI reports the prompt as sent. A quick paste (`submit: false`) is
+    // written at once instead: it never submits anything.
+    if (
+      !(await this.writeTextAndSettle(session.id, text, {
+        singleSubmission: true,
+        submit: input.submit,
+      }))
+    ) {
       throw new NestError(
         'session_not_alive',
         'The session stopped before the prompt could be submitted',

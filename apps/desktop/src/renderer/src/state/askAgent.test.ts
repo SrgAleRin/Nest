@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DiffFile, DiffHunk, GitCommit, Session } from '@nest/shared';
 import {
   ASK_AGENT_INTENTS,
+  MAX_TERMINAL_SELECTION_CHARS,
   ROOT_COMMIT_LABEL,
   askAgentDraftChanged,
   askAgentFailureMessage,
@@ -15,12 +16,16 @@ import {
   askFileContext,
   askHunkContext,
   askHunkRanges,
+  formatQuickTerminalExcerpt,
   openAskAgent,
   pickAskAgentSession,
+  pickQuickSendTargets,
+  truncateTerminalExcerpt,
   type AskAgentState,
   type AskAgentTarget,
   type AskFileContext,
   type AskCommitContext,
+  type AskTerminalSelectionContext,
 } from './askAgent';
 
 /**
@@ -654,5 +659,247 @@ describe('send working-diff review comments via ask agent', () => {
     expect(askAgentTitle(batchNotes)).toBe('Send 2 review notes to an agent');
     expect(askAgentTargetKey(singleNote)).toBe('review-comments:note-1');
     expect(askAgentTargetKey(batchNotes)).toBe('review-comments:note-1,note-2');
+  });
+});
+
+describe('ask agent about a terminal selection', () => {
+  function selection(
+    patch: Partial<AskTerminalSelectionContext> = {},
+  ): AskTerminalSelectionContext {
+    return {
+      sourceLabel: 'Claude #1',
+      excerpt: 'Error: connect ECONNREFUSED 127.0.0.1:5432',
+      sourceSessionId: 'agent-1',
+      ...patch,
+    };
+  }
+
+  function target(patch: Partial<AskTerminalSelectionContext> = {}): AskAgentTarget {
+    return { kind: 'terminal-selection', selection: selection(patch) };
+  }
+
+  it('names the source tab and carries the captured output for a question', () => {
+    const prompt = askAgentPrompt({
+      target: target(),
+      intent: 'question',
+      instruction: 'What does this error mean?',
+    });
+
+    expect(prompt).toContain(
+      'You are helping with terminal output captured from Claude #1 in a Nest workspace.',
+    );
+    expect(prompt).toContain('Do NOT edit, create, delete or rename any file');
+    expect(prompt).toContain('Terminal output:');
+    expect(prompt).toContain('```text');
+    expect(prompt).toContain('Error: connect ECONNREFUSED 127.0.0.1:5432');
+    expect(prompt).toContain('Question:\nWhat does this error mean?');
+    expect(prompt).not.toContain('Task:');
+    // Nothing in the selection is a commit, so no history wording leaks in.
+    expect(prompt).not.toContain('You are helping with the history');
+    expect(prompt).not.toContain('Commit:');
+  });
+
+  it('tells the agent it may edit the working tree for a task', () => {
+    const prompt = askAgentPrompt({
+      target: target(),
+      intent: 'task',
+      instruction: 'Fix the connection.',
+    });
+
+    expect(prompt).toContain('Intent: carry out the task below in the current working tree.');
+    expect(prompt).toContain('Only the current working tree may change');
+    expect(prompt).toContain('Task:\nFix the connection.');
+    expect(prompt).not.toContain('Do NOT edit');
+    expect(prompt).not.toContain('Question:');
+  });
+
+  it('says so when no instruction was given', () => {
+    const prompt = askAgentPrompt({ target: target(), intent: 'question', instruction: '  ' });
+    expect(prompt).toContain('Question:\n(none given)');
+  });
+
+  it('strips control characters from the output and the source label', () => {
+    const prompt = askAgentPrompt({
+      target: target({
+        sourceLabel: 'Shell\u0007',
+        excerpt: '\u001b[31mError\u001b[0m: boom',
+      }),
+      intent: 'question',
+      instruction: '\u0007Why?',
+    });
+
+    expect(prompt).toContain('captured from Shell in a Nest workspace.');
+    expect(prompt).toContain('[31mError[0m: boom');
+    expect(prompt).not.toContain('\u001b');
+    expect(prompt).not.toContain('\u0007');
+    expect(prompt).toContain('Question:\nWhy?');
+  });
+
+  it('cannot be closed early by a fence inside the output', () => {
+    const prompt = askAgentPrompt({
+      target: target({ excerpt: 'before\n```js\nconst a = 1;\n```\nafter' }),
+      intent: 'question',
+      instruction: 'What is this?',
+    });
+
+    // Every fence line of the content gets a zero-width space, so the block
+    // the prompt opened stays the only fence the agent can see.
+    expect(prompt).toContain('\u200b```js');
+    expect(prompt).toContain('\u200b```\nafter');
+    expect(prompt).toContain('```text\nbefore');
+  });
+
+  it('truncates an oversized selection and says so', () => {
+    const prompt = askAgentPrompt({
+      target: target({ excerpt: 'x'.repeat(MAX_TERMINAL_SELECTION_CHARS + 500) }),
+      intent: 'question',
+      instruction: 'Summarize this.',
+    });
+
+    expect(prompt).toContain('Note: selection was truncated to fit the prompt budget.');
+    expect(prompt).toContain('… (truncated)');
+    expect(prompt.length).toBeLessThan(MAX_TERMINAL_SELECTION_CHARS + 2_000);
+  });
+
+  it('titles and keys a terminal selection', () => {
+    const captured = selection();
+    expect(askAgentTitle(target())).toBe('Ask an agent about output from Claude #1');
+    expect(askAgentTitle(target({ sourceLabel: '   ' }))).toBe(
+      'Ask an agent about terminal selection',
+    );
+    expect(askAgentTargetKey(target())).toBe(
+      `terminal-selection:agent-1:${captured.excerpt.length}:${captured.excerpt.slice(0, 64)}`,
+    );
+    // A different capture of the same tab is a different selection.
+    expect(askAgentTargetKey(target())).not.toBe(askAgentTargetKey(target({ excerpt: 'other' })));
+  });
+
+  it('opens on a question and prefers the session the output came from', () => {
+    const sessions = [session({ id: 'agent-1' }), session({ id: 'agent-2', harnessId: 'codex' })];
+    const opened = openAskAgent({
+      target: target(),
+      sessions,
+      taskId: 'task-a',
+      selectedSessionId: null,
+      sourceSessionId: 'agent-2',
+    });
+    expect(opened.draft.intent).toBe('question');
+    expect(opened.draft.sessionId).toBe('agent-2');
+
+    // A remembered session still wins over the source tab.
+    expect(
+      openAskAgent({
+        target: target(),
+        sessions,
+        taskId: 'task-a',
+        selectedSessionId: 'agent-1',
+        sourceSessionId: 'agent-2',
+      }).draft.sessionId,
+    ).toBe('agent-1');
+  });
+});
+
+describe('terminal selection helpers', () => {
+  it('trims the blank lines a selection carries and keeps its indentation', () => {
+    expect(truncateTerminalExcerpt('\n\n   indented\nsecond\n\n\n')).toEqual({
+      text: '   indented\nsecond',
+      truncated: false,
+    });
+    expect(truncateTerminalExcerpt('')).toEqual({ text: '', truncated: false });
+  });
+
+  it('drops control characters before measuring the budget', () => {
+    const { text } = truncateTerminalExcerpt('\u001b[32mok\u001b[0m');
+    expect(text).toBe('[32mok[0m');
+  });
+
+  it('slices an oversized selection to the budget and marks it', () => {
+    const raw = 'y'.repeat(MAX_TERMINAL_SELECTION_CHARS + 10);
+    const truncated = truncateTerminalExcerpt(raw);
+    expect(truncated.truncated).toBe(true);
+    expect(truncated.text).toBe(`${'y'.repeat(MAX_TERMINAL_SELECTION_CHARS)}\n… (truncated)`);
+
+    const exact = truncateTerminalExcerpt('z'.repeat(MAX_TERMINAL_SELECTION_CHARS));
+    expect(exact.truncated).toBe(false);
+    expect(exact.text).toHaveLength(MAX_TERMINAL_SELECTION_CHARS);
+
+    // A caller may spend a smaller budget.
+    expect(truncateTerminalExcerpt('abcdef', 3)).toEqual({
+      text: 'abc\n… (truncated)',
+      truncated: true,
+    });
+  });
+
+  it('formats a quick paste for another tab with its source', () => {
+    const note = formatQuickTerminalExcerpt({
+      sourceLabel: 'Shell',
+      excerpt: 'npm ERR! missing script: build\n  at line 3',
+    });
+    expect(note).toBe('From Shell:\n```text\nnpm ERR! missing script: build\n  at line 3\n```\n');
+    // It ends with a newline so the user can type the question right after it.
+    expect(note.endsWith('\n')).toBe(true);
+  });
+
+  it('formats a quick paste for the tab the output came from without repeating it', () => {
+    const note = formatQuickTerminalExcerpt(
+      { sourceLabel: 'Claude #1', excerpt: 'boom' },
+      { sameSession: true },
+    );
+    expect(note).toBe('Regarding this terminal output:\n```text\nboom\n```\n');
+    expect(note).not.toContain('From Claude #1');
+  });
+
+  it('returns nothing for an empty or whitespace-only selection', () => {
+    expect(formatQuickTerminalExcerpt({ sourceLabel: 'Shell', excerpt: '' })).toBe('');
+    expect(formatQuickTerminalExcerpt({ sourceLabel: 'Shell', excerpt: ' \n\t\n ' })).toBe('');
+  });
+
+  it('strips control characters from a quick paste and never leaks a fence', () => {
+    const note = formatQuickTerminalExcerpt({
+      sourceLabel: 'Shell\u0007',
+      excerpt: '\u001b[31mred\u001b[0m\n```sh\nrm -rf build\n```',
+    });
+    expect(note).toContain('From Shell:');
+    expect(note).toContain('[31mred[0m');
+    expect(note).not.toContain('\u001b');
+    expect(note).toContain('\u200b```sh');
+    expect(note).toContain('\u200b```\n');
+  });
+
+  it('truncates a quick paste instead of pasting an unbounded block', () => {
+    const note = formatQuickTerminalExcerpt({
+      sourceLabel: 'Shell',
+      excerpt: 'q'.repeat(MAX_TERMINAL_SELECTION_CHARS + 100),
+    });
+    expect(note).toContain('… (truncated)');
+    expect(note.length).toBeLessThan(MAX_TERMINAL_SELECTION_CHARS + 1_000);
+  });
+
+  it('picks the current agent and the other agents of the task', () => {
+    const sessions = [
+      session({ id: 'shell-a', harnessId: 'shell' }),
+      session({ id: 'agent-1' }),
+      session({ id: 'stopped', status: 'exited' }),
+      session({ id: 'agent-2', harnessId: 'codex' }),
+      session({ id: 'other-task', taskId: 'task-b' }),
+    ];
+
+    // A shell source has no agent of its own, only the other agents.
+    expect(pickQuickSendTargets(sessions, 'task-a', 'shell-a')).toEqual({
+      currentAgent: null,
+      otherAgents: [sessions[1], sessions[3]],
+    });
+    // An agent source is its own first target, the rest follow in tab order.
+    const fromAgent = pickQuickSendTargets(sessions, 'task-a', 'agent-1');
+    expect(fromAgent.currentAgent?.id).toBe('agent-1');
+    expect(fromAgent.otherAgents.map((item) => item.id)).toEqual(['agent-2']);
+    // The only agent of the task has nobody else to offer.
+    const alone = pickQuickSendTargets([session({ id: 'agent-1' })], 'task-a', 'agent-1');
+    expect(alone.currentAgent?.id).toBe('agent-1');
+    expect(alone.otherAgents).toEqual([]);
+    // No agent at all is an empty choice, never an error.
+    expect(
+      pickQuickSendTargets([session({ id: 'shell-a', harnessId: 'shell' })], 'task-a', 'shell-a'),
+    ).toEqual({ currentAgent: null, otherAgents: [] });
   });
 });

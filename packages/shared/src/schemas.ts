@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SafeColorSchema } from './extensions.js';
 import { DiffModeSchema } from './git.js';
 
 export const ProjectSchema = z.object({
@@ -260,6 +261,19 @@ export const DEFAULT_TERMINAL_PREFERENCES = {
   theme: 'nest' as TerminalTheme,
 };
 
+/**
+ * Colours layered over the resolved terminal palette. Only the four chrome
+ * colours are overridable: the ANSI slots stay with the selected scheme, so a
+ * terminal setting cannot repaint program output.
+ */
+export const TerminalColorOverridesSchema = z.strictObject({
+  background: SafeColorSchema.optional(),
+  foreground: SafeColorSchema.optional(),
+  selectionBackground: SafeColorSchema.optional(),
+  cursor: SafeColorSchema.optional(),
+});
+export type TerminalColorOverrides = z.infer<typeof TerminalColorOverridesSchema>;
+
 export const TerminalPreferencesSchema = z.object({
   fontFamily: z.string().trim().min(1).max(300).default(DEFAULT_TERMINAL_PREFERENCES.fontFamily),
   fontSize: z.number().int().min(8).max(32).default(DEFAULT_TERMINAL_PREFERENCES.fontSize),
@@ -278,6 +292,8 @@ export const TerminalPreferencesSchema = z.object({
   themeId: z.string().trim().min(1).max(200).nullable().optional(),
   /** Follow the chrome theme instead of `theme`/`themeId`. */
   linkToUiTheme: z.boolean().optional(),
+  /** Optional colour overrides layered on top of the resolved terminal palette. */
+  colorOverrides: TerminalColorOverridesSchema.optional(),
 });
 export type TerminalPreferences = z.infer<typeof TerminalPreferencesSchema>;
 

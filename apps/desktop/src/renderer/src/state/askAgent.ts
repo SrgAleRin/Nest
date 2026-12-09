@@ -35,7 +35,8 @@ export type AskAgentKind =
   | 'hunk'
   | 'history-lines'
   | 'workspace-file'
-  | 'review-comments';
+  | 'review-comments'
+  | 'terminal-selection';
 
 /**
  * One changed file of a commit, as a summary and never as a patch.
@@ -111,6 +112,19 @@ export type AskReviewCommentContext = Pick<
   'id' | 'filePath' | 'line' | 'endLine' | 'side' | 'body'
 >;
 
+/** Maximum characters of terminal selection included verbatim before truncation. */
+export const MAX_TERMINAL_SELECTION_CHARS = 40_000;
+
+/** Selected text captured from a terminal tab (shell or agent). */
+export interface AskTerminalSelectionContext {
+  /** Display label of the tab the selection came from, e.g. `Shell` or `Claude #1`. */
+  sourceLabel: string;
+  /** Raw text returned by `term.getSelection()`. */
+  excerpt: string;
+  /** Session id the selection came from, so the UI knows whether target === source. */
+  sourceSessionId: string;
+}
+
 export type AskAgentTarget =
   | { kind: 'commits'; commits: AskCommitContext[] }
   | { kind: 'file'; commit: AskCommitContext; file: AskFileContext }
@@ -122,7 +136,8 @@ export type AskAgentTarget =
       lines: AskHistoryLinesContext;
     }
   | { kind: 'workspace-file'; file: AskWorkspaceFileContext }
-  | { kind: 'review-comments'; comments: AskReviewCommentContext[] };
+  | { kind: 'review-comments'; comments: AskReviewCommentContext[] }
+  | { kind: 'terminal-selection'; selection: AskTerminalSelectionContext };
 
 /** The part of the dialog the user controls; a refusal never resets it. */
 export interface AskAgentDraft {
@@ -210,6 +225,42 @@ export function pickAskAgentSession(
   const eligible = askAgentSessions(sessions, taskId);
   const selected = eligible.find((session) => session.id === selectedSessionId);
   return selected ?? eligible[0] ?? null;
+}
+
+/**
+ * The session the dialog preselects when the selection knows where it came
+ * from: the remembered one, then the session the selection was captured in
+ * (it already holds the context), then the first eligible one.
+ */
+export function pickPreferredAskAgentSession(
+  sessions: readonly Session[],
+  taskId: string,
+  selectedSessionId: string | null,
+  sourceSessionId?: string | null,
+): Session | null {
+  const eligible = askAgentSessions(sessions, taskId);
+  const selected = eligible.find((session) => session.id === selectedSessionId);
+  if (selected !== undefined) return selected;
+  const source = eligible.find((session) => session.id === sourceSessionId);
+  return source ?? eligible[0] ?? null;
+}
+
+/**
+ * Who a quick paste of terminal output can reach: the agent the selection came
+ * from (it is the natural target and needs no switching) and every other agent
+ * session of the task, in tab order. A shell source has no `currentAgent`,
+ * because a plain shell cannot answer.
+ */
+export function pickQuickSendTargets(
+  sessions: readonly Session[],
+  taskId: string,
+  sourceSessionId: string,
+): { currentAgent: Session | null; otherAgents: Session[] } {
+  const eligible = askAgentSessions(sessions, taskId);
+  return {
+    currentAgent: eligible.find((session) => session.id === sourceSessionId) ?? null,
+    otherAgents: eligible.filter((session) => session.id !== sourceSessionId),
+  };
 }
 
 /** A summary of one historical file, without its patch. */
@@ -309,6 +360,40 @@ function fenced(text: string): string[] {
     .map((line) => (line.startsWith('```') ? `\u200b${line}` : line))
     .join('\n');
   return ['```text', safe.replace(/\n$/, ''), '```'];
+}
+
+/**
+ * A terminal selection cut down to what a prompt can carry: control characters
+ * are dropped first, the blank lines a terminal pads a selection with are
+ * trimmed (the indentation of the first line stays), and only then is the text
+ * measured against the budget.
+ */
+export function truncateTerminalExcerpt(
+  raw: string,
+  maxChars: number = MAX_TERMINAL_SELECTION_CHARS,
+): { text: string; truncated: boolean } {
+  const text = sanitizeTerminalText(raw).replace(/^\n+|\n+$/g, '');
+  if (text.length <= maxChars) return { text, truncated: false };
+  return { text: `${text.slice(0, maxChars)}\n… (truncated)`, truncated: true };
+}
+
+/**
+ * The block a quick send pastes into an agent's input: one line that says
+ * where the output came from, the output itself, and nothing else. It ends
+ * with a newline so the user can type the question right after it, or submit
+ * the paste as it is.
+ */
+export function formatQuickTerminalExcerpt(
+  selection: Pick<AskTerminalSelectionContext, 'sourceLabel' | 'excerpt'>,
+  options?: { sameSession?: boolean },
+): string {
+  const { text } = truncateTerminalExcerpt(selection.excerpt);
+  if (text.trim().length === 0) return '';
+  const header =
+    options?.sameSession === true
+      ? 'Regarding this terminal output:'
+      : `From ${sanitizeTerminalText(selection.sourceLabel)}:`;
+  return `${header}\n${fenced(text).join('\n')}\n`;
 }
 
 /** `42` for one line, `42..45` for a range. */
@@ -436,6 +521,52 @@ function reviewCommentsPrompt(
 }
 
 /**
+ * One request about terminal output captured from a tab. The output is the
+ * only context the agent gets: it is not a file of the workspace, so a
+ * question may read files but writes nothing, while a task may edit the
+ * current working tree the output came from.
+ */
+function terminalSelectionPrompt(
+  selection: AskTerminalSelectionContext,
+  intent: AskAgentIntent,
+  instruction: string,
+): string {
+  const lines: string[] = [];
+  const truncated = truncateTerminalExcerpt(selection.excerpt);
+
+  lines.push(
+    `You are helping with terminal output captured from ${sanitizeTerminalText(selection.sourceLabel)} in a Nest workspace.`,
+  );
+  lines.push('');
+  lines.push(
+    intent === 'question'
+      ? 'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.'
+      : 'Intent: carry out the task below in the current working tree.',
+  );
+  lines.push('');
+  lines.push('Rules:');
+  lines.push(
+    intent === 'question'
+      ? '- An answer in the chat is the whole deliverable: no file may be written.'
+      : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
+  );
+  lines.push('');
+
+  lines.push('Terminal output:');
+  lines.push(...fenced(truncated.text));
+  if (truncated.truncated) {
+    lines.push('Note: selection was truncated to fit the prompt budget.');
+  }
+  lines.push('');
+
+  const instructionText = sanitizeTerminalText(instruction).trim();
+  lines.push(intent === 'question' ? 'Question:' : 'Task:');
+  lines.push(instructionText.length === 0 ? '(none given)' : instructionText);
+
+  return lines.join('\n');
+}
+
+/**
  * The prompt of one request. It is deterministic on purpose: the dialog shows
  * exactly this string and `sessions.askAgent` receives exactly this string, so
  * the preview cannot drift from what the agent reads.
@@ -455,6 +586,9 @@ export function askAgentPrompt(input: AskAgentPromptInput): string {
   }
   if (target.kind === 'review-comments') {
     return reviewCommentsPrompt(target.comments, input.intent, input.instruction);
+  }
+  if (target.kind === 'terminal-selection') {
+    return terminalSelectionPrompt(target.selection, input.intent, input.instruction);
   }
 
   lines.push('You are helping with the history of a Git repository in a Nest workspace.');
@@ -560,6 +694,12 @@ export function askAgentTitle(target: AskAgentTarget): string {
       ? `Ask an agent about ${path}`
       : `Ask an agent about ${askLineLabel(startLine, endLine ?? startLine)} of ${path}`;
   }
+  if (target.kind === 'terminal-selection') {
+    const label = sanitizeTerminalText(target.selection.sourceLabel).trim();
+    return label.length === 0
+      ? 'Ask an agent about terminal selection'
+      : `Ask an agent about output from ${label}`;
+  }
   const file = askFilePath(target.file);
   if (target.kind === 'file') return `Ask an agent about ${file}`;
   if (target.kind === 'history-lines') {
@@ -582,6 +722,10 @@ export function askAgentTargetKey(target: AskAgentTarget): string {
     const range = startLine === null ? 'file' : askLineRange(startLine, endLine ?? startLine);
     return `workspace-file:${ref ?? 'worktree'}:${path}:${range}`;
   }
+  if (target.kind === 'terminal-selection') {
+    const { sourceSessionId, excerpt } = target.selection;
+    return `terminal-selection:${sourceSessionId}:${excerpt.length}:${excerpt.slice(0, 64)}`;
+  }
   const base = `${target.kind}:${target.commit.hash}:${target.file.path}`;
   if (target.kind === 'hunk') return `${base}:${target.hunk.header}`;
   if (target.kind === 'history-lines') {
@@ -597,8 +741,15 @@ export function openAskAgent(input: {
   sessions: readonly Session[];
   taskId: string;
   selectedSessionId: string | null;
+  /** Session the selection came from, if any: it is preferred while eligible. */
+  sourceSessionId?: string | null;
 }): AskAgentState {
-  const picked = pickAskAgentSession(input.sessions, input.taskId, input.selectedSessionId);
+  const picked = pickPreferredAskAgentSession(
+    input.sessions,
+    input.taskId,
+    input.selectedSessionId,
+    input.sourceSessionId,
+  );
   return {
     draft: {
       target: input.target,

@@ -8,10 +8,14 @@ import {
 } from './extensions.js';
 import {
   BUILTIN_CATALOG_THEMES,
+  BUILTIN_TERMINAL_SCHEMES,
   BUILTIN_TERMINAL_THEMES,
   BUILTIN_WINDOW_BACKGROUNDS,
+  TERMINAL_ANSI_COLOR_KEYS,
+  applyTerminalColorOverrides,
   computeAppearanceStylePlan,
   listAvailableThemeOptions,
+  listTerminalColorSchemes,
   resolveTerminalPalette,
   resolveUiTheme,
 } from './themes.js';
@@ -55,11 +59,22 @@ const acmeTheme: ResolvedExtensionTheme = {
   terminal: { background: '#101018', foreground: '#f0f0f0' },
 };
 
+/** A chrome-only extension theme: it has no terminal palette of its own. */
+const acmeChromeOnlyTheme: ResolvedExtensionTheme = {
+  id: 'acme-chrome',
+  fullId: 'acme-themes/acme-chrome',
+  title: 'Acme Chrome',
+  base: 'light',
+  tokens: { '--bg': '#fafafa' },
+};
+
 const acmeExtension = extension({ themes: [acmeTheme] });
 
 const terminalPreferences = (
-  overrides: Partial<Pick<TerminalPreferences, 'theme' | 'themeId' | 'linkToUiTheme'>> = {},
-): Pick<TerminalPreferences, 'theme' | 'themeId' | 'linkToUiTheme'> => ({
+  overrides: Partial<
+    Pick<TerminalPreferences, 'theme' | 'themeId' | 'linkToUiTheme' | 'colorOverrides'>
+  > = {},
+): Pick<TerminalPreferences, 'theme' | 'themeId' | 'linkToUiTheme' | 'colorOverrides'> => ({
   theme: 'nest',
   ...overrides,
 });
@@ -108,6 +123,149 @@ describe('built-in themes', () => {
       dim: '#11151d',
       light: '#ffffff',
     });
+  });
+});
+
+describe('built-in terminal color schemes', () => {
+  it('validates every scheme against the terminal palette schema', () => {
+    expect(BUILTIN_TERMINAL_SCHEMES.map((scheme) => scheme.id)).toEqual([
+      'one-half-dark',
+      'one-half-light',
+      'solarized-light',
+      'tango-dark',
+      'tango-light',
+      'ubuntu',
+      'vscode-dark-modern',
+      'vscode-light-modern',
+      'campbell',
+      'vintage',
+      'dracula',
+      'gruvbox-dark',
+      'nord',
+    ]);
+
+    for (const scheme of BUILTIN_TERMINAL_SCHEMES) {
+      expect(() => ThemeTerminalPaletteSchema.parse(scheme.palette), scheme.id).not.toThrow();
+      expect(scheme.title, scheme.id).not.toBe('');
+      expect(['dark', 'dim', 'light']).toContain(scheme.base);
+    }
+  });
+
+  it('keeps the scheme ids clear of the UI catalog ids', () => {
+    const catalogIds = new Set(BUILTIN_CATALOG_THEMES.map((theme) => theme.id));
+    for (const scheme of BUILTIN_TERMINAL_SCHEMES) {
+      expect(catalogIds.has(scheme.id), scheme.id).toBe(false);
+    }
+    expect(new Set(BUILTIN_TERMINAL_SCHEMES.map((scheme) => scheme.id)).size).toBe(
+      BUILTIN_TERMINAL_SCHEMES.length,
+    );
+  });
+
+  it('defines all 16 ANSI colours and the chrome colours for every scheme', () => {
+    for (const scheme of BUILTIN_TERMINAL_SCHEMES) {
+      for (const key of TERMINAL_ANSI_COLOR_KEYS) {
+        expect(scheme.palette[key], `${scheme.id} ${key}`).toBeTruthy();
+      }
+      expect(scheme.palette.background, scheme.id).toBeTruthy();
+      expect(scheme.palette.foreground, scheme.id).toBeTruthy();
+      expect(scheme.palette.cursor, scheme.id).toBeTruthy();
+      expect(scheme.palette.selectionBackground, scheme.id).toBeTruthy();
+    }
+  });
+
+  it('defines all 16 ANSI colours for the legacy terminal palettes', () => {
+    for (const [theme, palette] of Object.entries(BUILTIN_TERMINAL_THEMES)) {
+      for (const key of TERMINAL_ANSI_COLOR_KEYS) {
+        expect(palette[key], `${theme} ${key}`).toBeTruthy();
+      }
+    }
+  });
+});
+
+describe('listTerminalColorSchemes', () => {
+  it('lists legacy palettes, built-in schemes, catalog themes and extension themes', () => {
+    const schemes = listTerminalColorSchemes([acmeTheme]);
+
+    expect(schemes.slice(0, 3)).toMatchObject([
+      {
+        value: 'builtin:nest',
+        themeId: null,
+        builtinTheme: 'nest',
+        title: 'Nest Dark',
+        base: 'dark',
+        source: 'builtin-terminal',
+      },
+      {
+        value: 'builtin:solarized',
+        themeId: null,
+        builtinTheme: 'solarized',
+        title: 'Solarized Dark',
+        base: 'dark',
+        source: 'builtin-terminal',
+      },
+      {
+        value: 'builtin:paper',
+        themeId: null,
+        builtinTheme: 'paper',
+        title: 'Paper Light',
+        base: 'light',
+        source: 'builtin-terminal',
+      },
+    ]);
+    expect(schemes[0]?.palette).toEqual(BUILTIN_TERMINAL_THEMES.nest);
+    expect(schemes[2]?.palette).toEqual(BUILTIN_TERMINAL_THEMES.paper);
+
+    const builtinSchemes = schemes.slice(3, 3 + BUILTIN_TERMINAL_SCHEMES.length);
+    expect(builtinSchemes.map((scheme) => scheme.value)).toEqual(
+      BUILTIN_TERMINAL_SCHEMES.map((scheme) => `id:${scheme.id}`),
+    );
+    expect(builtinSchemes.map((scheme) => scheme.themeId)).toEqual(
+      BUILTIN_TERMINAL_SCHEMES.map((scheme) => scheme.id),
+    );
+    expect(builtinSchemes.every((scheme) => scheme.source === 'builtin-terminal')).toBe(true);
+    expect(builtinSchemes.every((scheme) => scheme.builtinTheme === undefined)).toBe(true);
+
+    const catalogStart = 3 + BUILTIN_TERMINAL_SCHEMES.length;
+    const catalog = schemes.slice(catalogStart, catalogStart + BUILTIN_CATALOG_THEMES.length);
+    expect(catalog.map((scheme) => scheme.value)).toEqual(
+      BUILTIN_CATALOG_THEMES.map((theme) => `id:${theme.id}`),
+    );
+    expect(catalog.every((scheme) => scheme.source === 'builtin-catalog')).toBe(true);
+    expect(catalog[0]?.palette).toEqual({
+      ...BUILTIN_TERMINAL_THEMES.nest,
+      ...BUILTIN_CATALOG_THEMES[0]?.terminal,
+    });
+
+    const extensions = schemes.slice(catalogStart + BUILTIN_CATALOG_THEMES.length);
+    expect(extensions).toHaveLength(1);
+    expect(extensions[0]).toMatchObject({
+      value: 'id:acme-themes/acme-dark',
+      themeId: 'acme-themes/acme-dark',
+      title: 'Acme Dark',
+      base: 'dark',
+      source: 'extension',
+    });
+    expect(extensions[0]?.palette).toEqual({
+      ...BUILTIN_TERMINAL_THEMES.nest,
+      ...acmeTheme.terminal,
+    });
+  });
+
+  it('skips extension themes that carry no terminal palette', () => {
+    const schemes = listTerminalColorSchemes([acmeChromeOnlyTheme]);
+    expect(schemes.map((scheme) => scheme.source)).not.toContain('extension');
+    expect(schemes).toHaveLength(
+      3 + BUILTIN_TERMINAL_SCHEMES.length + BUILTIN_CATALOG_THEMES.length,
+    );
+  });
+
+  it('lists only the built-in entries without active themes', () => {
+    const schemes = listTerminalColorSchemes();
+    expect(schemes).toHaveLength(
+      3 + BUILTIN_TERMINAL_SCHEMES.length + BUILTIN_CATALOG_THEMES.length,
+    );
+    expect(schemes.map((scheme) => scheme.value)).toContain('id:ubuntu');
+    expect(schemes.map((scheme) => scheme.value)).toContain('id:tokyo-night');
   });
 });
 
@@ -395,5 +553,166 @@ describe('resolveTerminalPalette', () => {
       [acmeTheme],
     );
     expect(palette).toEqual(BUILTIN_TERMINAL_THEMES.paper);
+  });
+
+  it('resolves a terminal-only built-in scheme by id', () => {
+    const ubuntu = resolveTerminalPalette(
+      terminalPreferences({ themeId: 'ubuntu' }),
+      'light',
+      null,
+      [],
+    );
+    expect(ubuntu.background).toBe('#300a24');
+    expect(ubuntu.foreground).toBe('#eeeeec');
+    expect(ubuntu.red).toBe('#cc0000');
+    expect(ubuntu.brightCyan).toBe('#34e2e2');
+
+    const vscode = resolveTerminalPalette(
+      terminalPreferences({ themeId: 'vscode-dark-modern' }),
+      'light',
+      null,
+      [],
+    );
+    expect(vscode.background).toBe('#1f1f1f');
+    expect(vscode.brightCyan).toBe('#29b8db');
+    // A dark scheme still fills the slots it does not spell out from the dark fallback.
+    expect(vscode.cursorAccent).toBe(BUILTIN_TERMINAL_THEMES.nest.cursorAccent);
+  });
+
+  it('prefers a terminal-only scheme over a catalog theme with the same shape', () => {
+    const palette = resolveTerminalPalette(
+      terminalPreferences({ themeId: 'nord' }),
+      'dark',
+      'nord',
+      [],
+    );
+    expect(palette.background).toBe('#2e3440');
+    expect(palette.brightBlue).toBe('#81a1c1');
+  });
+
+  it('applies colour overrides over a built-in terminal theme', () => {
+    const palette = resolveTerminalPalette(
+      terminalPreferences({
+        theme: 'paper',
+        colorOverrides: { background: '#101010', cursor: '#ff0000' },
+      }),
+      'dark',
+      null,
+      [],
+    );
+    expect(palette).toEqual({
+      ...BUILTIN_TERMINAL_THEMES.paper,
+      background: '#101010',
+      cursor: '#ff0000',
+    });
+    expect(palette.foreground).toBe(BUILTIN_TERMINAL_THEMES.paper.foreground);
+  });
+
+  it('applies colour overrides over a terminal-only scheme', () => {
+    const palette = resolveTerminalPalette(
+      terminalPreferences({
+        themeId: 'dracula',
+        colorOverrides: { background: '#000000', selectionBackground: '#333333' },
+      }),
+      'light',
+      null,
+      [],
+    );
+    expect(palette.background).toBe('#000000');
+    expect(palette.selectionBackground).toBe('#333333');
+    expect(palette.foreground).toBe('#f8f8f2');
+    expect(palette.red).toBe('#ff5555');
+  });
+
+  it('applies colour overrides over a catalog and an extension theme', () => {
+    const catalog = resolveTerminalPalette(
+      terminalPreferences({
+        themeId: 'tokyo-night',
+        colorOverrides: { foreground: '#ffffff' },
+      }),
+      'light',
+      null,
+      [],
+    );
+    expect(catalog.foreground).toBe('#ffffff');
+    expect(catalog.background).toBe('#16161e');
+
+    const fromExtension = resolveTerminalPalette(
+      terminalPreferences({
+        themeId: 'acme-themes/acme-dark',
+        colorOverrides: { background: '#000000', cursor: '#00ff00' },
+      }),
+      'light',
+      null,
+      [acmeTheme],
+    );
+    expect(fromExtension.background).toBe('#000000');
+    expect(fromExtension.cursor).toBe('#00ff00');
+    expect(fromExtension.foreground).toBe('#f0f0f0');
+  });
+
+  it('applies colour overrides while linked to the chrome theme', () => {
+    const palette = resolveTerminalPalette(
+      terminalPreferences({
+        linkToUiTheme: true,
+        colorOverrides: { background: '#010203', foreground: '#fafafa' },
+      }),
+      'light',
+      'catppuccin-latte',
+      [],
+    );
+    expect(palette.background).toBe('#010203');
+    expect(palette.foreground).toBe('#fafafa');
+    expect(palette.red).toBe(BUILTIN_CATALOG_THEMES[2]?.terminal.red);
+
+    // Without a theme palette the overrides still land on the base fallback.
+    const bare = resolveTerminalPalette(
+      terminalPreferences({ linkToUiTheme: true, colorOverrides: { cursor: '#123456' } }),
+      'dark',
+      null,
+      [],
+    );
+    expect(bare.cursor).toBe('#123456');
+    expect(bare.background).toBe(BUILTIN_TERMINAL_THEMES.nest.background);
+  });
+
+  it('keeps the base palette untouched for empty overrides', () => {
+    const palette = resolveTerminalPalette(
+      terminalPreferences({ themeId: 'ubuntu', colorOverrides: {} }),
+      'light',
+      null,
+      [],
+    );
+    expect(palette).toEqual({
+      ...BUILTIN_TERMINAL_THEMES.nest,
+      ...BUILTIN_TERMINAL_SCHEMES.find((scheme) => scheme.id === 'ubuntu')?.palette,
+    });
+    expect(palette.background).toBe('#300a24');
+  });
+});
+
+describe('applyTerminalColorOverrides', () => {
+  it('returns the palette as it is without overrides', () => {
+    expect(applyTerminalColorOverrides(BUILTIN_TERMINAL_THEMES.nest, undefined)).toBe(
+      BUILTIN_TERMINAL_THEMES.nest,
+    );
+    expect(applyTerminalColorOverrides(BUILTIN_TERMINAL_THEMES.nest, {})).toEqual(
+      BUILTIN_TERMINAL_THEMES.nest,
+    );
+  });
+
+  it('merges only the defined keys and never mutates the input', () => {
+    const base = BUILTIN_TERMINAL_THEMES.solarized;
+    const snapshot = { ...base };
+    const merged = applyTerminalColorOverrides(base, {
+      background: '#000000',
+      selectionBackground: 'rgba(1, 2, 3, 0.4)',
+    });
+
+    expect(merged.background).toBe('#000000');
+    expect(merged.selectionBackground).toBe('rgba(1, 2, 3, 0.4)');
+    expect(merged.foreground).toBe(base.foreground);
+    expect(merged.cursor).toBe(base.cursor);
+    expect(base).toEqual(snapshot);
   });
 });

@@ -371,6 +371,110 @@ describe('settings service', () => {
     expect(loaded.terminal).not.toHaveProperty('linkToUiTheme');
     db.close();
   });
+
+  it('stores the terminal colour overrides and drops them again when cleared', () => {
+    const { db, settings } = openSettings('terminal-colors.db');
+    const defaults = DEFAULT_SETTINGS.terminal;
+    expect(settings.get().terminal).not.toHaveProperty('colorOverrides');
+
+    const overrides = {
+      background: '#101010',
+      foreground: '#f0f0f0',
+      selectionBackground: 'rgba(1, 2, 3, 0.4)',
+      cursor: '#ff0000',
+    };
+    const updated = settings.update({ terminal: { ...defaults, colorOverrides: overrides } });
+    expect(updated.terminal.colorOverrides).toEqual(overrides);
+    expect(settings.get().terminal.colorOverrides).toEqual(overrides);
+
+    // A partial set keeps only the keys the user actually set.
+    expect(
+      settings.update({
+        terminal: { ...defaults, colorOverrides: { background: '#202020', cursor: '#00ff00' } },
+      }).terminal.colorOverrides,
+    ).toEqual({ background: '#202020', cursor: '#00ff00' });
+
+    // An unrelated patch keeps them.
+    expect(settings.update({ customCommand: 'agent' }).terminal.colorOverrides).toEqual({
+      background: '#202020',
+      cursor: '#00ff00',
+    });
+
+    // Clearing removes the key instead of storing an empty object.
+    const cleared = settings.update({ terminal: { ...defaults, colorOverrides: {} } });
+    expect(cleared.terminal).not.toHaveProperty('colorOverrides');
+    expect(settings.get().terminal).not.toHaveProperty('colorOverrides');
+    expect(settings.get().terminal).toEqual(DEFAULT_SETTINGS.terminal);
+
+    // An all-undefined object is cleared as well.
+    settings.update({ terminal: { ...defaults, colorOverrides: { background: '#101010' } } });
+    const undefinedOnly = settings.update({
+      terminal: {
+        ...defaults,
+        colorOverrides: {
+          background: undefined,
+          foreground: undefined,
+          selectionBackground: undefined,
+          cursor: undefined,
+        },
+      },
+    });
+    expect(undefinedOnly.terminal).not.toHaveProperty('colorOverrides');
+    db.close();
+  });
+
+  it('repairs unusable colour overrides in a legacy row without losing the rest', () => {
+    const { db, settings } = openSettings('legacy-terminal-colors.db');
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(
+      'app',
+      JSON.stringify({
+        disabledHarnesses: ['fake'],
+        customCommand: 'agent',
+        terminal: {
+          ...DEFAULT_SETTINGS.terminal,
+          themeId: 'ubuntu',
+          colorOverrides: { background: 'url(evil)', foreground: '#fafafa', red: '#ff0000' },
+        },
+      }),
+    );
+
+    // Only the safe, known keys survive; everything else in the row is kept.
+    const loaded = settings.get();
+    expect(loaded.customCommand).toBe('agent');
+    expect(loaded.disabledHarnesses).toEqual(['fake']);
+    expect(loaded.terminal.themeId).toBe('ubuntu');
+    expect(loaded.terminal.colorOverrides).toEqual({ foreground: '#fafafa' });
+
+    // A non-object value is dropped, and the row still loads.
+    db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(
+      JSON.stringify({
+        disabledHarnesses: ['fake'],
+        customCommand: 'agent',
+        terminal: { ...DEFAULT_SETTINGS.terminal, colorOverrides: 'bad' },
+      }),
+      'app',
+    );
+    const repaired = settings.get();
+    expect(repaired.customCommand).toBe('agent');
+    expect(repaired.disabledHarnesses).toEqual(['fake']);
+    expect(repaired.terminal).not.toHaveProperty('colorOverrides');
+    expect(repaired.terminal).toEqual(DEFAULT_SETTINGS.terminal);
+
+    // An array or a wholly unsafe object is dropped as well.
+    db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(
+      JSON.stringify({
+        disabledHarnesses: [],
+        customCommand: 'agent',
+        terminal: {
+          ...DEFAULT_SETTINGS.terminal,
+          colorOverrides: { background: 'var(--bg)', cursor: 'not a colour' },
+        },
+      }),
+      'app',
+    );
+    expect(settings.get().terminal).not.toHaveProperty('colorOverrides');
+    db.close();
+  });
 });
 
 describe('terminal font family normalization', () => {

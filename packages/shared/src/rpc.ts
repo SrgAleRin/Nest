@@ -763,6 +763,11 @@ export const rpcMethods = {
       sessionId: id,
       /** The exact text the dialog previewed; capped at the prompt budget. */
       prompt: z.string().min(1).max(200_000),
+      /**
+       * When false, pastes the text into the agent's input without pressing
+       * Enter; defaults to true.
+       */
+      submit: z.boolean().optional(),
     }),
     result: z.object({ delivered: z.literal(true) }),
   },

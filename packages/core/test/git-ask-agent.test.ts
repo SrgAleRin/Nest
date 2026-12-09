@@ -188,6 +188,105 @@ describe('sessions.askAgent', () => {
     expect(pty.written).toEqual(['Question:\\nWhy was the retry loop added?', '\r']);
   });
 
+  it('pastes without submitting when submit is false on a bracketed-paste profile', async () => {
+    if (!core) throw new Error('core was not created');
+    const project = core.projects.list()[0];
+    if (!project) throw new Error('project missing');
+    const checkout = core.tasks.list(project.id).find((task) => task.kind === 'checkout');
+    if (!checkout) throw new Error('checkout missing');
+
+    const session = await core.sessions.start({
+      taskId: checkout.id,
+      harnessId: 'fake',
+      cols: 80,
+      rows: 24,
+    });
+    const pty = ptys[ptys.length - 1];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    pty.written.length = 0;
+
+    expect(
+      await core.sessions.askAgent({
+        taskId: checkout.id,
+        sessionId: session.id,
+        prompt: 'Why was the retry loop added?',
+        submit: false,
+      }),
+    ).toEqual({ delivered: true });
+
+    // The block is one write and the Enter never follows it: the text sits in
+    // the agent's input box, ready for the user to submit it themselves.
+    expect(pty.written).toEqual(['\u001b[200~Why was the retry loop added?\u001b[201~']);
+    expect(pty.written.join('')).not.toContain('\r');
+  });
+
+  it('pastes without submitting when submit is false on a line-mode profile', async () => {
+    if (!core) throw new Error('core was not created');
+    const project = core.projects.list()[0];
+    if (!project) throw new Error('project missing');
+    const checkout = core.tasks.list(project.id).find((task) => task.kind === 'checkout');
+    if (!checkout) throw new Error('checkout missing');
+
+    const session = await core.sessions.start({
+      taskId: checkout.id,
+      harnessId: 'custom',
+      cols: 80,
+      rows: 24,
+    });
+    const pty = ptys[ptys.length - 1];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    pty.written.length = 0;
+
+    expect(
+      await core.sessions.askAgent({
+        taskId: checkout.id,
+        sessionId: session.id,
+        prompt: 'Question:\nWhy was the retry loop added?',
+        submit: false,
+      }),
+    ).toEqual({ delivered: true });
+
+    // A line-mode body carries its own `\r` per line when it submits itself;
+    // a quick paste drops the trailing one and nothing is submitted at all.
+    expect(pty.written).toEqual(['Question:\\nWhy was the retry loop added?']);
+    expect(pty.written.join('')).not.toContain('\r');
+  });
+
+  it('still submits when submit is true or omitted', async () => {
+    if (!core) throw new Error('core was not created');
+    const project = core.projects.list()[0];
+    if (!project) throw new Error('project missing');
+    const checkout = core.tasks.list(project.id).find((task) => task.kind === 'checkout');
+    if (!checkout) throw new Error('checkout missing');
+
+    const session = await core.sessions.start({
+      taskId: checkout.id,
+      harnessId: 'fake',
+      cols: 80,
+      rows: 24,
+    });
+    const pty = ptys[ptys.length - 1];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+
+    pty.written.length = 0;
+    await core.sessions.askAgent({
+      taskId: checkout.id,
+      sessionId: session.id,
+      prompt: 'Why?',
+      submit: true,
+    });
+    expect(pty.written).toEqual(['\u001b[200~Why?\u001b[201~', '\r']);
+
+    // Omitting the flag keeps the behaviour every other caller relies on.
+    pty.written.length = 0;
+    await core.sessions.askAgent({
+      taskId: checkout.id,
+      sessionId: session.id,
+      prompt: 'Why?',
+    });
+    expect(pty.written).toEqual(['\u001b[200~Why?\u001b[201~', '\r']);
+  });
+
   it('refuses the prompt when the session stops before the submit keypress', async () => {
     if (!core) throw new Error('core was not created');
     const project = core.projects.list()[0];

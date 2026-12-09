@@ -1,6 +1,7 @@
 import {
   ALLOWED_THEME_TOKENS,
   ThemeFileSchema,
+  ThemeTerminalPaletteSchema,
   type ExtensionRecord,
   type ResolvedExtensionTheme,
   type ThemeBase,
@@ -12,6 +13,7 @@ import {
   DEFAULT_UI_ACCENT,
   DEFAULT_UI_FONT_SIZE,
   type DiffAppearance,
+  type TerminalColorOverrides,
   type TerminalPreferences,
   type TerminalTheme,
   type UiTheme,
@@ -39,6 +41,12 @@ export const BUILTIN_TERMINAL_THEMES: Record<TerminalTheme, ThemeTerminalPalette
     cyan: '#7dcfff',
     white: '#c3cbd9',
     brightBlack: '#5d6676',
+    brightRed: '#f7768e',
+    brightGreen: '#9ece6a',
+    brightYellow: '#e0af68',
+    brightBlue: '#7aa2f7',
+    brightMagenta: '#bb9af7',
+    brightCyan: '#7dcfff',
     brightWhite: '#e7ecf6',
   },
   solarized: {
@@ -55,6 +63,12 @@ export const BUILTIN_TERMINAL_THEMES: Record<TerminalTheme, ThemeTerminalPalette
     cyan: '#2aa198',
     white: '#eee8d5',
     brightBlack: '#586e75',
+    brightRed: '#cb4b16',
+    brightGreen: '#586e75',
+    brightYellow: '#657b83',
+    brightBlue: '#839496',
+    brightMagenta: '#6c71c4',
+    brightCyan: '#93a1a1',
     brightWhite: '#fdf6e3',
   },
   paper: {
@@ -71,9 +85,413 @@ export const BUILTIN_TERMINAL_THEMES: Record<TerminalTheme, ThemeTerminalPalette
     cyan: '#1b7c83',
     white: '#6e7781',
     brightBlack: '#57606a',
+    brightRed: '#a40e26',
+    brightGreen: '#1a7f37',
+    brightYellow: '#7d4e00',
+    brightBlue: '#218bff',
+    brightMagenta: '#a475f9',
+    brightCyan: '#3192aa',
     brightWhite: '#24292f',
   },
 };
+
+/** Every ANSI slot a full 16-colour palette carries. */
+export const TERMINAL_ANSI_COLOR_KEYS = [
+  'black',
+  'red',
+  'green',
+  'yellow',
+  'blue',
+  'magenta',
+  'cyan',
+  'white',
+  'brightBlack',
+  'brightRed',
+  'brightGreen',
+  'brightYellow',
+  'brightBlue',
+  'brightMagenta',
+  'brightCyan',
+  'brightWhite',
+] as const satisfies ReadonlyArray<keyof ThemeTerminalPalette>;
+
+export interface BuiltinTerminalColorScheme {
+  id: string;
+  title: string;
+  base: ThemeBase;
+  palette: ThemeTerminalPalette;
+}
+
+/**
+ * Terminal-only schemes, ported from the Windows Terminal defaults. They carry
+ * no chrome tokens: picking one repaints xterm and leaves the UI alone.
+ *
+ * `selectionBackground` is a translucent wash wherever the source palette uses
+ * a plain white or black, so the selected glyphs stay readable.
+ */
+const TERMINAL_SCHEME_SOURCES = [
+  {
+    id: 'one-half-dark',
+    title: 'One Half Dark',
+    base: 'dark',
+    palette: {
+      background: '#282c34',
+      foreground: '#dcdfe4',
+      cursor: '#dcdfe4',
+      selectionBackground: 'rgba(220, 223, 228, 0.2)',
+      black: '#282c34',
+      red: '#e06c75',
+      green: '#98c379',
+      yellow: '#e5c07b',
+      blue: '#61afef',
+      magenta: '#c678dd',
+      cyan: '#56b6c2',
+      white: '#dcdfe4',
+      brightBlack: '#5d677a',
+      brightRed: '#e06c75',
+      brightGreen: '#98c379',
+      brightYellow: '#e5c07b',
+      brightBlue: '#61afef',
+      brightMagenta: '#c678dd',
+      brightCyan: '#56b6c2',
+      brightWhite: '#dcdfe4',
+    },
+  },
+  {
+    id: 'one-half-light',
+    title: 'One Half Light',
+    base: 'light',
+    palette: {
+      background: '#fafafa',
+      foreground: '#383a42',
+      cursor: '#383a42',
+      selectionBackground: 'rgba(56, 58, 66, 0.2)',
+      black: '#383a42',
+      red: '#e45649',
+      green: '#50a14f',
+      yellow: '#c18401',
+      blue: '#0184bc',
+      magenta: '#a626a4',
+      cyan: '#0997b3',
+      white: '#fafafa',
+      brightBlack: '#4f525e',
+      brightRed: '#e45649',
+      brightGreen: '#50a14f',
+      brightYellow: '#c18401',
+      brightBlue: '#0184bc',
+      brightMagenta: '#a626a4',
+      brightCyan: '#0997b3',
+      brightWhite: '#ffffff',
+    },
+  },
+  {
+    id: 'solarized-light',
+    title: 'Solarized Light',
+    base: 'light',
+    palette: {
+      background: '#fdf6e3',
+      foreground: '#657b83',
+      cursor: '#657b83',
+      selectionBackground: 'rgba(101, 123, 131, 0.2)',
+      black: '#073642',
+      red: '#dc322f',
+      green: '#859900',
+      yellow: '#b58900',
+      blue: '#268bd2',
+      magenta: '#d33682',
+      cyan: '#2aa198',
+      white: '#eee8d5',
+      brightBlack: '#002b36',
+      brightRed: '#cb4b16',
+      brightGreen: '#586e75',
+      brightYellow: '#657b83',
+      brightBlue: '#839496',
+      brightMagenta: '#6c71c4',
+      brightCyan: '#93a1a1',
+      brightWhite: '#fdf6e3',
+    },
+  },
+  {
+    id: 'tango-dark',
+    title: 'Tango Dark',
+    base: 'dark',
+    palette: {
+      background: '#000000',
+      foreground: '#ffffff',
+      cursor: '#ffffff',
+      selectionBackground: 'rgba(255, 255, 255, 0.25)',
+      black: '#000000',
+      red: '#cc0000',
+      green: '#4e9a06',
+      yellow: '#c4a000',
+      blue: '#3465a4',
+      magenta: '#75507b',
+      cyan: '#06989a',
+      white: '#d3d7cf',
+      brightBlack: '#555753',
+      brightRed: '#ef2929',
+      brightGreen: '#8ae234',
+      brightYellow: '#fce94f',
+      brightBlue: '#729fcf',
+      brightMagenta: '#ad7fa8',
+      brightCyan: '#34e2e2',
+      brightWhite: '#eeeeec',
+    },
+  },
+  {
+    id: 'tango-light',
+    title: 'Tango Light',
+    base: 'light',
+    palette: {
+      background: '#ffffff',
+      foreground: '#000000',
+      cursor: '#000000',
+      selectionBackground: 'rgba(0, 0, 0, 0.2)',
+      black: '#000000',
+      red: '#cc0000',
+      green: '#4e9a06',
+      yellow: '#c4a000',
+      blue: '#3465a4',
+      magenta: '#75507b',
+      cyan: '#06989a',
+      white: '#d3d7cf',
+      brightBlack: '#555753',
+      brightRed: '#ef2929',
+      brightGreen: '#8ae234',
+      brightYellow: '#fce94f',
+      brightBlue: '#729fcf',
+      brightMagenta: '#ad7fa8',
+      brightCyan: '#34e2e2',
+      brightWhite: '#eeeeec',
+    },
+  },
+  {
+    id: 'ubuntu',
+    title: 'Ubuntu',
+    base: 'dark',
+    palette: {
+      background: '#300a24',
+      foreground: '#eeeeec',
+      cursor: '#bbbbbb',
+      selectionBackground: 'rgba(238, 238, 236, 0.2)',
+      black: '#2e3436',
+      red: '#cc0000',
+      green: '#4e9a06',
+      yellow: '#c4a000',
+      blue: '#3465a4',
+      magenta: '#75507b',
+      cyan: '#06989a',
+      white: '#d3d7cf',
+      brightBlack: '#555753',
+      brightRed: '#ef2929',
+      brightGreen: '#8ae234',
+      brightYellow: '#fce94f',
+      brightBlue: '#729fcf',
+      brightMagenta: '#ad7fa8',
+      brightCyan: '#34e2e2',
+      brightWhite: '#eeeeec',
+    },
+  },
+  {
+    id: 'vscode-dark-modern',
+    title: 'VSCode Dark Modern',
+    base: 'dark',
+    palette: {
+      background: '#1f1f1f',
+      foreground: '#cccccc',
+      cursor: '#ffffff',
+      selectionBackground: 'rgba(204, 204, 204, 0.2)',
+      black: '#000000',
+      red: '#cd3131',
+      green: '#0dbc79',
+      yellow: '#e5e510',
+      blue: '#2472c8',
+      magenta: '#bc3fbc',
+      cyan: '#11a8cd',
+      white: '#e5e5e5',
+      brightBlack: '#666666',
+      brightRed: '#f14c4c',
+      brightGreen: '#23d18b',
+      brightYellow: '#f5f543',
+      brightBlue: '#3b8eea',
+      brightMagenta: '#d670d6',
+      brightCyan: '#29b8db',
+      brightWhite: '#e5e5e5',
+    },
+  },
+  {
+    id: 'vscode-light-modern',
+    title: 'VSCode Light Modern',
+    base: 'light',
+    palette: {
+      background: '#ffffff',
+      foreground: '#3b3b3b',
+      cursor: '#000000',
+      selectionBackground: 'rgba(59, 59, 59, 0.2)',
+      black: '#000000',
+      red: '#cd3131',
+      green: '#00bc00',
+      yellow: '#949800',
+      blue: '#0451a5',
+      magenta: '#bc05bc',
+      cyan: '#0598bc',
+      white: '#555555',
+      brightBlack: '#666666',
+      brightRed: '#cd3131',
+      brightGreen: '#14ce14',
+      brightYellow: '#b5ba00',
+      brightBlue: '#0451a5',
+      brightMagenta: '#bc05bc',
+      brightCyan: '#0598bc',
+      brightWhite: '#a5a5a5',
+    },
+  },
+  {
+    id: 'campbell',
+    title: 'Campbell',
+    base: 'dark',
+    palette: {
+      background: '#0c0c0c',
+      foreground: '#cccccc',
+      cursor: '#ffffff',
+      selectionBackground: 'rgba(255, 255, 255, 0.25)',
+      black: '#0c0c0c',
+      red: '#c50f1f',
+      green: '#13a10e',
+      yellow: '#c19c00',
+      blue: '#0037da',
+      magenta: '#881798',
+      cyan: '#3a96dd',
+      white: '#cccccc',
+      brightBlack: '#767676',
+      brightRed: '#e74856',
+      brightGreen: '#16c60c',
+      brightYellow: '#f9f1a5',
+      brightBlue: '#3b78ff',
+      brightMagenta: '#b4009e',
+      brightCyan: '#61d6d6',
+      brightWhite: '#f2f2f2',
+    },
+  },
+  {
+    id: 'vintage',
+    title: 'Vintage',
+    base: 'dark',
+    palette: {
+      background: '#000000',
+      foreground: '#c0c0c0',
+      cursor: '#c0c0c0',
+      selectionBackground: 'rgba(192, 192, 192, 0.25)',
+      black: '#000000',
+      red: '#800000',
+      green: '#008000',
+      yellow: '#808000',
+      blue: '#000080',
+      magenta: '#800080',
+      cyan: '#008080',
+      white: '#c0c0c0',
+      brightBlack: '#808080',
+      brightRed: '#ff0000',
+      brightGreen: '#00ff00',
+      brightYellow: '#ffff00',
+      brightBlue: '#0000ff',
+      brightMagenta: '#ff00ff',
+      brightCyan: '#00ffff',
+      brightWhite: '#ffffff',
+    },
+  },
+  {
+    id: 'dracula',
+    title: 'Dracula',
+    base: 'dark',
+    palette: {
+      background: '#282a36',
+      foreground: '#f8f8f2',
+      cursor: '#f8f8f2',
+      selectionBackground: '#44475a',
+      black: '#21222c',
+      red: '#ff5555',
+      green: '#50fa7b',
+      yellow: '#f1fa8c',
+      blue: '#bd93f9',
+      magenta: '#ff79c6',
+      cyan: '#8be9fd',
+      white: '#f8f8f2',
+      brightBlack: '#6272a4',
+      brightRed: '#ff6e6e',
+      brightGreen: '#69ff94',
+      brightYellow: '#ffffa5',
+      brightBlue: '#d6acff',
+      brightMagenta: '#ff92df',
+      brightCyan: '#a4ffff',
+      brightWhite: '#ffffff',
+    },
+  },
+  {
+    id: 'gruvbox-dark',
+    title: 'Gruvbox Dark',
+    base: 'dark',
+    palette: {
+      background: '#282828',
+      foreground: '#ebdbb2',
+      cursor: '#ebdbb2',
+      selectionBackground: '#665c54',
+      black: '#282828',
+      red: '#cc241d',
+      green: '#98971a',
+      yellow: '#d79921',
+      blue: '#458588',
+      magenta: '#b16286',
+      cyan: '#689d6a',
+      white: '#a89984',
+      brightBlack: '#928374',
+      brightRed: '#fb4934',
+      brightGreen: '#b8bb26',
+      brightYellow: '#fabd2f',
+      brightBlue: '#83a598',
+      brightMagenta: '#d3869b',
+      brightCyan: '#8ec07c',
+      brightWhite: '#ebdbb2',
+    },
+  },
+  {
+    id: 'nord',
+    title: 'Nord',
+    base: 'dark',
+    palette: {
+      background: '#2e3440',
+      foreground: '#d8dee9',
+      cursor: '#d8dee9',
+      selectionBackground: '#434c5e',
+      black: '#3b4252',
+      red: '#bf616a',
+      green: '#a3be8c',
+      yellow: '#ebcb8b',
+      blue: '#81a1c1',
+      magenta: '#b48ead',
+      cyan: '#88c0d0',
+      white: '#e5e9f0',
+      brightBlack: '#4c566a',
+      brightRed: '#bf616a',
+      brightGreen: '#a3be8c',
+      brightYellow: '#ebcb8b',
+      brightBlue: '#81a1c1',
+      brightMagenta: '#b48ead',
+      brightCyan: '#8fbcbb',
+      brightWhite: '#eceff4',
+    },
+  },
+] as const satisfies ReadonlyArray<BuiltinTerminalColorScheme>;
+
+/** Terminal-only built-in schemes, validated at load like the catalog themes. */
+export const BUILTIN_TERMINAL_SCHEMES: ReadonlyArray<BuiltinTerminalColorScheme> = Object.freeze(
+  TERMINAL_SCHEME_SOURCES.map((scheme) => ({
+    id: scheme.id,
+    title: scheme.title,
+    base: scheme.base,
+    palette: ThemeTerminalPaletteSchema.parse(scheme.palette),
+  })),
+);
 
 /**
  * Window background per chrome scheme. The window is painted before the
@@ -347,6 +765,92 @@ export const BUILTIN_CATALOG_THEMES: ReadonlyArray<BuiltinCatalogTheme> = Object
   }),
 );
 
+export type TerminalColorSchemeSource = 'builtin-terminal' | 'builtin-catalog' | 'extension';
+
+export interface TerminalColorScheme {
+  /**
+   * Stable selector value: `builtin:<key>` for the Nest legacy palettes, and
+   * `id:<id>` for every entry that stores a `terminal.themeId` (built-in
+   * terminal schemes, UI catalog themes and extension themes alike).
+   */
+  value: string;
+  /** Raw id stored in `terminal.themeId` (or null for legacy `builtin:*` entries). */
+  themeId: string | null;
+  /** Built-in fallback `TerminalTheme` when `themeId === null`. */
+  builtinTheme?: TerminalTheme;
+  title: string;
+  base: ThemeBase;
+  source: TerminalColorSchemeSource;
+  palette: ThemeTerminalPalette;
+}
+
+/** The three original terminal palettes, selectable without a stored id. */
+const LEGACY_TERMINAL_SCHEMES: ReadonlyArray<{
+  theme: TerminalTheme;
+  value: string;
+  title: string;
+  base: ThemeBase;
+}> = [
+  { theme: 'nest', value: 'builtin:nest', title: 'Nest Dark', base: 'dark' },
+  { theme: 'solarized', value: 'builtin:solarized', title: 'Solarized Dark', base: 'dark' },
+  { theme: 'paper', value: 'builtin:paper', title: 'Paper Light', base: 'light' },
+];
+
+/**
+ * Every palette the terminal picker may offer, in the order it shows them:
+ * the legacy Nest palettes, then the terminal-only schemes, then the UI themes
+ * that carry a terminal palette of their own, then extension themes.
+ */
+export function listTerminalColorSchemes(
+  activeThemes: readonly ResolvedExtensionTheme[] = [],
+): TerminalColorScheme[] {
+  const schemes: TerminalColorScheme[] = LEGACY_TERMINAL_SCHEMES.map((legacy) => ({
+    value: legacy.value,
+    themeId: null,
+    builtinTheme: legacy.theme,
+    title: legacy.title,
+    base: legacy.base,
+    source: 'builtin-terminal',
+    palette: BUILTIN_TERMINAL_THEMES[legacy.theme],
+  }));
+
+  for (const scheme of BUILTIN_TERMINAL_SCHEMES) {
+    schemes.push({
+      value: `id:${scheme.id}`,
+      themeId: scheme.id,
+      title: scheme.title,
+      base: scheme.base,
+      source: 'builtin-terminal',
+      palette: { ...terminalFallback(scheme.base), ...scheme.palette },
+    });
+  }
+
+  for (const theme of BUILTIN_CATALOG_THEMES) {
+    schemes.push({
+      value: `id:${theme.id}`,
+      themeId: theme.id,
+      title: theme.title,
+      base: theme.base,
+      source: 'builtin-catalog',
+      palette: { ...terminalFallback(theme.base), ...theme.terminal },
+    });
+  }
+
+  for (const theme of activeThemes) {
+    if (!theme.terminal) continue;
+    schemes.push({
+      value: `id:${theme.fullId}`,
+      themeId: theme.fullId,
+      title: theme.title,
+      base: theme.base,
+      source: 'extension',
+      palette: { ...terminalFallback(theme.base), ...theme.terminal },
+    });
+  }
+
+  return schemes;
+}
+
 export type ThemeOptionSource = 'builtin-catalog' | 'extension';
 
 export interface ThemeOption {
@@ -510,12 +1014,31 @@ function terminalFallback(base: ThemeBase): ThemeTerminalPalette {
 }
 
 /**
+ * Layers the four overridable colours over a resolved palette. The input is
+ * never mutated, so the caller can keep sharing the built-in objects.
+ */
+export function applyTerminalColorOverrides(
+  palette: ThemeTerminalPalette,
+  overrides: TerminalColorOverrides | undefined,
+): ThemeTerminalPalette {
+  if (!overrides) return palette;
+
+  const next: ThemeTerminalPalette = { ...palette };
+  if (overrides.background) next.background = overrides.background;
+  if (overrides.foreground) next.foreground = overrides.foreground;
+  if (overrides.selectionBackground) next.selectionBackground = overrides.selectionBackground;
+  if (overrides.cursor) next.cursor = overrides.cursor;
+  return next;
+}
+
+/**
  * The xterm palette for the terminal settings. A terminal may follow the chrome
  * theme or pick its own; in both cases the theme's terminal colours are merged
- * over the built-in palette for the matching base scheme.
+ * over the built-in palette for the matching base scheme, and the user's
+ * colour overrides are applied last so they work either way.
  */
 export function resolveTerminalPalette(
-  terminal: Pick<TerminalPreferences, 'theme' | 'themeId' | 'linkToUiTheme'>,
+  terminal: Pick<TerminalPreferences, 'theme' | 'themeId' | 'linkToUiTheme' | 'colorOverrides'>,
   uiTheme: UiTheme,
   uiThemeId: string | null | undefined,
   activeThemes: readonly ResolvedExtensionTheme[] = [],
@@ -523,20 +1046,38 @@ export function resolveTerminalPalette(
   if (terminal.linkToUiTheme) {
     const resolved = resolveUiTheme(uiTheme, uiThemeId, activeThemes);
     const fallback = terminalFallback(resolved.base);
-    return resolved.terminal ? { ...fallback, ...resolved.terminal } : fallback;
+    const linked = resolved.terminal ? { ...fallback, ...resolved.terminal } : fallback;
+    return applyTerminalColorOverrides(linked, terminal.colorOverrides);
   }
 
   if (terminal.themeId) {
+    const scheme = BUILTIN_TERMINAL_SCHEMES.find((entry) => entry.id === terminal.themeId);
+    if (scheme) {
+      return applyTerminalColorOverrides(
+        { ...terminalFallback(scheme.base), ...scheme.palette },
+        terminal.colorOverrides,
+      );
+    }
+
     const builtin = BUILTIN_CATALOG_THEMES.find((theme) => theme.id === terminal.themeId);
     if (builtin) {
-      return { ...terminalFallback(builtin.base), ...builtin.terminal };
+      return applyTerminalColorOverrides(
+        { ...terminalFallback(builtin.base), ...builtin.terminal },
+        terminal.colorOverrides,
+      );
     }
 
     const extension = activeThemes.find((theme) => theme.fullId === terminal.themeId);
     if (extension?.terminal) {
-      return { ...terminalFallback(extension.base), ...extension.terminal };
+      return applyTerminalColorOverrides(
+        { ...terminalFallback(extension.base), ...extension.terminal },
+        terminal.colorOverrides,
+      );
     }
   }
 
-  return BUILTIN_TERMINAL_THEMES[terminal.theme];
+  return applyTerminalColorOverrides(
+    BUILTIN_TERMINAL_THEMES[terminal.theme],
+    terminal.colorOverrides,
+  );
 }
