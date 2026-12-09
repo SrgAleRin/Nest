@@ -106,7 +106,11 @@ export interface BranchesPanelActions {
   /** The banner's two exits: `Continue` and `Abort` of the open operation. */
   onContinueSequence: () => void;
   onAbortSequence: () => void;
-  onToggleFolder: (path: string) => void;
+  /**
+   * Folds or unfolds one folder of either tree. The key is the section-prefixed
+   * `branchFolderKey`, so a local and a remote folder of the same name differ.
+   */
+  onToggleFolder: (key: string) => void;
   onSelectBranch: (branch: GitBranch) => void;
   onClearSelection: () => void;
   /** Opens the branch menu at a viewport position (right click or the `…`). */
@@ -159,6 +163,20 @@ interface BranchRowContext {
   selectedBranchName: string | null;
   busy: boolean;
 }
+
+/** The two sections that draw a tree; each one owns its own collapse keys. */
+export type BranchTreeSection = 'local' | 'remote';
+
+/**
+ * One collapse key per folder per section: a local `feat` and a remote `feat`
+ * are different rows, so folding one must never fold the other.
+ */
+export function branchFolderKey(section: BranchTreeSection, path: string): string {
+  return `${section}:${path}`;
+}
+
+/** The empty set of a filter that expands every folder; one stable value. */
+const NO_COLLAPSED_FOLDERS: ReadonlySet<string> = new Set<string>();
 
 /** The row menu and the row's `…` button both show this one list. */
 function branchMenuItems(
@@ -220,7 +238,7 @@ function BranchRow({
       >
         <span className="branch-tree-name">{label}</span>
         {branch.current ? <span className="branch-item-badge current">current</span> : null}
-        {branch.worktreePath !== null ? (
+        {branch.worktreePath !== null && !branch.current ? (
           <span className="branch-item-badge worktree" title={branch.worktreePath}>
             worktree
           </span>
@@ -289,13 +307,15 @@ function BranchRow({
 function BranchFolderRow({
   node,
   depth,
+  section,
   open,
   onToggle,
 }: {
   node: BranchTreeNode & { kind: 'folder' };
   depth: number;
+  section: BranchTreeSection;
   open: boolean;
-  onToggle: (path: string) => void;
+  onToggle: () => void;
 }) {
   return (
     <button
@@ -303,10 +323,11 @@ function BranchFolderRow({
       className={`branch-tree-folder${node.containsCurrent ? ' contains-current' : ''}`}
       data-testid="branch-tree-folder"
       data-folder={node.path}
+      data-section={section}
       aria-expanded={open}
       title={`${node.path} · ${node.branchCount} branches`}
       style={{ paddingLeft: 4 + depth * 12 }}
-      onClick={() => onToggle(node.path)}
+      onClick={onToggle}
     >
       <span className="branch-tree-caret" aria-hidden="true">
         {open ? '▾' : '▸'}
@@ -321,37 +342,50 @@ function BranchFolderRow({
 function BranchTreeView({
   nodes,
   depth,
+  section,
   context,
 }: {
   nodes: readonly BranchTreeNode[];
   depth: number;
+  section: BranchTreeSection;
   context: BranchRowContext;
 }) {
   return (
     <>
-      {nodes.map((node) =>
-        node.kind === 'folder' ? (
-          <Fragment key={`folder:${node.path}`}>
+      {nodes.map((node) => {
+        if (node.kind !== 'folder') {
+          return (
+            <BranchRow
+              key={`branch:${node.fullName}`}
+              branch={node.branch}
+              label={node.name}
+              depth={depth}
+              context={context}
+            />
+          );
+        }
+        const key = branchFolderKey(section, node.path);
+        const open = !context.collapsed.has(key);
+        return (
+          <Fragment key={`folder:${key}`}>
             <BranchFolderRow
               node={node}
               depth={depth}
-              open={!context.collapsed.has(node.path)}
-              onToggle={context.actions.onToggleFolder}
+              section={section}
+              open={open}
+              onToggle={() => context.actions.onToggleFolder(key)}
             />
-            {context.collapsed.has(node.path) ? null : (
-              <BranchTreeView nodes={node.children} depth={depth + 1} context={context} />
-            )}
+            {open ? (
+              <BranchTreeView
+                nodes={node.children}
+                depth={depth + 1}
+                section={section}
+                context={context}
+              />
+            ) : null}
           </Fragment>
-        ) : (
-          <BranchRow
-            key={`branch:${node.fullName}`}
-            branch={node.branch}
-            label={node.name}
-            depth={depth}
-            context={context}
-          />
-        ),
-      )}
+        );
+      })}
     </>
   );
 }
@@ -496,10 +530,14 @@ export function BranchesPanelView({
   const local = filterBranches(branches?.local ?? [], filter);
   const remote = filterBranches(branches?.remote ?? [], filter);
   const tree = buildBranchTree(local, sortMode);
+  const remoteTree = buildBranchTree(remote, sortMode);
   const flat = sortBranches(local, sortMode);
   const flatRemote = sortBranches(remote, sortMode);
   // A filter is a question about every branch, so it opens the remote section.
   const remoteShown = remoteOpen || filter.trim() !== '';
+  // A filtered tree shows its matches: a folder that was folded before the
+  // query was typed must not hide the very branch the user is looking for.
+  const collapsedKeys = filter.trim() === '' ? collapsed : NO_COLLAPSED_FOLDERS;
 
   const actionContext: BranchActionContext = {
     status,
@@ -511,7 +549,7 @@ export function BranchesPanelView({
   const rowContext: BranchRowContext = {
     actionContext,
     actions,
-    collapsed,
+    collapsed: collapsedKeys,
     selectedBranchName,
     busy,
   };
@@ -678,7 +716,7 @@ export function BranchesPanelView({
                 {filter.trim() === '' ? 'No local branches' : `No local branch matches “${filter}”`}
               </div>
             ) : view === 'tree' ? (
-              <BranchTreeView nodes={tree} depth={0} context={rowContext} />
+              <BranchTreeView nodes={tree} depth={0} section="local" context={rowContext} />
             ) : (
               flat.map((branch) => (
                 <BranchRow
@@ -705,6 +743,8 @@ export function BranchesPanelView({
                   ? 'This repository has no remotes'
                   : 'No remote branch matches the filter'}
               </div>
+            ) : view === 'tree' ? (
+              <BranchTreeView nodes={remoteTree} depth={0} section="remote" context={rowContext} />
             ) : (
               flatRemote.map((branch) => (
                 <BranchRow
@@ -918,10 +958,18 @@ export function BranchesPanel({
       });
   }, [client, commitsKey, refreshKey, selectedBranchName, taskId]);
 
-  // A branch that a collapse remembered and the tree no longer has is dropped,
-  // so the set never grows with folders that were deleted or filtered away.
+  // A collapse that the trees no longer have is dropped, so the set never grows
+  // with folders that were deleted or filtered away. Both sections keep their
+  // own keys, because a local `feat` and a remote `feat` are different rows.
   const folderPaths = useMemo(
-    () => collectFolderPaths(buildBranchTree(branches?.local ?? [], sortMode)),
+    () => [
+      ...collectFolderPaths(buildBranchTree(branches?.local ?? [], sortMode)).map((path) =>
+        branchFolderKey('local', path),
+      ),
+      ...collectFolderPaths(buildBranchTree(branches?.remote ?? [], sortMode)).map((path) =>
+        branchFolderKey('remote', path),
+      ),
+    ],
     [branches, sortMode],
   );
   useEffect(() => {
@@ -1268,11 +1316,11 @@ export function BranchesPanel({
       onAbortSequence: sequencer.abortSequence,
       onToggleLocal: () => setLocalOpen((open) => !open),
       onToggleRemote: () => setRemoteOpen((open) => !open),
-      onToggleFolder: (path: string) =>
+      onToggleFolder: (key: string) =>
         setCollapsed((previous) => {
           const next = new Set(previous);
-          if (next.has(path)) next.delete(path);
-          else next.add(path);
+          if (next.has(key)) next.delete(key);
+          else next.add(key);
           return next;
         }),
       onSelectBranch: (branch: GitBranch) =>

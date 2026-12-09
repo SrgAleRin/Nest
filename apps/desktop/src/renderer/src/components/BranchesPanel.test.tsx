@@ -108,7 +108,9 @@ function branches(patch: Partial<GitBranches> = {}): GitBranches {
     baseRef: 'origin/main',
     remotes: [{ name: 'origin', fetchUrl: 'D:/bare/origin.git', pushUrl: 'D:/bare/origin.git' }],
     local: [
-      branch({ name: 'main', current: true }),
+      // The current branch is checked out in this very worktree: git reports the
+      // path, but the row must not badge it as somebody else's checkout.
+      branch({ name: 'main', current: true, worktreePath: 'D:/nest/task-a' }),
       branch({ name: 'feat/auth/login', upstream: 'origin/feat/auth/login' }),
       branch({ name: 'feat/auth/signup' }),
       branch({
@@ -261,10 +263,74 @@ describe('BranchesPanel tree and list', () => {
     expect(html).toContain('↓1');
   });
 
+  it('never badges the current branch as a worktree of its own', () => {
+    const tree = BranchesPanelView(view({ view: 'list' }));
+    const rowOf = (name: string): ElementLike | undefined =>
+      findAll(tree, (props) => props['data-testid'] === 'branch-row').find(
+        (element) => element.props['data-branch'] === name,
+      );
+
+    const current = rowOf('main');
+    expect(current?.props['data-current']).toBe('true');
+    // `main` carries a worktree path like every checkout, but it is this one.
+    expect(markup(current)).not.toContain('branch-item-badge worktree');
+
+    // A branch another worktree holds still says so, with the path as tooltip.
+    expect(markup(rowOf('old/topic'))).toContain('title="D:/nest/topic"');
+  });
+
   it('collapses a folder and hides its subtree', () => {
-    const html = markup(BranchesPanelView(view({ collapsed: new Set(['feat/auth']) })));
+    const html = markup(BranchesPanelView(view({ collapsed: new Set(['local:feat/auth']) })));
     expect(html).not.toContain('data-branch="feat/auth/login"');
     expect(html).toContain('data-testid="branch-tree-folder"');
+  });
+
+  it('expands every folder while a filter is typed', () => {
+    const folded = new Set(['local:feat/auth']);
+    const quiet = markup(BranchesPanelView(view({ collapsed: folded })));
+    expect(quiet).not.toContain('data-branch="feat/auth/login"');
+
+    // The query is about the matches: a folder folded earlier cannot hide them.
+    const filtered = markup(BranchesPanelView(view({ collapsed: folded, filter: 'login' })));
+    expect(filtered).toContain('data-branch="feat/auth/login"');
+    expect(filtered).toContain('aria-expanded="true"');
+  });
+
+  it('draws the remote branches as a tree of their own', () => {
+    const tree = BranchesPanelView(view({ remoteOpen: true }));
+    const html = markup(tree);
+    // The remote section nests `origin/release/1.0` under its folders…
+    const remoteFolders = findAll(
+      tree,
+      (props) =>
+        props['data-testid'] === 'branch-tree-folder' && props['data-section'] === 'remote',
+    );
+    expect(remoteFolders.length).toBeGreaterThan(0);
+    expect(remoteFolders.map((folder) => folder.props['data-folder'])).toContain('origin');
+    // …and shows the last segment, as the local tree does.
+    expect(html).toContain('data-branch="origin/release/1.0"');
+    expect(html).toContain('>1.0<');
+
+    // The flat list keeps the whole name.
+    expect(markup(BranchesPanelView(view({ remoteOpen: true, view: 'list' })))).toContain(
+      '>origin/release/1.0<',
+    );
+  });
+
+  it('keeps the local and remote collapse keys apart', () => {
+    // `origin` is a folder of the remote tree only: folding it leaves the local
+    // branches alone, and the local `feat/auth` key does not fold it.
+    const remoteFolded = markup(
+      BranchesPanelView(view({ remoteOpen: true, collapsed: new Set(['remote:origin']) })),
+    );
+    expect(remoteFolded).not.toContain('data-branch="origin/release/1.0"');
+    expect(remoteFolded).toContain('data-branch="feat/auth/login"');
+
+    const localFolded = markup(
+      BranchesPanelView(view({ remoteOpen: true, collapsed: new Set(['local:feat/auth']) })),
+    );
+    expect(localFolded).toContain('data-branch="origin/release/1.0"');
+    expect(localFolded).not.toContain('data-branch="feat/auth/login"');
   });
 
   it('folds the local section away like the remote one', () => {
