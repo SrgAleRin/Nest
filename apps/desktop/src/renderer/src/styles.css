@@ -1130,7 +1130,10 @@ code,
 
 .terminal-host {
   position: absolute;
-  inset: 10px 4px 8px 10px;
+  /* Symmetric side padding: the grid of a terminal whose font metrics or
+     display scale leave a sub-pixel drift at the last column must still have
+     room on both edges, so no glyph is cut in half next to a panel border. */
+  inset: 10px 14px 8px 14px;
 }
 
 .terminal-find {
