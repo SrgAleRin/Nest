@@ -1,0 +1,440 @@
+/*
+ * Settings -> Terminal colour control: the live multi-line preview, the colour
+ * scheme card with its Windows Terminal style picker, and the expandable
+ * override rows.
+ *
+ * Every rule is scoped under `.terminal-colors`, so the shared `.terminal-preview`
+ * box in `styles.css` keeps its own look where other panes still use it.
+ */
+
+.terminal-colors {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--density));
+  min-width: 0;
+}
+
+/* ---------------------------------------------------------------- preview */
+
+.terminal-preview-rich {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 1px;
+  height: auto;
+  min-height: calc(96px * var(--density));
+  padding: calc(9px * var(--density)) calc(11px * var(--density));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.terminal-colors .terminal-preview-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 1.2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.terminal-preview-pill {
+  padding: 0 6px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.terminal-preview-selection {
+  padding: 0 3px;
+  border-radius: 2px;
+}
+
+.terminal-colors .terminal-preview-cursor {
+  display: inline-block;
+  flex: none;
+  border-radius: 1px;
+}
+
+.terminal-preview-rich .terminal-preview-cursor.is-block {
+  width: 0.55em;
+  height: 1.05em;
+}
+
+.terminal-preview-rich .terminal-preview-cursor.is-underline {
+  width: 0.62em;
+  height: 2px;
+}
+
+.terminal-preview-rich .terminal-preview-cursor.is-bar {
+  width: 2px;
+  height: 1.05em;
+}
+
+.terminal-preview-cursor.is-blinking {
+  animation: terminal-preview-blink 1.1s steps(2, start) infinite;
+}
+
+@keyframes terminal-preview-blink {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-preview-cursor.is-blinking {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------ scheme card */
+
+.terminal-scheme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--density));
+  padding: calc(9px * var(--density));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-sunken);
+}
+
+.terminal-scheme-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: calc(10px * var(--density));
+  flex-wrap: wrap;
+}
+
+.terminal-scheme-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.terminal-scheme-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 600;
+}
+
+.terminal-scheme-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font: calc(10.5px * var(--text-scale)) var(--sans);
+  cursor: pointer;
+}
+
+.terminal-scheme-reset:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.terminal-scheme-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.terminal-scheme-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(260px, 46vw);
+  min-height: calc(28px * var(--density));
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(11.5px * var(--text-scale)) var(--sans);
+  cursor: pointer;
+}
+
+.terminal-scheme-trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.terminal-scheme-trigger:focus-visible,
+.terminal-scheme-expand:focus-visible,
+.terminal-scheme-option:focus-visible {
+  outline: 1px solid var(--blue);
+  outline-offset: 1px;
+}
+
+.terminal-scheme-trigger:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.terminal-scheme-current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-scheme-caret {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: calc(9px * var(--text-scale));
+}
+
+.terminal-scheme-expand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(26px * var(--density));
+  height: calc(28px * var(--density));
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-input);
+  color: var(--muted);
+  font-size: calc(10px * var(--text-scale));
+  cursor: pointer;
+}
+
+.terminal-scheme-expand:hover,
+.terminal-scheme-expand.is-open {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* The 2x8 ANSI strip: eight normal slots over eight bright slots. */
+.terminal-swatch-strip {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(8, 3px);
+  grid-auto-rows: 3px;
+  gap: 1px;
+}
+
+.terminal-swatch-grid {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(8, 7px);
+  grid-auto-rows: 7px;
+  gap: 1px;
+}
+
+.terminal-swatch-cell {
+  display: block;
+  border-radius: 1px;
+}
+
+/* --------------------------------------------------------------- popover */
+
+/* Portalled to the body so the scrolling settings pane never clips it. The
+ * component writes `left`, `top` and `maxHeight` from the trigger rectangle. */
+.terminal-scheme-popover {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: min(320px, calc(100vw - 16px));
+  max-height: 280px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-elevated);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
+}
+
+.terminal-scheme-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: 6px;
+  font: calc(11.5px * var(--text-scale)) var(--mono);
+  text-align: left;
+  cursor: pointer;
+}
+
+.terminal-scheme-option.is-active {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent);
+}
+
+.terminal-scheme-option.is-selected {
+  border-left-color: var(--blue);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 70%, transparent);
+}
+
+.terminal-scheme-option-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-scheme-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  font-size: calc(9px * var(--text-scale));
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.8;
+}
+
+/* -------------------------------------------------------------- overrides */
+
+.terminal-overrides {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--density));
+  padding-top: calc(6px * var(--density));
+  border-top: 1px solid var(--border-soft);
+}
+
+.terminal-override-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px calc(10px * var(--density));
+  align-items: center;
+  padding: calc(4px * var(--density)) 0;
+}
+
+.terminal-override-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.terminal-override-label {
+  color: var(--text);
+  font-size: calc(11.5px * var(--text-scale));
+}
+
+.terminal-override-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.terminal-override-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font: calc(10.5px * var(--text-scale)) var(--sans);
+  cursor: pointer;
+}
+
+.terminal-override-reset:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+input[type='color'].terminal-override-swatch {
+  flex: none;
+  width: calc(26px * var(--density));
+  height: calc(23px * var(--density));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-input);
+  cursor: pointer;
+  appearance: none;
+}
+
+input[type='color'].terminal-override-swatch::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+
+input[type='color'].terminal-override-swatch::-webkit-color-swatch {
+  border: 0;
+  border-radius: 3px;
+}
+
+.terminal-override-value {
+  width: 118px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(11px * var(--text-scale)) var(--mono);
+  outline: none;
+}
+
+.terminal-override-value:focus {
+  border-color: var(--blue);
+}
+
+.terminal-override-opacity {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: end;
+  color: var(--dim);
+  font-size: calc(10px * var(--text-scale));
+}
+
+.terminal-override-opacity input[type='range'] {
+  width: 140px;
+  max-width: 40vw;
+  accent-color: var(--blue);
+}
+
+/* ------------------------------------------------------- cursor row below */
+
+.terminal-cursor-row {
+  display: flex;
+  align-items: flex-end;
+  gap: calc(12px * var(--density));
+  flex-wrap: wrap;
+}
+
+.terminal-cursor-row .settings-check {
+  padding-bottom: calc(7px * var(--density));
+}
+
+.terminal-cursor-row .terminal-cursor-field {
+  width: 140px;
+}
+
+@media (max-width: 560px) {
+  .terminal-override-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .terminal-override-controls {
+    justify-content: flex-start;
+  }
+
+  .terminal-scheme-trigger {
+    max-width: 100%;
+  }
+}

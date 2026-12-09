@@ -6,14 +6,18 @@ import { DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
 import {
   MOUNT_LIMIT,
   TerminalPane,
+  buildTerminalContextMenuItems,
   isWindowsPlatform,
   pruneMountedSessions,
   pushMountedSession,
   resolveActiveSessionId,
   resolveMountedSessions,
   resolveTerminalKeyAction,
+  selectableTerminalText,
+  type TerminalContextMenuInput,
   type TerminalKeyEvent,
 } from './TerminalPane';
+import type { ContextMenuAction, ContextMenuItem } from './sidebar/ContextMenu';
 
 function session(id: string, taskId = 'task-a'): Session {
   return {
@@ -326,5 +330,196 @@ describe('resolveTerminalKeyAction', () => {
     expect(resolveTerminalKeyAction(keyEvent({ key: 'Escape', ctrlKey: false }), idle)).toBe(
       'pass-to-term',
     );
+  });
+
+  it('asks an agent on Ctrl+Shift+A only when text is selected', () => {
+    const selected = { hasSelection: true, findOpen: false };
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: 'a', code: 'KeyA', shiftKey: true }), selected),
+    ).toBe('ask-agent');
+    // Cyrillic layout sends a non-Latin `key` while physical `code` stays `KeyA`.
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: '\u0444', code: 'KeyA', shiftKey: true }), selected),
+    ).toBe('ask-agent');
+    // macOS Cmd+Shift+A asks too.
+    expect(
+      resolveTerminalKeyAction(
+        keyEvent({ key: 'a', code: 'KeyA', shiftKey: true, ctrlKey: false, metaKey: true }),
+        selected,
+      ),
+    ).toBe('ask-agent');
+    // Nothing selected: the key belongs to the PTY, not to the composer.
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: 'a', code: 'KeyA', shiftKey: true }), idle),
+    ).toBe('pass-to-term');
+    // AltGr-style combinations are never stolen from the terminal.
+    expect(
+      resolveTerminalKeyAction(
+        keyEvent({ key: 'a', code: 'KeyA', shiftKey: true, altKey: true }),
+        selected,
+      ),
+    ).toBe('pass-to-term');
+  });
+});
+
+/** One non-separator item of a menu, by its exact label. */
+function menuItem(items: readonly ContextMenuItem[], label: string): ContextMenuAction | undefined {
+  return items.find(
+    (item): item is ContextMenuAction => item.kind !== 'separator' && item.label === label,
+  );
+}
+
+/** Every non-separator label of a menu, in render order. */
+function menuLabels(items: readonly ContextMenuItem[]): string[] {
+  return items.flatMap((item) => (item.kind === 'separator' ? [] : [item.label]));
+}
+
+function menuInput(overrides: Partial<TerminalContextMenuInput> = {}): TerminalContextMenuInput {
+  return {
+    hasSelection: true,
+    currentAgent: null,
+    otherAgents: [],
+    displayNames: {},
+    onCopy: vi.fn(),
+    onPaste: vi.fn(),
+    onQuickSend: vi.fn(),
+    onOpenAskDialog: vi.fn(),
+    ...overrides,
+  };
+}
+
+describe('selectableTerminalText', () => {
+  it('rejects blank selections so no empty composer opens', () => {
+    expect(selectableTerminalText('')).toBeNull();
+    expect(selectableTerminalText('  \n\t  ')).toBeNull();
+  });
+
+  it('keeps the exact text of a real selection', () => {
+    // The excerpt is not trimmed: the agent should read what the user selected.
+    expect(selectableTerminalText('\n$ pnpm test\n')).toBe('\n$ pnpm test\n');
+    expect(selectableTerminalText('  indented output')).toBe('  indented output');
+  });
+});
+
+describe('buildTerminalContextMenuItems', () => {
+  it('always offers Copy, Paste and the composer, and disables the selection actions without one', () => {
+    const self = session('agent-1');
+    const other = session('agent-2');
+    const items = buildTerminalContextMenuItems(
+      menuInput({
+        hasSelection: false,
+        currentAgent: self,
+        otherAgents: [other],
+        displayNames: { 'agent-1': 'Claude #1', 'agent-2': 'Codex #1' },
+      }),
+    );
+
+    expect(menuItem(items, 'Copy')?.disabled).toBe(true);
+    expect(menuItem(items, 'Paste')?.disabled).toBeUndefined();
+    expect(menuItem(items, 'Paste into this agent')?.disabled).toBe(true);
+    expect(menuItem(items, 'Send to Codex #1')?.disabled).toBe(true);
+    expect(menuItem(items, 'Ask Agent…')?.disabled).toBe(true);
+  });
+
+  it('offers only the same-agent paste when the selection is inside an agent and no other agent runs', () => {
+    const items = buildTerminalContextMenuItems(
+      menuInput({
+        currentAgent: session('agent-1'),
+        displayNames: { 'agent-1': 'Claude #1' },
+      }),
+    );
+
+    expect(menuItem(items, 'Paste into this agent')).toMatchObject({
+      detail: 'Insert into input to ask a follow-up',
+      disabled: false,
+    });
+    expect(menuItem(items, 'Ask Agent…')).toBeDefined();
+    expect(menuLabels(items).some((label) => label.startsWith('Send to'))).toBe(false);
+  });
+
+  it('offers a direct send when exactly one other agent runs', () => {
+    const items = buildTerminalContextMenuItems(
+      menuInput({
+        currentAgent: session('agent-1'),
+        otherAgents: [session('agent-2')],
+        displayNames: { 'agent-1': 'Claude #1', 'agent-2': 'Codex #1' },
+      }),
+    );
+
+    expect(menuItem(items, 'Paste into this agent')).toBeDefined();
+    expect(menuItem(items, 'Send to Codex #1')).toMatchObject({
+      detail: 'Paste into input and switch tab',
+    });
+    expect(menuItem(items, 'Ask Agent…')).toBeDefined();
+  });
+
+  it('lists every other agent in a submenu when more than one runs', () => {
+    const items = buildTerminalContextMenuItems(
+      menuInput({
+        currentAgent: session('agent-1'),
+        otherAgents: [session('agent-2'), session('agent-3')],
+        displayNames: { 'agent-1': 'Claude #1', 'agent-2': 'Codex #1', 'agent-3': 'pi #1' },
+      }),
+    );
+    const submenu = menuItem(items, 'Send to another agent')?.submenu ?? [];
+
+    expect(menuItem(items, 'Paste into this agent')).toBeDefined();
+    expect(menuLabels(submenu)).toEqual(['Codex #1', 'pi #1']);
+    expect(menuItem(items, 'Ask Agent…')).toBeDefined();
+  });
+
+  it('sends from a shell tab straight to the only agent', () => {
+    const agent = session('agent-1');
+    const items = buildTerminalContextMenuItems(
+      menuInput({
+        otherAgents: [agent],
+        displayNames: { 'agent-1': 'Claude #1' },
+      }),
+    );
+
+    expect(menuItem(items, 'Paste into this agent')).toBeUndefined();
+    expect(menuItem(items, 'Send to Claude #1')).toBeDefined();
+    expect(menuItem(items, 'Ask Agent…')).toBeDefined();
+  });
+
+  it('keeps the composer on a shell tab with no agent running', () => {
+    const items = buildTerminalContextMenuItems(menuInput());
+
+    expect(menuLabels(items)).toEqual(['Copy', 'Paste', 'Ask Agent…']);
+    expect(menuItem(items, 'Ask Agent…')?.disabled).toBe(false);
+  });
+
+  it('calls back with the right target and the same-session flag', () => {
+    const self = session('agent-1');
+    const other = session('agent-2');
+    const third = session('agent-3');
+    const input = menuInput({
+      currentAgent: self,
+      otherAgents: [other, third],
+      displayNames: { 'agent-2': 'Codex #1', 'agent-3': 'pi #1' },
+    });
+    const items = buildTerminalContextMenuItems(input);
+
+    menuItem(items, 'Copy')?.onSelect?.();
+    menuItem(items, 'Paste')?.onSelect?.();
+    menuItem(items, 'Paste into this agent')?.onSelect?.();
+    const firstSubItem = menuItem(items, 'Send to another agent')?.submenu?.[0];
+    if (firstSubItem !== undefined && firstSubItem.kind !== 'separator') firstSubItem.onSelect?.();
+    menuItem(items, 'Ask Agent…')?.onSelect?.();
+
+    expect(input.onCopy).toHaveBeenCalledTimes(1);
+    expect(input.onPaste).toHaveBeenCalledTimes(1);
+    expect(input.onQuickSend).toHaveBeenNthCalledWith(1, self, { sameSession: true });
+    expect(input.onQuickSend).toHaveBeenNthCalledWith(2, other, { sameSession: false });
+    expect(input.onOpenAskDialog).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls back with the only other agent from a shell tab', () => {
+    const agent = session('agent-1');
+    const input = menuInput({ otherAgents: [agent], displayNames: { 'agent-1': 'Claude #1' } });
+
+    menuItem(buildTerminalContextMenuItems(input), 'Send to Claude #1')?.onSelect?.();
+
+    expect(input.onQuickSend).toHaveBeenCalledWith(agent, { sameSession: false });
   });
 });

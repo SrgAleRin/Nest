@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   HarnessConversation,
   HarnessProfile,
@@ -10,6 +10,8 @@ import type {
 } from '@nest/shared';
 import { ConflictResolvePanel, useConflictDraft } from './ConflictResolvePanel';
 import { ConfirmAction } from './ConfirmAction';
+import { AskAgentDialog } from './AskAgentDialog';
+import { useAskAgent } from './useAskAgent';
 import type { ConfirmRequest } from '../confirm';
 import type { Notify } from '../hooks/useAppBootstrap';
 import { DiffPanel } from './DiffPanel';
@@ -21,6 +23,12 @@ import { SearchIcon } from './Icons';
 import { useGitTaskMemory } from '../state/GitSnapshotProvider';
 import { conflictDrafts } from '../state/conflictDrafts';
 import { diffDrafts } from '../state/diffDrafts';
+import {
+  formatQuickTerminalExcerpt,
+  pickQuickSendTargets,
+  type AskTerminalSelectionContext,
+} from '../state/askAgent';
+import { sessionLabels } from '../sessionLabels';
 import type {
   CenterSurface,
   CenterTabId,
@@ -28,7 +36,7 @@ import type {
   HistoryDiffTarget,
   TaskCenterState,
 } from '../state/centerTabs';
-import { basename } from '../utils';
+import { basename, errorMessage } from '../utils';
 
 /**
  * The class of one layer of the center. Layers are stacked in one box and the
@@ -37,6 +45,31 @@ import { basename } from '../utils';
  */
 export function centerLayerClass(active: CenterSurface, layer: CenterSurface): string {
   return `center-layer center-layer-${layer}${active === layer ? ' is-active' : ' is-hidden'}`;
+}
+
+/**
+ * The primary quick action of the terminal strip: paste into the agent the
+ * selection came from, paste into the only other agent, or no primary action
+ * at all (the composer stays available either way).
+ */
+export type TerminalSelectionAction =
+  | { kind: 'self'; session: Session; label: string }
+  | { kind: 'other'; session: Session; label: string };
+
+export function terminalSelectionAction(
+  targets: { currentAgent: Session | null; otherAgents: readonly Session[] },
+  displayNames: Readonly<Record<string, string>>,
+): TerminalSelectionAction | null {
+  const current = targets.currentAgent;
+  if (current !== null) return { kind: 'self', session: current, label: 'Paste to input' };
+  if (targets.otherAgents.length !== 1) return null;
+  const other = targets.otherAgents[0];
+  if (other === undefined) return null;
+  return {
+    kind: 'other',
+    session: other,
+    label: `Send to ${displayNames[other.id] ?? other.title}`,
+  };
 }
 
 export interface CenterPaneProps {
@@ -138,6 +171,143 @@ export function CenterPane(props: CenterPaneProps) {
    * the search state lives in xterm, not in the strip.
    */
   const [findNonce, setFindNonce] = useState(0);
+  /**
+   * Bumped after a same-session quick paste. The active terminal clears its
+   * highlight and takes the focus, so the user types the follow-up right after
+   * the block that is already in its input.
+   */
+  const [selectionClearNonce, setSelectionClearNonce] = useState(0);
+
+  // A selection belongs to the terminal it was made in: a tab switch drops the
+  // pill at once, even before the newly active view reports its own selection.
+  useEffect(() => {
+    setActiveSelection((previous) =>
+      previous !== null && previous.sessionId === props.selectedSessionId ? previous : null,
+    );
+  }, [props.selectedSessionId]);
+
+  /**
+   * The text selected in the active terminal, with the tab it came from. The
+   * strip offers to paste it into an agent or to open the composer, so `null`
+   * means there is nothing to act on and no pill is shown.
+   */
+  const [activeSelection, setActiveSelection] = useState<{
+    sessionId: string;
+    text: string;
+  } | null>(null);
+
+  /** How the strip and the toasts name a session, e.g. `Claude #1`. */
+  const labels = useMemo(
+    () => sessionLabels(props.sessions, props.harnesses, props.selectedSessionId),
+    [props.harnesses, props.selectedSessionId, props.sessions],
+  );
+
+  /** Who the selection of the active tab can be pasted into. */
+  const quickTargets = useMemo<{ currentAgent: Session | null; otherAgents: Session[] }>(() => {
+    if (taskId === null || activeSelection === null) {
+      return { currentAgent: null, otherAgents: [] };
+    }
+    return pickQuickSendTargets(props.sessions, taskId, activeSelection.sessionId);
+  }, [activeSelection, props.sessions, taskId]);
+
+  /**
+   * The composer of a selection, over the same task the terminals belong to.
+   * It opens here, not in `TerminalPane`, because the strip and the keyboard
+   * shortcut of a terminal both end up at this one dialog.
+   */
+  const askAgent = useAskAgent({
+    client: props.client,
+    taskId,
+    sessions: props.sessions,
+    selectedSessionId: props.selectedSessionId,
+    harnesses: props.harnesses,
+    newSessionDefault: props.newSessionDefault,
+    onSelectSession: props.onSelectSession,
+    onStartSession: props.onStart,
+    onActivateSurface: props.onActivateSurface,
+    onNotify: props.onNotify,
+  });
+
+  /** The selection as the dialog and the quick send receive it. */
+  const activeSelectionContext: AskTerminalSelectionContext | null =
+    activeSelection === null
+      ? null
+      : {
+          sourceSessionId: activeSelection.sessionId,
+          sourceLabel:
+            labels.displayNames[activeSelection.sessionId] ??
+            props.sessions.find((session) => session.id === activeSelection.sessionId)?.title ??
+            activeSelection.sessionId,
+          excerpt: activeSelection.text,
+        };
+
+  /** The one-click action the strip offers, if any. */
+  const selectionAction =
+    activeSelectionContext === null
+      ? null
+      : terminalSelectionAction(quickTargets, labels.displayNames);
+
+  /**
+   * One-click paste of terminal output into an agent input. It never submits:
+   * the user reviews the block, adds a note, or presses Enter themselves. A
+   * send to another tab also switches to it, so the pasted text is in view.
+   */
+  const quickSendSelection = (
+    selection: AskTerminalSelectionContext,
+    target: Session,
+    options: { sameSession: boolean },
+  ): Promise<boolean> => {
+    if (taskId === null) return Promise.resolve(false);
+    const prompt = formatQuickTerminalExcerpt(
+      { sourceLabel: selection.sourceLabel, excerpt: selection.excerpt },
+      { sameSession: options.sameSession },
+    );
+    // A whitespace-only selection has nothing worth quoting.
+    if (prompt.trim().length === 0) return Promise.resolve(false);
+    const targetName = labels.displayNames[target.id] ?? target.title;
+    return props.client
+      .invoke('sessions.askAgent', {
+        taskId,
+        sessionId: target.id,
+        prompt,
+        // Paste only: the agent input shows the block, nothing is submitted.
+        submit: false,
+      })
+      .then(() => {
+        if (!options.sameSession) {
+          props.onSelectSession(target.id);
+          props.onActivateSurface('terminal');
+        } else {
+          setSelectionClearNonce((value) => value + 1);
+        }
+        props.onNotify?.(
+          'info',
+          options.sameSession ? 'Inserted selection into input' : `Pasted into ${targetName}`,
+        );
+        return true;
+      })
+      .catch((error) => {
+        props.onError(errorMessage(error));
+        return false;
+      });
+  };
+
+  /**
+   * A view reports its selection; only the active one does. A stale `null` from
+   * a view that is not the source of the current text never clears it.
+   */
+  const handleSelectionChange = (sessionId: string, text: string | null): void => {
+    setActiveSelection((previous) => {
+      if (text === null || text.trim().length === 0) {
+        return previous !== null && previous.sessionId === sessionId ? null : previous;
+      }
+      return { sessionId, text };
+    });
+  };
+
+  const openTerminalSelection = (selection: AskTerminalSelectionContext): void => {
+    askAgent.open({ kind: 'terminal-selection', selection });
+  };
 
   const closeTab = (tab: CenterTabId): void => {
     if (tab === 'conflict' && conflictDraft.dirty) {
@@ -240,6 +410,61 @@ export function CenterPane(props: CenterPaneProps) {
         </div>
 
         <div className="terminal-tabs-right">
+          {surface === 'terminal' &&
+          activeSelectionContext !== null &&
+          activeSelection !== null &&
+          activeSelection.sessionId === props.selectedSessionId ? (
+            <div
+              className="terminal-selection-actions"
+              role="group"
+              aria-label="Terminal selection actions"
+            >
+              {selectionAction !== null && selectionAction.kind === 'self' ? (
+                <button
+                  type="button"
+                  className="terminal-selection-btn"
+                  data-testid="terminal-quick-send-self"
+                  title="Paste the selection into this agent's input"
+                  // Keep xterm focused: a blurred canvas drops the selection
+                  // before `onClick` gets a chance to read it.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() =>
+                    void quickSendSelection(activeSelectionContext, selectionAction.session, {
+                      sameSession: true,
+                    })
+                  }
+                >
+                  {selectionAction.label}
+                </button>
+              ) : selectionAction !== null && selectionAction.kind === 'other' ? (
+                <button
+                  type="button"
+                  className="terminal-selection-btn"
+                  data-testid="terminal-quick-send-other"
+                  title="Paste the selection into that agent's input and switch to it"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() =>
+                    void quickSendSelection(activeSelectionContext, selectionAction.session, {
+                      sameSession: false,
+                    })
+                  }
+                >
+                  {selectionAction.label}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="terminal-selection-btn muted"
+                data-testid="terminal-ask-agent-btn"
+                title="Ask Agent about selection (Ctrl+Shift+A)"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => openTerminalSelection(activeSelectionContext)}
+              >
+                Ask Agent…
+              </button>
+            </div>
+          ) : null}
+
           {surface === 'terminal' && props.selectedSessionId ? (
             <button
               type="button"
@@ -283,6 +508,10 @@ export function CenterPane(props: CenterPaneProps) {
             busy={props.busy}
             visible={surface === 'terminal'}
             findNonce={findNonce}
+            clearSelectionNonce={selectionClearNonce}
+            onActiveSelectionChange={handleSelectionChange}
+            onQuickSendSelection={quickSendSelection}
+            onAskSelection={openTerminalSelection}
             onStart={props.onStart}
             newSessionDefault={props.newSessionDefault}
             onResume={props.onResume}
@@ -401,6 +630,8 @@ export function CenterPane(props: CenterPaneProps) {
           onCancel={() => setDiscardDraft(null)}
         />
       ) : null}
+
+      {askAgent.dialog !== null ? <AskAgentDialog {...askAgent.dialog} /> : null}
     </section>
   );
 }

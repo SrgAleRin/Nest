@@ -1,0 +1,58 @@
+/*
+ * Selection actions of the terminal strip: the quick paste into an agent and
+ * the `Ask Agent…` composer. They sit just left of `Find in terminal` and only
+ * exist while the active terminal has a selection, so they never take room
+ * from the tool tabs when there is nothing to send.
+ *
+ * The group is a compact pill split into two buttons; the divider is a border
+ * on the second one, which keeps it visible in both the normal and hover state.
+ */
+
+.terminal-selection-actions {
+  display: flex;
+  align-items: stretch;
+  max-width: min(300px, 38vw);
+  height: calc(22px * var(--density));
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-input);
+  overflow: hidden;
+}
+
+.terminal-selection-btn {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 calc(8px * var(--density));
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: calc(11px * var(--text-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.terminal-selection-btn + .terminal-selection-btn {
+  border-left: 1px solid var(--border);
+}
+
+.terminal-selection-btn:hover {
+  background: var(--surface-hover);
+}
+
+.terminal-selection-btn:focus-visible {
+  outline: 1px solid var(--blue);
+  outline-offset: -1px;
+}
+
+/* `Ask Agent…` is the secondary action: quieter than the one-click paste. */
+.terminal-selection-btn.muted {
+  color: var(--muted);
+}
+
+.terminal-selection-btn.muted:hover {
+  color: var(--text);
+}

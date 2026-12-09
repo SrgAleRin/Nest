@@ -5,13 +5,16 @@ import {
   DEFAULT_DIFF_APPEARANCE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
+  isSafeColor,
   listAvailableThemeOptions,
+  listTerminalColorSchemes,
   resolveTerminalPalette,
   type AppInfo,
   type AppSettings,
   type ExtensionRecord,
   type HarnessProfile,
   type NestClient,
+  type TerminalPreferences,
   type UpdateStatus,
 } from '@nest/shared';
 import { AppearanceSection } from './AppearanceSection';
@@ -19,6 +22,14 @@ import { DiffSection } from './DiffSection';
 import { ExtensionsSection, describeCapabilities } from './ExtensionsSection';
 import { HarnessesSection } from './HarnessesSection';
 import { TerminalSection } from './TerminalSection';
+import {
+  cleanOverridePatch,
+  hasAnyColorOverride,
+  parseColorAlpha,
+  placeSchemePopover,
+  toHexForColorInput,
+  withAlpha,
+} from './TerminalColorsControl';
 import { UpdatesSection, updateTitle } from './UpdatesSection';
 import { WorkspaceSection } from './WorkspaceSection';
 import {
@@ -180,6 +191,15 @@ describe('matchSettingsCategories', () => {
     expect(matchSettingsCategories('terminal worktree')).toEqual([]);
   });
 
+  it('finds the terminal pane through its colour scheme words', () => {
+    expect(matchSettingsCategories('background')).toEqual(['terminal']);
+    expect(matchSettingsCategories('color scheme')).toContain('terminal');
+    expect(matchSettingsCategories('colour scheme')).toContain('terminal');
+    expect(matchSettingsCategories('selection background')).toEqual(['terminal']);
+    expect(matchSettingsCategories('custom colour')).toEqual(['terminal']);
+    expect(matchSettingsCategories('overrides')).toEqual(['terminal']);
+  });
+
   it('exposes metadata for every category id', () => {
     for (const category of SETTINGS_CATEGORIES) {
       expect(settingsCategoryMeta(category.id)).toBe(category);
@@ -231,6 +251,35 @@ describe('isSettingsDirty', () => {
       ),
     ).toBe(true);
     expect(isSettingsDirty(settings(), settings({ shellCommand: 'bash' }))).toBe(true);
+  });
+
+  it('ignores empty colour overrides and sees a real one', () => {
+    const baseline = settings();
+    const emptied = settings({
+      terminal: { ...DEFAULT_TERMINAL_PREFERENCES, colorOverrides: {} },
+    });
+    const blank = settings({
+      terminal: { ...DEFAULT_TERMINAL_PREFERENCES, colorOverrides: { foreground: '   ' } },
+    });
+    const cleared = settings({
+      terminal: { ...DEFAULT_TERMINAL_PREFERENCES, colorOverrides: undefined },
+    });
+    const overridden = settings({
+      terminal: {
+        ...DEFAULT_TERMINAL_PREFERENCES,
+        colorOverrides: { background: '#111111' },
+      },
+    });
+
+    expect(isSettingsDirty(baseline, emptied)).toBe(false);
+    expect(isSettingsDirty(baseline, blank)).toBe(false);
+    expect(isSettingsDirty(baseline, cleared)).toBe(false);
+    expect(isSettingsDirty(baseline, overridden)).toBe(true);
+    // Clearing the last override returns the dialog to its clean state.
+    expect(isSettingsDirty(overridden, emptied)).toBe(true);
+    expect(settingsFingerprint(emptied)).toBe(settingsFingerprint(baseline));
+    expect(settingsFingerprint(blank)).toBe(settingsFingerprint(baseline));
+    expect(settingsFingerprint(overridden)).not.toBe(settingsFingerprint(baseline));
   });
 
   it('detects diff changes', () => {
@@ -351,32 +400,275 @@ describe('AppearanceSection', () => {
 });
 
 describe('TerminalSection', () => {
-  it('renders the font, geometry, colour, cursor and shell controls', () => {
-    const markup = html(
+  const schemes = listTerminalColorSchemes([]);
+  const basePalette = resolveTerminalPalette(
+    { ...DEFAULT_TERMINAL_PREFERENCES, colorOverrides: undefined },
+    'dark',
+    null,
+    [],
+  );
+
+  function section(
+    terminal: TerminalPreferences,
+    previewPalette = basePalette,
+    fallbackPalette = basePalette,
+  ): string {
+    return html(
       <TerminalSection
-        terminal={{ ...DEFAULT_TERMINAL_PREFERENCES }}
+        terminal={terminal}
         shellCommand=""
-        previewPalette={resolveTerminalPalette(DEFAULT_TERMINAL_PREFERENCES, 'dark', null, [])}
-        themeChoices={[{ id: 'tokyo-night', title: 'Tokyo Night' }]}
+        previewPalette={previewPalette}
+        basePalette={fallbackPalette}
+        schemes={schemes}
         onTerminalChange={noop}
-        onSelectTerminalTheme={noop}
+        onSelectScheme={noop}
+        onOverridesChange={noop}
+        onResetScheme={noop}
         onShellCommandChange={noop}
       />,
     );
+  }
+
+  it('renders the font, geometry, colour scheme, cursor and shell controls', () => {
+    const markup = section({ ...DEFAULT_TERMINAL_PREFERENCES });
     expect(markup).toContain('Terminal font');
     expect(markup).toContain('Font size');
     expect(markup).toContain('Line height');
     expect(markup).toContain('Scrollback');
-    expect(markup).toContain('>Colours<');
+    expect(markup).toContain('Colours and cursor');
+    expect(markup).toContain('Color scheme');
     expect(markup).toContain('>Cursor<');
-    expect(markup).toContain('>Preview<');
-    expect(markup).toContain('Nest dark');
-    expect(markup).toContain('Solarized dark');
-    expect(markup).toContain('Tokyo Night');
     expect(markup).toContain('Match app theme colours');
     expect(markup).toContain('Blinking cursor');
     expect(markup).toContain('Shell command');
-    expect(markup).toContain('terminal-preview');
+    // The old single-row select and its tiny preview are gone.
+    expect(markup).not.toContain('>Colours<');
+    expect(markup).not.toContain('>Preview<');
+  });
+
+  it('paints the rich multi-line preview from the resolved palette', () => {
+    const markup = section({ ...DEFAULT_TERMINAL_PREFERENCES });
+    expect(markup).toContain('terminal-preview terminal-preview-rich');
+    expect(markup).toContain('data-testid="terminal-color-preview"');
+    expect(markup).toContain('Nest Terminal');
+    expect(markup).toContain('git diff -w');
+    expect(markup).toContain('@@ -1 +1 @@');
+    expect(markup).toContain('Selected text');
+    expect(markup).toContain('terminal-preview-cursor is-block is-blinking');
+    expect(markup).toContain('background:#080a0e');
+    expect(markup).toContain('terminal-preview-selection');
+    expect(markup).toContain('rgba(122, 162, 247, 0.25)');
+  });
+
+  it('shows the current scheme in the combobox with its 2x8 ANSI swatches', () => {
+    const markup = section({ ...DEFAULT_TERMINAL_PREFERENCES });
+    expect(markup).toContain('role="combobox"');
+    expect(markup).toContain('aria-label="Color scheme"');
+    expect(markup).toContain('aria-haspopup="listbox"');
+    expect(markup).toContain('aria-expanded="false"');
+    expect(markup).toContain('Nest Dark');
+    expect(markup).toContain('terminal-swatch-strip');
+    for (const slot of ['black', 'white', 'brightBlack', 'brightWhite']) {
+      expect(markup).toContain(`data-ansi-slot="${slot}"`);
+    }
+    expect(markup).toContain('aria-label="Toggle colour overrides"');
+    expect(markup).toContain('data-testid="terminal-overrides-toggle"');
+    // Nothing is overridden yet, so the override panel stays collapsed.
+    expect(markup).not.toContain('terminal-overrides-panel');
+  });
+
+  it('matches the app theme when the terminal is linked to it', () => {
+    const markup = section({ ...DEFAULT_TERMINAL_PREFERENCES, linkToUiTheme: true });
+    expect(markup).toContain('Matched to app theme');
+    expect(markup).toContain('disabled=""');
+    // Overrides still work on top of the matched theme.
+    expect(markup).toContain('aria-label="Toggle colour overrides"');
+  });
+
+  it('offers a scheme reset once the scheme left the built-in default', () => {
+    const markup = section({ ...DEFAULT_TERMINAL_PREFERENCES, themeId: 'one-half-dark' });
+    expect(markup).toContain('One Half Dark');
+    expect(markup).toContain('terminal-scheme-reset');
+  });
+
+  it('opens the four override rows when an override is set', () => {
+    const terminal: TerminalPreferences = {
+      ...DEFAULT_TERMINAL_PREFERENCES,
+      colorOverrides: { background: '#111111', cursor: '#ff0000' },
+    };
+    const markup = section(terminal, resolveTerminalPalette(terminal, 'dark', null, []));
+    expect(markup).toContain('data-testid="terminal-overrides-panel"');
+    for (const label of ['Foreground', 'Background', 'Selection background', 'Cursor colour']) {
+      expect(markup).toContain(`<span class="terminal-override-label">${label}</span>`);
+    }
+    expect(markup).toContain('aria-label="Background colour picker"');
+    expect(markup).toContain('aria-label="Foreground colour value"');
+    expect(markup).toContain('aria-label="Reset Background"');
+    expect(markup).toContain('aria-label="Reset Cursor colour"');
+    // Only the overridden rows offer a reset.
+    expect(markup).not.toContain('aria-label="Reset Foreground"');
+    expect(markup).not.toContain('aria-label="Reset Selection background"');
+    expect(markup).toContain('aria-label="Selection background opacity"');
+    expect(markup).toContain('value="#111111"');
+    expect(markup).toContain('value="#ff0000"');
+    expect(markup).toContain('background:#111111');
+  });
+
+  it('hints that overrides layer over the matched app theme', () => {
+    const terminal: TerminalPreferences = {
+      ...DEFAULT_TERMINAL_PREFERENCES,
+      linkToUiTheme: true,
+      colorOverrides: { cursor: '#ff0000', selectionBackground: 'rgba(122, 162, 247, 0.3)' },
+    };
+    const markup = section(terminal, resolveTerminalPalette(terminal, 'dark', null, []));
+    expect(markup).toContain('Overrides apply on top of the matched app theme.');
+    expect(markup).toContain('Matched to app theme');
+    expect(markup).toContain('data-testid="terminal-overrides-panel"');
+    for (const label of ['Foreground', 'Background', 'Selection background', 'Cursor colour']) {
+      expect(markup).toContain(`<span class="terminal-override-label">${label}</span>`);
+    }
+    expect(markup).toContain('aria-label="Reset Cursor colour"');
+    expect(markup).toContain('aria-label="Reset Selection background"');
+    expect(markup).toContain('30%');
+  });
+
+  it('falls back to the scheme blue for a missing selection colour', () => {
+    const withoutSelection = { ...basePalette };
+    delete withoutSelection.selectionBackground;
+    const terminal: TerminalPreferences = {
+      ...DEFAULT_TERMINAL_PREFERENCES,
+      colorOverrides: { cursor: '#ff0000' },
+    };
+    const markup = section(
+      terminal,
+      resolveTerminalPalette(terminal, 'dark', null, []),
+      withoutSelection,
+    );
+    const start = markup.indexOf('data-override-key="selectionBackground"');
+    const end = markup.indexOf('data-override-key="cursor"');
+    const selectionRow = markup.slice(start, end);
+    // The scheme's own selection wash, its accent, and only then the foreground.
+    expect(selectionRow).toContain('placeholder="#7aa2f7"');
+    expect(selectionRow).not.toContain('placeholder="#080a0e"');
+  });
+
+  it('renders a percent readout for the selection opacity slider', () => {
+    const markup = section({
+      ...DEFAULT_TERMINAL_PREFERENCES,
+      colorOverrides: { selectionBackground: 'rgba(122, 162, 247, 0.25)' },
+    });
+    expect(markup).toContain('aria-label="Selection background opacity"');
+    expect(markup).toContain('min="0.1"');
+    expect(markup).toContain('max="1"');
+    expect(markup).toContain('step="0.05"');
+    expect(markup).toContain('25%');
+  });
+});
+
+describe('TerminalColorsControl helpers', () => {
+  it('converts every palette colour shape into a colour input hex', () => {
+    expect(toHexForColorInput('#abc', '#000000')).toBe('#aabbcc');
+    expect(toHexForColorInput('#112233', '#000000')).toBe('#112233');
+    expect(toHexForColorInput('#11223380', '#000000')).toBe('#112233');
+    expect(toHexForColorInput('rgba(122, 162, 247, 0.25)', '#000000')).toBe('#7aa2f7');
+    expect(toHexForColorInput('rgb(255, 16, 8)', '#000000')).toBe('#ff1008');
+    expect(toHexForColorInput('rgb(100% 50% 0%)', '#000000')).toBe('#ff8000');
+    expect(toHexForColorInput('not a colour', '#123456')).toBe('#123456');
+    expect(toHexForColorInput(undefined, '#ABCDEF')).toBe('#abcdef');
+    expect(toHexForColorInput('   ', '#123456')).toBe('#123456');
+  });
+
+  it('reads the alpha a colour carries', () => {
+    expect(parseColorAlpha(undefined)).toBe(1);
+    expect(parseColorAlpha('')).toBe(1);
+    expect(parseColorAlpha('#112233')).toBe(1);
+    expect(parseColorAlpha('#11223380')).toBeCloseTo(128 / 255, 5);
+    expect(parseColorAlpha('rgb(1, 2, 3)')).toBe(1);
+    expect(parseColorAlpha('rgba(1, 2, 3, 0.25)')).toBe(0.25);
+    expect(parseColorAlpha('rgba(122, 162, 247, 0.25)')).toBe(0.25);
+    expect(parseColorAlpha('rgba(1, 2, 3, 50%)')).toBe(0.5);
+    expect(parseColorAlpha('rgba(1, 2, 3, 2)')).toBe(1);
+  });
+
+  it('keeps an opaque colour as hex and writes a translucent one as rgba', () => {
+    expect(withAlpha('#7aa2f7', 1)).toBe('#7aa2f7');
+    expect(withAlpha('#7aa2f7', 0.995)).toBe('#7aa2f7');
+    expect(withAlpha('#7aa2f7', 0.25)).toBe('rgba(122, 162, 247, 0.25)');
+    expect(withAlpha('#7aa2f7', 0.333)).toBe('rgba(122, 162, 247, 0.33)');
+    expect(isSafeColor(withAlpha('#7aa2f7', 0.25))).toBe(true);
+    expect(parseColorAlpha(withAlpha('#7aa2f7', 0.25))).toBe(0.25);
+  });
+
+  it('patches one override and drops the entries that became empty', () => {
+    const one = cleanOverridePatch(undefined, 'background', '#111111');
+    expect(one).toEqual({ background: '#111111' });
+    expect(cleanOverridePatch({ ...one, cursor: '#ff0000' }, 'background', '')).toEqual({
+      cursor: '#ff0000',
+    });
+    expect(cleanOverridePatch(one, 'background', undefined)).toBeUndefined();
+    expect(cleanOverridePatch(one, 'background', '   ')).toBeUndefined();
+    expect(cleanOverridePatch(one, 'foreground', ' #abcdef ')).toEqual({
+      background: '#111111',
+      foreground: '#abcdef',
+    });
+
+    const source = { background: '#111111' };
+    cleanOverridePatch(source, 'cursor', '#00ff00');
+    expect(source).toEqual({ background: '#111111' });
+  });
+
+  it('knows when at least one override carries a colour', () => {
+    expect(hasAnyColorOverride(undefined)).toBe(false);
+    expect(hasAnyColorOverride({})).toBe(false);
+    expect(hasAnyColorOverride({ foreground: '   ' })).toBe(false);
+    expect(hasAnyColorOverride({ cursor: '#ff0000' })).toBe(true);
+  });
+});
+
+describe('placeSchemePopover', () => {
+  const viewport = { width: 800, height: 600 };
+
+  it('hangs under the trigger and stays right-aligned with it', () => {
+    const placement = placeSchemePopover(
+      { left: 300, right: 500, top: 100, bottom: 130 },
+      { width: 320, height: 200 },
+      viewport,
+    );
+    expect(placement.side).toBe('below');
+    // trigger bottom 130 + gap 4
+    expect(placement.top).toBe(134);
+    // right edge 500 - width 320
+    expect(placement.left).toBe(180);
+    expect(placement.maxHeight).toBeGreaterThanOrEqual(200);
+  });
+
+  it('flips above a trigger that sits near the bottom of the window', () => {
+    const placement = placeSchemePopover(
+      { left: 300, right: 500, top: 540, bottom: 570 },
+      { width: 320, height: 240 },
+      viewport,
+    );
+    expect(placement.side).toBe('above');
+    // trigger top 540 - height 240 - gap 4
+    expect(placement.top).toBe(296);
+    expect(placement.maxHeight).toBeGreaterThan(200);
+  });
+
+  it('clamps both edges to the window margin', () => {
+    expect(
+      placeSchemePopover(
+        { left: 2, right: 120, top: 100, bottom: 130 },
+        { width: 320, height: 200 },
+        viewport,
+      ).left,
+    ).toBe(8);
+    expect(
+      placeSchemePopover(
+        { left: 780, right: 798, top: 100, bottom: 130 },
+        { width: 320, height: 200 },
+        viewport,
+      ).left,
+    ).toBe(472);
   });
 });
 

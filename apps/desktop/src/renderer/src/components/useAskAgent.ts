@@ -253,7 +253,18 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
       if (taskId === null) return;
       // Opening a new selection is not "start a new session": forget the wish.
       pendingNewSession.current = false;
-      setState(openAskAgent({ target, sessions, taskId, selectedSessionId }));
+      setState(
+        openAskAgent({
+          target,
+          sessions,
+          taskId,
+          selectedSessionId,
+          // The tab the text came from is the natural answerer, so it wins over
+          // the first eligible agent when the selected one is elsewhere.
+          sourceSessionId:
+            target.kind === 'terminal-selection' ? target.selection.sourceSessionId : undefined,
+        }),
+      );
     },
     [selectedSessionId, sessions, taskId],
   );

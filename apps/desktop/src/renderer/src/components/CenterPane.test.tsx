@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { HarnessProfile, NestClient, Session, Task } from '@nest/shared';
 import { DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
-import { CenterPane, centerLayerClass, type CenterPaneProps } from './CenterPane';
+import {
+  CenterPane,
+  centerLayerClass,
+  terminalSelectionAction,
+  type CenterPaneProps,
+} from './CenterPane';
 import { consumeFindRequest, harnessSubtitle } from './TerminalPane';
 import {
   EMPTY_CENTER_STATE,
@@ -333,6 +338,55 @@ describe('center strip', () => {
       selectedSessionId: session.id,
     });
     expect(diff).not.toContain('class="center-strip-btn"');
+  });
+});
+
+describe('terminal selection actions', () => {
+  it('offers the paste into the agent the selection came from', () => {
+    expect(terminalSelectionAction({ currentAgent: session, otherAgents: [] }, {})).toEqual({
+      kind: 'self',
+      session,
+      label: 'Paste to input',
+    });
+  });
+
+  it('offers a direct send to the only other agent', () => {
+    const other: Session = { ...session, id: 'session-b', title: 'Other agent' };
+
+    expect(
+      terminalSelectionAction(
+        { currentAgent: null, otherAgents: [other] },
+        { 'session-b': 'Codex #1' },
+      ),
+    ).toEqual({ kind: 'other', session: other, label: 'Send to Codex #1' });
+    // Without a label the title still names the target.
+    expect(terminalSelectionAction({ currentAgent: null, otherAgents: [other] }, {})?.label).toBe(
+      'Send to Other agent',
+    );
+  });
+
+  it('offers no primary action without a single target', () => {
+    const first: Session = { ...session, id: 'session-b', title: 'First' };
+    const second: Session = { ...session, id: 'session-c', title: 'Second' };
+
+    expect(terminalSelectionAction({ currentAgent: null, otherAgents: [] }, {})).toBeNull();
+    expect(
+      terminalSelectionAction({ currentAgent: null, otherAgents: [first, second] }, {}),
+    ).toBeNull();
+  });
+
+  /**
+   * The pill is state, not markup: without a selection of the active terminal
+   * there is nothing to paste, so the strip stays as it was.
+   */
+  it('keeps the selection strip hidden while nothing is selected', () => {
+    const html = render(EMPTY_CENTER_STATE, task, {
+      sessions: [session],
+      selectedSessionId: session.id,
+    });
+
+    expect(html).not.toContain('terminal-selection-actions');
+    expect(html).not.toContain('terminal-ask-agent-btn');
   });
 });
 

@@ -1,4 +1,4 @@
-import type { AppSettings } from '@nest/shared';
+import type { AppSettings, TerminalColorOverrides } from '@nest/shared';
 
 /**
  * The categories the redesigned settings window navigates. One id is one tab,
@@ -75,6 +75,16 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
       'colours',
       'colors',
       'palette',
+      'color scheme',
+      'colour scheme',
+      'background',
+      'foreground',
+      'selection',
+      'selection background',
+      'custom color',
+      'custom colour',
+      'override',
+      'overrides',
       'cursor',
       'cursor style',
       'block',
@@ -242,6 +252,30 @@ export function matchSettingsCategories(query: string): SettingsCategoryId[] {
   }).map((category) => category.id);
 }
 
+const TERMINAL_OVERRIDE_KEYS = [
+  'background',
+  'foreground',
+  'selectionBackground',
+  'cursor',
+] as const satisfies ReadonlyArray<keyof TerminalColorOverrides>;
+
+/**
+ * The overrides that are worth comparing or sending: empty strings are dropped
+ * and an override set that loses every entry becomes `undefined` again. An
+ * untouched dialog and a cleared one therefore fingerprint the same.
+ */
+export function normalizeTerminalColorOverrides(
+  overrides: TerminalColorOverrides | undefined,
+): TerminalColorOverrides | undefined {
+  if (!overrides) return undefined;
+  const kept: TerminalColorOverrides = {};
+  for (const key of TERMINAL_OVERRIDE_KEYS) {
+    const value = overrides[key];
+    if (typeof value === 'string' && value.trim().length > 0) kept[key] = value.trim();
+  }
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
 /** Recursively sorts object keys so two shapes compare by value, not by order. */
 function sorted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sorted);
@@ -257,8 +291,9 @@ function sorted(value: unknown): unknown {
 /**
  * A stable string for one settings object. The comparison ignores the spelling
  * of the optional fields: empty harness arguments are dropped (save() never
- * sends them) and an absent theme id counts the same as null, because the store
- * drops both. Without that, a freshly loaded dialog would read as edited.
+ * sends them), an absent theme id counts the same as null, and empty colour
+ * overrides count the same as none, because the store drops both. Without that,
+ * a freshly loaded dialog would read as edited.
  */
 export function settingsFingerprint(settings: AppSettings): string {
   const harnessArgs = Object.fromEntries(
@@ -266,7 +301,8 @@ export function settingsFingerprint(settings: AppSettings): string {
       ([, value]) => typeof value === 'string' && value.trim().length > 0,
     ),
   );
-  const { themeId, linkToUiTheme, ...terminal } = settings.terminal;
+  const { themeId, linkToUiTheme, colorOverrides, ...terminal } = settings.terminal;
+  const normalizedOverrides = normalizeTerminalColorOverrides(colorOverrides);
   return JSON.stringify(
     sorted({
       ...settings,
@@ -276,6 +312,7 @@ export function settingsFingerprint(settings: AppSettings): string {
         ...terminal,
         ...(themeId ? { themeId } : {}),
         ...(linkToUiTheme ? { linkToUiTheme } : {}),
+        ...(normalizedOverrides ? { colorOverrides: normalizedOverrides } : {}),
       },
     }),
   );

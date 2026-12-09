@@ -8,12 +8,12 @@ import {
   type ReactNode,
 } from 'react';
 import {
-  BUILTIN_CATALOG_THEMES,
   DEFAULT_DIFF_APPEARANCE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   DEFAULT_UI_FONT_SIZE,
   listAvailableThemeOptions,
+  listTerminalColorSchemes,
   resolveTerminalPalette,
   type AppInfo,
   type AppSettings,
@@ -24,6 +24,7 @@ import {
   type NestClient,
   type NewSessionDefault,
   type ResolvedExtensionTheme,
+  type TerminalColorOverrides,
   type TerminalPreferences,
   type UiTheme,
   type UpdateStatus,
@@ -56,6 +57,7 @@ import { WorkspaceSection } from './settings/WorkspaceSection';
 import {
   isSettingsDirty,
   matchSettingsCategories,
+  normalizeTerminalColorOverrides,
   settingsCategoryMeta,
   SETTINGS_CATEGORIES,
   type SettingsCategoryId,
@@ -174,14 +176,20 @@ export function SettingsDialog({
     () => resolveTerminalPalette(terminal, uiTheme, uiThemeId, activeThemes),
     [terminal, uiTheme, uiThemeId, activeThemes],
   );
-  /** Catalog and extension themes that carry a terminal palette of their own. */
-  const terminalThemeChoices = useMemo(
-    () => [
-      ...BUILTIN_CATALOG_THEMES.map((theme) => ({ id: theme.id, title: theme.title })),
-      ...activeThemes
-        .filter((theme) => theme.terminal)
-        .map((theme) => ({ id: theme.fullId, title: theme.title })),
-    ],
+  /** The scheme palette without the overrides: the override rows reset to it. */
+  const baseTerminalPalette = useMemo(
+    () =>
+      resolveTerminalPalette(
+        { ...terminal, colorOverrides: undefined },
+        uiTheme,
+        uiThemeId,
+        activeThemes,
+      ),
+    [terminal, uiTheme, uiThemeId, activeThemes],
+  );
+  /** Every scheme the picker offers: legacy palettes, terminal schemes, catalog and extensions. */
+  const terminalColorSchemes = useMemo(
+    () => listTerminalColorSchemes(activeThemes),
     [activeThemes],
   );
 
@@ -419,7 +427,7 @@ export function SettingsDialog({
     setUiTheme(option.base);
   };
 
-  /** `builtin:*` picks a Nest palette, `id:*` a catalog or extension theme. */
+  /** `builtin:*` picks a Nest palette, `id:*` a terminal, catalog or extension scheme. */
   const selectTerminalTheme = (value: string): void => {
     if (value.startsWith('builtin:')) {
       const theme = value.slice('builtin:'.length) as TerminalPreferences['theme'];
@@ -430,6 +438,19 @@ export function SettingsDialog({
       const themeId = value.slice('id:'.length);
       setTerminal((prev) => ({ ...prev, themeId }));
     }
+  };
+
+  /** Back to the default scheme; the colour overrides the user picked stay on top. */
+  const resetTerminalScheme = (): void => {
+    setTerminal((prev) => ({
+      ...prev,
+      theme: DEFAULT_TERMINAL_PREFERENCES.theme,
+      themeId: null,
+    }));
+  };
+
+  const setTerminalOverrides = (next: TerminalColorOverrides | undefined): void => {
+    setTerminal((prev) => ({ ...prev, colorOverrides: next }));
   };
 
   const updateDiffAppearance = (patch: Partial<DiffAppearance>): void => {
@@ -539,6 +560,8 @@ export function SettingsDialog({
         fontFamily: terminal.fontFamily.trim() || DEFAULT_TERMINAL_PREFERENCES.fontFamily,
         // xterm rejects a line height under 1 outright.
         lineHeight: Math.min(2, Math.max(1, terminal.lineHeight)),
+        // An override set that lost every entry is stored as "no overrides".
+        colorOverrides: normalizeTerminalColorOverrides(terminal.colorOverrides),
       };
 
       const settings = await client.invoke('settings.update', {
@@ -649,9 +672,12 @@ export function SettingsDialog({
             terminal={terminal}
             shellCommand={shellCommand}
             previewPalette={previewTerminalTheme}
-            themeChoices={terminalThemeChoices}
+            basePalette={baseTerminalPalette}
+            schemes={terminalColorSchemes}
             onTerminalChange={setTerminalValue}
-            onSelectTerminalTheme={selectTerminalTheme}
+            onSelectScheme={selectTerminalTheme}
+            onOverridesChange={setTerminalOverrides}
+            onResetScheme={resetTerminalScheme}
             onShellCommandChange={setShellCommand}
           />
         );

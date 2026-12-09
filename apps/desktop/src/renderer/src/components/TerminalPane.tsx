@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -21,6 +21,10 @@ import { replayTerminal } from '../state/chunkReplay';
 import { TerminalInputModeTracker, resolveModifiedEnterSequence } from '../terminalInputMode';
 import { loadHarnessHistory } from './HarnessHistory';
 import { harnessHistoryCache } from '../state/harnessHistoryCache';
+import { pickQuickSendTargets, type AskTerminalSelectionContext } from '../state/askAgent';
+import { sessionLabels } from '../sessionLabels';
+import { ContextMenu, type ContextMenuItem } from './sidebar/ContextMenu';
+import './TerminalSelectionActions.css';
 import {
   errorMessage,
   relativeTime,
@@ -122,7 +126,14 @@ export function resolveActiveSessionId(
 }
 
 export type TerminalKeyAction =
-  'copy' | 'paste' | 'palette' | 'find' | 'close-find' | 'pass-to-app' | 'pass-to-term';
+  | 'copy'
+  | 'paste'
+  | 'palette'
+  | 'find'
+  | 'close-find'
+  | 'ask-agent'
+  | 'pass-to-app'
+  | 'pass-to-term';
 
 export interface TerminalKeyEvent {
   type: string;
@@ -158,6 +169,8 @@ export function resolveTerminalKeyAction(
   const isLetter = (letter: string, code: string): boolean => event.code === code || key === letter;
 
   if (mod && event.shiftKey && isLetter('c', 'KeyC')) return 'copy';
+  // Nothing selected means nothing to ask about: the key reaches the PTY.
+  if (mod && event.shiftKey && isLetter('a', 'KeyA') && state.hasSelection) return 'ask-agent';
   if (mod && isLetter('v', 'KeyV')) return 'paste';
   if (mod && event.shiftKey && isLetter('p', 'KeyP')) return 'palette';
   // Tab cycling and terminal focus are app shortcuts, not shell input.
@@ -174,6 +187,96 @@ export function resolveTerminalKeyAction(
   if (mod && !event.shiftKey && isLetter('f', 'KeyF')) return 'find';
   if (event.key === 'Escape' && state.findOpen) return 'close-find';
   return 'pass-to-term';
+}
+
+/**
+ * The text a terminal selection action may carry: `null` for an empty or
+ * whitespace-only selection (blank terminal rows are still a selection), and
+ * the exact text xterm returned otherwise.
+ */
+export function selectableTerminalText(raw: string): string | null {
+  return raw.trim().length === 0 ? null : raw;
+}
+
+/** Everything the terminal context menu needs; all of it is plain data. */
+export interface TerminalContextMenuInput {
+  hasSelection: boolean;
+  /** Target options computed by `pickQuickSendTargets`. */
+  currentAgent: Session | null;
+  otherAgents: readonly Session[];
+  /** Display names keyed by session id (from `sessionLabels`). */
+  displayNames: Readonly<Record<string, string>>;
+  onCopy: () => void;
+  onPaste: () => void;
+  /** Quick-send: pastes formatted excerpt directly into target session input (submit: false), focuses/switches to it. */
+  onQuickSend: (targetSession: Session, options: { sameSession: boolean }) => void;
+  /** Full Ask Agent dialog (choose intent, write custom question/task, preview, submit or start new agent). */
+  onOpenAskDialog: () => void;
+}
+
+/**
+ * The right-click menu of a terminal: clipboard, the one-click paste into an
+ * agent, and the full composer.
+ *
+ * The quick sends mirror the two real workflows. Output of an agent becomes a
+ * follow-up inside the same agent, and output of a shell or another tab goes
+ * to a live agent, which is switched to so the user sees the pasted block.
+ * `Ask Agent…` is always offered: the dialog can start a new session or copy
+ * the prompt even when no agent is running.
+ */
+export function buildTerminalContextMenuItems(input: TerminalContextMenuInput): ContextMenuItem[] {
+  const name = (session: Session): string => input.displayNames[session.id] ?? session.title;
+  const items: ContextMenuItem[] = [
+    {
+      label: 'Copy',
+      shortcut: 'Ctrl+Shift+C',
+      disabled: !input.hasSelection,
+      onSelect: input.onCopy,
+    },
+    { label: 'Paste', shortcut: 'Ctrl+V', onSelect: input.onPaste },
+    { kind: 'separator' },
+  ];
+
+  if (input.currentAgent !== null) {
+    const currentAgent = input.currentAgent;
+    items.push({
+      label: 'Paste into this agent',
+      detail: 'Insert into input to ask a follow-up',
+      disabled: !input.hasSelection,
+      onSelect: () => input.onQuickSend(currentAgent, { sameSession: true }),
+    });
+  }
+
+  if (input.otherAgents.length === 1) {
+    const other = input.otherAgents[0];
+    if (other !== undefined) {
+      items.push({
+        label: `Send to ${name(other)}`,
+        detail: 'Paste into input and switch tab',
+        disabled: !input.hasSelection,
+        onSelect: () => input.onQuickSend(other, { sameSession: false }),
+      });
+    }
+  } else if (input.otherAgents.length > 1) {
+    items.push({
+      label: 'Send to another agent',
+      disabled: !input.hasSelection,
+      submenu: input.otherAgents.map((other) => ({
+        label: name(other),
+        onSelect: () => input.onQuickSend(other, { sameSession: false }),
+      })),
+    });
+  }
+
+  items.push({
+    label: 'Ask Agent…',
+    shortcut: 'Ctrl+Shift+A',
+    detail: 'Compose question or task with options',
+    disabled: !input.hasSelection,
+    onSelect: input.onOpenAskDialog,
+  });
+
+  return items;
 }
 
 /**
@@ -223,6 +326,11 @@ interface TerminalPaneProps {
    * its find bar on a change, the same bar `Ctrl+F` opens.
    */
   findNonce?: number;
+  /**
+   * Bumped after a same-session quick paste: the active view drops its
+   * highlight and takes the focus so the follow-up can be typed at once.
+   */
+  clearSelectionNonce?: number;
   onStart: (harnessId: string) => void;
   /** Harness started by the plus button without opening the picker, or `ask`. */
   newSessionDefault: string;
@@ -239,6 +347,26 @@ interface TerminalPaneProps {
   onOpenDiff?: () => void;
   /** `Git Graph` of the start screen. */
   onOpenGraph?: () => void;
+  /**
+   * The user asked for the composer about terminal text. The host opens
+   * `AskAgentDialog`; this pane only knows where the text came from.
+   */
+  onAskSelection?: (selection: AskTerminalSelectionContext) => void;
+  /**
+   * One-click paste of selected terminal output into an agent input with
+   * `submit: false`. Resolves `true` once the text reached the PTY, so the
+   * same-session flow can focus the terminal and clear the selection.
+   */
+  onQuickSendSelection?: (
+    selection: AskTerminalSelectionContext,
+    target: Session,
+    options: { sameSession: boolean },
+  ) => Promise<boolean> | void;
+  /**
+   * The text selected in the active view, `null` once it is empty or the view
+   * is no longer the active one. The strip uses it for its selection actions.
+   */
+  onActiveSelectionChange?: (sessionId: string, text: string | null) => void;
 }
 
 export function TerminalPane(props: TerminalPaneProps) {
@@ -256,6 +384,11 @@ export function TerminalPane(props: TerminalPaneProps) {
   const terminalTheme = props.terminalTheme ?? BUILTIN_TERMINAL_THEMES[props.terminal.theme];
   /** The sessions the mounted views may come from: every task, or just this one. */
   const pool = props.allSessions ?? sessions;
+  /** How a toast and the context menu name a session, e.g. `Claude #1`. */
+  const displayNames = useMemo(
+    () => sessionLabels(props.sessions, props.harnesses, selectedSessionId).displayNames,
+    [props.harnesses, props.sessions, selectedSessionId],
+  );
 
   useEffect(() => {
     setMounted((prev) => {
@@ -315,23 +448,36 @@ export function TerminalPane(props: TerminalPaneProps) {
         />
       ) : null}
 
-      {mountedSessions.map((session) => (
-        <TerminalView
-          key={session.id}
-          client={props.client}
-          session={session}
-          terminal={props.terminal}
-          terminalTheme={terminalTheme}
-          active={session.id === activeSessionId}
-          visible={visible}
-          findNonce={props.findNonce ?? 0}
-          canResume={props.resumableHarnesses.has(session.harnessId)}
-          onResume={props.onResume}
-          onNewSession={props.onNewSession}
-          onError={props.onError}
-          onOpenPalette={props.onOpenPalette}
-        />
-      ))}
+      {mountedSessions.map((session) => {
+        const targets: { currentAgent: Session | null; otherAgents: Session[] } =
+          task === null
+            ? { currentAgent: null, otherAgents: [] }
+            : pickQuickSendTargets(props.sessions, task.id, session.id);
+        return (
+          <TerminalView
+            key={session.id}
+            client={props.client}
+            session={session}
+            terminal={props.terminal}
+            terminalTheme={terminalTheme}
+            active={session.id === activeSessionId}
+            visible={visible}
+            findNonce={props.findNonce ?? 0}
+            clearSelectionNonce={props.clearSelectionNonce ?? 0}
+            canResume={props.resumableHarnesses.has(session.harnessId)}
+            currentAgent={targets.currentAgent}
+            otherAgents={targets.otherAgents}
+            displayNames={displayNames}
+            onResume={props.onResume}
+            onNewSession={props.onNewSession}
+            onError={props.onError}
+            onOpenPalette={props.onOpenPalette}
+            onQuickSend={props.onQuickSendSelection}
+            onAskSelection={props.onAskSelection}
+            onSelectionChange={props.onActiveSelectionChange}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -564,11 +710,18 @@ function TerminalView({
   active,
   visible,
   findNonce = 0,
+  clearSelectionNonce = 0,
   canResume,
+  currentAgent,
+  otherAgents,
+  displayNames,
   onError,
   onResume,
   onNewSession,
   onOpenPalette,
+  onQuickSend,
+  onAskSelection,
+  onSelectionChange,
 }: {
   client: NestClient;
   session: Session;
@@ -581,11 +734,26 @@ function TerminalView({
   visible: boolean;
   /** Bumped by the strip's Find button; opens the find bar of the active view. */
   findNonce?: number;
+  /** Bumped after a same-session quick paste; clears the highlight and focuses. */
+  clearSelectionNonce?: number;
   canResume: boolean;
+  /** The agent this tab belongs to, when the tab itself is a live agent. */
+  currentAgent: Session | null;
+  /** Every other live agent of the task, in tab order. */
+  otherAgents: readonly Session[];
+  /** Display names keyed by session id, as the strip and the toasts use them. */
+  displayNames: Readonly<Record<string, string>>;
   onError: (message: string) => void;
   onResume: (session: Session) => void;
   onNewSession: (session: Session) => void;
   onOpenPalette: () => void;
+  onQuickSend?: (
+    selection: AskTerminalSelectionContext,
+    target: Session,
+    options: { sameSession: boolean },
+  ) => Promise<boolean> | void;
+  onAskSelection?: (selection: AskTerminalSelectionContext) => void;
+  onSelectionChange?: (sessionId: string, text: string | null) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -609,6 +777,15 @@ function TerminalView({
   onErrorRef.current = onError;
   const onOpenPaletteRef = useRef(onOpenPalette);
   onOpenPaletteRef.current = onOpenPalette;
+  const onQuickSendRef = useRef(onQuickSend);
+  onQuickSendRef.current = onQuickSend;
+  const onAskSelectionRef = useRef(onAskSelection);
+  onAskSelectionRef.current = onAskSelection;
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
+  /** The label is read through a ref: a rename must reach the key handler. */
+  const sourceLabelRef = useRef(displayNames[session.id] ?? session.title);
+  sourceLabelRef.current = displayNames[session.id] ?? session.title;
 
   /** The layer is on screen; the fit below skips a hidden terminal. */
   const visibleRef = useRef(visible);
@@ -641,6 +818,37 @@ function TerminalView({
   const themeRef = useRef(terminalTheme);
   themeRef.current = terminalTheme;
   const appliedThemeRef = useRef<ThemeTerminalPalette | null>(null);
+
+  /**
+   * The open right-click menu and the text it was opened on. Captured here, at
+   * the moment of the click, so a later focus change never loses the selection
+   * the user wants to copy or send.
+   */
+  const [menu, setMenu] = useState<{
+    anchor: { x: number; y: number };
+    selection: string;
+  } | null>(null);
+
+  const copyText = useCallback(
+    (text: string): void => {
+      if (text === '') return;
+      void client
+        .invoke('clipboard.write', { text })
+        .catch((error) => onErrorRef.current(`Copy: ${errorMessage(error)}`));
+    },
+    [client],
+  );
+
+  const pasteClipboard = useCallback((): void => {
+    const term = termRef.current;
+    if (!term) return;
+    void client
+      .invoke('clipboard.read', {})
+      .then(({ text }) => {
+        if (text) term.paste(text);
+      })
+      .catch((error) => onErrorRef.current(`Paste: ${errorMessage(error)}`));
+  }, [client]);
 
   /** A hidden layer has no box, so it must not be measured or painted. */
   const hostMeasurable = (): boolean => {
@@ -703,6 +911,8 @@ function TerminalView({
    * `visible` without meaning "find" again.
    */
   const lastFindNonceRef = useRef(findNonce);
+  /** The clear nonce this view already acted on. */
+  const lastClearNonceRef = useRef(clearSelectionNonce);
 
   const runFind = (direction: 'next' | 'prev', value = queryRef.current): void => {
     const search = searchRef.current;
@@ -802,20 +1012,7 @@ function TerminalView({
     );
 
     const copySelection = (): void => {
-      const text = term.getSelection();
-      if (!text) return;
-      void client
-        .invoke('clipboard.write', { text })
-        .catch((error) => onErrorRef.current(`Copy: ${errorMessage(error)}`));
-    };
-
-    const pasteClipboard = (): void => {
-      void client
-        .invoke('clipboard.read', {})
-        .then(({ text }) => {
-          if (text) term.paste(text);
-        })
-        .catch((error) => onErrorRef.current(`Paste: ${errorMessage(error)}`));
+      copyText(term.getSelection());
     };
 
     /**
@@ -907,6 +1104,19 @@ function TerminalView({
           event.preventDefault();
           setFindOpen(true);
           return false;
+        case 'ask-agent': {
+          event.preventDefault();
+          // Blank rows of a terminal are still a "selection": never open an
+          // empty composer for them, and never send the key to the PTY either.
+          const text = selectableTerminalText(term.getSelection());
+          if (text === null) return false;
+          onAskSelectionRef.current?.({
+            sourceSessionId: session.id,
+            sourceLabel: sourceLabelRef.current,
+            excerpt: text,
+          });
+          return false;
+        }
         case 'close-find':
           event.preventDefault();
           setFindOpen(false);
@@ -990,6 +1200,14 @@ function TerminalView({
       sendInput(data);
     });
 
+    // The strip's selection actions follow the view the user is looking at: a
+    // hidden or inactive terminal reports nothing, so its old highlight never
+    // offers to send text the user cannot see.
+    const offSelection = term.onSelectionChange(() => {
+      if (!activeRef.current) return;
+      onSelectionChangeRef.current?.(session.id, selectableTerminalText(term.getSelection()));
+    });
+
     void client
       .invoke('sessions.scrollback', { sessionId: session.id })
       .then((snapshot) => initialReplay.attach(snapshot))
@@ -1042,6 +1260,9 @@ function TerminalView({
       searchResults.dispose();
       offData();
       offReset();
+      offSelection.dispose();
+      // The selection of this view is gone with it; never leave a stale pill.
+      onSelectionChangeRef.current?.(session.id, null);
       // A late chunk or a snapshot that resolves after unmount must not touch
       // the disposed xterm.
       replay.dispose();
@@ -1060,7 +1281,36 @@ function TerminalView({
       appliedThemeRef.current = null;
       lastSizeRef.current = null;
     };
-  }, [client, session.id]);
+  }, [client, copyText, pasteClipboard, session.id]);
+
+  // Leaving this view drops the strip's selection actions, and coming back
+  // reports the selection xterm still holds: a tab the user returns to from
+  // `Diff` keeps the highlight, so the pill must come back with it. A menu left
+  // open over a tab the user just left is closed with it.
+  useEffect(() => {
+    if (!active || !visible) setMenu(null);
+    if (!active) {
+      onSelectionChangeRef.current?.(session.id, null);
+      return;
+    }
+    if (!visible) return;
+    const term = termRef.current;
+    if (!term) return;
+    onSelectionChangeRef.current?.(session.id, selectableTerminalText(term.getSelection()));
+  }, [active, session.id, visible]);
+
+  // A same-session quick paste has left its block in this agent's own input:
+  // drop the highlight and put the caret back so the follow-up can be typed
+  // right after it, then submitted with Enter.
+  useEffect(() => {
+    if (clearSelectionNonce === lastClearNonceRef.current) return;
+    lastClearNonceRef.current = clearSelectionNonce;
+    if (!active || !visible) return;
+    const term = termRef.current;
+    term?.clearSelection();
+    term?.focus();
+    onSelectionChangeRef.current?.(session.id, null);
+  }, [active, clearSelectionNonce, session.id, visible]);
 
   // Coming back to the terminals (a session tab, `Ctrl+\`` or closing a tool
   // tab) re-fits the visible xterm: it was hidden while the layer was, so its
@@ -1168,7 +1418,61 @@ function TerminalView({
           </button>
         </div>
       ) : null}
-      <div className="terminal-host" ref={hostRef} />
+      <div
+        className="terminal-host"
+        ref={hostRef}
+        onContextMenu={(event) => {
+          // Capture the selection now: the menu takes the focus, and xterm drops
+          // the highlight when its canvas loses it.
+          event.preventDefault();
+          setMenu({
+            anchor: { x: event.clientX, y: event.clientY },
+            selection: termRef.current?.getSelection() ?? '',
+          });
+        }}
+      />
+      {menu !== null ? (
+        <ContextMenu
+          anchor={menu.anchor}
+          label="Terminal actions"
+          onClose={() => setMenu(null)}
+          items={buildTerminalContextMenuItems({
+            hasSelection: menu.selection.trim().length > 0,
+            currentAgent,
+            otherAgents,
+            displayNames,
+            onCopy: () => {
+              copyText(menu.selection);
+              setMenu(null);
+              termRef.current?.focus();
+            },
+            onPaste: () => {
+              setMenu(null);
+              termRef.current?.focus();
+              pasteClipboard();
+            },
+            onQuickSend: (target, options) => {
+              setMenu(null);
+              const selection: AskTerminalSelectionContext = {
+                sourceSessionId: session.id,
+                sourceLabel: sourceLabelRef.current,
+                excerpt: menu.selection,
+              };
+              // The host focuses and clears this view after a same-session
+              // paste; a send to another tab switches to that tab instead.
+              void onQuickSendRef.current?.(selection, target, options);
+            },
+            onOpenAskDialog: () => {
+              setMenu(null);
+              onAskSelectionRef.current?.({
+                sourceSessionId: session.id,
+                sourceLabel: sourceLabelRef.current,
+                excerpt: menu.selection,
+              });
+            },
+          })}
+        />
+      ) : null}
       {session.status === 'exited' || session.status === 'failed' ? (
         <div className={`terminal-exit ${session.status}`}>
           <span>

@@ -1,25 +1,31 @@
 import {
   DEFAULT_TERMINAL_PREFERENCES,
-  normalizeTerminalFontFamily,
+  type TerminalColorOverrides,
+  type TerminalColorScheme,
   type TerminalPreferences,
   type ThemeTerminalPalette,
 } from '@nest/shared';
 import { FontField } from '../FontField';
 import { NumberField, SettingsGroup } from './SettingsControls';
+import { TerminalColorsControl } from './TerminalColorsControl';
 
 export interface TerminalSectionProps {
   terminal: TerminalPreferences;
   shellCommand: string;
   /** The palette the preview paints, already resolved from theme and settings. */
   previewPalette: ThemeTerminalPalette;
-  /** Catalog and extension themes that carry a terminal palette. */
-  themeChoices: readonly { id: string; title: string }[];
+  /** The scheme palette before `terminal.colorOverrides`; the override rows reset to it. */
+  basePalette: ThemeTerminalPalette;
+  /** Every colour scheme the picker offers, from `listTerminalColorSchemes`. */
+  schemes: readonly TerminalColorScheme[];
   onTerminalChange: <K extends keyof TerminalPreferences>(
     key: K,
     value: TerminalPreferences[K],
   ) => void;
-  /** `builtin:*` picks a Nest palette, `id:*` a catalog or extension theme. */
-  onSelectTerminalTheme: (value: string) => void;
+  /** `builtin:*` picks a Nest palette, `id:*` a terminal, catalog or extension scheme. */
+  onSelectScheme: (value: string) => void;
+  onOverridesChange: (next: TerminalColorOverrides | undefined) => void;
+  onResetScheme: () => void;
   onShellCommandChange: (value: string) => void;
 }
 
@@ -28,15 +34,14 @@ export function TerminalSection({
   terminal,
   shellCommand,
   previewPalette,
-  themeChoices,
+  basePalette,
+  schemes,
   onTerminalChange,
-  onSelectTerminalTheme,
+  onSelectScheme,
+  onOverridesChange,
+  onResetScheme,
   onShellCommandChange,
 }: TerminalSectionProps) {
-  const terminalThemeValue = terminal.themeId
-    ? `id:${terminal.themeId}`
-    : `builtin:${terminal.theme}`;
-
   return (
     <>
       <SettingsGroup label="Terminal appearance">
@@ -75,28 +80,27 @@ export function TerminalSection({
       </SettingsGroup>
 
       <SettingsGroup label="Colours and cursor">
-        <div className="settings-grid">
-          <label className="field">
-            <span>Colours</span>
-            <select
-              className="settings-select"
-              value={terminalThemeValue}
-              disabled={Boolean(terminal.linkToUiTheme)}
-              onChange={(event) => onSelectTerminalTheme(event.target.value)}
-            >
-              <option value="builtin:nest">Nest dark</option>
-              <option value="builtin:solarized">Solarized dark</option>
-              <option value="builtin:paper">Paper light</option>
-              <optgroup label="Themes">
-                {themeChoices.map((choice) => (
-                  <option key={choice.id} value={`id:${choice.id}`}>
-                    {choice.title}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
+        <TerminalColorsControl
+          terminal={terminal}
+          basePalette={basePalette}
+          previewPalette={previewPalette}
+          schemes={schemes}
+          onSelectScheme={onSelectScheme}
+          onOverridesChange={onOverridesChange}
+          onResetScheme={onResetScheme}
+        />
+        <div className="terminal-cursor-row">
+          <label className="settings-check">
+            <input
+              type="checkbox"
+              checked={Boolean(terminal.linkToUiTheme)}
+              onChange={(event) =>
+                onTerminalChange('linkToUiTheme', event.target.checked ? true : undefined)
+              }
+            />
+            Match app theme colours
           </label>
-          <label className="field">
+          <label className="field terminal-cursor-field">
             <span>Cursor</span>
             <select
               className="settings-select"
@@ -113,43 +117,15 @@ export function TerminalSection({
               <option value="bar">Bar</option>
             </select>
           </label>
-          <div className="field">
-            <span>Preview</span>
-            <div
-              className="terminal-preview"
-              style={{
-                background: previewPalette.background,
-                color: previewPalette.foreground,
-                fontFamily: normalizeTerminalFontFamily(terminal.fontFamily),
-              }}
-              aria-hidden="true"
-            >
-              <span className="terminal-preview-text">$ nest</span>
-              <span
-                className="terminal-preview-cursor"
-                style={{ background: previewPalette.cursor }}
-              />
-            </div>
-          </div>
+          <label className="settings-check">
+            <input
+              type="checkbox"
+              checked={terminal.cursorBlink}
+              onChange={(event) => onTerminalChange('cursorBlink', event.target.checked)}
+            />
+            Blinking cursor
+          </label>
         </div>
-        <label className="settings-check">
-          <input
-            type="checkbox"
-            checked={Boolean(terminal.linkToUiTheme)}
-            onChange={(event) =>
-              onTerminalChange('linkToUiTheme', event.target.checked ? true : undefined)
-            }
-          />
-          Match app theme colours
-        </label>
-        <label className="settings-check">
-          <input
-            type="checkbox"
-            checked={terminal.cursorBlink}
-            onChange={(event) => onTerminalChange('cursorBlink', event.target.checked)}
-          />
-          Blinking cursor
-        </label>
       </SettingsGroup>
 
       <SettingsGroup label="Shell">
