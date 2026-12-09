@@ -34,6 +34,7 @@ they stay in the language they were written in.
 | [git-graph-plan.md](git-graph-plan.md) | commit diffs, graph navigation, history actions and agent requests |
 | [diff-editor-plan.md](diff-editor-plan.md) | in-place diff editing on `@codemirror/merge` without a separate editor panel |
 | [worktree-ux-plan.md](worktree-ux-plan.md) | showing externally created worktrees, worktrees on an existing branch, background creation and deletion |
+| [branches-and-conflict-ux-plan.md](branches-and-conflict-ux-plan.md) | Source Control Branches subview (list/tree + branch operations), copy branch/commit metadata, direct agent conflict resolution |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.
