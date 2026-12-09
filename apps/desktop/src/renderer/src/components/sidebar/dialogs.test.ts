@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GitFile, GitStatus, Project, Task } from '@nest/shared';
-import { summarizeDeleteRisk } from './DeleteTaskDialog';
+import { readDeleteStatus, summarizeDeleteRisk } from './DeleteTaskDialog';
 import { filterArchivedTasks } from './ArchivedTasksDrawer';
 
 function project(overrides: Partial<Project> = {}): Project {
@@ -140,6 +140,25 @@ describe('summarizeDeleteRisk', () => {
     expect(risk.dirtyFiles).toEqual([]);
     expect(risk.confirmLabel).toBe('Force delete worktree');
     expect(risk.warning).toBeNull();
+  });
+});
+
+describe('readDeleteStatus', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('answers with the status it read', async () => {
+    await expect(readDeleteStatus(Promise.resolve(status()))).resolves.toEqual(status());
+  });
+
+  it('gives up on a status that never answers, so the dialog stays usable', async () => {
+    vi.useFakeTimers();
+    const pending = readDeleteStatus(new Promise<GitStatus>(() => {}), 10_000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(pending).resolves.toBeNull();
+  });
+
+  it('rejects with the reason the status read failed', async () => {
+    await expect(readDeleteStatus(Promise.reject(new Error('boom')))).rejects.toThrow('boom');
   });
 });
 

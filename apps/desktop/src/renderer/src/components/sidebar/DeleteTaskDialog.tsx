@@ -6,6 +6,35 @@ import { errorMessage, statusLetter } from '../../utils';
 /** Long dirty lists are cut here: the dialog names the risk, not the whole diff. */
 export const DIRTY_FILES_PREVIEW_LIMIT = 20;
 
+/** How long the dialog waits for `git status` before it offers a force delete. */
+export const DELETE_STATUS_TIMEOUT_MS = 10_000;
+
+/**
+ * Reads the status of the worktree being deleted, but never longer than
+ * `timeoutMs`: a worktree on a stalled drive, or a folder Windows still holds,
+ * would otherwise leave both buttons of the dialog disabled forever. A timeout
+ * answers `null`, which the dialog reads as an unknown status and turns into a
+ * force delete.
+ */
+export function readDeleteStatus(
+  status: Promise<GitStatus>,
+  timeoutMs: number = DELETE_STATUS_TIMEOUT_MS,
+): Promise<GitStatus | null> {
+  return new Promise<GitStatus | null>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(null), timeoutMs);
+    status.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
 export interface DeleteRiskSummary {
   /** Uncommitted entries; the worktree can only go with a force delete. */
   dirtyFiles: GitFile[];
@@ -104,12 +133,11 @@ export function DeleteTaskDialog({
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    client
-      .invoke('git.status', { taskId: task.id })
+    readDeleteStatus(client.invoke('git.status', { taskId: task.id }))
       .then((result) => {
         if (!alive) return;
         setStatus(result);
-        setStatusError(null);
+        setStatusError(result === null ? 'git status did not answer in time' : null);
       })
       .catch((cause: unknown) => {
         if (!alive) return;
