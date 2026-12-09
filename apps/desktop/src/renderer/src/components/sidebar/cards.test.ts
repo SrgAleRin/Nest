@@ -4,6 +4,7 @@ import { DEFAULT_SIDEBAR_SHOWN_PROPERTIES } from '../../sidebarView';
 import {
   checkoutDisplayBranch,
   formatAgentStatus,
+  formatAgentStatusParts,
   formatGitBadge,
   hasCardBadges,
   hasWorktreeMeta,
@@ -18,6 +19,7 @@ import {
 export {
   checkoutDisplayBranch,
   formatAgentStatus,
+  formatAgentStatusParts,
   formatGitBadge,
   hasCardBadges,
   hasWorktreeMeta,
@@ -160,6 +162,68 @@ describe('formatAgentStatus', () => {
     expect(formatAgentStatus('claude', 'running')).toBe('claude · running');
     expect(formatAgentStatus('2 sessions', 'waiting')).toBe('2 sessions · waiting');
     expect(formatAgentStatus('codex', 'idle')).toBe('codex · idle');
+  });
+});
+
+describe('formatAgentStatus running count', () => {
+  it('counts the busy sessions when only some of them run', () => {
+    expect(formatAgentStatus('3 sessions', 'running', 1, 3)).toBe('3 sessions · 1 running');
+  });
+
+  it('keeps the plain state when every session runs', () => {
+    expect(formatAgentStatus('2 sessions', 'running', 2, 2)).toBe('2 sessions · running');
+  });
+
+  it('keeps the plain state for a single session', () => {
+    expect(formatAgentStatus('claude', 'running', 1, 1)).toBe('claude · running');
+  });
+
+  it('ignores the count when the agent is not running', () => {
+    expect(formatAgentStatus('3 sessions', 'waiting', 1, 3)).toBe('3 sessions · waiting');
+    expect(formatAgentStatus('3 sessions', 'idle', 1, 3)).toBe('3 sessions · idle');
+  });
+});
+
+describe('formatAgentStatusParts', () => {
+  it('is null without a label', () => {
+    expect(formatAgentStatusParts(null, 'running')).toBeNull();
+    expect(formatAgentStatusParts('', 'running')).toBeNull();
+  });
+
+  it('splits the label from the state', () => {
+    expect(formatAgentStatusParts('claude', 'running')).toEqual({
+      label: 'claude',
+      stateText: 'running',
+    });
+  });
+
+  it('has no state text when the state is unknown', () => {
+    expect(formatAgentStatusParts('claude', null)).toEqual({ label: 'claude', stateText: null });
+  });
+
+  it('names the busy sessions when only some of them run', () => {
+    expect(formatAgentStatusParts('3 sessions', 'running', 1, 3)).toEqual({
+      label: '3 sessions',
+      stateText: '1 running',
+    });
+  });
+
+  it('keeps the plain state when every session runs', () => {
+    expect(formatAgentStatusParts('2 sessions', 'running', 2, 2)).toEqual({
+      label: '2 sessions',
+      stateText: 'running',
+    });
+  });
+
+  it('falls back to the plain state without a usable count', () => {
+    expect(formatAgentStatusParts('3 sessions', 'running', 0, 3)).toEqual({
+      label: '3 sessions',
+      stateText: 'running',
+    });
+    expect(formatAgentStatusParts('3 sessions', 'running', 1, 1)).toEqual({
+      label: '3 sessions',
+      stateText: 'running',
+    });
   });
 });
 

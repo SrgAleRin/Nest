@@ -57,14 +57,50 @@ export function shouldShowBranchMeta(title: string, branch: string): boolean {
   return withoutPrefix !== normalizedTitle.replace(/\s+/g, '-');
 }
 
+export interface AgentStatusParts {
+  /** The harness name, or the session count when several are live. */
+  label: string;
+  /** What the state portion says; `null` when the state is unknown. */
+  stateText: string | null;
+}
+
+/**
+ * The two halves of the agent label, so the card can style the state on its own
+ * (`3 sessions · 1 running` instead of the vague `3 sessions · running`). A
+ * partial count only means something when some of the live sessions are busy.
+ */
+export function formatAgentStatusParts(
+  agentLabel: string | null,
+  agentState: TaskAgentState | null,
+  runningCount?: number,
+  totalLiveCount?: number,
+): AgentStatusParts | null {
+  if (!agentLabel) return null;
+  if (!agentState) return { label: agentLabel, stateText: null };
+  const partialRunning =
+    agentState === 'running' &&
+    runningCount !== undefined &&
+    totalLiveCount !== undefined &&
+    totalLiveCount > 1 &&
+    runningCount > 0 &&
+    runningCount < totalLiveCount;
+  return {
+    label: agentLabel,
+    stateText: partialRunning ? `${runningCount} running` : agentState,
+  };
+}
+
 /** `claude · running`, `2 sessions · waiting`; a bare label without a state. */
 export function formatAgentStatus(
   agentLabel: string | null,
   agentState: TaskAgentState | null,
+  runningCount?: number,
+  totalLiveCount?: number,
 ): string | null {
-  if (!agentLabel) return null;
-  if (!agentState) return agentLabel;
-  return `${agentLabel} · ${agentState}`;
+  const parts = formatAgentStatusParts(agentLabel, agentState, runningCount, totalLiveCount);
+  if (!parts) return null;
+  if (parts.stateText === null) return parts.label;
+  return `${parts.label} · ${parts.stateText}`;
 }
 
 /**
@@ -79,11 +115,7 @@ export function hasCardBadges(items: {
   time?: boolean;
 }): boolean {
   return (
-    items.unread ||
-    items.setup ||
-    items.retry ||
-    (items.workflow ?? false) ||
-    (items.time ?? false)
+    items.unread || items.setup || items.retry || (items.workflow ?? false) || (items.time ?? false)
   );
 }
 
@@ -386,6 +418,8 @@ export function WorkspaceCard({
     compact ? 'compact' : '',
     multiSelected ? 'multi-selected' : '',
     dragOver ? 'drag-over' : '',
+    /* Attention outranks activity: a waiting card is not painted as running. */
+    summary.agentState === 'running' ? 'is-running' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -446,7 +480,32 @@ export function WorkspaceCard({
   /* The timestamp is opt-in: row 1 stays calm unless the user asks for it. */
   const showRelativeTime = shownProperties.relativeTime && summary.relativeTime !== null;
 
-  const agentStatus = formatAgentStatus(summary.agentLabel, summary.agentState);
+  const agentStatusParts = formatAgentStatusParts(
+    summary.agentLabel,
+    summary.agentState,
+    summary.runningSessionCount,
+    summary.liveSessions.length,
+  );
+  /* The joined form still feeds `title` and the compact toggle. */
+  const agentStatus = formatAgentStatus(
+    summary.agentLabel,
+    summary.agentState,
+    summary.runningSessionCount,
+    summary.liveSessions.length,
+  );
+  const agentStatusLabel = agentStatusParts ? (
+    <>
+      {agentStatusParts.label}
+      {agentStatusParts.stateText !== null ? (
+        <>
+          {' · '}
+          <span className="ws-agents-state" data-agent-state={summary.agentState ?? undefined}>
+            {agentStatusParts.stateText}
+          </span>
+        </>
+      ) : null}
+    </>
+  ) : null;
   const hasManySessions = summary.liveSessions.length > 1;
   /* The multi-session indicator is one control: the label and the chevron open
      the list of harnesses running on this workspace. */
@@ -464,13 +523,13 @@ export function WorkspaceCard({
               toggleLiveSessions();
             }}
           >
-            <span className="ws-agents-label">{agentStatus}</span>
+            <span className="ws-agents-label">{agentStatusLabel}</span>
             <ChevronIcon size={12} />
           </button>
         </span>
       ) : (
         <span className="ws-agents" title={agentStatus}>
-          <span className="ws-agents-label">{agentStatus}</span>
+          <span className="ws-agents-label">{agentStatusLabel}</span>
         </span>
       )
     ) : null;
@@ -619,6 +678,7 @@ export function WorkspaceCard({
       data-task-id={task.id}
       data-task-kind={task.kind}
       data-status={summary.status}
+      data-agent-state={summary.agentState ?? undefined}
       data-multi-selected={multiSelected ? 'true' : undefined}
       style={{ '--tree-depth': depth } as CSSProperties}
       role="option"
@@ -739,11 +799,25 @@ export function WorkspaceCard({
         <div className="ws-live-sessions">
           {summary.liveSessions.map((session, index) => {
             const unreadCount = unread[session.id] ?? 0;
+            /* Unread output is attention, so it outranks the running state. */
+            const isSessionRunning =
+              (session.status === 'running' || session.status === 'starting') && unreadCount === 0;
+            const isSessionWaiting = unreadCount > 0;
+            const sessionClass = [
+              'ws-live-session',
+              isSessionRunning ? 'is-running' : '',
+              isSessionWaiting ? 'is-waiting' : '',
+              !isSessionWaiting && session.status === 'idle' ? 'is-idle' : '',
+              session.id === selectedSessionId ? 'selected' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
             return (
               <button
                 key={session.id}
                 type="button"
-                className={`ws-live-session ${session.id === selectedSessionId ? 'selected' : ''}`.trim()}
+                className={sessionClass}
+                data-session-status={isSessionWaiting ? 'waiting' : session.status}
                 title={`${session.harnessId} · ${session.status}`}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -758,7 +832,9 @@ export function WorkspaceCard({
                 {unreadCount > 0 ? (
                   <span className="unread-badge ws-live-session-unread">{unreadCount}</span>
                 ) : (
-                  <span className="ws-live-session-status">{session.status}</span>
+                  <span className="ws-live-session-status" data-session-status={session.status}>
+                    {session.status}
+                  </span>
                 )}
               </button>
             );

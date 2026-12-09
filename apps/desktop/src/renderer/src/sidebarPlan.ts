@@ -65,6 +65,8 @@ export interface TaskActivitySummary {
   status: TaskCardStatus;
   /** Sessions that still own a process: `starting`, `running` or `idle`. */
   liveSessions: Session[];
+  /** Live sessions whose status is `running` or `starting`, so the agent works now. */
+  runningSessionCount: number;
   /** Unread output reported per session. */
   sessionUnreadCount: number;
   /** The task-level "new activity" flag the user set or that a watcher raised. */
@@ -115,6 +117,11 @@ function isLiveStatus(status: Session['status']): boolean {
   return status === 'starting' || status === 'running' || status === 'idle';
 }
 
+/** One source of truth for "the agent is working right now". */
+function isRunningStatus(status: Session['status']): boolean {
+  return status === 'running' || status === 'starting';
+}
+
 /** Card status describes attention or process lifetime, never PTY traffic. */
 export function buildTaskActivitySummary(input: {
   task: Task;
@@ -127,6 +134,10 @@ export function buildTaskActivitySummary(input: {
   const { task, sessions } = input;
 
   const liveSessions = sessions.filter((session) => isLiveStatus(session.status));
+  const runningSessionCount = liveSessions.reduce(
+    (count, session) => count + (isRunningStatus(session.status) ? 1 : 0),
+    0,
+  );
 
   const sessionUnreadCount = sessions.reduce(
     (sum, session) => sum + (input.unread[session.id] ?? 0),
@@ -170,6 +181,7 @@ export function buildTaskActivitySummary(input: {
   return {
     status,
     liveSessions,
+    runningSessionCount,
     sessionUnreadCount,
     manualUnread,
     unreadCount,
@@ -189,9 +201,7 @@ export function buildTaskActivitySummary(input: {
 function agentStateOf(liveSessions: Session[], hasUnread: boolean): TaskAgentState | null {
   if (liveSessions.length === 0) return null;
   if (hasUnread) return 'waiting';
-  const busy = liveSessions.some(
-    (session) => session.status === 'running' || session.status === 'starting',
-  );
+  const busy = liveSessions.some((session) => isRunningStatus(session.status));
   return busy ? 'running' : 'idle';
 }
 
@@ -360,7 +370,7 @@ export interface SidebarPlanResult {
    * in scope (the project filter) and ignore search, the hide rules and the
    * quick filter itself, so a pill badge never disappears under its own filter.
    */
-  counts: { all: number; active: number; attention: number };
+  counts: { all: number; active: number; running: number; attention: number };
 }
 
 /** A saved composite root: a sidebar folder, not a Git project of its own. */
@@ -1022,6 +1032,7 @@ function countQuickFilters(
 ): SidebarPlanResult['counts'] {
   let all = 0;
   let active = 0;
+  let running = 0;
   let attention = 0;
   for (const item of candidates) {
     if (filters.projectIds.length > 0 && !filters.projectIds.includes(item.task.projectId)) {
@@ -1029,9 +1040,12 @@ function countQuickFilters(
     }
     all += 1;
     if (isActiveCandidate(item)) active += 1;
+    // A task with a working session still counts while unread output makes its
+    // card read `waiting`, so this asks the summary, not `agentState`.
+    if (item.summary.runningSessionCount > 0) running += 1;
     if (isAttentionCandidate(item)) attention += 1;
   }
-  return { all, active, attention };
+  return { all, active, running, attention };
 }
 
 /**

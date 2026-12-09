@@ -6,7 +6,8 @@ import { DEFAULT_SIDEBAR_VIEW, type SidebarViewState } from '../../sidebarView';
 import { groupHeaderKind, groupHeaderKindClass, type GroupHeaderRowData } from './GroupHeaderRow';
 import { mergedCleanupLabel } from './ProjectContextMenu';
 import { SidebarOptionsMenu } from './SidebarOptionsMenu';
-import { nextQuickFilter } from './SidebarToolbar';
+import { nextQuickFilter, SidebarToolbar } from './SidebarToolbar';
+import type { SidebarQuickFilterCounts } from './SidebarToolbar';
 
 function project(): Project {
   return {
@@ -223,6 +224,77 @@ function lastUpdater(mock: {
   expect(mock.mock.calls).toHaveLength(1);
   return mock.mock.calls[0]?.[0] as (prev: SidebarViewState) => SidebarViewState;
 }
+
+describe('SidebarToolbar quick filters', () => {
+  function renderToolbar(counts?: SidebarQuickFilterCounts): string {
+    return renderToStaticMarkup(
+      createElement(SidebarToolbar, {
+        searchQuery: '',
+        onSearchChange: () => undefined,
+        view: DEFAULT_SIDEBAR_VIEW,
+        projects: [],
+        activeFilters: 0,
+        onUpdateView: () => undefined,
+        onCollapse: () => undefined,
+        onNewTaskDefault: () => undefined,
+        counts,
+      }),
+    );
+  }
+
+  it('shows running out of active on the Active pill', () => {
+    const html = renderToolbar({ all: 7, active: 5, running: 3, attention: 0 });
+
+    expect(html).toContain('has-running');
+    expect(html).toContain('sidebar-quick-filter-label">Active<');
+    expect(html).toContain('sidebar-quick-filter-count-running');
+    expect(html).toContain('sidebar-quick-filter-running-dot');
+    expect(html).toContain('>3<');
+    expect(html).toContain('>/5<');
+    expect(html).toContain('title="3 running, 5 active"');
+  });
+
+  it('drops the redundant total when every active workspace is running', () => {
+    const html = renderToolbar({ all: 4, active: 2, running: 2, attention: 0 });
+
+    expect(html).toContain('has-running');
+    expect(html).toContain('sidebar-quick-filter-count-running');
+    expect(html).toContain('>2<');
+    expect(html).not.toContain('sidebar-quick-filter-running-total');
+    expect(html).not.toContain('/2<');
+  });
+
+  it('keeps the plain count when nothing is running', () => {
+    for (const counts of [
+      { all: 4, active: 2, running: 0, attention: 0 },
+      { all: 4, active: 2, attention: 0 },
+    ]) {
+      const html = renderToolbar(counts);
+
+      expect(html).not.toContain('has-running');
+      expect(html).not.toContain('sidebar-quick-filter-running-dot');
+      expect(html).toContain('sidebar-quick-filter-count">2<');
+      expect(html).toContain('title="2 active"');
+    }
+  });
+
+  it('renders All and Attention pills unchanged', () => {
+    const html = renderToolbar({ all: 7, active: 5, running: 3, attention: 0 });
+
+    expect(html).toContain('sidebar-quick-filter-label">All<');
+    expect(html).toContain('sidebar-quick-filter-count">7<');
+    expect(html).toContain('sidebar-quick-filter-label">Attention<');
+    expect(html).not.toContain('has-attention');
+  });
+
+  it('hides every count when no counts are passed', () => {
+    const html = renderToolbar(undefined);
+
+    expect(html).toContain('sidebar-quick-filter-label">Active<');
+    expect(html).not.toContain('sidebar-quick-filter-count');
+    expect(html).not.toContain('has-running');
+  });
+});
 
 describe('SidebarOptionsMenu', () => {
   const html = renderToStaticMarkup(

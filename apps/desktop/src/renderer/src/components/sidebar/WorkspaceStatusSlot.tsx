@@ -57,9 +57,7 @@ export function WorkspaceStatusSlot({
             onToggleUnread?.();
           }}
         >
-          <span
-            className={`ws-status-dot ${waiting ? 'ws-dot-waiting' : 'ws-dot-unread'}`}
-          />
+          <span className={`ws-status-dot ${waiting ? 'ws-dot-waiting' : 'ws-dot-unread'}`} />
         </button>
       </span>
     );
@@ -76,9 +74,15 @@ export function WorkspaceStatusSlot({
   if (status === 'live') {
     const modifier =
       agentState === 'running' ? ' ws-dot-running' : agentState === 'idle' ? ' ws-dot-idle' : '';
+    const title =
+      agentState === 'running'
+        ? 'Running session'
+        : agentState === 'idle'
+          ? 'Idle session'
+          : 'Live session';
     return (
       <span className="ws-status-slot">
-        <span className={`ws-status-dot ws-dot-live${modifier}`} title="Live session" />
+        <span className={`ws-status-dot ws-dot-live${modifier}`} title={title} />
       </span>
     );
   }

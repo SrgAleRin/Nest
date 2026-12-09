@@ -686,9 +686,19 @@ code,
   animation: pulse 1.2s ease-in-out infinite;
 }
 
+/* A crisp spinner ring rather than a glowing solid dot: running reads as
+   motion at a glance, and the ring shape is unmistakable next to the hollow idle
+   ring below, which used to look almost identical at 7px. */
 .dot-running {
-  background: var(--green);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 12%, transparent);
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border: 1.75px solid color-mix(in srgb, var(--green) 25%, transparent);
+  border-top-color: var(--green);
+  border-right-color: var(--green);
+  background: transparent;
+  box-shadow: none;
+  animation: spin 0.9s linear infinite;
 }
 
 .dot-waiting {
@@ -696,8 +706,12 @@ code,
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 18%, transparent);
 }
 
+/* Hollow ring: a live process that is not working right now. The empty centre
+   tells it apart from the solid animated spinner by shape, not just by hue. */
 .dot-idle {
-  background: var(--teal);
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in srgb, var(--teal) 55%, var(--dim));
+  background: transparent;
 }
 
 .dot-exited {
@@ -8093,14 +8107,14 @@ code,
 }
 
 .sidebar-quick-filter {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
   height: 24px;
-  padding: 0 7px;
+  padding: 0 6px;
   border: 1px solid transparent;
   border-radius: 5px;
   background: color-mix(in srgb, var(--text) 3%, transparent);
@@ -8146,6 +8160,43 @@ code,
   color: inherit;
   font: calc(10.5px * var(--sidebar-scale)) var(--mono);
   line-height: 15px;
+}
+
+/* A filter with live sessions reads as a plain label plus a green dot-and-count
+   pill, so the running tally is visible without opening the filter. */
+.sidebar-quick-filter.has-running:not(.active) {
+  color: var(--text);
+}
+
+.sidebar-quick-filter-count-running {
+  display: inline-flex;
+  align-items: center;
+  background: color-mix(in srgb, var(--green) 15%, transparent);
+  color: var(--green);
+}
+
+/* The active pill sits on a blue wash, so the green count gets a touch more body. */
+.sidebar-quick-filter.active .sidebar-quick-filter-count-running {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+  color: var(--green);
+}
+
+.sidebar-quick-filter-running-dot {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 auto;
+  margin-right: 3px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+.sidebar-quick-filter-running-num {
+  font-weight: 600;
+}
+
+.sidebar-quick-filter-running-total {
+  color: var(--muted);
+  opacity: 0.85;
 }
 
 /* ---------- left panel: options popover ---------- */
@@ -8760,6 +8811,38 @@ code,
   color: var(--text);
 }
 
+/* A running row lifts off the idle ones with a soft green wash and a thin green
+   rail. Selected keeps the accent wash recognisable and only borrows the rail. */
+.ws-live-session.is-running {
+  background: color-mix(in srgb, var(--green) 9%, transparent);
+  box-shadow: inset 2px 0 0 var(--green);
+  color: var(--text);
+}
+
+.ws-live-session.is-running:hover {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+
+.ws-live-session.is-running.selected {
+  background: color-mix(in srgb, var(--blue) 14%, color-mix(in srgb, var(--green) 8%, transparent));
+  box-shadow: inset 2px 0 0 var(--green);
+  color: var(--text);
+}
+
+.ws-live-session.is-running .ws-live-session-title {
+  font-weight: 500;
+}
+
+/* Idle rows stay calm and only brighten on hover. `:not(.selected)` keeps the
+   accent `color: var(--text)` of `.selected` intact on a selected idle row. */
+.ws-live-session.is-idle:not(.selected) {
+  color: var(--muted);
+}
+
+.ws-live-session.is-idle:not(.selected):hover {
+  color: var(--text);
+}
+
 .ws-live-session-title {
   min-width: 0;
   overflow: hidden;
@@ -8772,6 +8855,23 @@ code,
   margin-left: auto;
   color: var(--dim);
   font: calc(11.5px * var(--sidebar-scale)) var(--mono);
+}
+
+/* Running and starting share one compact green pill; idle keeps dim plain text
+   so the working rows carry the colour. */
+.ws-live-session-status[data-session-status='running'],
+.ws-live-session-status[data-session-status='starting'] {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--green) 15%, transparent);
+  color: var(--green);
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.ws-live-session-status[data-session-status='idle'] {
+  color: var(--dim);
+  opacity: 0.85;
 }
 
 .ws-live-session-unread {
@@ -10363,32 +10463,40 @@ button.status-plugin-item:hover {
   background: var(--green);
 }
 
+/* The status-slot twin of `.dot-running`: a 10px spinner ring that fits the
+   12px slot, so the card, its session rows and the tabs share one running cue. */
 .ws-dot-running {
-  background: var(--green);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 24%, transparent);
-  animation: ws-live-pulse 1.8s ease-in-out infinite;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 1.75px solid color-mix(in srgb, var(--green) 25%, transparent);
+  border-top-color: var(--green);
+  border-right-color: var(--green);
+  background: transparent;
+  box-shadow: none;
+  animation: spin 0.9s linear infinite;
 }
 
+/* Hollow, like `.dot-idle`: calm and clearly not working. */
 .ws-dot-idle {
-  background: var(--teal);
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in srgb, var(--teal) 55%, var(--dim));
+  background: transparent;
 }
 
-@keyframes ws-live-pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 24%, transparent);
-    opacity: 1;
-  }
-
-  50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 8%, transparent);
-    opacity: 0.72;
-  }
-}
-
+/* Without motion a ring would be too subtle, so both running indicators fall
+   back to a solid green dot with a halo: still solid-versus-hollow against idle.
+   The geometry resets to the standard 7px dot so the static fallback sits in the
+   same visual rhythm as `.dot-waiting` and `.ws-status-dot`. */
 @media (prefers-reduced-motion: reduce) {
+  .dot-running,
   .ws-dot-running {
+    width: 7px;
+    height: 7px;
+    border: 0;
+    background: var(--green);
     animation: none;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 28%, transparent);
   }
 }
 
@@ -10482,6 +10590,42 @@ button.status-plugin-item:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The meta row states the agent state in colour: green while work happens,
+   amber while the agent waits on the user. */
+.ws-agents-state[data-agent-state='running'] {
+  color: var(--green);
+  font-weight: 500;
+}
+
+.ws-agents-state[data-agent-state='waiting'] {
+  color: var(--amber);
+  font-weight: 500;
+}
+
+/* A card with live work carries a faint green wash and a thin green rail, so a
+   single-session or collapsed card still announces itself. Selected and
+   multi-selected cards keep their accent background and blue rail untouched, and
+   `:not(.drag-over)` leaves the drop target's own blue feedback in charge. */
+.ws-card.is-running:not(.selected):not(.multi-selected):not(.drag-over) {
+  background: color-mix(in srgb, var(--green) 5%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--green) 70%, transparent);
+}
+
+.ws-card.is-running:not(.selected):not(.multi-selected):not(.drag-over):hover {
+  background: color-mix(in srgb, var(--green) 9%, var(--panel-2));
+}
+
+/* The `...` overlay fades over the card's own hover tint, so it does not look
+   cut out of a running card the way it would over a plain gradient. */
+.ws-card.is-running:not(.selected):not(.multi-selected):hover .ws-card-actions,
+.ws-card.is-running:not(.selected):not(.multi-selected):focus-within .ws-card-actions {
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, var(--green) 9%, var(--panel-2)) 38%
+  );
 }
 
 /* ---------- left panel: inactive toggle and bulk bar ---------- */

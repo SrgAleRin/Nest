@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { buildTaskActivitySummary, type WorkspaceItem } from '../../sidebarPlan';
 import type { SidebarShownProperties } from '../../sidebarView';
 import { WorkspaceCard, type WorkspaceCardProps } from './WorkspaceCard';
+import { WorkspaceStatusSlot } from './WorkspaceStatusSlot';
 
 /**
  * The card as markup. The renderer tests run without a `document`, so the
@@ -174,6 +175,12 @@ function buttonsByClass(html: string, className: string): string[] {
 
 function countClass(html: string, className: string): number {
   return html.split(`class="${className}`).length - 1;
+}
+
+/** The opening tag of the card root, without any nested markup. */
+function cardOpenTag(html: string): string {
+  const end = html.indexOf('>');
+  return end === -1 ? html : html.slice(0, end + 1);
 }
 
 describe('WorkspaceCard branch layout', () => {
@@ -383,8 +390,11 @@ describe('WorkspaceCard live sessions', () => {
     expect(html).toContain('ws-status-dot ws-dot-waiting');
     const list = divByClass(html, 'ws-live-sessions');
     expect(list).not.toBeNull();
-    expect(countClass(list ?? '', 'ws-live-session"')).toBe(2);
-    expect(countClass(list ?? '', 'ws-live-session selected')).toBe(1);
+    expect(countClass(list ?? '', 'ws-live-session ')).toBe(3);
+    expect(countClass(list ?? '', 'ws-live-session is-running"')).toBe(1);
+    expect(countClass(list ?? '', 'ws-live-session is-waiting"')).toBe(1);
+    expect(countClass(list ?? '', 'ws-live-session is-running selected')).toBe(1);
+    expect(countClass(list ?? '', 'ws-live-session is-idle')).toBe(0);
     expect(list).toContain('dot dot-running');
     expect(list).toContain('dot dot-waiting');
     expect(list).toContain('dot dot-starting');
@@ -446,5 +456,89 @@ describe('WorkspaceCard live sessions', () => {
 
     expect(html).not.toContain('ws-agents-trigger');
     expect(html).not.toContain('ws-live-sessions');
+  });
+});
+
+describe('WorkspaceCard running state', () => {
+  const mixed = [
+    session({ id: 's1', title: 'Claude', status: 'running' }),
+    session({ id: 's2', title: 'Claude', status: 'idle' }),
+    session({ id: 's3', title: 'Codex', harnessId: 'codex', status: 'idle' }),
+  ];
+
+  it('marks a card with a busy session as running and names the count', () => {
+    const html = renderCard({ item: item(task(), mixed), sessionsExpanded: true });
+
+    const root = cardOpenTag(html);
+    expect(root).toContain('is-running');
+    expect(root).toContain('data-agent-state="running"');
+    // One of three sessions runs, so the state says how many instead of a bare
+    // `running`.
+    expect(html).toContain(
+      '<span class="ws-agents-state" data-agent-state="running">1 running</span>',
+    );
+    expect(html).toContain('title="3 sessions · 1 running"');
+  });
+
+  it('leaves an all-idle card calm and tags its rows as idle', () => {
+    const html = renderCard({
+      item: item(task(), [
+        session({ id: 's1', title: 'Claude', status: 'idle' }),
+        session({ id: 's2', title: 'Codex', harnessId: 'codex', status: 'idle' }),
+      ]),
+      sessionsExpanded: true,
+    });
+
+    const root = cardOpenTag(html);
+    expect(root).not.toContain('is-running');
+    expect(root).toContain('data-agent-state="idle"');
+    const list = divByClass(html, 'ws-live-sessions') ?? '';
+    expect(countClass(list, 'ws-live-session is-idle"')).toBe(2);
+    expect(list).toContain('ws-live-session-status" data-session-status="idle"');
+    expect(html).toContain('title="2 sessions · idle"');
+  });
+
+  it('tags running and starting rows apart from unread rows', () => {
+    const html = renderCard({
+      item: item(
+        task(),
+        [
+          session({ id: 's1', title: 'Claude', status: 'running' }),
+          session({ id: 's2', title: 'Codex', harnessId: 'codex', status: 'starting' }),
+          session({ id: 's3', title: 'Terminal', harnessId: 'shell', status: 'running' }),
+        ],
+        { s3: 2 },
+      ),
+      unread: { s3: 2 },
+      sessionsExpanded: true,
+    });
+
+    const list = divByClass(html, 'ws-live-sessions') ?? '';
+    expect(countClass(list, 'ws-live-session is-running')).toBe(2);
+    expect(countClass(list, 'ws-live-session is-waiting')).toBe(1);
+    expect(list).toContain('ws-live-session is-running" data-session-status="running"');
+    expect(list).toContain('ws-live-session is-running" data-session-status="starting"');
+    // Unread output outranks the running state of the same session.
+    expect(list).toContain('ws-live-session is-waiting" data-session-status="waiting"');
+    expect(list).toContain('ws-live-session-status" data-session-status="running"');
+    expect(list).toContain('ws-live-session-status" data-session-status="starting"');
+  });
+
+  it('names the live dot by what the session is doing', () => {
+    const running = renderCard({
+      item: item(task(), [session({ id: 's1', title: 'Claude', status: 'running' })]),
+    });
+    expect(running).toContain('title="Running session"');
+
+    const idle = renderCard({
+      item: item(task(), [session({ id: 's1', title: 'Claude', status: 'idle' })]),
+    });
+    expect(idle).toContain('title="Idle session"');
+
+    // A live row whose runtime state is unknown keeps the generic wording.
+    const unknown = renderToStaticMarkup(
+      <WorkspaceStatusSlot status="live" agentState={null} taskKind="worktree" unreadCount={0} />,
+    );
+    expect(unknown).toContain('title="Live session"');
   });
 });

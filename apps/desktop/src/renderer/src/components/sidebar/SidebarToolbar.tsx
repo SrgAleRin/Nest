@@ -9,6 +9,8 @@ import { SidebarOptionsMenu } from './SidebarOptionsMenu';
 export interface SidebarQuickFilterCounts {
   all: number;
   active: number;
+  /** Tasks with at least one `running` or `starting` session right now. */
+  running?: number;
   attention: number;
 }
 
@@ -189,19 +191,34 @@ export function SidebarToolbar({
         {QUICK_FILTER_PILLS.map((pill) => {
           const count = pillCount(pill.value);
           const active = quickFilter === pill.value;
+          // Only `Active` narrows down to workspaces that have something running right now.
+          const runningCount =
+            pill.value === 'active' && (counts?.running ?? 0) > 0
+              ? (counts?.running ?? 0)
+              : undefined;
           const className = [
             'sidebar-quick-filter',
             active ? 'active' : '',
             pill.value === 'attention' && count !== undefined ? 'has-attention' : '',
+            runningCount !== undefined ? 'has-running' : '',
           ]
             .filter(Boolean)
             .join(' ');
+          const title =
+            pill.value !== 'active'
+              ? undefined
+              : runningCount !== undefined && count !== undefined
+                ? `${runningCount} running, ${count} active`
+                : count !== undefined
+                  ? `${count} active`
+                  : undefined;
           return (
             <button
               key={pill.value}
               type="button"
               role="tab"
               className={className}
+              title={title}
               aria-selected={active}
               onClick={() =>
                 onUpdateView((prev) => {
@@ -212,7 +229,19 @@ export function SidebarToolbar({
               }
             >
               <span className="sidebar-quick-filter-label">{pill.label}</span>
-              {count !== undefined ? (
+              {runningCount !== undefined && count !== undefined ? (
+                // One badge so `3/5` reads as three running out of five active, never `3` plus `5`.
+                <span
+                  className="sidebar-quick-filter-count sidebar-quick-filter-count-running"
+                  title={`${runningCount} running of ${count} active`}
+                >
+                  <span className="sidebar-quick-filter-running-dot" aria-hidden="true" />
+                  <span className="sidebar-quick-filter-running-num">{runningCount}</span>
+                  {runningCount < count ? (
+                    <span className="sidebar-quick-filter-running-total">/{count}</span>
+                  ) : null}
+                </span>
+              ) : count !== undefined ? (
                 <span className="sidebar-quick-filter-count">{count}</span>
               ) : null}
             </button>

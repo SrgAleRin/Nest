@@ -443,6 +443,45 @@ describe('buildTaskActivitySummary', () => {
     ).toBeNull();
   });
 
+  it('counts no running sessions on an inactive or quiet workspace', () => {
+    expect(summaryFor({}).runningSessionCount).toBe(0);
+    expect(
+      summaryFor({ sessions: [session({ id: 'a', taskId: 't1', status: 'idle' })] })
+        .runningSessionCount,
+    ).toBe(0);
+    expect(
+      summaryFor({
+        sessions: [
+          session({ id: 'a', taskId: 't1', status: 'exited' }),
+          session({ id: 'b', taskId: 't1', status: 'failed' }),
+        ],
+      }).runningSessionCount,
+    ).toBe(0);
+  });
+
+  it('counts running and starting sessions, not idle or exited ones', () => {
+    const summary = summaryFor({
+      sessions: [
+        session({ id: 'a', taskId: 't1', status: 'running' }),
+        session({ id: 'b', taskId: 't1', status: 'starting' }),
+        session({ id: 'c', taskId: 't1', status: 'idle' }),
+        session({ id: 'd', taskId: 't1', status: 'exited' }),
+      ],
+    });
+    expect(summary.runningSessionCount).toBe(2);
+    expect(summary.liveSessions).toHaveLength(3);
+  });
+
+  it('keeps counting a running session while unread output reports waiting', () => {
+    const summary = summaryFor({
+      sessions: [session({ id: 'a', taskId: 't1', status: 'running' })],
+      unread: { a: 3 },
+    });
+    expect(summary.agentState).toBe('waiting');
+    expect(summary.status).toBe('unread');
+    expect(summary.runningSessionCount).toBe(1);
+  });
+
   it('labels the last activity relative to the clock it was given', () => {
     const summary = summaryFor({
       task: { createdAt: '2026-05-01T09:00:00.000Z', updatedAt: '2026-05-01T09:00:00.000Z' },
@@ -1554,16 +1593,17 @@ describe('quick filters', () => {
   });
 
   it('counts every pill from the candidates in scope', () => {
-    expect(plan(quick()).counts).toEqual({ all: 5, active: 3, attention: 2 });
+    expect(plan(quick()).counts).toEqual({ all: 5, active: 3, running: 1, attention: 2 });
 
     // The quick filter itself never shrinks its own badge.
     const attention = plan(quick({ quickFilter: 'attention' }));
-    expect(attention.counts).toEqual({ all: 5, active: 3, attention: 2 });
+    expect(attention.counts).toEqual({ all: 5, active: 3, running: 1, attention: 2 });
 
     // The project filter does narrow the population.
     expect(plan(quick({ projectIds: ['p2'] })).counts).toEqual({
       all: 1,
       active: 0,
+      running: 0,
       attention: 0,
     });
   });
@@ -1574,7 +1614,56 @@ describe('quick filters', () => {
     // pill population so `Active 3` still reads true.
     expect(cardIds(result)).toEqual(['t-unread', 't-live']);
     // The pills describe the projects in scope, not the rows on screen.
-    expect(result.counts).toEqual({ all: 5, active: 3, attention: 2 });
+    expect(result.counts).toEqual({ all: 5, active: 3, running: 1, attention: 2 });
+  });
+
+  it('counts running tasks regardless of the quick filter and the hide rules', () => {
+    const startingTask = task({ id: 't-starting', projectId: 'p1', title: 'Starting' });
+    const idleTask = task({ id: 't-idle', projectId: 'p1', title: 'Idle' });
+    const shellTask = task({ id: 't-shell', projectId: 'p1', title: 'Shell' });
+    const betaRunning = task({ id: 't-beta-running', projectId: 'p2', title: 'Beta running' });
+
+    const input: Partial<SidebarPlanInput> = {
+      projects: [alpha, beta],
+      tasks: [live, startingTask, idleTask, shellTask, betaRunning, quiet],
+      sessions: [
+        session({ id: 's-live', taskId: 't-live', status: 'running' }),
+        session({ id: 's-starting', taskId: 't-starting', status: 'starting' }),
+        session({ id: 's-idle', taskId: 't-idle', status: 'idle' }),
+        session({ id: 's-shell', taskId: 't-shell', status: 'idle', harnessId: 'shell' }),
+        session({ id: 's-beta', taskId: 't-beta-running', status: 'starting' }),
+      ],
+    };
+
+    const allPills = plan({ ...input, view: view({ groupBy: 'none', filters: filters({}) }) });
+    expect(allPills.counts).toEqual({
+      all: 6,
+      active: 5,
+      running: 3,
+      attention: 0,
+    });
+
+    expect(
+      plan({
+        ...input,
+        view: view({ groupBy: 'none', filters: filters({ quickFilter: 'attention' }) }),
+      }).counts,
+    ).toEqual({ all: 6, active: 5, running: 3, attention: 0 });
+
+    expect(
+      plan({
+        ...input,
+        view: view({ groupBy: 'none', filters: filters({ hideInactive: true }) }),
+      }).counts,
+    ).toEqual({ all: 6, active: 5, running: 3, attention: 0 });
+
+    // The project filter narrows the running count too.
+    expect(
+      plan({
+        ...input,
+        view: view({ groupBy: 'none', filters: filters({ projectIds: ['p2'] }) }),
+      }).counts,
+    ).toEqual({ all: 1, active: 1, running: 1, attention: 0 });
   });
 
   it('adds one to the active filter count', () => {
