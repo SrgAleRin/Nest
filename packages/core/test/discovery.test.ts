@@ -550,6 +550,60 @@ describe('harness session discovery', () => {
     expect(entry?.title.startsWith('You are helping with')).toBe(true);
   });
 
+  it('skips Codex AGENTS.md instruction wrapper before the first user prompt', async () => {
+    const home = path.join(root, 'codex-agents-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '03');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const message = (text: string) =>
+      line({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+      });
+
+    writeFile(
+      path.join(directory, 'rollout-agents.jsonl'),
+      line({ type: 'session_meta', payload: { id: 'codex-agents', cwd: repo } }) +
+        message('# AGENTS.md instructions for D:\\repo\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>') +
+        message('<environment_context>cwd</environment_context>') +
+        message('Fix the tab title for Codex'),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+      id: 'codex-agents',
+      title: 'Fix the tab title for Codex',
+    });
+    await expect(discovery.titleFor('codex', repo, 'codex-agents')).resolves.toBe(
+      'Fix the tab title for Codex',
+    );
+    await expect(discovery.history('codex', repo)).resolves.toMatchObject([
+      { id: 'codex-agents', title: 'Fix the tab title for Codex' },
+    ]);
+  });
+
+  it('keeps a real user prompt mentioning AGENTS.md when it is not the wrapper', async () => {
+    const home = path.join(root, 'codex-user-agents-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '04');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const message = (text: string) =>
+      line({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+      });
+
+    writeFile(
+      path.join(directory, 'rollout-user-agents.jsonl'),
+      line({ type: 'session_meta', payload: { id: 'codex-user-agents', cwd: repo } }) +
+        message('AGENTS.md instructions need an update'),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+      id: 'codex-user-agents',
+      title: 'AGENTS.md instructions need an update',
+    });
+  });
+
   it('extracts a review note body from a long Copilot prompt', async () => {
     const prompt = [
       'Intent: address the review note below in the current working tree. No commit, checkout, reset or rebase.',

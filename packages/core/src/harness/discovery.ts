@@ -603,6 +603,13 @@ function capConversationTitle(value: string | undefined): string | undefined {
   return value?.slice(0, MAX_CONVERSATION_TITLE);
 }
 
+function isSyntheticInstructionText(text: string): boolean {
+  return (
+    text.startsWith('<') ||
+    (text.startsWith('# AGENTS.md instructions for ') && text.includes('<INSTRUCTIONS>'))
+  );
+}
+
 /**
  * The first user message of a transcript head, if it has one yet.
  *
@@ -612,7 +619,7 @@ function capConversationTitle(value: string | undefined): string | undefined {
 function firstUserText(harnessId: HarnessId, head: string): string | undefined {
   return firstLines(head, 100)
     .map((line) => transcriptTurn(harnessId, line))
-    .find((turn) => turn?.role === 'user' && !turn.text.startsWith('<'))?.text;
+    .find((turn) => turn?.role === 'user' && !isSyntheticInstructionText(turn.text))?.text;
 }
 
 /**
