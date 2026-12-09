@@ -17,7 +17,11 @@ One git repository, several isolated tasks, each with its own agent terminal, gi
 - **Several agents at once.** A task can host several sessions, such as Claude Code and Codex in parallel.
 - **Sessions and history.** Resume supported conversations in the same tab, or open a conversation from **Sessions → Harness history**. Copy recent messages to continue the work in another CLI.
 - **Git and files.** Stage, commit and push in **Source Control**, open the diff or graph in the centre, and browse the working tree or a branch in **Files**. File previews are read-only and support Git blame.
+- **Branches.** The **Branches** subview lists local and remote branches as a tree or a flat list, filtered and sorted, with checkout, rebase, merge, cherry-pick, delete and compare. A rebase, merge or cherry-pick that stopped on conflicts shows a banner with what blocks it.
+- **Conflicts.** Conflicted files are resolved in the centre, or delegated to an agent that edits them on disk.
 - **Comments for the agent.** Select a range of lines in the diff, write a note and send it to the active session — the agent receives it in the terminal.
+- **Selection actions.** Select text in a terminal or a diff and paste it into an agent's input, send it to another agent of the task, or ask an agent about it (`Ctrl+Shift+A`).
+- **Usage.** Status bar pills show the remaining Codex, Copilot and Claude quota, read from the CLIs installed on the machine.
 - **Notifications.** A system toast when a session finishes, and unread badges on projects, tabs and the session list.
 - **Command palette.** `Ctrl+Shift+P` — jump to a task, launch an agent, switch panels, open settings and run git actions.
 - **Tray.** Closing the window does not kill the terminals. A full exit is **Quit Nest** in the tray menu.
@@ -38,7 +42,7 @@ Nest needs **Git for Windows** on `PATH`, but not Node.js. Install CLI agents se
 
 1. Click **Add project** and pick the root of a git repository. Nest registers the existing checkout without copying it.
 2. Click **New task** to get an isolated worktree, or pick the main checkout if you want to work in it directly.
-3. In the terminal panel click **+**: the plus opens a new tab (by default it asks for a profile, a specific one can be set in **Settings → New tab**), the arrow next to it always shows the list. The list has **Terminal** — a plain shell in the task workspace — and the installed agents. If the command you need is missing, install it and check **Settings**: Nest looks for agents on `PATH`.
+3. In the terminal panel click **+**: the plus opens a new tab (by default it asks for a profile, a specific one can be set in **Settings → Harnesses → New tab**), the arrow next to it always shows the list. The list has **Terminal** — a plain shell in the task workspace — and the installed agents. If the command you need is missing, install it and check **Settings**: Nest looks for agents on `PATH`.
 4. Open **Files**, **Source Control** or **Sessions** on the right. File previews, **Diff** and **Graph** open in the centre.
 
 ## Supported agents
@@ -65,12 +69,17 @@ If an agent does not show up, check that the command is available in `where <com
 | Keys | Action |
 | --- | --- |
 | `Ctrl+Shift+P` | command palette |
+| `Ctrl+N` / `Ctrl+W` | new task / close tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | next / previous tab |
+| ``Ctrl+` `` | focus the terminal |
+| `Ctrl+Shift+B` | show or hide the left panel |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | copy / paste in the terminal |
 | `Ctrl+F` | search over the terminal output |
-| `Ctrl+Enter` | add a comment in the diff composer |
+| `Ctrl+Shift+A` | ask an agent about the terminal selection |
+| `Ctrl+Enter` | add a comment in the diff composer, or commit from the message box |
 | `Ctrl+1`–`Ctrl+9` | switch centre tabs by number |
 
-`Ctrl+C` in the terminal stays the interrupt signal; it copies the selection only when there is one.
+`Ctrl+C` in the terminal stays the interrupt signal; it copies the selection only when there is one. `Ctrl+N`, `Ctrl+W` and `Ctrl+B` are left to the shell while the focus is inside a terminal.
 
 ## How it works
 
@@ -95,15 +104,14 @@ Project (git repository)
 The gear in the top right corner opens **Settings**:
 
 - **Appearance** — interface theme, density, installed font or custom stack, accent colour, and the installed theme packs.
-- **Terminal** — installed font or custom stack, size and line height, colour scheme, cursor, scrollback and shell command.
+- **Terminal** — installed font or custom stack, size and line height, colour scheme with per-colour overrides, cursor, scrollback and shell command.
+- **Diff** — diff font, size, line height and change contrast.
+- **Harnesses** — what the `+` button does (ask every time or launch the selected profile straight away), which profiles to show in the launch list, extra launch arguments for each, and your own **Custom command** with its arguments. A disabled agent does not disappear from saved sessions and can still be resumed.
 - **Workspace** — default worktree location and optional `.env` copying.
-- **Harnesses** — which profiles to show in the launch list and extra launch arguments for each. A disabled agent does not disappear from saved sessions and can still be resumed.
-- **New tab** — what the `+` button does: ask every time or launch the selected profile straight away.
-- **Custom command** — your own command or a full path to an executable, plus its arguments. It runs in the task working directory.
 - **Extensions** — install theme packs and sandboxed plugins from a local folder, approve their
   permissions, enable, disable and remove them. A theme pack only sets colours; a plugin draws its
   panels, status bar items and commands through the host and never gets the app's window.
-- **Updates** — the generic-feed URL for auto-updates and a manual check.
+- **Updates & About** — the generic-feed URL for auto-updates, a manual check and the app version.
 
 ## Updates
 
@@ -146,6 +154,7 @@ You need Node.js 24, pnpm 12.18 and Git.
 ```powershell
 pnpm install
 pnpm dev
+pnpm build
 pnpm typecheck
 pnpm lint
 pnpm test
