@@ -14,15 +14,17 @@ import {
 } from './helpers';
 
 /**
- * The two `fake` harness passes of the merge-conflict plan: one block resolved
- * by hand and another delegated to the agent session, then a whole-file
- * delegation whose first answer is rejected and whose second one is accepted.
+ * The three ways a conflicted merge is resolved through an agent: one block by
+ * hand plus the other block delegated, a whole file delegated by its path only,
+ * and every conflicted file of the operation delegated from `Source Control`.
  *
- * The witness is Git, not the panel. A request, a reviewed answer and an
- * accepted answer only ever move the draft; `Save Result` writes the file and
- * keeps the path unmerged; `Mark Resolved` is the one action that touches the
- * index. Every step that is supposed to leave disk and index alone asserts it
- * through `readFileSync` and `git ls-files -u` before the next click.
+ * The agent edits the working files itself, so nothing comes back into the app:
+ * there is no proposal to review and no answer to apply. The witness is Git. A
+ * delegation only writes a prompt into a session, so the file keeps its markers
+ * and the index keeps its three stages; `Save Result` writes the draft and keeps
+ * the path unmerged; `Mark Resolved` is the one action that touches the index.
+ * Every step that is supposed to leave disk and index alone asserts it through
+ * `readFileSync` and `git ls-files -u` before the next click.
  */
 
 interface Fixture {
@@ -147,6 +149,11 @@ function conflictRow(page: Page, filePath: string): Locator {
   );
 }
 
+/** The single toast the app shows; a later notice replaces an earlier one. */
+function toast(page: Page): Locator {
+  return page.locator('[data-testid="toast"]');
+}
+
 /**
  * Clicks the conflict row and waits for the center editor: the conflict is its
  * own surface, so the unstaged patch must not be what opened, and the change
@@ -174,30 +181,20 @@ async function expectFakeSessionOffered(page: Page): Promise<void> {
   await expect(sessions.locator('option').first()).toContainText('Fake harness');
 }
 
-/** Sends the open delegation dialog and returns the request id it recorded. */
-async function sendDelegation(page: Page): Promise<string> {
+/**
+ * Sends the open delegation. It is only a prompt: the dialog closes, a toast
+ * names the session, and nothing else in the app has changed yet.
+ */
+async function sendDelegation(page: Page): Promise<void> {
   const dialog = page.locator('[data-testid="conflict-delegate-dialog"]');
   await expect(dialog).toBeVisible();
-  await expectFakeSessionOffered(page);
-  await dialog.locator('[data-testid="conflict-delegate-send-btn"]').click();
+  const send = dialog.locator('[data-testid="conflict-delegate-send-btn"]');
+  await expect(send).toBeEnabled({ timeout: 30_000 });
+  await send.click();
   await expect(dialog).toHaveCount(0, { timeout: 30_000 });
-
-  const request = page.locator('[data-testid="conflict-delegation-request"]');
-  await expect(request).toBeVisible({ timeout: 30_000 });
-  const requestId = await request.getAttribute('title');
-  expect(requestId).toMatch(/^req-/);
-  if (requestId === null) throw new Error('the open delegation shows no request id');
-  return requestId;
-}
-
-/** Pastes an answer, reviews it and waits for the comparison to appear. */
-async function reviewProposal(page: Page, proposal: unknown): Promise<void> {
-  await page.locator('[data-testid="conflict-proposal-input"]').fill(JSON.stringify(proposal));
-  await page.locator('[data-testid="conflict-review-proposal-btn"]').click();
-  await expect(page.locator('[data-testid="conflict-proposal-review"]')).toBeVisible({
+  await expect(toast(page)).toContainText('Sent conflict resolution task to', {
     timeout: 30_000,
   });
-  await expect(page.locator('[data-testid="conflict-proposal-error"]')).toHaveCount(0);
 }
 
 test('resolves one block by hand, delegates the other, and keeps the path in Conflicts until Mark Resolved', async () => {
@@ -221,6 +218,9 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     await openConflictEditor(page, TWO_BLOCK_PATH);
     await expect(page.locator('[data-testid="conflict-operation"]')).toHaveText('merge');
     await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(2);
+    // The editor has no proposal surface: the agent edits the file itself.
+    await expect(page.locator('[data-testid="conflict-proposal-area"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="conflict-proposal-input"]')).toHaveCount(0);
     const headBefore = git(['rev-parse', 'HEAD'], repo);
 
     // --- block 0 by hand: Accept Current ---------------------------------
@@ -234,6 +234,9 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     // A resolution by hand is still a draft.
     expect(diskText(repo, TWO_BLOCK_PATH)).toContain('<<<<<<<');
     expect(unmergedEntries(repo, TWO_BLOCK_PATH)).not.toBe('');
+    // Saving is the next step; staging is not, while markers are left.
+    await expect(page.locator('[data-testid="conflict-save-btn"]')).toBeEnabled();
+    await expect(page.locator('[data-testid="conflict-mark-resolved-btn"]')).toBeDisabled();
 
     // --- the remaining block goes to the agent session --------------------
     await page.locator('[data-testid="conflict-block-select-0"]').check();
@@ -243,38 +246,38 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     await page.locator('[data-testid="conflict-ask-selection-btn"]').click();
     const dialog = page.locator('[data-testid="conflict-delegate-dialog"]');
     await expect(dialog).toBeVisible();
+    // A brand new agent session is one click away even now that one is open.
+    await expect(dialog.locator('[data-testid="conflict-delegate-start-session"]')).toBeVisible();
+    await expectFakeSessionOffered(page);
     await dialog
       .locator('[data-testid="conflict-delegate-instruction"]')
       .fill('Take the incoming value and drop the timeout.');
-    // The dialog shows exactly what leaves the app: both sides of the block.
-    await expect(dialog.locator('[data-testid="conflict-delegate-preview"]')).toContainText(
-      'export const beta = 3;',
+    // The dialog shows exactly what leaves the app: both sides of the block,
+    // and the instruction to edit the file on disk instead of git.
+    const preview = dialog.locator('[data-testid="conflict-delegate-preview"]');
+    await expect(preview).toContainText('export const beta = 3;');
+    await expect(preview).toContainText('export const beta = 2;');
+    await expect(preview).toContainText('Edit and save the conflicted file(s) directly on disk');
+    await expect(preview).toContainText('Do NOT run git add');
+    await expect(dialog.locator('[data-testid="conflict-delegate-foot-note"]')).toContainText(
+      'edits the file(s) directly on disk',
     );
-    await expect(dialog.locator('[data-testid="conflict-delegate-preview"]')).toContainText(
-      'export const beta = 2;',
-    );
-    const requestId = await sendDelegation(page);
+    await sendDelegation(page);
 
     // A request is only a prompt: neither the file nor the index has moved.
     expect(diskText(repo, TWO_BLOCK_PATH)).toContain('<<<<<<<');
     expect(unmergedEntries(repo, TWO_BLOCK_PATH)).not.toBe('');
 
-    // --- review the answer: it lands in the draft, not on disk ------------
-    await reviewProposal(page, {
-      requestId,
-      blocks: [{ blockId: 'block-0', replacement: 'export const beta = 2;' }],
-    });
-    await expect(page.locator('[data-testid="conflict-proposal-block-0"]')).toContainText(
-      'export const beta = 2;',
-    );
-    expect(diskText(repo, TWO_BLOCK_PATH)).toContain('<<<<<<<');
-    await page.locator('[data-testid="conflict-proposal-accept-all"]').click();
-    await expect(editor).toHaveValue(/export const beta = 2;/);
+    // --- the last block is finished in the editor -------------------------
+    // The Fake harness only echoes the prompt, so the block the agent was
+    // asked about is accepted by hand here: the panel has to be able to close
+    // a conflict the agent was told about, without waiting for the agent.
+    await page
+      .locator('[data-testid="conflict-block-0"] [data-testid="conflict-accept-current"]')
+      .click();
+    await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(0);
     await expect(editor).not.toHaveValue(/<<<<<<</);
-    // Accepted is not saved, and saved is not staged.
-    expect(diskText(repo, TWO_BLOCK_PATH)).toContain('<<<<<<<');
-    expect(unmergedEntries(repo, TWO_BLOCK_PATH)).not.toBe('');
-    await expect(page.locator('[data-testid="conflict-mark-resolved-btn"]')).toBeDisabled();
+    await expect(editor).toHaveValue(/export const beta = 3;/);
 
     // --- Save Result writes the file and keeps the path unmerged ----------
     await page.locator('[data-testid="conflict-save-btn"]').click();
@@ -285,7 +288,7 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     expect(saved).not.toContain('<<<<<<<');
     expect(saved).not.toContain('>>>>>>>');
     expect(saved).toContain('export const alpha = 3;');
-    expect(saved).toContain('export const beta = 2;');
+    expect(saved).toContain('export const beta = 3;');
     // The index is untouched: the path is still a conflict of the task.
     expect(unmergedEntries(repo, TWO_BLOCK_PATH)).not.toBe('');
     await expect(conflictRow(page, TWO_BLOCK_PATH)).toBeVisible();
@@ -303,7 +306,7 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
       },
     );
     await expect.poll(() => unmergedEntries(repo, TWO_BLOCK_PATH), { timeout: 30_000 }).toBe('');
-    expect(git(['show', `:${TWO_BLOCK_PATH}`], repo)).toContain('export const beta = 2;');
+    expect(git(['show', `:${TWO_BLOCK_PATH}`], repo)).toContain('export const beta = 3;');
     // Staging is not a commit, and the row left `Conflicts`.
     expect(git(['rev-parse', 'HEAD'], repo)).toBe(headBefore);
     await expect(conflictRow(page, TWO_BLOCK_PATH)).toHaveCount(0, { timeout: 30_000 });
@@ -312,7 +315,80 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
   }
 });
 
-test('delegates the whole file, rejects the first answer and accepts the second', async () => {
+test('delegates the whole file by its path only, starts a session from the dialog and picks up the agent edit on disk', async () => {
+  const fixture = await openConflictFixture();
+  const { page, repo } = fixture;
+  try {
+    // No harness is started here: the task has no session at all, which is the
+    // case the dialog's own `Start` button exists for.
+    await openRightPanel(page);
+    await page.locator('#right-tab-source-control').click();
+    await expect(conflictRow(page, WHOLE_FILE_PATH)).toBeVisible({ timeout: 30_000 });
+    await openConflictEditor(page, WHOLE_FILE_PATH);
+    const editor = page.locator('[data-testid="conflict-editor-textarea"]');
+    await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(1);
+    await expect(editor).toHaveValue(/<<<<<<</);
+
+    // --- whole-file delegation sends the path and nothing else ------------
+    await page.locator('[data-testid="conflict-ask-file-btn"]').click();
+    const dialog = page.locator('[data-testid="conflict-delegate-dialog"]');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('[data-testid="conflict-delegate-no-session"]')).toBeVisible();
+    await expect(dialog.locator('[data-testid="conflict-delegate-send-btn"]')).toBeDisabled();
+    const preview = dialog.locator('[data-testid="conflict-delegate-preview"]');
+    await expect(preview).toContainText(WHOLE_FILE_PATH);
+    await expect(preview).toContainText('File contents are not included');
+    await expect(preview).toContainText('Do NOT run git add');
+    // The file body never travels: the agent reads the workspace itself.
+    await expect(preview).not.toContainText('export const gamma = 3;');
+    await expect(preview).not.toContainText('<<<<<<<');
+
+    // --- a session started from the dialog becomes the target at once -----
+    const harnessPicker = dialog.locator('[data-testid="conflict-delegate-harness-select"]');
+    if ((await harnessPicker.count()) > 0) {
+      // Pick `fake` explicitly so a machine with real CLIs installed still
+      // launches a Fake harness instead of a real agent.
+      await harnessPicker.selectOption('fake');
+    }
+    await dialog.locator('[data-testid="conflict-delegate-start-session"]').click();
+    await expectFakeSessionOffered(page);
+    await sendDelegation(page);
+    expect(diskText(repo, WHOLE_FILE_PATH)).toContain('<<<<<<<');
+    expect(unmergedEntries(repo, WHOLE_FILE_PATH)).not.toBe('');
+
+    // --- the agent edits the working file itself --------------------------
+    // No markers, no `git add`: exactly what the prompt asks the agent for.
+    writeFileSync(path.join(repo, WHOLE_FILE_PATH), wholeFileBody(3), 'utf8');
+    // A clean draft follows the file silently, so no banner is raised.
+    await expect(page.locator('[data-testid="conflict-external-banner"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="conflict-no-blocks"]')).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(page.locator('.conflict-blocks-head .section-label')).toHaveText(
+      'No conflict markers left',
+    );
+    await expect(editor).toHaveValue(wholeFileBody(3));
+    // The index still holds the conflict until the user decides to stage it.
+    expect(unmergedEntries(repo, WHOLE_FILE_PATH)).not.toBe('');
+    await expect(page.locator('[data-testid="conflict-mark-resolved-btn"]')).toBeEnabled({
+      timeout: 30_000,
+    });
+
+    // --- Mark Resolved stages the file the agent wrote --------------------
+    await page.locator('[data-testid="conflict-mark-resolved-btn"]').click();
+    await expect(page.locator('[data-testid="conflict-note"]')).toContainText(
+      'added to the index',
+      { timeout: 30_000 },
+    );
+    await expect.poll(() => unmergedEntries(repo, WHOLE_FILE_PATH), { timeout: 30_000 }).toBe('');
+    expect(git(['show', `:${WHOLE_FILE_PATH}`], repo)).toContain('export const gamma = 3;');
+    await expect(conflictRow(page, WHOLE_FILE_PATH)).toHaveCount(0, { timeout: 30_000 });
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
+test('hands every conflicted file of the merge to an agent from the Source Control header', async () => {
   const fixture = await openConflictFixture();
   const { page, repo } = fixture;
   try {
@@ -323,75 +399,44 @@ test('delegates the whole file, rejects the first answer and accepts the second'
 
     await openRightPanel(page);
     await page.locator('#right-tab-source-control').click();
+    await expect(conflictRow(page, TWO_BLOCK_PATH)).toBeVisible({ timeout: 30_000 });
     await expect(conflictRow(page, WHOLE_FILE_PATH)).toBeVisible({ timeout: 30_000 });
-    await openConflictEditor(page, WHOLE_FILE_PATH);
-    await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(1);
 
-    const editor = page.locator('[data-testid="conflict-editor-textarea"]');
-    const draftWithMarkers = await editor.inputValue();
-    expect(draftWithMarkers).toContain('<<<<<<<');
+    // --- both ways to hand the whole operation over -----------------------
+    const sequenceButton = page.locator(
+      '[data-testid="sequence-banner"] [data-testid="sequence-resolve-all-agent"]',
+    );
+    const conflictsButton = page.locator(
+      '[data-testid="changes-conflicts"] [data-testid="conflicts-resolve-all-agent"]',
+    );
+    await expect(sequenceButton).toBeVisible({ timeout: 30_000 });
+    await expect(conflictsButton).toBeVisible({ timeout: 30_000 });
 
-    // --- whole-file delegation --------------------------------------------
-    await page.locator('[data-testid="conflict-ask-file-btn"]').click();
+    await sequenceButton.click();
     const dialog = page.locator('[data-testid="conflict-delegate-dialog"]');
     await expect(dialog).toBeVisible();
-    await expect(dialog.locator('[data-testid="conflict-delegate-preview"]')).toContainText(
-      'export const gamma = 3;',
-    );
-    const requestId = await sendDelegation(page);
-    expect(diskText(repo, WHOLE_FILE_PATH)).toContain('<<<<<<<');
-    expect(unmergedEntries(repo, WHOLE_FILE_PATH)).not.toBe('');
+    await expect(dialog).toHaveAttribute('aria-label', 'Resolve 2 conflicted files with Agent');
+    const preview = dialog.locator('[data-testid="conflict-delegate-preview"]');
+    await expect(preview).toContainText(TWO_BLOCK_PATH);
+    await expect(preview).toContainText(WHOLE_FILE_PATH);
+    await expect(preview).toContainText('File contents are not included');
+    await expect(preview).toContainText('Do NOT run git add');
+    // Neither file body travels, and neither file is staged by this action.
+    await expect(preview).not.toContainText('export const alpha');
+    await expect(preview).not.toContainText('export const gamma');
+    // A new session is offered beside the one that is already running.
+    await expect(dialog.locator('[data-testid="conflict-delegate-start-session"]')).toBeVisible();
+    await expectFakeSessionOffered(page);
 
-    // --- the first answer is reviewed and rejected ------------------------
-    await reviewProposal(page, {
-      requestId,
-      replacementText: '// whole header\nexport const gamma = 1;\n// whole footer\n',
-    });
-    await expect(page.locator('[data-testid="conflict-proposal-file-diff"]')).toBeVisible();
-    await expect(page.locator('[data-testid="conflict-proposal-diff-summary"]')).not.toHaveText(
-      'no lines changed',
-    );
-    await page.locator('[data-testid="conflict-proposal-reject"]').click();
-    await expect(page.locator('[data-testid="conflict-proposal-review"]')).toHaveCount(0);
-    // Rejecting leaves the draft and the file exactly as they were.
-    await expect(editor).toHaveValue(draftWithMarkers);
-    expect(diskText(repo, WHOLE_FILE_PATH)).toContain('<<<<<<<');
-    expect(unmergedEntries(repo, WHOLE_FILE_PATH)).not.toBe('');
+    await sendDelegation(page);
 
-    // --- the second answer is accepted into the draft only ----------------
-    const accepted = '// whole header\nexport const gamma = 3;\n// whole footer\n';
-    await reviewProposal(page, { requestId, replacementText: accepted });
-    await expect(page.locator('[data-testid="conflict-proposal-file-diff"]')).toBeVisible();
-    await page.locator('[data-testid="conflict-proposal-accept-all"]').click();
-    await expect(editor).toHaveValue(accepted);
-    // Accepted is not saved: disk and index still hold the conflict.
+    // The request changed no file: both paths are still conflicts of the task.
+    expect(diskText(repo, TWO_BLOCK_PATH)).toContain('<<<<<<<');
     expect(diskText(repo, WHOLE_FILE_PATH)).toContain('<<<<<<<');
+    expect(unmergedEntries(repo, TWO_BLOCK_PATH)).not.toBe('');
     expect(unmergedEntries(repo, WHOLE_FILE_PATH)).not.toBe('');
-    await expect(page.locator('[data-testid="conflict-mark-resolved-btn"]')).toBeDisabled();
-
-    // --- Save Result, then Mark Resolved ----------------------------------
-    await page.locator('[data-testid="conflict-save-btn"]').click();
-    await expect(page.locator('[data-testid="conflict-note"]')).toContainText('Saved.', {
-      timeout: 30_000,
-    });
-    expect(diskText(repo, WHOLE_FILE_PATH)).not.toContain('<<<<<<<');
-    expect(diskText(repo, WHOLE_FILE_PATH)).toContain('export const gamma = 3;');
-    expect(unmergedEntries(repo, WHOLE_FILE_PATH)).not.toBe('');
+    await expect(conflictRow(page, TWO_BLOCK_PATH)).toBeVisible();
     await expect(conflictRow(page, WHOLE_FILE_PATH)).toBeVisible();
-    await expect(page.locator('[data-testid="conflict-mark-resolved-btn"]')).toBeEnabled({
-      timeout: 30_000,
-    });
-
-    await page.locator('[data-testid="conflict-mark-resolved-btn"]').click();
-    await expect(page.locator('[data-testid="conflict-note"]')).toContainText(
-      'added to the index',
-      {
-        timeout: 30_000,
-      },
-    );
-    await expect.poll(() => unmergedEntries(repo, WHOLE_FILE_PATH), { timeout: 30_000 }).toBe('');
-    expect(git(['show', `:${WHOLE_FILE_PATH}`], repo)).toContain('export const gamma = 3;');
-    await expect(conflictRow(page, WHOLE_FILE_PATH)).toHaveCount(0, { timeout: 30_000 });
   } finally {
     await closeFixture(fixture);
   }
