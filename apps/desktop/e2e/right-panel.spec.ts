@@ -956,7 +956,7 @@ test('puts a conflicted merge in its own section without a stage action', async 
     // Not staged, not unstaged: a conflict is its own state.
     await expect(section(page, 'staged')).toHaveCount(0);
     await expect(section(page, 'unstaged')).toHaveCount(0);
-    await expect(conflicts).toContainText('Resolve the conflict, then stage the result');
+    await expect(conflicts.locator('[data-testid="conflicts-resolve-all-agent"]')).toBeVisible();
     // The row offers no stage action that would fake a resolution.
     const row = conflicts.locator('[data-testid="change-row"][data-path="conflict.txt"]');
     await expect(row.getByRole('button', { name: 'Stage', exact: true })).toHaveCount(0);

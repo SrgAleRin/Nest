@@ -341,7 +341,8 @@ test('delegates the whole file by its path only, starts a session from the dialo
     await expect(preview).toContainText('Do NOT run git add');
     // The file body never travels: the agent reads the workspace itself.
     await expect(preview).not.toContainText('export const gamma = 3;');
-    await expect(preview).not.toContainText('<<<<<<<');
+    await expect(preview).not.toContainText('// whole header');
+    await expect(preview).not.toContainText('<<<<<<< HEAD');
 
     // --- a session started from the dialog becomes the target at once -----
     const harnessPicker = dialog.locator('[data-testid="conflict-delegate-harness-select"]');
