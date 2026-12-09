@@ -326,7 +326,7 @@ Details:
 ### 6.2 Source Control
 
 - a pinned header: branch, upstream, synchronisation and the `Main checkout` marker;
-- scrollable changes: `Staged`, `Unstaged`, `Untracked`, conflicts, a filter and a jump to the patch;
+- scrollable changes: conflicts, `Unstaged`, `Staged`, `Untracked`, a filter and a jump to the patch;
 - a commit block available without scrolling the list; history and comparison are secondary views;
 - the panel resizes and collapses; in a narrow window it opens on demand and does not stop the terminal;
 - the contents of the first delivery and the criteria are in the [right panel plan](right-panel-plan.md).

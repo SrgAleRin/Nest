@@ -54,7 +54,7 @@ interface ChangeSectionsProps {
 }
 
 /**
- * `Staged`, `Unstaged`, `Untracked` and `Conflicts` as independent sections,
+ * `Conflicts`, `Unstaged`, `Staged` and `Untracked` as independent sections,
  * built from the explicit booleans of the status. Arrow keys walk the rows,
  * Enter opens the row's side as a patch and Escape clears the selection. A row
  * of `Conflicts` is never a patch: it opens the conflict editor instead.
@@ -132,14 +132,10 @@ export function ChangeList({
     action: { label: string; title: string; run: (paths: string[]) => void } | null;
   }> = [
     {
-      id: 'staged',
-      title: 'Staged',
-      rows: sections.staged,
-      action: {
-        label: 'Unstage all',
-        title: 'Unstage every staged file (git restore --staged)',
-        run: onUnstage,
-      },
+      id: 'conflicts',
+      title: 'Conflicts',
+      rows: sections.conflicts,
+      action: null,
     },
     {
       id: 'unstaged',
@@ -152,6 +148,16 @@ export function ChangeList({
       },
     },
     {
+      id: 'staged',
+      title: 'Staged',
+      rows: sections.staged,
+      action: {
+        label: 'Unstage all',
+        title: 'Unstage every staged file (git restore --staged)',
+        run: onUnstage,
+      },
+    },
+    {
       id: 'untracked',
       title: 'Untracked',
       rows: sections.untracked,
@@ -160,12 +166,6 @@ export function ChangeList({
         title: 'Stage every untracked file of this section (git add)',
         run: onStage,
       },
-    },
-    {
-      id: 'conflicts',
-      title: 'Conflicts',
-      rows: sections.conflicts,
-      action: null,
     },
   ];
 
