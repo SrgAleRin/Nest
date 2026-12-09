@@ -1,5 +1,5 @@
 import type { GitCommit } from '@nest/shared';
-import { CopyIcon } from './Icons';
+import { CopyIcon, FileTextIcon } from './Icons';
 import { relativeTime, shortHash } from '../utils';
 
 interface CommitRowProps {
@@ -57,6 +57,8 @@ export function CommitRow({
     <div className="commit-row-wrap">
       {row}
       <span className="commit-row-actions">
+        {/* Two different glyphs, not the same copy icon twice: a document for
+            the message and the clipboard for the hash. */}
         {onCopyMessage ? (
           <button
             type="button"
@@ -66,7 +68,7 @@ export function CommitRow({
             aria-label={`Copy commit message of ${shortHash(commit.hash)}`}
             onClick={() => onCopyMessage(commit)}
           >
-            <CopyIcon size={11} />
+            <FileTextIcon size={11} />
           </button>
         ) : null}
         {onCopyHash ? (

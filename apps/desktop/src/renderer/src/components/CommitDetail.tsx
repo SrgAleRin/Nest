@@ -180,14 +180,15 @@ export function CommitDetailView({
             </button>
             <button
               type="button"
-              className="icon-btn tiny graph-copy-message"
+              className="mini-btn graph-copy-message"
               data-testid="commit-copy-message"
               title="Copy commit message"
               aria-label="Copy commit message"
               disabled={!messageCopyable}
               onClick={() => void copyMessage()}
             >
-              <CopyIcon size={12} />
+              <CopyIcon size={11} />
+              Message
             </button>
           </div>
           {commit.parents.length > 0 ? (
@@ -302,14 +303,15 @@ export function CommitDetailView({
         </button>
         <button
           type="button"
-          className="icon-btn tiny"
+          className="mini-btn graph-copy-message"
           data-testid="commit-copy-message"
           title="Copy commit message"
           aria-label="Copy commit message"
           disabled={!messageCopyable}
           onClick={() => void copyMessage()}
         >
-          <CopyIcon size={12} />
+          <CopyIcon size={11} />
+          Message
         </button>
         {actionsMenu ? <div className="commit-detail-menu">{actionsMenu}</div> : null}
       </div>

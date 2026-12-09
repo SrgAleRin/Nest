@@ -49,6 +49,15 @@ function render(
   );
 }
 
+/** The markup of the copy-message button, so its label can be read alone. */
+function messageButton(html: string): string {
+  const start = html.indexOf('data-testid="commit-copy-message"');
+  if (start === -1) return '';
+  const open = html.lastIndexOf('<button', start);
+  const end = html.indexOf('</button>', start);
+  return html.slice(open, end === -1 ? html.length : end);
+}
+
 describe('commit message copy', () => {
   it('copies the whole message from the history view', () => {
     const html = render();
@@ -56,6 +65,9 @@ describe('commit message copy', () => {
     expect(html).toContain('data-testid="commit-copy-message"');
     expect(html).toContain('title="Copy commit message"');
     expect(html).toContain('aria-label="Copy commit message"');
+    // A labelled control, not a second bare clipboard beside the hash.
+    expect(html).toContain('class="mini-btn graph-copy-message"');
+    expect(messageButton(html)).toContain('Message');
     // The hash button keeps its own clipboard glyph.
     expect(html).toContain('class="commit-detail-hash"');
   });
@@ -66,6 +78,9 @@ describe('commit message copy', () => {
     expect(html).toContain('class="graph-copy-row"');
     expect(html).toContain('graph-copy-hash');
     expect(html).toContain('abcdef1234567890abcdef1234567890abcdef12');
+    // The label is what tells this button apart from `Copy commit hash`.
+    expect(html).toContain('class="mini-btn graph-copy-message"');
+    expect(messageButton(html)).toContain('Message');
   });
 
   it('disables the copy when the commit has no message at all', () => {

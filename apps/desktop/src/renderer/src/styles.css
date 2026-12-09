@@ -7691,13 +7691,14 @@ code,
   min-width: 0;
 }
 
+/* A labelled copy: a bare icon beside the hash button reads as its duplicate. */
 .graph-copy-message {
   flex: 0 0 auto;
-  color: var(--dim);
+  white-space: nowrap;
 }
 
-.graph-copy-message:hover:not(:disabled) {
-  color: var(--text);
+.graph-copy-message > svg {
+  flex: none;
 }
 
 .graph-copy-hash > svg,
