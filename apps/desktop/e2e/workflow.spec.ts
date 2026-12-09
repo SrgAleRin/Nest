@@ -295,7 +295,10 @@ test('task workflow: UI creation, staged review, note, commit, first push, resta
     await page.getByRole('menuitem', { name: 'Delete worktree…' }).click();
     const modal = page.locator('.delete-task-modal');
     await expect(modal).toBeVisible();
-    await modal.getByRole('button', { name: /Delete worktree/ }).click();
+    // `Delete worktree` for a readable status, `Force delete worktree` when the
+    // dialog had to give up on `git status`: the destructive footer button is
+    // the same one either way, and the label is not what this spec checks.
+    await modal.locator('.modal-foot .btn-danger').click();
     await expect(modal).toHaveCount(0, { timeout: 30_000 });
   };
 
