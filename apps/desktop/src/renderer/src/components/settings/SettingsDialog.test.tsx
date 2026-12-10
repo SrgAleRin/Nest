@@ -11,6 +11,7 @@ import {
   resolveTerminalPalette,
   type AppInfo,
   type AppSettings,
+  type BundledExtension,
   type ExtensionRecord,
   type HarnessProfile,
   type NestClient,
@@ -140,6 +141,20 @@ function html(node: ReactNode): string {
 }
 
 const noop = (): void => undefined;
+
+function bundled(overrides: Partial<BundledExtension> = {}): BundledExtension {
+  return {
+    id: 'system-monitor',
+    name: 'System Monitor',
+    version: '0.1.0',
+    description: 'Live CPU and memory meters.',
+    execution: 'sandbox',
+    capabilities: [{ kind: 'system:metrics' }],
+    installedVersion: null,
+    updateAvailable: false,
+    ...overrides,
+  };
+}
 
 describe('matchSettingsCategories', () => {
   it('returns every category for an empty or blank query', () => {
@@ -870,6 +885,44 @@ describe('ExtensionsSection', () => {
     expect(markup).toContain('extensions-safe-mode');
     expect(markup).toContain('Safe Mode');
     expect(markup).toContain('Enabled');
+  });
+
+  it('offers a bundled package that is not installed yet', () => {
+    const markup = html(
+      <ExtensionsSection {...base} extensionList={[]} bundledExtensions={[bundled()]} />,
+    );
+    expect(markup).toContain('Included with Nest');
+    expect(markup).toContain('extensions-bundled-item');
+    expect(markup).toContain('System Monitor');
+    expect(markup).toContain('Bundled');
+    expect(markup).toContain('Permissions: system metrics');
+    expect(markup).toContain('>Install<');
+    expect(markup).not.toContain('extensions-item"');
+  });
+
+  it('offers an update when the bundled package is newer than the copy', () => {
+    const markup = html(
+      <ExtensionsSection
+        {...base}
+        extensionList={[]}
+        bundledExtensions={[bundled({ installedVersion: '0.0.9', updateAvailable: true })]}
+      />,
+    );
+    expect(markup).toContain('Included with Nest');
+    expect(markup).toContain('Update from v0.0.9');
+    expect(markup).toContain('>Update<');
+  });
+
+  it('hides the bundled block once the package is installed up to date', () => {
+    const markup = html(
+      <ExtensionsSection
+        {...base}
+        extensionList={[extension({ id: 'system-monitor', name: 'System Monitor' })]}
+        bundledExtensions={[bundled({ installedVersion: '0.1.0' })]}
+      />,
+    );
+    expect(markup).not.toContain('Included with Nest');
+    expect(markup).not.toContain('extensions-bundled-item');
   });
 });
 

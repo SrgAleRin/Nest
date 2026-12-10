@@ -316,6 +316,25 @@ export const ExtensionInstallResultSchema = z.object({
 });
 export type ExtensionInstallResult = z.infer<typeof ExtensionInstallResultSchema>;
 
+/**
+ * A package that ships with the app, offered from the Settings list.
+ *
+ * `installedVersion` is the copy in the profile, or null when the bundled
+ * package was never installed; `updateAvailable` says the bundled version is
+ * newer than that copy.
+ */
+export const BundledExtensionSchema = z.object({
+  id: ExtensionIdSchema,
+  name: z.string().min(1),
+  version: SemverSchema,
+  description: z.string().nullable(),
+  execution: z.enum(['data', 'sandbox']),
+  capabilities: z.array(PluginCapabilitySchema),
+  installedVersion: z.string().nullable(),
+  updateAvailable: z.boolean(),
+});
+export type BundledExtension = z.infer<typeof BundledExtensionSchema>;
+
 interface ParsedVersion {
   major: number;
   minor: number;
@@ -366,6 +385,18 @@ function compareVersions(left: ParsedVersion, right: ParsedVersion): number {
     return a < b ? -1 : 1;
   }
   return 0;
+}
+
+/**
+ * Semver ordering of two version strings: negative when `left` is older, zero
+ * when they are the same, positive when `left` is newer, and `null` when either
+ * string is not a version. Build metadata is ignored, as semver requires.
+ */
+export function compareSemver(left: string, right: string): number | null {
+  const a = parseVersion(left);
+  const b = parseVersion(right);
+  if (!a || !b) return null;
+  return compareVersions(a, b);
 }
 
 function satisfiesComparator(comparator: string, version: ParsedVersion): boolean {

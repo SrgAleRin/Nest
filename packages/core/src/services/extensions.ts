@@ -21,9 +21,11 @@ import {
   ExtensionManifestSchema,
   ThemeFileSchema,
   canonicalCapabilitiesJson,
+  compareSemver,
   newId,
   nowIso,
   satisfiesNestVersion,
+  type BundledExtension,
   type ExtensionInstallResult,
   type ExtensionManifest,
   type ExtensionRecord,
@@ -64,6 +66,8 @@ export interface ExtensionServiceOptions {
   db: Db;
   /** Folder that holds `packages/<id>` plus the staging and backup folders. */
   extensionsRoot: string;
+  /** Folder of packages shipped with the app, or null when there is none. */
+  bundledRoot?: string;
   /** Nest version an `engines.nest` range is checked against. */
   currentVersion: string;
   onEvent?: (event: NestEvent) => void;
@@ -101,6 +105,8 @@ export function capabilitiesHash(capabilities: readonly PluginCapability[]): str
 export class ExtensionService {
   private readonly db: Db;
   private readonly extensionsRoot: string;
+  /** Bundled packages root, or null when the app ships none. */
+  private readonly bundledRoot: string | null;
   private readonly currentVersion: string;
   private readonly emitEvent: (event: NestEvent) => void;
   /** Last runtime failure per plugin id; memory only, a restart clears it. */
@@ -125,6 +131,7 @@ export class ExtensionService {
   constructor(options: ExtensionServiceOptions) {
     this.db = options.db;
     this.extensionsRoot = path.resolve(options.extensionsRoot);
+    this.bundledRoot = options.bundledRoot ? path.resolve(options.bundledRoot) : null;
     this.currentVersion = options.currentVersion;
     this.emitEvent = options.onEvent ?? (() => {});
     mkdirSync(this.packagesRoot, { recursive: true });
@@ -214,6 +221,107 @@ export class ExtensionService {
     return this.list()
       .filter((record) => record.enabled && record.status === 'active')
       .flatMap((record) => record.themes);
+  }
+
+  /**
+   * The packages that ship with the app.
+   *
+   * This is the Settings list: a bundled package is described by its own
+   * manifest plus what the profile holds. A folder that fails validation, is
+   * incompatible with this Nest version, or disagrees with its own name is
+   * skipped: one bad bundled folder must never break Settings.
+   */
+  async listBundled(): Promise<BundledExtension[]> {
+    if (!this.bundledRoot) return [];
+    const rootInfo = lstatOrNull(this.bundledRoot);
+    if (!rootInfo?.isDirectory() || rootInfo.isSymbolicLink()) return [];
+
+    let entries;
+    try {
+      entries = readdirSync(this.bundledRoot, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    const bundled: BundledExtension[] = [];
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || !entry.isDirectory() || entry.isSymbolicLink()) continue;
+      if (!ExtensionIdSchema.safeParse(entry.name).success) continue;
+
+      let validated: ValidatedPackage;
+      try {
+        validated = await validatePackageDirectory(path.join(this.bundledRoot, entry.name), {
+          currentVersion: this.currentVersion,
+          requireEngineMatch: true,
+        });
+      } catch {
+        continue;
+      }
+
+      const { manifest } = validated;
+      // The folder name is the package id; a manifest that disagrees was
+      // renamed and must not be offered under another id.
+      if (manifest.id !== entry.name) continue;
+
+      const installedVersion = this.packageExists(manifest.id)
+        ? this.installedVersion(manifest.id)
+        : null;
+      bundled.push({
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        description: manifest.description ?? null,
+        execution: manifest.execution,
+        capabilities: manifest.execution === 'sandbox' ? manifest.capabilities : [],
+        installedVersion,
+        updateAvailable:
+          installedVersion !== null && (compareSemver(manifest.version, installedVersion) ?? 0) > 0,
+      });
+    }
+
+    return bundled.sort(
+      (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+    );
+  }
+
+  /**
+   * Installs one package that ships with the app, by folder name.
+   *
+   * Only a folder directly inside the bundled root is eligible: the id is a
+   * single kebab segment, so it can name no path, and the resolved folder is
+   * checked for symlinks before the copy. A bundled manifest must agree with
+   * its folder name, otherwise nothing is copied into the profile.
+   */
+  async installBundled(id: string): Promise<ExtensionInstallResult> {
+    this.assertId(id);
+    const notAvailable = (): NestError =>
+      new NestError('extension_not_found', `Bundled extension ${id} is not available`);
+
+    if (!this.bundledRoot) throw notAvailable();
+    const rootInfo = lstatOrNull(this.bundledRoot);
+    if (!rootInfo?.isDirectory() || rootInfo.isSymbolicLink()) throw notAvailable();
+
+    let sourceDir: string;
+    try {
+      sourceDir = await assertNoSymlinkSegments(this.bundledRoot, id);
+    } catch {
+      throw notAvailable();
+    }
+    const sourceInfo = await lstat(sourceDir).catch(() => null);
+    if (!sourceInfo?.isDirectory()) throw notAvailable();
+
+    const validated = await validatePackageDirectory(sourceDir, {
+      currentVersion: this.currentVersion,
+      requireEngineMatch: true,
+    });
+    if (validated.manifest.id !== id) {
+      throw new NestError(
+        'invalid_manifest',
+        `Manifest id ${validated.manifest.id} does not match bundled folder ${id}`,
+      );
+    }
+
+    return this.install(sourceDir);
   }
 
   /**

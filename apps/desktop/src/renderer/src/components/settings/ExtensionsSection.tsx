@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type {
+  BundledExtension,
   ExtensionRecord,
   NestClient,
   PluginCapability,
@@ -35,6 +36,10 @@ export function describeCapabilities(capabilities: readonly PluginCapability[]):
 export interface ExtensionsSectionProps {
   client: NestClient;
   extensionList: readonly ExtensionRecord[];
+  /** The packages that ship with the app; absent when the host ships none. */
+  bundledExtensions?: readonly BundledExtension[];
+  /** The bundled package whose install is in flight, if any. */
+  bundledBusyId?: string | null;
   /** True after a plugin fault: sandbox plugins stay paused until a restart. */
   safeMode: boolean;
   installBusy: boolean;
@@ -46,6 +51,8 @@ export interface ExtensionsSectionProps {
   /** Main save in flight: extensions may not be toggled then. */
   busy: boolean;
   onInstall: () => void;
+  /** Installs one package that ships with the app, by its manifest. */
+  onInstallBundled?: (extension: BundledExtension) => void;
   onToggleEnabled: (extension: ExtensionRecord, enabled: boolean) => void;
   onRemove: (extension: ExtensionRecord) => void;
   onGrantConsent: (extension: ExtensionRecord) => void;
@@ -58,6 +65,8 @@ export interface ExtensionsSectionProps {
 export function ExtensionsSection({
   client,
   extensionList,
+  bundledExtensions,
+  bundledBusyId = null,
   safeMode,
   installBusy,
   installStatus,
@@ -65,12 +74,19 @@ export function ExtensionsSection({
   pluginSettingsId,
   busy,
   onInstall,
+  onInstallBundled,
   onToggleEnabled,
   onRemove,
   onGrantConsent,
   onTogglePluginSettings,
   onError,
 }: ExtensionsSectionProps) {
+  // A bundled package is on offer until it is installed up to date: an older
+  // copy in the profile leaves the update on the list.
+  const availableBundled = (bundledExtensions ?? []).filter(
+    (item) => item.installedVersion === null || item.updateAvailable,
+  );
+
   return (
     <SettingsGroup>
       <div className="extensions-head">
@@ -192,6 +208,52 @@ export function ExtensionsSection({
           ))}
         </div>
       )}
+      {availableBundled.length > 0 ? (
+        <div className="extensions-bundled">
+          <div className="extensions-bundled-head">
+            <span className="section-label">Included with Nest</span>
+            <small className="field-hint">
+              Shipped alongside Nest. Install one to review its permissions before enabling.
+            </small>
+          </div>
+          {availableBundled.map((item) => (
+            <div className="extensions-bundled-item" key={item.id}>
+              <div className="extensions-item-head">
+                <span className="extensions-item-title">
+                  {item.name}
+                  <code>v{item.version}</code>
+                </span>
+                <span className="extensions-badge">
+                  {item.updateAvailable ? `Update from v${item.installedVersion}` : 'Bundled'}
+                </span>
+              </div>
+              {item.description ? <p className="extensions-item-desc">{item.description}</p> : null}
+              {item.execution === 'sandbox' ? (
+                <div className="extensions-item-meta">
+                  <span className="extensions-capabilities">
+                    {describeCapabilities(item.capabilities)}
+                  </span>
+                </div>
+              ) : null}
+              <div className="extensions-item-actions">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  disabled={busy || bundledBusyId === item.id || installBusy}
+                  onClick={() => onInstallBundled?.(item)}
+                >
+                  {bundledBusyId === item.id
+                    ? 'Installing…'
+                    : item.updateAvailable
+                      ? 'Update'
+                      : 'Install'}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
     </SettingsGroup>
   );
 }

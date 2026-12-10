@@ -618,3 +618,243 @@ describe('plugin store', () => {
     harness.db.close();
   });
 });
+
+describe('bundled extensions', () => {
+  function openBundledService(version = '0.6.0'): Harness {
+    const root = path.join(tempRoot, `bundled-${(counter += 1)}`);
+    mkdirSync(root, { recursive: true });
+    const db = openDatabase(path.join(root, 'nest.db'));
+    migrate(db);
+    const service = new ExtensionService({
+      db,
+      extensionsRoot: path.join(root, 'extensions'),
+      bundledRoot: path.join(root, 'bundled'),
+      currentVersion: version,
+    });
+    return { db, root, service };
+  }
+
+  function bundledRootOf(harness: Harness): string {
+    return path.join(harness.root, 'bundled');
+  }
+
+  /** Writes one folder of the bundled layout: `root/<folder>/nest-plugin.json`. */
+  function writeBundledPackage(
+    root: string,
+    folder: string,
+    manifest: Record<string, unknown>,
+    files: Record<string, string> = {},
+  ): string {
+    const dir = path.join(root, folder);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'nest-plugin.json'), JSON.stringify(manifest), 'utf8');
+    for (const [relativePath, content] of Object.entries(files)) {
+      const file = path.join(dir, ...relativePath.split('/'));
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, content, 'utf8');
+    }
+    return dir;
+  }
+
+  const dataManifest = {
+    manifestVersion: 1,
+    id: 'acme-themes',
+    name: 'Acme Themes',
+    version: '1.0.0',
+    description: 'Extra colour schemes.',
+    execution: 'data',
+    engines: { nest: '*' },
+    contributes: { themes: [{ id: 'acme-dark', title: 'Acme Dark', path: 'themes/dark.json' }] },
+  };
+
+  function sandboxManifest(patch: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      manifestVersion: 2,
+      id: 'calc',
+      name: 'Calc',
+      version: '1.0.0',
+      execution: 'sandbox',
+      pluginApi: 1,
+      main: 'main.js',
+      capabilities: [{ kind: 'storage:own' }],
+      engines: { nest: '*' },
+      contributes: { commands: [{ id: 'calc.run', title: 'Run' }] },
+      ...patch,
+    };
+  }
+
+  const sandboxFiles = { 'main.js': 'export function activate() {}\n' };
+
+  it('lists nothing when no bundled root is configured', async () => {
+    const harness = openService();
+    expect(await harness.service.listBundled()).toEqual([]);
+    harness.db.close();
+  });
+
+  it('lists nothing when the bundled root is missing or not a directory', async () => {
+    const missing = openBundledService();
+    expect(await missing.service.listBundled()).toEqual([]);
+    missing.db.close();
+
+    const asFile = openBundledService();
+    writeFileSync(bundledRootOf(asFile), 'not a folder', 'utf8');
+    expect(await asFile.service.listBundled()).toEqual([]);
+    asFile.db.close();
+  });
+
+  it('lists valid bundled packages and skips every broken folder', async () => {
+    const harness = openBundledService();
+    const root = bundledRootOf(harness);
+
+    writeBundledPackage(root, 'acme-themes', dataManifest, { 'themes/dark.json': themeJson() });
+    writeBundledPackage(root, 'calc', sandboxManifest(), sandboxFiles);
+
+    // Invalid JSON in the manifest.
+    const corrupt = path.join(root, 'corrupt');
+    mkdirSync(corrupt, { recursive: true });
+    writeFileSync(path.join(corrupt, 'nest-plugin.json'), '{ not json', 'utf8');
+    // Manifest id disagrees with the folder name.
+    writeBundledPackage(root, 'mismatch', sandboxManifest({ id: 'other' }), sandboxFiles);
+    // Built for another Nest version.
+    writeBundledPackage(
+      root,
+      'too-new',
+      sandboxManifest({ id: 'too-new', engines: { nest: '^99.0.0' } }),
+      sandboxFiles,
+    );
+    // Missing main bundle.
+    writeBundledPackage(root, 'no-main', sandboxManifest({ id: 'no-main' }));
+    // Dot folder and a name that is not an extension id.
+    writeBundledPackage(root, '.hidden', sandboxManifest({ id: 'hidden' }), sandboxFiles);
+    writeBundledPackage(root, 'Bad', sandboxManifest({ id: 'bad' }), sandboxFiles);
+    // A folder that is a symlink or junction.
+    try {
+      symlinkSync(
+        path.join(root, 'calc'),
+        path.join(root, 'linked'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+    } catch {
+      // Creating links on Windows needs a privilege we may not have.
+    }
+
+    expect(await harness.service.listBundled()).toEqual([
+      {
+        id: 'acme-themes',
+        name: 'Acme Themes',
+        version: '1.0.0',
+        description: 'Extra colour schemes.',
+        execution: 'data',
+        capabilities: [],
+        installedVersion: null,
+        updateAvailable: false,
+      },
+      {
+        id: 'calc',
+        name: 'Calc',
+        version: '1.0.0',
+        description: null,
+        execution: 'sandbox',
+        capabilities: [{ kind: 'storage:own' }],
+        installedVersion: null,
+        updateAvailable: false,
+      },
+    ]);
+    harness.db.close();
+  });
+
+  it('reports the installed version and flags a newer bundled one', async () => {
+    const harness = openBundledService();
+    const root = bundledRootOf(harness);
+    const sources = path.join(harness.root, 'sources');
+
+    writeBundledPackage(root, 'calc', sandboxManifest({ version: '1.2.0' }), sandboxFiles);
+    writeBundledPackage(
+      root,
+      'acme-themes',
+      { ...dataManifest, version: '0.9.0' },
+      { 'themes/dark.json': themeJson() },
+    );
+
+    // Older copies of both packages are already in the profile.
+    await harness.service.install(
+      writeBundledPackage(sources, 'calc', sandboxManifest({ version: '1.1.9' }), sandboxFiles),
+    );
+    await harness.service.install(
+      writeBundledPackage(
+        sources,
+        'acme-themes',
+        { ...dataManifest, version: '0.10.0' },
+        { 'themes/dark.json': themeJson() },
+      ),
+    );
+
+    expect(await harness.service.listBundled()).toMatchObject([
+      {
+        id: 'acme-themes',
+        version: '0.9.0',
+        installedVersion: '0.10.0',
+        updateAvailable: false,
+      },
+      { id: 'calc', version: '1.2.0', installedVersion: '1.1.9', updateAvailable: true },
+    ]);
+    harness.db.close();
+  });
+
+  it('installs a bundled sandbox plugin into awaiting consent', async () => {
+    const harness = openBundledService();
+    writeBundledPackage(bundledRootOf(harness), 'calc', sandboxManifest(), sandboxFiles);
+
+    const result = await harness.service.installBundled('calc');
+    expect(result.replacedVersion).toBeNull();
+    expect(result.extension).toMatchObject({
+      id: 'calc',
+      name: 'Calc',
+      version: '1.0.0',
+      execution: 'sandbox',
+      status: 'awaiting_consent',
+      enabled: false,
+      consentGranted: false,
+      capabilities: [{ kind: 'storage:own' }],
+    });
+    expect(existsSync(installedDir(harness, 'calc'))).toBe(true);
+
+    // The package is now reported as installed at the bundled version.
+    expect(await harness.service.listBundled()).toMatchObject([
+      { id: 'calc', installedVersion: '1.0.0', updateAvailable: false },
+    ]);
+    harness.db.close();
+  });
+
+  it('refuses an unknown, missing, traversal or mismatched bundled id', async () => {
+    const harness = openBundledService();
+    const root = bundledRootOf(harness);
+    writeBundledPackage(root, 'mismatch', sandboxManifest({ id: 'other' }), sandboxFiles);
+    writeBundledPackage(root, 'broken', sandboxManifest({ version: '1.0' }), sandboxFiles);
+
+    await expect(harness.service.installBundled('ghost')).rejects.toMatchObject({
+      code: 'extension_not_found',
+    });
+    await expect(harness.service.installBundled('../escape')).rejects.toMatchObject({
+      code: 'invalid_extension_id',
+    });
+    await expect(harness.service.installBundled('acme/themes')).rejects.toMatchObject({
+      code: 'invalid_extension_id',
+    });
+    await expect(harness.service.installBundled('mismatch')).rejects.toMatchObject({
+      code: 'invalid_manifest',
+    });
+    await expect(harness.service.installBundled('broken')).rejects.toMatchObject({
+      code: 'invalid_manifest',
+    });
+
+    expect(harness.service.list()).toEqual([]);
+
+    const withoutRoot = openService();
+    await expect(withoutRoot.service.installBundled('calc')).rejects.toMatchObject({
+      code: 'extension_not_found',
+    });
+    withoutRoot.db.close();
+    harness.db.close();
+  });
+});

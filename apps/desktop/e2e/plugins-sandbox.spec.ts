@@ -30,7 +30,6 @@ import {
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const helloPanelDir = path.join(repoRoot, 'examples', 'plugins', 'hello-panel');
 const modelPricesDir = path.join(repoRoot, 'examples', 'plugins', 'model-prices');
-const systemMonitorDir = path.join(repoRoot, 'examples', 'plugins', 'system-monitor');
 
 let tempRoot = '';
 let repoPath = '';
@@ -113,6 +112,20 @@ async function installFolder(
 async function approveConsent(row: Locator): Promise<void> {
   await row.getByRole('button', { name: 'Approve & Enable' }).click();
   await expect(row.locator('.extensions-badge')).toHaveText('active', { timeout: 60_000 });
+}
+
+/**
+ * Installs a package that ships with Nest from the Settings list, with no
+ * folder picker involved: the app already holds the package.
+ */
+async function installBundled(page: Page, name: string): Promise<Locator> {
+  await openSettingsTab(page, 'Extensions');
+  const offer = page.locator('.extensions-bundled-item').filter({ hasText: name });
+  await expect(offer).toBeVisible({ timeout: 60_000 });
+  await offer.getByRole('button', { name: 'Install', exact: true }).click();
+  const row = extensionRow(page, name);
+  await expect(row).toBeVisible({ timeout: 60_000 });
+  return row;
 }
 
 /** The right-column tab of a plugin panel, by `extensionId/panelId`. */
@@ -480,7 +493,7 @@ test('installs model-prices, asks again when permissions grow, and disables clea
   }
 });
 
-test('installs system-monitor, opens Resources from the status bar, draws meters/sparklines, and pauses', async () => {
+test('installs system-monitor from Included with Nest, opens Resources from the status bar, draws meters/sparklines, and pauses', async () => {
   test.setTimeout(300_000);
   const root = path.join(tempRoot, 'system-monitor');
   const app = await launchNest({ root });
@@ -489,9 +502,24 @@ test('installs system-monitor, opens Resources from the status bar, draws meters
     const page = await app.firstWindow();
     await page.waitForSelector('.app', { timeout: 60_000 });
 
-    const row = await installFolder(app, page, systemMonitorDir, 'System Monitor');
+    // The package ships with the app, so Settings offers it before it is
+    // installed; no folder picker is involved.
+    await openSettingsTab(page, 'Extensions');
+    const offer = page.locator('.extensions-bundled-item').filter({ hasText: 'System Monitor' });
+    await expect(offer).toBeVisible({ timeout: 60_000 });
+    await expect(offer.locator('.extensions-badge')).toHaveText('Bundled');
+    await expect(offer).toContainText('Permissions: system metrics');
+    await closeSettings(page);
+
+    // A fresh sandbox plugin is code with permissions, so it arrives paused.
+    const row = await installBundled(page, 'System Monitor');
     await expect(row.locator('.extensions-badge')).toHaveText('awaiting_consent');
     await expect(row.locator('.extensions-capabilities')).toContainText('system metrics');
+    await expect(row.getByLabel('Enabled')).toBeDisabled();
+    // An installed package leaves the bundled list.
+    await expect(
+      page.locator('.extensions-bundled-item').filter({ hasText: 'System Monitor' }),
+    ).toHaveCount(0);
     await approveConsent(row);
     await closeSettings(page);
 
@@ -552,6 +580,15 @@ test('installs system-monitor, opens Resources from the status bar, draws meters
 
     await expect(resourcesTab).toHaveCount(0);
     await expect(statusItem(page, /CPU/)).toHaveCount(0);
+
+    // Removing the package puts it back on the bundled list, installable again.
+    await openSettingsTab(page, 'Extensions');
+    await extensionRow(page, 'System Monitor').getByRole('button', { name: 'Remove' }).click();
+    await expect(extensionRow(page, 'System Monitor')).toHaveCount(0, { timeout: 60_000 });
+    const offered = page.locator('.extensions-bundled-item').filter({ hasText: 'System Monitor' });
+    await expect(offered).toBeVisible({ timeout: 60_000 });
+    await expect(offered.getByRole('button', { name: 'Install', exact: true })).toBeVisible();
+    await closeSettings(page);
   } finally {
     await app.close().catch(() => {});
   }

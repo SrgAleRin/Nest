@@ -1342,6 +1342,11 @@ export function createMockClient(): NestClient {
       }
       case 'extensions.list':
         return copyExtensions();
+      case 'extensions.listBundled':
+        // The browser preview ships no bundled packages.
+        return [];
+      case 'extensions.installBundled':
+        throw new Error(`Bundled extension ${String(params.id)} is not available`);
       case 'extensions.install':
         // A browser tab has no folder picker and no profile directory.
         return null;

@@ -19,6 +19,8 @@ files:
 extraResources:
   - from: ../../scripts/fake-harness.mjs
     to: fake-harness.mjs
+  - from: ../../examples/plugins/system-monitor
+    to: plugins/system-monitor
 asarUnpack:
   - node_modules/node-pty/**
   - node_modules/@parcel/watcher/**

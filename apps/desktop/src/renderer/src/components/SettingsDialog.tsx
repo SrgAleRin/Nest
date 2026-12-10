@@ -17,6 +17,7 @@ import {
   resolveTerminalPalette,
   type AppInfo,
   type AppSettings,
+  type BundledExtension,
   type DiffAppearance,
   type ExtensionRecord,
   type HarnessId,
@@ -138,6 +139,10 @@ export function SettingsDialog({
   const [uiAccent, setUiAccent] = useState(DEFAULT_UI_ACCENT);
   const [diffAppearance, setDiffAppearance] = useState<DiffAppearance>(DEFAULT_DIFF_APPEARANCE);
   const [extensionList, setExtensionList] = useState<ExtensionRecord[]>(initialExtensions ?? []);
+  /** The packages that ship with the app, offered whether or not they are installed. */
+  const [bundledExtensions, setBundledExtensions] = useState<BundledExtension[]>([]);
+  /** The bundled package whose install is in flight, if any. */
+  const [bundledBusyId, setBundledBusyId] = useState<string | null>(null);
   const [extensionsLoaded, setExtensionsLoaded] = useState(false);
   const [installBusy, setInstallBusy] = useState(false);
   const [installStatus, setInstallStatus] = useState<string | null>(null);
@@ -261,12 +266,21 @@ export function SettingsDialog({
       // An older preload does not know the method; the list stays as it is.
       if (aliveRef.current) setExtensionsLoaded(true);
     }
+    try {
+      // The bundled list carries no installed copy, so it is reloaded after any
+      // change to say which packages are still on offer.
+      const bundled = await client.invoke('extensions.listBundled', {});
+      if (aliveRef.current) setBundledExtensions(bundled);
+    } catch {
+      // An older preload does not ship packages; nothing is offered.
+      if (aliveRef.current) setBundledExtensions([]);
+    }
   }, [client]);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [settings, list, status, appInfo, installed] = await Promise.all([
+      const [settings, list, status, appInfo, installed, bundled] = await Promise.all([
         client.invoke('settings.get', {}),
         client.invoke('harness.list', { includeDisabled: true }),
         // Updates are optional: an older preload or a failed call must not
@@ -276,6 +290,7 @@ export function SettingsDialog({
         client.invoke('app.info', {}).catch(() => null),
         // Extensions are optional too: no package is not an error.
         client.invoke('extensions.list', {}).catch(() => [] as ExtensionRecord[]),
+        client.invoke('extensions.listBundled', {}).catch(() => [] as BundledExtension[]),
       ]);
       if (!aliveRef.current) return;
       // The custom profile is configured through the text field, not
@@ -299,6 +314,7 @@ export function SettingsDialog({
       setUiAccent(settings.uiAccent);
       setDiffAppearance(settings.diffAppearance);
       setExtensionList(installed);
+      setBundledExtensions(bundled);
       setExtensionsLoaded(true);
       setLoadedSettings(settings);
       savedAppearanceRef.current = {
@@ -484,6 +500,26 @@ export function SettingsDialog({
       setError(errorMessage(installError));
     } finally {
       if (aliveRef.current) setInstallBusy(false);
+    }
+  };
+
+  const installBundledExtension = async (bundled: BundledExtension): Promise<void> => {
+    setBundledBusyId(bundled.id);
+    setError(null);
+    setInstallStatus(null);
+    try {
+      const result = await client.invoke('extensions.installBundled', { id: bundled.id });
+      await refreshExtensions();
+      if (!aliveRef.current) return;
+      setInstallStatus(
+        result.replacedVersion
+          ? `Updated ${result.extension.name} to v${result.extension.version}`
+          : `Installed ${result.extension.name} v${result.extension.version}`,
+      );
+    } catch (installError) {
+      setError(errorMessage(installError));
+    } finally {
+      if (aliveRef.current) setBundledBusyId(null);
     }
   };
 
@@ -720,6 +756,8 @@ export function SettingsDialog({
           <ExtensionsSection
             client={client}
             extensionList={extensionList}
+            bundledExtensions={bundledExtensions}
+            bundledBusyId={bundledBusyId}
             safeMode={safeMode}
             installBusy={installBusy}
             installStatus={installStatus}
@@ -727,6 +765,7 @@ export function SettingsDialog({
             pluginSettingsId={pluginSettingsId}
             busy={busy}
             onInstall={() => void installExtension()}
+            onInstallBundled={(bundled) => void installBundledExtension(bundled)}
             onToggleEnabled={(extension, enabled) => void setExtensionEnabled(extension, enabled)}
             onRemove={(extension) => void removeExtension(extension)}
             onGrantConsent={(extension) => void grantConsent(extension)}

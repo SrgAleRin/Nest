@@ -424,6 +424,16 @@ export function registerIpc(context: IpcContext): void {
     // picker is not an error and installs nothing.
     'extensions.list': () => core.extensions.list(),
 
+    // Packages that ship with the app: the Settings list offers them, and a
+    // click installs the folder the same way the picker would.
+    'extensions.listBundled': () => core.extensions.listBundled(),
+
+    'extensions.installBundled': async ({ id }) => {
+      const installed = await core.extensions.installBundled(id);
+      void context.plugins?.sync();
+      return installed;
+    },
+
     'extensions.install': async () => {
       const window = context.getWindow();
       const options = {

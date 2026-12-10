@@ -55,6 +55,7 @@ import {
   ConflictSnapshotRefSchema,
 } from './conflicts.js';
 import {
+  BundledExtensionSchema,
   ExtensionIdSchema,
   ExtensionInstallResultSchema,
   ExtensionRecordSchema,
@@ -848,6 +849,11 @@ export const rpcMethods = {
     result: ExtensionRecordSchema,
   },
   'extensions.remove': { params: z.object({ id: ExtensionIdSchema }), result: z.void() },
+  'extensions.listBundled': { params: empty, result: z.array(BundledExtensionSchema) },
+  'extensions.installBundled': {
+    params: z.object({ id: ExtensionIdSchema }),
+    result: ExtensionInstallResultSchema,
+  },
 
   'extensions.grantConsent': {
     params: z.object({ id: ExtensionIdSchema }),

@@ -25,6 +25,8 @@ export interface CoreOptions {
   fakeHarnessScript: string;
   /** Folder holding installed extension packages; defaults next to the database. */
   extensionsRoot?: string;
+  /** Folder holding the extension packages that ship with the app. */
+  bundledExtensionsRoot?: string;
   /** Version an extension's `engines.nest` range is checked against. */
   appVersion?: string;
   customCommand?: string;
@@ -92,6 +94,7 @@ export function createCore(options: CoreOptions): Core {
   const extensions = new ExtensionService({
     db,
     extensionsRoot: options.extensionsRoot ?? path.join(path.dirname(options.dbPath), 'extensions'),
+    bundledRoot: options.bundledExtensionsRoot,
     currentVersion: options.appVersion ?? '0.6.0',
     onEvent: emit,
   });

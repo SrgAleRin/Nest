@@ -44,6 +44,11 @@ const defaultWorktreesRoot = process.env.NEST_WORKTREES_ROOT?.trim() ?? '';
 const fakeHarnessScript = app.isPackaged
   ? path.join(process.resourcesPath, 'fake-harness.mjs')
   : path.resolve(app.getAppPath(), '../../scripts/fake-harness.mjs');
+// The extension packages that ship with the app: copied next to the executable
+// by the installer, and read from the repository in development.
+const bundledExtensionsRoot = app.isPackaged
+  ? path.join(process.resourcesPath, 'plugins')
+  : path.resolve(app.getAppPath(), '../../examples/plugins');
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -306,6 +311,7 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       worktreesRoot: defaultWorktreesRoot,
       fakeHarnessScript,
       extensionsRoot: path.join(userData, 'extensions'),
+      bundledExtensionsRoot,
       appVersion: app.getVersion(),
       customCommand: process.env.NEST_CUSTOM_COMMAND,
       // A plugin that appears, changes or goes away changes what may run, so

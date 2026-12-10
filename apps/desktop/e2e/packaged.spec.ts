@@ -20,6 +20,8 @@ const unpackedExe = path.join(appDir, 'release', 'win-unpacked', 'Nest.exe');
 const packagedExe = process.env.NEST_E2E_EXE ?? unpackedExe;
 const resourcesDir = path.join(path.dirname(packagedExe), 'resources');
 const fakeHarnessResource = path.join(resourcesDir, 'fake-harness.mjs');
+/** The package the installer ships in resources/plugins. */
+const bundledSystemMonitor = path.join(resourcesDir, 'plugins', 'system-monitor');
 /** The pilot plugins, shipped in the repository rather than in the bundle. */
 const examplesDir = path.resolve(__dirname, '..', '..', '..', 'examples', 'plugins');
 
@@ -52,6 +54,8 @@ test.afterAll(async () => {
 test('the packaged app starts, runs a PTY and keeps its database', async () => {
   test.skip(!existsSync(packagedExe), 'release/win-unpacked is missing: run pnpm dist first');
   expect(existsSync(fakeHarnessResource)).toBe(true);
+  // extraResources must carry the bundled package next to the executable.
+  expect(existsSync(path.join(bundledSystemMonitor, 'nest-plugin.json'))).toBe(true);
 
   // An Electron-based terminal (for example an agent harness) may export
   // ELECTRON_RUN_AS_NODE, which would turn Nest into a plain Node process.
@@ -60,6 +64,7 @@ test('the packaged app starts, runs a PTY and keeps its database', async () => {
 
   app = await electron.launch({
     executablePath: packagedExe,
+    ...(process.env.NEST_E2E_NO_SANDBOX === '1' ? { args: ['--no-sandbox'] } : {}),
     env: {
       ...env,
       NEST_USER_DATA: path.join(tempRoot, 'user-data'),
@@ -143,6 +148,7 @@ test('the packaged app runs sandboxed plugins behind the same boundary', async (
 
   const packaged = await electron.launch({
     executablePath: packagedExe,
+    ...(process.env.NEST_E2E_NO_SANDBOX === '1' ? { args: ['--no-sandbox'] } : {}),
     env: {
       ...env,
       NEST_USER_DATA: path.join(root, 'user-data'),
@@ -218,6 +224,82 @@ test('the packaged app runs sandboxed plugins behind the same boundary', async (
     await expect(probe).toContainText(/window\.nest: (absent|undefined)/);
     await expect(probe).toContainText(/direct fetch: (blocked|absent)/);
     await expect(probe).toContainText(/httpsRequest evil\.example\.com: rejected/);
+  } finally {
+    await packaged.close().catch(() => {});
+    app = null;
+  }
+});
+
+/**
+ * The bundled package, end to end in the packaged build.
+ *
+ * System Monitor ships inside `resources/plugins`, so Settings offers it before
+ * it is installed and a click installs it — no folder picker, no path outside
+ * the app. Everything after that is the same consent gate and live status bar
+ * the dev build shows, which is the point: the copy the installer placed there
+ * is a valid package with a working sandbox host.
+ */
+test('the packaged app installs the bundled System Monitor from Included with Nest', async () => {
+  test.skip(!existsSync(packagedExe), 'release/win-unpacked is missing: run pnpm dist first');
+  test.skip(
+    !existsSync(path.join(bundledSystemMonitor, 'nest-plugin.json')),
+    'bundled plugin missing',
+  );
+
+  const root = path.join(tempRoot, 'bundled');
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  const packaged = await electron.launch({
+    executablePath: packagedExe,
+    ...(process.env.NEST_E2E_NO_SANDBOX === '1' ? { args: ['--no-sandbox'] } : {}),
+    env: {
+      ...env,
+      NEST_USER_DATA: path.join(root, 'user-data'),
+      NEST_DB_PATH: path.join(root, 'nest.db'),
+      NEST_WORKTREES_ROOT: path.join(root, 'worktrees'),
+      NEST_FAKE_SESSION_DIR: path.join(root, 'fake-sessions'),
+      NEST_DISABLE_SINGLE_INSTANCE: '1',
+      NEST_DISABLE_TRAY: '1',
+      NEST_DISABLE_NOTIFICATIONS: '1',
+      NEST_DISABLE_UPDATES: '1',
+    },
+  });
+  app = packaged;
+
+  try {
+    await pinWideWindow(packaged);
+    const page = await packaged.firstWindow();
+    await page.waitForSelector('.app', { timeout: 60_000 });
+
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const modal = page.locator('.settings-modal');
+    await expect(modal).toBeVisible();
+    await modal.getByRole('tab', { name: 'Extensions', exact: true }).click();
+
+    // The package that shipped with the app is offered by name.
+    const offer = modal.locator('.extensions-bundled-item').filter({ hasText: 'System Monitor' });
+    await expect(offer).toBeVisible({ timeout: 60_000 });
+    await expect(offer.locator('.extensions-badge')).toHaveText('Bundled');
+    await offer.getByRole('button', { name: 'Install', exact: true }).click();
+
+    const row = modal.locator('.extensions-item').filter({ hasText: 'System Monitor' });
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    await expect(row.locator('.extensions-badge')).toHaveText('awaiting_consent');
+    await row.getByRole('button', { name: 'Approve & Enable' }).click();
+    await expect(row.locator('.extensions-badge')).toHaveText('active', { timeout: 60_000 });
+
+    await page.keyboard.press('Escape');
+    await expect(modal).toHaveCount(0);
+
+    // The live summary and the panel come from the installed copy.
+    const livePill = page.locator('.status-plugin-item').filter({ hasText: /CPU \d+% · RAM \d+%/ });
+    await expect(livePill).toHaveCount(1, { timeout: 60_000 });
+    const resourcesTab = page.locator('#right-tab-plugin-system-monitor-resources');
+    await expect(resourcesTab).toHaveAttribute('aria-selected', 'false');
+    await livePill.click();
+    await expect(resourcesTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.right-body .plugin-panel')).toContainText('System Resources');
   } finally {
     await packaged.close().catch(() => {});
     app = null;

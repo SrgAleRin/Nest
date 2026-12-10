@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AppInfo,
+  BundledExtension,
   ExtensionInstallResult,
   ExtensionRecord,
   PluginSettingValues,
@@ -82,7 +83,9 @@ type Handler = (
 /** The extension service the router talks to; every method is observed. */
 const extensions = {
   list: vi.fn(),
+  listBundled: vi.fn(),
   install: vi.fn(),
+  installBundled: vi.fn(),
   setEnabled: vi.fn(),
   remove: vi.fn(),
   grantConsent: vi.fn(),
@@ -214,7 +217,10 @@ beforeEach(() => {
   state.showOpenDialog.mockResolvedValue({ canceled: true, filePaths: [] });
   extensions.list.mockReset();
   extensions.list.mockReturnValue([]);
+  extensions.listBundled.mockReset();
+  extensions.listBundled.mockReturnValue([]);
   extensions.install.mockReset();
+  extensions.installBundled.mockReset();
   extensions.setEnabled.mockReset();
   extensions.remove.mockReset();
   extensions.grantConsent.mockReset();
@@ -452,6 +458,47 @@ describe('nest:rpc extensions', () => {
       router()(event(windowFrame), 'extensions.remove', { id: 'demo-sunset' }),
     ).resolves.toEqual({ ok: true, data: undefined });
     expect(extensions.remove).toHaveBeenCalledWith('demo-sunset');
+  });
+
+  it('lists the packages that ship with the app', async () => {
+    const systemMonitor: BundledExtension = {
+      id: 'system-monitor',
+      name: 'System Monitor',
+      version: '0.1.0',
+      description: null,
+      execution: 'sandbox',
+      capabilities: [{ kind: 'system:metrics' }],
+      installedVersion: null,
+      updateAvailable: false,
+    };
+    extensions.listBundled.mockResolvedValue([systemMonitor]);
+
+    await expect(router()(event(windowFrame), 'extensions.listBundled', {})).resolves.toEqual({
+      ok: true,
+      data: [systemMonitor],
+    });
+    expect(extensions.listBundled).toHaveBeenCalledTimes(1);
+  });
+
+  it('installs a bundled package and resynchronizes the runtime', async () => {
+    const installResult: ExtensionInstallResult = {
+      extension: demoPlugin,
+      replacedVersion: null,
+    };
+    extensions.installBundled.mockResolvedValue(installResult);
+
+    await expect(
+      router()(event(windowFrame), 'extensions.installBundled', { id: 'system-monitor' }),
+    ).resolves.toEqual({ ok: true, data: installResult });
+    expect(extensions.installBundled).toHaveBeenCalledWith('system-monitor');
+    expect(plugins.sync).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a bundled id that could be read as a path', async () => {
+    await expect(
+      router()(event(windowFrame), 'extensions.installBundled', { id: '../bad' }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
+    expect(extensions.installBundled).not.toHaveBeenCalled();
   });
 });
 

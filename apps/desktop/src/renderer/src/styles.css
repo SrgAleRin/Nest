@@ -10106,6 +10106,42 @@ code,
   gap: 4px;
 }
 
+/* Packages that ship with the app. They are offers rather than installed
+   packages, so they get their own container and item class. */
+.extensions-bundled {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.extensions-bundled-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.extensions-bundled-head .field-hint {
+  color: var(--dim);
+}
+
+.extensions-bundled-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.extensions-bundled-item .extensions-item-actions {
+  justify-content: flex-end;
+}
+
 .extensions-item {
   display: flex;
   flex-direction: column;

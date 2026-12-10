@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   ALLOWED_THEME_TOKENS,
+  BundledExtensionSchema,
   EXTENSION_MANIFEST_FILENAME,
   ExtensionManifestSchema,
   ExtensionRecordSchema,
   SemverSchema,
   ThemeFileSchema,
   ThemeTerminalPaletteSchema,
+  compareSemver,
   isSafeColor,
   satisfiesNestVersion,
 } from './extensions.js';
@@ -189,6 +191,80 @@ describe('satisfiesNestVersion', () => {
     }
     for (const current of ['', '0.6', 'v0.6.0', 'six']) {
       expect(satisfiesNestVersion('*', current)).toBe(false);
+    }
+  });
+});
+
+describe('compareSemver', () => {
+  it('returns zero for the same version', () => {
+    expect(compareSemver('1.2.3', '1.2.3')).toBe(0);
+    expect(compareSemver('0.0.0', '0.0.0')).toBe(0);
+  });
+
+  it('orders patch, minor and major bumps', () => {
+    expect(compareSemver('1.2.4', '1.2.3')).toBeGreaterThan(0);
+    expect(compareSemver('1.2.3', '1.2.4')).toBeLessThan(0);
+    expect(compareSemver('1.3.0', '1.2.9')).toBeGreaterThan(0);
+    expect(compareSemver('2.0.0', '1.99.99')).toBeGreaterThan(0);
+    expect(compareSemver('0.10.0', '0.9.9')).toBeGreaterThan(0);
+  });
+
+  it('orders prereleases below their release', () => {
+    expect(compareSemver('1.0.0', '1.0.0-rc.1')).toBeGreaterThan(0);
+    expect(compareSemver('1.0.0-rc.1', '1.0.0')).toBeLessThan(0);
+    expect(compareSemver('1.0.0-alpha', '1.0.0-beta')).toBeLessThan(0);
+    expect(compareSemver('1.0.0-beta.2', '1.0.0-beta.10')).toBeLessThan(0);
+    expect(compareSemver('1.0.0-alpha.1', '1.0.0-alpha')).toBeGreaterThan(0);
+  });
+
+  it('ignores build metadata', () => {
+    expect(compareSemver('1.2.3+build.7', '1.2.3+build.9')).toBe(0);
+    expect(compareSemver('1.2.4+abc', '1.2.3')).toBeGreaterThan(0);
+  });
+
+  it('returns null when either side is not a version', () => {
+    for (const value of ['', '1', '1.2', 'v1.2.3', 'latest', '1.2.3.4']) {
+      expect(compareSemver(value, '1.2.3')).toBeNull();
+      expect(compareSemver('1.2.3', value)).toBeNull();
+    }
+  });
+});
+
+describe('bundled extension', () => {
+  const bundled = {
+    id: 'acme-themes',
+    name: 'Acme Themes',
+    version: '1.2.3',
+    description: null,
+    execution: 'data',
+    capabilities: [],
+    installedVersion: null,
+    updateAvailable: false,
+  };
+
+  it('validates a bundled entry', () => {
+    expect(BundledExtensionSchema.safeParse(bundled).success).toBe(true);
+    expect(
+      BundledExtensionSchema.safeParse({
+        ...bundled,
+        execution: 'sandbox',
+        capabilities: [{ kind: 'storage:own' }],
+        installedVersion: '1.2.0',
+        updateAvailable: true,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('rejects a bad id, version, execution or capability', () => {
+    for (const patch of [
+      { id: '../evil' },
+      { version: '1.2' },
+      { execution: 'node' },
+      { name: '' },
+      { updateAvailable: 'yes' },
+      { capabilities: [{ kind: 'root' }] },
+    ]) {
+      expect(BundledExtensionSchema.safeParse({ ...bundled, ...patch }).success).toBe(false);
     }
   });
 });
