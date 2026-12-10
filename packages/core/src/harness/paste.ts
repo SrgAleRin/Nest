@@ -58,6 +58,42 @@ export function pasteSubmitDelayMs(
 }
 
 /**
+ * Default upper bound of the wait for a TUI to echo the pasted block, in
+ * milliseconds. An idle agent has an old `lastOutputAt`, so the settle cannot
+ * rely on silence alone: it must first see output that arrived after the write
+ * before a quiet window means anything.
+ */
+export const DEFAULT_PASTE_ECHO_MAX_WAIT_MS = 1200;
+
+/** UTF-16 units of pasted body that one extra millisecond of echo wait covers. */
+const PASTE_ECHO_BYTES_PER_MS = 32;
+
+/** Cap of the size-dependent part of the echo wait, so a huge prompt still submits. */
+const PASTE_ECHO_SIZE_CAP_MS = 600;
+
+/**
+ * How long to wait for a TUI to echo the pasted block before submitting anyway.
+ *
+ * A slow TUI (Copilot, dsh-tui) can take a few hundred milliseconds to paint the
+ * block, longer still for a large body, so this scales slightly with
+ * `bodyLength`. Once the echo arrived the caller still waits a quiet window; this
+ * is only the bound on the first render arriving at all, so a silent CLI never
+ * hangs. `baseMs <= 0` returns 0, which callers use to keep the write
+ * synchronous.
+ */
+export function pasteEchoWaitMs(
+  bodyLength: number,
+  baseMs: number = DEFAULT_PASTE_ECHO_MAX_WAIT_MS,
+): number {
+  if (baseMs <= 0) return 0;
+  const extra = Math.min(
+    Math.ceil(Math.max(0, bodyLength) / PASTE_ECHO_BYTES_PER_MS),
+    PASTE_ECHO_SIZE_CAP_MS,
+  );
+  return baseMs + extra;
+}
+
+/**
  * A block split into the bytes that go into the input and the keypress that
  * submits it.
  *
@@ -101,7 +137,7 @@ export function buildPaste(
 export function buildPasteChunks(
   text: string,
   mode: PasteInputMode,
-  options: { singleSubmission?: boolean } = {},
+  options: { singleSubmission?: boolean; submit?: boolean } = {},
 ): PasteChunks {
   const normalized = normalize(text);
   if (mode === 'bracketed-paste') {
@@ -109,7 +145,15 @@ export function buildPasteChunks(
     // 0.174.0 and Copilot CLI 1.0.116, a pasted `\n` does not continue the
     // prompt past the Enter, both CLIs trim it themselves, so the bytes the
     // caller composed are written unchanged.
-    return { body: `${PASTE_START}${normalized}${PASTE_END}`, submit: '\r' };
+    //
+    // A literal backslash right before the Enter is a line continuation for
+    // TUIs such as pi and Claude Code: they delete the `\` and insert a
+    // newline instead of submitting. A trailing space separates the two, but it
+    // only matters when the block is submitted, so a quick paste keeps the
+    // text exactly as composed.
+    const safe =
+      options.submit === false || !normalized.endsWith('\\') ? normalized : `${normalized} `;
+    return { body: `${PASTE_START}${safe}${PASTE_END}`, submit: '\r' };
   }
   if (options.singleSubmission) {
     // A line-mode harness treats literal newline or tab as a keypress.

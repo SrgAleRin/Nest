@@ -323,4 +323,20 @@ export const migrations: Migration[] = [
         CHECK (title_source IN ('default', 'auto', 'user'));
     `,
   },
+  {
+    id: 20,
+    name: 'comment_sent_metadata',
+    sql: `
+      -- Lifecycle of a saved note: when it last went to an agent and which
+      -- session received it. Editing the body clears the three columns, so an
+      -- edited note counts as unsent again and the "Send unsent" action picks
+      -- it up.
+
+      ALTER TABLE review_comments ADD COLUMN sent_at TEXT;
+      ALTER TABLE review_comments ADD COLUMN sent_session_id TEXT;
+      -- The session title is snapshotted on purpose: a tab is removed with its
+      -- task or on stop, and the sent line must stay readable afterwards.
+      ALTER TABLE review_comments ADD COLUMN sent_session_title TEXT;
+    `,
+  },
 ];

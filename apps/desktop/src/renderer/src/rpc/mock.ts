@@ -197,6 +197,9 @@ export function createMockClient(): NestClient {
       stale: false,
       excerpt: 'useEffect(() => { subscribe();',
       anchorMode: 'unstaged',
+      sentAt: null,
+      sentSessionId: null,
+      sentSessionTitle: null,
       createdAt: now,
       updatedAt: now,
       placement: { kind: 'inline' },
@@ -214,6 +217,9 @@ export function createMockClient(): NestClient {
       stale: false,
       excerpt: 'const pending = new Map<string, string>();',
       anchorMode: 'both',
+      sentAt: null,
+      sentSessionId: null,
+      sentSessionTitle: null,
       createdAt: now,
       updatedAt: now,
       placement: { kind: 'outside', reason: 'committed' },
@@ -2625,6 +2631,9 @@ export function createMockClient(): NestClient {
           stale: false,
           excerpt: null,
           anchorMode: (params.anchor as { mode?: DiffMode } | undefined)?.mode ?? null,
+          sentAt: null,
+          sentSessionId: null,
+          sentSessionTitle: null,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };
@@ -2635,7 +2644,13 @@ export function createMockClient(): NestClient {
       case 'comments.update': {
         const comment = comments.find((candidate) => candidate.id === params.commentId);
         if (!comment) return undefined;
-        if (typeof params.body === 'string') comment.body = params.body;
+        if (typeof params.body === 'string' && params.body !== comment.body) {
+          comment.body = params.body;
+          // An edited note is a different request, so it counts as unsent again.
+          comment.sentAt = null;
+          comment.sentSessionId = null;
+          comment.sentSessionTitle = null;
+        }
         if (params.status === 'open' || params.status === 'resolved')
           comment.status = params.status;
         comment.updatedAt = new Date().toISOString();
@@ -2663,9 +2678,64 @@ ${comment?.body ?? ''}
               candidate.status === 'running' ||
               candidate.status === 'idle'),
         );
-        return session
-          ? { sent: true, text }
-          : { sent: false, reason: 'no_active_session' as const, text };
+        if (!session) return { sent: false, reason: 'no_active_session' as const, text };
+        if (comment) {
+          comment.sentAt = new Date().toISOString();
+          comment.sentSessionId = session.id;
+          comment.sentSessionTitle = session.title;
+        }
+        return { sent: true, text };
+      }
+      case 'comments.markSent': {
+        const ids = new Set(params.commentIds as string[]);
+        const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined;
+        const sessionTitle =
+          typeof params.sessionTitle === 'string' ? params.sessionTitle : undefined;
+        const session = sessions.find((candidate) => candidate.id === sessionId);
+        const timestamp = new Date().toISOString();
+        let updated = 0;
+        for (const comment of comments) {
+          if (!ids.has(comment.id)) continue;
+          comment.sentAt = timestamp;
+          comment.sentSessionId = session?.id ?? sessionId ?? null;
+          comment.sentSessionTitle = sessionTitle ?? session?.title ?? null;
+          comment.updatedAt = timestamp;
+          updated += 1;
+        }
+        return { updated };
+      }
+      case 'comments.bulkAction': {
+        const stray = comments.filter(
+          (comment) =>
+            comment.taskId === params.taskId &&
+            (comment.stale ||
+              comment.placement.kind === 'stale' ||
+              (comment.placement.kind === 'outside' && comment.placement.reason === 'committed')),
+        );
+        const strayIds = new Set(stray.map((comment) => comment.id));
+        if (params.action === 'resolve_stale') {
+          const open = stray.filter((comment) => comment.status === 'open');
+          for (const comment of open) {
+            comment.status = 'resolved';
+            comment.updatedAt = new Date().toISOString();
+          }
+          return { affected: open.length };
+        }
+        if (params.action === 'clear_all') {
+          const affected = comments.filter((comment) => comment.taskId === params.taskId).length;
+          comments = comments.filter((comment) => comment.taskId !== params.taskId);
+          return { affected };
+        }
+        if (params.action === 'clear_resolved') {
+          const resolved = comments.filter(
+            (comment) => comment.taskId === params.taskId && comment.status === 'resolved',
+          );
+          const ids = new Set(resolved.map((comment) => comment.id));
+          comments = comments.filter((comment) => !ids.has(comment.id));
+          return { affected: resolved.length };
+        }
+        comments = comments.filter((comment) => !strayIds.has(comment.id));
+        return { affected: strayIds.size };
       }
       case 'comments.sendAll': {
         const open = comments.filter(
@@ -2687,9 +2757,15 @@ ${comment?.body ?? ''}
               candidate.status === 'running' ||
               candidate.status === 'idle'),
         );
-        return session
-          ? { count: open.length, sent: true, text }
-          : { count: open.length, sent: false, reason: 'no_active_session' as const, text };
+        if (!session)
+          return { count: open.length, sent: false, reason: 'no_active_session' as const, text };
+        const timestamp = new Date().toISOString();
+        for (const comment of open) {
+          comment.sentAt = timestamp;
+          comment.sentSessionId = session.id;
+          comment.sentSessionTitle = session.title;
+        }
+        return { count: open.length, sent: true, text };
       }
       default:
         throw new Error(`Mock does not implement ${method}`);

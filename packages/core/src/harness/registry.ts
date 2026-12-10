@@ -21,7 +21,7 @@ export interface HarnessRegistryOptions {
 }
 
 /** Profiles without confirmed bracketed-paste handling, also for stored sessions. */
-const PLAIN_LINE_IDS: ReadonlySet<string> = new Set(['shell', 'dsh', 'custom']);
+const PLAIN_LINE_IDS: ReadonlySet<string> = new Set(['shell', 'custom']);
 
 interface Definition {
   id: HarnessId;
@@ -94,7 +94,7 @@ export class HarnessRegistry {
         // profile the launcher exits with "--profile <name> is required".
         args: dshArgs,
         resumeArgs: this.dshProfile ? [...dshArgs, '--continue'] : [],
-        inputMode: 'line',
+        inputMode: 'bracketed-paste',
         source: 'builtin',
       },
       {

@@ -21,8 +21,10 @@ import {
   type DiscoveryResult,
 } from '../harness/discovery.js';
 import {
+  DEFAULT_PASTE_ECHO_MAX_WAIT_MS,
   DEFAULT_PASTE_SUBMIT_DELAY_MS,
   buildPasteChunks,
+  pasteEchoWaitMs,
   pasteSubmitDelayMs,
 } from '../harness/paste.js';
 import { HarnessRegistry } from '../harness/registry.js';
@@ -60,9 +62,10 @@ const MAX_SESSION_TITLE = 160;
 
 /**
  * Quiet window on the PTY output that marks the end of a TUI re-render of the
- * pasted block. The Enter is written once the agent has been silent this long.
+ * pasted block. The Enter is written once the agent has been silent this long,
+ * but only after the echo of the paste itself has been seen.
  */
-const PASTE_QUIET_MS = 80;
+export const DEFAULT_PASTE_QUIET_MS = 200;
 
 /** How often the pending submit re-checks the settle conditions. */
 const PASTE_SETTLE_POLL_MS = 40;
@@ -72,7 +75,7 @@ const PASTE_SETTLE_POLL_MS = 40;
  * (a spinner, a streaming status line) must never block the Enter forever, so
  * past this point the keypress goes out regardless.
  */
-const PASTE_QUIET_MAX_WAIT_MS = 900;
+const PASTE_QUIET_MAX_WAIT_MS = 1200;
 
 /**
  * Output batching. TUI agents emit many tiny escape sequences, so one IPC
@@ -136,6 +139,15 @@ export interface SessionServiceOptions {
    * keypress immediately, which tests use for determinism.
    */
   pasteSubmitDelayMs?: number;
+  /**
+   * Upper bound of the wait for the TUI to echo the pasted block before the
+   * submit keypress goes out anyway, in milliseconds. Defaults to
+   * `DEFAULT_PASTE_ECHO_MAX_WAIT_MS`, scaled down when `pasteSubmitDelayMs` is
+   * set to a small value (a test or a CLI that needs no real pause).
+   */
+  pasteEchoWaitMs?: number;
+  /** Quiet window on the output after the echo before the Enter, in ms. */
+  pasteQuietMs?: number;
 }
 
 interface DiscoveryState {
@@ -189,6 +201,12 @@ interface Runtime {
   pasteTimers: Map<NodeJS.Timeout, (delivered: boolean) => void>;
   /** Last time the PTY produced output, used as the settle signal. */
   lastOutputAt: number;
+  /**
+   * Number of output chunks the PTY produced over the life of the session.
+   * A paste captures it before its write so the settle can tell whether the
+   * block was echoed after the write, not merely whether the agent is silent.
+   */
+  outputSeq: number;
 }
 
 type BindOutcome = 'bound' | 'kept' | 'claimed';
@@ -220,6 +238,8 @@ export class SessionService {
   private readonly snapshotIntervalMs: number;
   private readonly snapshotBytes: number;
   private readonly pasteSubmitDelayMs: number;
+  private readonly pasteEchoWaitMs: number;
+  private readonly pasteQuietMs: number;
 
   constructor(
     private readonly db: Db,
@@ -233,6 +253,15 @@ export class SessionService {
     this.snapshotIntervalMs = options.snapshotIntervalMs ?? DEFAULT_SNAPSHOT_INTERVAL_MS;
     this.snapshotBytes = options.snapshotBytes ?? DEFAULT_SNAPSHOT_BYTES;
     this.pasteSubmitDelayMs = options.pasteSubmitDelayMs ?? DEFAULT_PASTE_SUBMIT_DELAY_MS;
+    // A caller that shortened the submit pause (a test, or a CLI that needs no
+    // real pause) also wants a shorter echo wait: the defaults are sized for a
+    // real TUI, and waiting the full bound there would only slow the test down.
+    this.pasteEchoWaitMs =
+      options.pasteEchoWaitMs ??
+      (this.pasteSubmitDelayMs === DEFAULT_PASTE_SUBMIT_DELAY_MS
+        ? DEFAULT_PASTE_ECHO_MAX_WAIT_MS
+        : Math.min(DEFAULT_PASTE_ECHO_MAX_WAIT_MS, Math.max(this.pasteSubmitDelayMs * 4, 120)));
+    this.pasteQuietMs = options.pasteQuietMs ?? DEFAULT_PASTE_QUIET_MS;
   }
 
   list(taskId?: string): Session[] {
@@ -808,6 +837,7 @@ export class SessionService {
       startedAt: Date.now(),
       pasteTimers: new Map(),
       lastOutputAt: Date.now(),
+      outputSeq: 0,
     };
     this.runtimes.set(sessionId, runtime);
     this.startSnapshotTimer(sessionId, runtime);
@@ -820,6 +850,7 @@ export class SessionService {
       const active = this.runtimes.get(sessionId);
       if (active !== runtime) return;
       active.lastOutputAt = Date.now();
+      active.outputSeq += 1;
       this.appendOutput(sessionId, active, data);
       if (!active.stopping && attention?.push(data)) {
         this.emit({ type: 'session:attention', sessionId });
@@ -920,8 +951,10 @@ export class SessionService {
    *
    * A `\r` in the same chunk as `CSI 201~`, or inside the paste burst a TUI
    * keeps open right after it, is absorbed as text instead of submitting the
-   * block, so the Enter waits for the minimum pause of
-   * `pasteSubmitDelayMs()` and then for the output of the session to go quiet.
+   * block, so the Enter waits in two phases: first for output that arrived
+   * after the write (an idle agent's old `lastOutputAt` proves nothing), then
+   * for a quiet window after the last of it. Both waits are bounded, so a
+   * silent CLI or a spinner still submits.
    */
   private writeTextAndSettle(
     sessionId: string,
@@ -938,6 +971,10 @@ export class SessionService {
       this.nudgeDiscovery(sessionId);
       return Promise.resolve(true);
     }
+    // Captured before the write: the settle must see output that arrived after
+    // this point, otherwise an idle agent's stale `lastOutputAt` would look
+    // quiet and the Enter would land in the middle of paste ingestion.
+    const outputSeqBeforeWrite = runtime.outputSeq;
     runtime.pty.write(chunks.body);
     this.nudgeDiscovery(sessionId);
     const submit = chunks.submit;
@@ -945,9 +982,16 @@ export class SessionService {
     if (this.pasteSubmitDelayMs <= 0) return Promise.resolve(this.writeSubmit(runtime, submit));
 
     const floorMs = pasteSubmitDelayMs(chunks.body.length, this.pasteSubmitDelayMs);
+    const echoWaitMs = pasteEchoWaitMs(chunks.body.length, this.pasteEchoWaitMs);
     return new Promise<boolean>((resolve) => {
       const startedAt = Date.now();
-      const deadline = startedAt + floorMs + PASTE_QUIET_MAX_WAIT_MS;
+      // The first render of the block must arrive before the quiet window can
+      // mean anything; a silent CLI submits when this bound is reached.
+      const echoDeadline = startedAt + Math.max(floorMs, echoWaitMs);
+      // Anchored to the echo, not to the write: a TUI that echoes near the echo
+      // deadline must still get its full quiet window, and a continuously
+      // drawing one is bounded from the echo. Null until the echo is seen.
+      let quietDeadline: number | null = null;
       let done = false;
 
       // Settles the caller once, whether the Enter was written or the session
@@ -960,7 +1004,7 @@ export class SessionService {
         resolve(delivered);
       };
 
-      // One poll for both conditions: the minimum pause and the quiet window.
+      // One poll for the minimum pause, the echo and the quiet window.
       const timer = setInterval(() => {
         const active = this.runtimes.get(sessionId);
         if (active !== runtime || runtime.stopping) {
@@ -968,8 +1012,18 @@ export class SessionService {
           return;
         }
         const now = Date.now();
-        const quiet = now - runtime.lastOutputAt >= PASTE_QUIET_MS;
-        if (now - startedAt >= floorMs && (quiet || now >= deadline)) {
+        if (now - startedAt < floorMs) return;
+        const sawEcho = runtime.outputSeq !== outputSeqBeforeWrite;
+        if (sawEcho) {
+          // Never shorter than the quiet window itself, so an echo close to the
+          // old bound cannot cut the quiet window short.
+          quietDeadline ??= Math.max(
+            now + PASTE_QUIET_MAX_WAIT_MS,
+            runtime.lastOutputAt + this.pasteQuietMs,
+          );
+          const quiet = now - runtime.lastOutputAt >= this.pasteQuietMs;
+          if (quiet || now >= quietDeadline) finish(this.writeSubmit(runtime, submit));
+        } else if (now >= echoDeadline) {
           finish(this.writeSubmit(runtime, submit));
         }
       }, PASTE_SETTLE_POLL_MS);

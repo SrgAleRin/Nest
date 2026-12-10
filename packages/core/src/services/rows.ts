@@ -85,6 +85,10 @@ export interface CommentRow {
   anchor_base: string | null;
   /** 1 when the note came from the staged side of a `both` view. */
   anchor_staged: number;
+  /** When the note last went to an agent; null when unsent or edited since. */
+  sent_at: string | null;
+  sent_session_id: string | null;
+  sent_session_title: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -170,6 +174,9 @@ export function toComment(row: CommentRow): ReviewComment {
     stale: false,
     excerpt: row.anchor_text,
     anchorMode: toDiffMode(row.anchor_mode),
+    sentAt: row.sent_at ?? null,
+    sentSessionId: row.sent_session_id ?? null,
+    sentSessionTitle: row.sent_session_title ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

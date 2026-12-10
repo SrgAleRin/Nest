@@ -49,7 +49,15 @@ describe('baseline migration', () => {
     const commentColumns = (
       db.prepare('PRAGMA table_info(review_comments)').all() as Array<{ name: string }>
     ).map((row) => row.name);
-    expect(commentColumns).toEqual(expect.arrayContaining(['end_line', 'anchor_text']));
+    expect(commentColumns).toEqual(
+      expect.arrayContaining([
+        'end_line',
+        'anchor_text',
+        'sent_at',
+        'sent_session_id',
+        'sent_session_title',
+      ]),
+    );
 
     // Removal and archive look a session up by task and status.
     const indexRows = db

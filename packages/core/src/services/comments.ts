@@ -3,6 +3,7 @@ import {
   newId,
   nowIso,
   sanitizeTerminalText,
+  type CommentBulkAction,
   type CommentOutsideReason,
   type CommentPlacement,
   type CommentSide,
@@ -194,9 +195,27 @@ export class CommentsService {
 
   update(commentId: string, patch: { body?: string; status?: CommentStatus }): ReviewComment {
     const existing = this.get(commentId);
+    const body = patch.body ?? existing.body;
+    const status = patch.status ?? existing.status;
+    const timestamp = nowIso();
+    if (body === existing.body) {
+      // Only the status moved: the note was already sent to that agent.
+      this.db
+        .prepare('UPDATE review_comments SET status = ?, updated_at = ? WHERE id = ?')
+        .run(status, timestamp, commentId);
+      return this.get(commentId);
+    }
+
+    // An edited body is a different request, so the sent state is cleared: the
+    // note counts as unsent again and `Send unsent` picks it up.
     this.db
-      .prepare('UPDATE review_comments SET body = ?, status = ?, updated_at = ? WHERE id = ?')
-      .run(patch.body ?? existing.body, patch.status ?? existing.status, nowIso(), commentId);
+      .prepare(
+        `UPDATE review_comments
+           SET body = ?, status = ?, updated_at = ?,
+               sent_at = NULL, sent_session_id = NULL, sent_session_title = NULL
+         WHERE id = ?`,
+      )
+      .run(body, status, timestamp, commentId);
     return this.get(commentId);
   }
 
@@ -245,7 +264,76 @@ export class CommentsService {
       if (!(error instanceof NestError) || error.code !== 'session_not_running') throw error;
       return { sent: false, reason: 'session_not_running', text };
     }
+    this.markSent({
+      commentIds: [comment.id],
+      sessionId: target.id,
+      sessionTitle: target.title,
+    });
     return { sent: true, text };
+  }
+
+  /**
+   * Records that these notes reached an agent. The title is stored next to the
+   * id because a session tab can be gone long before the note is.
+   */
+  markSent(input: {
+    commentIds: readonly string[];
+    sessionId?: string | undefined;
+    sessionTitle?: string | undefined;
+  }): { updated: number } {
+    const commentIds = [...new Set(input.commentIds)];
+    if (commentIds.length === 0) return { updated: 0 };
+
+    const sessionTitle = input.sessionTitle ?? this.sessionTitle(input.sessionId);
+    const timestamp = nowIso();
+    const statement = this.db.prepare(
+      `UPDATE review_comments
+         SET sent_at = ?, sent_session_id = ?, sent_session_title = ?, updated_at = ?
+       WHERE id = ?`,
+    );
+    // One transaction for the whole batch: WAL would otherwise fsync per row.
+    return this.inTransaction(() => {
+      let updated = 0;
+      for (const commentId of commentIds) {
+        const result = statement.run(
+          timestamp,
+          input.sessionId ?? null,
+          sessionTitle,
+          timestamp,
+          commentId,
+        );
+        updated += Number(result.changes);
+      }
+      return { updated };
+    });
+  }
+
+  /** Runs synchronous row writes as one atomic batch. */
+  private inTransaction<T>(work: () => T): T {
+    this.db.exec('BEGIN');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // preserve original error
+      }
+      throw error;
+    }
+  }
+
+  /** Title of a live session, or null when it is gone; never a hard failure. */
+  private sessionTitle(sessionId: string | undefined): string | null {
+    if (sessionId === undefined) return null;
+    try {
+      return this.sessions.get(sessionId).title;
+    } catch (error) {
+      if (!(error instanceof NestError) || error.code !== 'session_not_found') throw error;
+      return null;
+    }
   }
 
   async sendAll(
@@ -284,7 +372,62 @@ export class CommentsService {
       if (!(error instanceof NestError) || error.code !== 'session_not_running') throw error;
       return { count, sent: false, reason: 'session_not_running', text };
     }
+    this.markSent({
+      commentIds: comments.map((comment) => comment.id),
+      sessionId: target.id,
+      sessionTitle: target.title,
+    });
     return { count, sent: true, text };
+  }
+
+  /**
+   * Cleanup of a task's notes in bulk: resolve or delete the ones whose hunk
+   * left the current view, or drop every note of the task.
+   */
+  async bulkAction(input: {
+    taskId: string;
+    action: CommentBulkAction;
+    mode?: DiffMode | undefined;
+  }): Promise<{ affected: number }> {
+    this.tasks.get(input.taskId);
+
+    if (input.action === 'clear_all' || input.action === 'clear_resolved') {
+      const sql =
+        input.action === 'clear_all'
+          ? 'DELETE FROM review_comments WHERE task_id = ?'
+          : "DELETE FROM review_comments WHERE task_id = ? AND status = 'resolved'";
+      const res = this.db.prepare(sql).run(input.taskId);
+      return { affected: Number(res.changes) };
+    }
+
+    const comments = await this.list(input.taskId, { mode: input.mode });
+    const stray = comments.filter(isStrayComment);
+    if (input.action === 'resolve_stale') {
+      const open = stray.filter((comment) => comment.status === 'open');
+      if (open.length === 0) return { affected: 0 };
+      const timestamp = nowIso();
+      const statement = this.db.prepare(
+        "UPDATE review_comments SET status = 'resolved', updated_at = ? WHERE id = ?",
+      );
+      return this.inTransaction(() => {
+        let affected = 0;
+        for (const comment of open) {
+          affected += Number(statement.run(timestamp, comment.id).changes);
+        }
+        return { affected };
+      });
+    }
+
+    // `clear_stale`: the hunk is gone from the view, so the note goes too.
+    if (stray.length === 0) return { affected: 0 };
+    const remove = this.db.prepare('DELETE FROM review_comments WHERE id = ?');
+    return this.inTransaction(() => {
+      let affected = 0;
+      for (const comment of stray) {
+        affected += Number(remove.run(comment.id).changes);
+      }
+      return { affected };
+    });
   }
 
   /** Comparison a new note is anchored against; `both` when the caller omits it. */
@@ -496,4 +639,17 @@ export function formatSendText(comment: ReviewComment): string {
 
 export function formatRange(comment: Pick<ReviewComment, 'line' | 'endLine'>): string {
   return comment.endLine > comment.line ? `${comment.line}-${comment.endLine}` : `${comment.line}`;
+}
+
+/**
+ * True when a listed note no longer sits on the viewed patch: the anchored text
+ * is gone, or the hunk is already in history (committed). A hunk that only
+ * moved into the index is not stray: the note is still reachable and sendable.
+ */
+function isStrayComment(comment: CommentView): boolean {
+  return (
+    comment.stale ||
+    comment.placement.kind === 'stale' ||
+    (comment.placement.kind === 'outside' && comment.placement.reason === 'committed')
+  );
 }

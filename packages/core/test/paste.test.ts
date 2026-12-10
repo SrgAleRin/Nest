@@ -6,7 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { newId, nowIso } from '@nest/shared';
 import { migrate, openDatabase, type Db } from '../src/db/database.js';
 import { HarnessDiscovery } from '../src/harness/discovery.js';
-import { buildPaste, buildPasteChunks, pasteSubmitDelayMs } from '../src/harness/paste.js';
+import {
+  buildPaste,
+  buildPasteChunks,
+  pasteEchoWaitMs,
+  pasteSubmitDelayMs,
+} from '../src/harness/paste.js';
 import { HarnessRegistry } from '../src/harness/registry.js';
 import { ProjectService } from '../src/services/projects.js';
 import { SessionService, type PtyProcess } from '../src/services/sessions.js';
@@ -79,7 +84,9 @@ afterEach(() => {
   for (const step of cleanup.splice(0).reverse()) step();
 });
 
-function createFixture(options: { pasteSubmitDelayMs?: number } = {}): Fixture {
+function createFixture(
+  options: { pasteSubmitDelayMs?: number; pasteEchoWaitMs?: number; pasteQuietMs?: number } = {},
+): Fixture {
   const root = mkdtempSync(path.join(os.tmpdir(), 'nest-paste-'));
   const db = openDatabase(path.join(root, 'nest.db'));
   migrate(db);
@@ -121,6 +128,10 @@ function createFixture(options: { pasteSubmitDelayMs?: number } = {}): Fixture {
       ...(options.pasteSubmitDelayMs === undefined
         ? {}
         : { pasteSubmitDelayMs: options.pasteSubmitDelayMs }),
+      ...(options.pasteEchoWaitMs === undefined
+        ? {}
+        : { pasteEchoWaitMs: options.pasteEchoWaitMs }),
+      ...(options.pasteQuietMs === undefined ? {} : { pasteQuietMs: options.pasteQuietMs }),
       spawnPty: () => {
         const pty = new FakePty();
         ptys.push(pty);
@@ -163,6 +174,16 @@ describe('multi-line paste', () => {
     expect(pasteSubmitDelayMs(5000, -1)).toBe(0);
   });
 
+  it('scales the echo wait and disables it without a pause', () => {
+    // The echo wait bounds how long a silent or slow CLI can delay the Enter.
+    expect(pasteEchoWaitMs(0, 1200)).toBe(1200);
+    expect(pasteEchoWaitMs(32 * 10, 1200)).toBe(1210);
+    expect(pasteEchoWaitMs(10 * 1024 * 1024, 1200)).toBe(1800);
+    // No pause means the keypress is written synchronously, echo or not.
+    expect(pasteEchoWaitMs(5000, 0)).toBe(0);
+    expect(pasteEchoWaitMs(5000, -1)).toBe(0);
+  });
+
   it('falls back to plain submitted lines without escape sequences', () => {
     expect(buildPaste('one\ntwo\n', 'line')).toBe('one\rtwo\r');
     // Blank lines would submit an empty input, so they are dropped.
@@ -179,8 +200,9 @@ describe('multi-line paste', () => {
     expect(harnesses.inputMode('codex')).toBe('bracketed-paste');
     // No confirmed bracketed-paste handling: plain lines.
     expect(harnesses.inputMode('shell')).toBe('line');
-    expect(harnesses.inputMode('dsh')).toBe('line');
     expect(harnesses.inputMode('custom')).toBe('line');
+    // Live testing of dsh-tui confirms it enables bracketed paste.
+    expect(harnesses.inputMode('dsh')).toBe('bracketed-paste');
     // A stored session whose profile is gone: generic ids keep plain lines,
     // anything else keeps the common case.
     expect(harnesses.inputMode('custom')).toBe('line');
@@ -197,6 +219,23 @@ describe('multi-line paste', () => {
       body: '\x1b[200~a\nbc\x1b[201~',
       submit: '\r',
     });
+  });
+
+  it('separates a trailing backslash from the Enter so it submits', () => {
+    // A TUI reads `\` immediately before the Enter as line continuation: it
+    // deletes the backslash and inserts a newline instead of submitting.
+    expect(buildPasteChunks('path\\', 'bracketed-paste')).toEqual({
+      body: '\x1b[200~path\\ \x1b[201~',
+      submit: '\r',
+    });
+    expect(buildPaste('path\\', 'bracketed-paste')).toBe('\x1b[200~path\\ \x1b[201~\r');
+    // A quick paste never submits, so it keeps the text exactly as composed.
+    expect(buildPasteChunks('path\\', 'bracketed-paste', { submit: false })).toEqual({
+      body: '\x1b[200~path\\\x1b[201~',
+      submit: '\r',
+    });
+    // Text without a trailing backslash is completely unchanged.
+    expect(buildPaste('path/', 'bracketed-paste')).toBe('\x1b[200~path/\x1b[201~\r');
   });
 
   it('splits a line-mode block according to the submission mode', () => {
@@ -224,6 +263,78 @@ describe('multi-line paste', () => {
     expect(pty.written).toEqual([body]);
     await waitFor(() => pty.written.length === 2);
     expect(pty.written).toEqual([body, '\r']);
+  });
+
+  it('waits for the paste echo even when the agent has been idle', async () => {
+    const fixture = createFixture({ pasteSubmitDelayMs: 30 });
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    const body = `\x1b[200~${NOTE}\x1b[201~`;
+
+    // An idle agent has an old `lastOutputAt`: silence alone must not submit.
+    await sleep(300);
+    fixture.sessions.writeText(session.id, NOTE);
+    expect(pty.written).toEqual([body]);
+
+    // The first render arrives only after the floor, so the Enter must wait for
+    // it and for a full quiet window after it instead of firing on stale state.
+    await sleep(60);
+    expect(pty.written).toEqual([body]);
+    pty.emit('\x1b[2Kecho');
+    await sleep(80);
+    expect(pty.written).toEqual([body]);
+    await waitFor(() => pty.written.length === 2, 2000);
+    expect(pty.written).toEqual([body, '\r']);
+  });
+
+  it('still gives a late echo its full quiet window instead of cutting it short', async () => {
+    // The echo bound is larger than the old quiet cap, so a slow TUI can echo
+    // after the old write-anchored bound. The quiet window is anchored to the
+    // echo now, so it must still get its full length.
+    const fixture = createFixture({
+      pasteSubmitDelayMs: 30,
+      pasteEchoWaitMs: 1500,
+      pasteQuietMs: 200,
+    });
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    const body = `\x1b[200~${NOTE}\x1b[201~`;
+
+    fixture.sessions.writeText(session.id, NOTE);
+    expect(pty.written).toEqual([body]);
+    // The first render lands after the old bound (floor + the 1200 ms cap), so
+    // the previous code fired the Enter at once and skipped the quiet window.
+    await sleep(1300);
+    expect(pty.written).toEqual([body]);
+    const echoedAt = Date.now();
+    pty.emit('\x1b[2Kecho');
+
+    // Still waiting a full quiet window after the echo, not submitting at once.
+    await sleep(120);
+    expect(pty.written).toEqual([body]);
+    await waitFor(() => pty.written.length === 2, 2000);
+    expect(pty.written).toEqual([body, '\r']);
+    expect(Date.now() - echoedAt).toBeGreaterThanOrEqual(150);
+  });
+
+  it('submits after the echo deadline when the agent never echoes the paste', async () => {
+    const fixture = createFixture({ pasteSubmitDelayMs: 30, pasteEchoWaitMs: 150 });
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    const body = `\x1b[200~${NOTE}\x1b[201~`;
+
+    const startedAt = Date.now();
+    fixture.sessions.writeText(session.id, NOTE);
+    expect(pty.written).toEqual([body]);
+
+    // A silent PTY must not hang the prompt: the bounded echo wait releases it.
+    await waitFor(() => pty.written.length === 2, 2000);
+    expect(pty.written).toEqual([body, '\r']);
+    // It waited for the echo bound, not merely for the (shorter) floor.
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(120);
   });
 
   it('holds the Enter while the agent keeps re-rendering the pasted block', async () => {

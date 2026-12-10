@@ -188,6 +188,7 @@ describe('project removal', () => {
       idleTimer: null,
       pasteTimers: new Map(),
       pty: { kill: () => {} },
+      outputSeq: 0,
     });
 
     const failure = await core.projects.remove(other.project.id).then(

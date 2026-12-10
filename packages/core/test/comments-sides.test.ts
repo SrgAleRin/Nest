@@ -280,3 +280,275 @@ describe('A7 · a note outside the current patch stays live and sendable', () =>
     expect(unavailable).toEqual({ ...result, sent: false, reason: 'session_not_running' });
   });
 });
+
+/**
+ * Lifecycle of a note: unsent, sent to an agent, back to unsent when its body
+ * is edited, plus the bulk cleanup of notes whose hunk left the view.
+ */
+describe('note lifecycle and bulk cleanup', () => {
+  const lifeRoot = path.join(tempRoot, 'lifecycle');
+  const lifeRepo = path.join(lifeRoot, 'repo');
+  const lifeDb = path.join(lifeRoot, 'nest.db');
+  const lifeFile = 'notes.txt';
+  let live: Core;
+  let lifeTaskId = '';
+
+  function lifeGit(args: string[]): string {
+    return execFileSync('git', args, { cwd: lifeRepo, encoding: 'utf8', windowsHide: true }).trim();
+  }
+
+  function writeLife(lines: string[]): void {
+    writeFileSync(path.join(lifeRepo, lifeFile), `${lines.join('\n')}\n`, 'utf8');
+  }
+
+  function openLife(): Core {
+    process.env.NEST_AUTO_RESUME = '0';
+    return createCore({
+      dbPath: lifeDb,
+      worktreesRoot: path.join(lifeRoot, 'worktrees'),
+      fakeHarnessScript,
+      sessions: {
+        snapshotIntervalMs: 0,
+        pasteSubmitDelayMs: 0,
+        spawnPty: () => {
+          const pty = new FakePty();
+          ptys.push(pty);
+          return pty;
+        },
+      },
+    });
+  }
+
+  /** Creates a note on a workspace line of the unstaged view. */
+  async function noteOn(line: number, body: string) {
+    return live.comments.create({
+      taskId: lifeTaskId,
+      filePath: lifeFile,
+      line,
+      side: 'new',
+      body,
+      anchor: { mode: 'unstaged' },
+    });
+  }
+
+  beforeAll(async () => {
+    mkdirSync(lifeRepo, { recursive: true });
+    lifeGit(['init', '-b', 'main']);
+    lifeGit(['config', 'user.name', 'Nest']);
+    lifeGit(['config', 'user.email', 'nest@example.com']);
+    writeLife(['one', 'two', 'three']);
+    lifeGit(['add', '-A']);
+    lifeGit(['commit', '-m', 'init']);
+
+    live = openLife();
+    const { project } = await live.projects.add(lifeRepo);
+    lifeTaskId = live.tasks.ensureCheckout(project.id).id;
+  });
+
+  afterAll(() => {
+    live.close();
+    delete process.env.NEST_AUTO_RESUME;
+  });
+
+  it('starts every new note unsent', async () => {
+    writeLife(['one', 'two', 'three', 'four']);
+    const note = await noteOn(4, 'Does four belong here?');
+    expect(note).toMatchObject({ sentAt: null, sentSessionId: null, sentSessionTitle: null });
+  });
+
+  it('records the session when one note is sent', async () => {
+    const [note] = await live.comments.list(lifeTaskId, { mode: 'unstaged' });
+    const session = await live.sessions.start({ taskId: lifeTaskId, harnessId: 'fake' });
+    const result = live.comments.send(note!.id, session.id);
+    expect(result.sent).toBe(true);
+
+    const sent = live.comments.get(note!.id);
+    expect(sent.sentAt).toBeTruthy();
+    expect(sent.sentSessionId).toBe(session.id);
+    expect(sent.sentSessionTitle).toBe(session.title);
+  });
+
+  it('records the session for every note in one paste', async () => {
+    writeLife(['one', 'two', 'three', 'four', 'five']);
+    await noteOn(5, 'Is five covered by a test?');
+    const session = await live.sessions.start({ taskId: lifeTaskId, harnessId: 'fake' });
+    const result = await live.comments.sendAll(lifeTaskId, session.id);
+    expect(result.sent).toBe(true);
+
+    const open = (await live.comments.list(lifeTaskId)).filter(
+      (comment) => comment.status === 'open',
+    );
+    expect(open.length).toBeGreaterThanOrEqual(2);
+    for (const comment of open) {
+      expect(comment.sentAt).toBeTruthy();
+      expect(comment.sentSessionId).toBe(session.id);
+      expect(comment.sentSessionTitle).toBe(session.title);
+    }
+  });
+
+  it('marks several notes sent at once and keeps it across a restart', async () => {
+    const ids = (await live.comments.list(lifeTaskId)).map((comment) => comment.id);
+    const result = live.comments.markSent({ commentIds: ids, sessionTitle: 'pi #1' });
+    expect(result.updated).toBe(ids.length);
+
+    live.close();
+    live = openLife();
+    const reopened = await live.comments.list(lifeTaskId);
+    for (const comment of reopened) {
+      expect(comment.sentAt).toBeTruthy();
+      expect(comment.sentSessionTitle).toBe('pi #1');
+    }
+  });
+
+  it('clears the sent state only when the body changes', async () => {
+    const [note] = await live.comments.list(lifeTaskId);
+    const resolved = live.comments.update(note!.id, { status: 'resolved' });
+    expect(resolved.status).toBe('resolved');
+    expect(resolved.sentAt).toBe(note!.sentAt);
+    expect(resolved.sentSessionTitle).toBe('pi #1');
+
+    const edited = live.comments.update(note!.id, { body: 'Rewritten request' });
+    expect(edited).toMatchObject({
+      status: 'resolved',
+      body: 'Rewritten request',
+      sentAt: null,
+      sentSessionId: null,
+      sentSessionTitle: null,
+    });
+    live.comments.update(note!.id, { status: 'open' });
+  });
+
+  /** Creates a tracked-then-committed file, then a note on a change of it. */
+  async function committedNote(file: string, body: string) {
+    writeFileSync(path.join(lifeRepo, file), 'alpha\nbeta\n', 'utf8');
+    lifeGit(['add', '-A']);
+    lifeGit(['commit', '-m', `add ${file}`]);
+    writeFileSync(path.join(lifeRepo, file), 'alpha\nbeta\ngamma\n', 'utf8');
+    const note = await live.comments.create({
+      taskId: lifeTaskId,
+      filePath: file,
+      line: 3,
+      side: 'new',
+      body,
+      anchor: { mode: 'unstaged' },
+    });
+    lifeGit(['add', '-A']);
+    lifeGit(['commit', '-m', `${file} gamma`]);
+    return note;
+  }
+
+  it('resolves the notes whose hunk left the view and keeps the live ones open', async () => {
+    // This note is in history now: its file has no local change left.
+    const committed = await committedNote('old.txt', 'Is gamma needed?');
+    const listed = (await live.comments.list(lifeTaskId, { mode: 'unstaged' })).find(
+      (comment) => comment.id === committed.id,
+    );
+    expect(listed?.placement).toEqual({ kind: 'outside', reason: 'committed' });
+
+    // A note on a fresh line stays inline, one whose line disappears goes stale.
+    writeLife(['one', 'two', 'three', 'four', 'five', 'six', 'seven']);
+    const inline = await noteOn(6, 'Six is on screen');
+    const stale = await noteOn(7, 'Seven disappears');
+
+    // A note whose hunk moved into the index while the file keeps an unstaged
+    // hunk is off-patch as `staged`, not stale: it must stay open.
+    writeFileSync(path.join(lifeRepo, 'mix.txt'), 'a\nb\n', 'utf8');
+    lifeGit(['add', '-A']);
+    lifeGit(['commit', '-m', 'mix file']);
+    writeFileSync(path.join(lifeRepo, 'mix.txt'), 'a\nb\nd\n', 'utf8');
+    const stagedOnly = await live.comments.create({
+      taskId: lifeTaskId,
+      filePath: 'mix.txt',
+      line: 3,
+      side: 'new',
+      body: 'd is staged',
+      anchor: { mode: 'unstaged' },
+    });
+    lifeGit(['add', 'mix.txt']);
+    writeFileSync(path.join(lifeRepo, 'mix.txt'), 'a\nb\nd\ne\n', 'utf8');
+
+    writeLife(['one', 'two', 'three', 'four', 'five', 'six']);
+    expect(
+      (await live.comments.list(lifeTaskId, { mode: 'unstaged' })).find(
+        (comment) => comment.id === stale.id,
+      )?.placement,
+    ).toEqual({ kind: 'stale' });
+
+    const { affected } = await live.comments.bulkAction({
+      taskId: lifeTaskId,
+      action: 'resolve_stale',
+      mode: 'unstaged',
+    });
+    expect(affected).toBe(2);
+    expect(live.comments.get(committed.id).status).toBe('resolved');
+    expect(live.comments.get(stale.id).status).toBe('resolved');
+    expect(live.comments.get(inline.id).status).toBe('open');
+    // A note whose hunk merely moved into the index is not stale: it stays open.
+    expect(live.comments.get(stagedOnly.id).status).toBe('open');
+  });
+
+  it('clears the resolved notes and keeps the open ones', async () => {
+    const before = await live.comments.list(lifeTaskId);
+    const resolved = before.filter((comment) => comment.status === 'resolved');
+    expect(resolved.length).toBe(2);
+
+    const { affected } = await live.comments.bulkAction({
+      taskId: lifeTaskId,
+      action: 'clear_resolved',
+    });
+    expect(affected).toBe(resolved.length);
+    const after = await live.comments.list(lifeTaskId);
+    expect(after.every((comment) => comment.status === 'open')).toBe(true);
+    for (const comment of resolved) {
+      expect(after.map((item) => item.id)).not.toContain(comment.id);
+    }
+  });
+
+  it('clears the stale notes and keeps the ones on the patch', async () => {
+    const committed = await committedNote('gone.txt', 'z is in history');
+    writeLife(['one', 'two', 'three', 'four', 'five', 'six', 'eight']);
+    const inline = await noteOn(7, 'Eight is on screen');
+
+    const { affected } = await live.comments.bulkAction({
+      taskId: lifeTaskId,
+      action: 'clear_stale',
+      mode: 'unstaged',
+    });
+    expect(affected).toBeGreaterThanOrEqual(1);
+    const after = await live.comments.list(lifeTaskId, { mode: 'unstaged' });
+    expect(after.map((comment) => comment.id)).toContain(inline.id);
+    expect(after.map((comment) => comment.id)).not.toContain(committed.id);
+  });
+
+  it('clears every note of the task', async () => {
+    const { affected } = await live.comments.bulkAction({
+      taskId: lifeTaskId,
+      action: 'clear_all',
+    });
+    expect(affected).toBeGreaterThanOrEqual(1);
+    expect(await live.comments.list(lifeTaskId)).toEqual([]);
+  });
+
+  it('reports an unknown task instead of touching another one', async () => {
+    await expect(
+      live.comments.bulkAction({ taskId: 'missing-task', action: 'clear_all' }),
+    ).rejects.toMatchObject({ code: 'task_not_found' });
+  });
+
+  it('marks a whole batch in one transaction and counts only real rows', async () => {
+    await noteOn(7, 'Eight again');
+    await noteOn(7, 'And a second one');
+    const ids = (await live.comments.list(lifeTaskId)).map((comment) => comment.id);
+    expect(ids.length).toBeGreaterThanOrEqual(2);
+
+    const { updated } = live.comments.markSent({
+      commentIds: [...ids, 'missing-comment'],
+      sessionTitle: 'pi #2',
+    });
+    expect(updated).toBe(ids.length);
+    // One timestamp for the batch: the rows are written together, not one by one.
+    const stamps = new Set(ids.map((id) => live.comments.get(id).sentAt));
+    expect(stamps.size).toBe(1);
+    for (const id of ids) expect(live.comments.get(id).sentSessionTitle).toBe('pi #2');
+  });
+});

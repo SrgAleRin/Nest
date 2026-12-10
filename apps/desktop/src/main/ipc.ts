@@ -281,7 +281,15 @@ export function registerIpc(context: IpcContext): void {
     'git.conflict.stage': ({ taskId, path, expectedSnapshot }) =>
       core.git.stageConflict(taskId, path, expectedSnapshot),
 
-    'git.conflict.delegate': ({ taskId, sessionId, mode, operation, paths, instruction, blocks }) => {
+    'git.conflict.delegate': async ({
+      taskId,
+      sessionId,
+      mode,
+      operation,
+      paths,
+      instruction,
+      blocks,
+    }) => {
       const task = core.tasks.get(taskId);
       // The prompt is built before the session is checked, so a refusal can
       // still show the user exactly what would have been sent.
@@ -301,17 +309,26 @@ export function registerIpc(context: IpcContext): void {
       if (target.taskId !== task.id) return refuse('session_belongs_to_another_task');
       // A session that is still starting already has its PTY, and `askAgent`
       // writes to it the same way: only a stopped or failed one has nothing left.
-      if (
-        target.status !== 'starting' &&
-        target.status !== 'running' &&
-        target.status !== 'idle'
-      ) {
+      if (target.status !== 'starting' && target.status !== 'running' && target.status !== 'idle') {
         return refuse('session_not_running');
       }
       // A plain shell cannot act on the prompt the way an agent does.
       if (target.harnessId === 'shell') return refuse('unsupported_harness');
 
-      core.sessions.writeText(target.id, text);
+      // Await the delivery the same way `Ask Agent` does, so a prompt that
+      // never left (the session stopped mid-settle) is reported instead of
+      // silently dropped.
+      try {
+        await core.sessions.askAgent({ taskId: task.id, sessionId: target.id, prompt: text });
+      } catch (error) {
+        if (
+          error instanceof NestError &&
+          (error.code === 'session_not_alive' || error.code === 'session_not_running')
+        ) {
+          return refuse('session_not_running');
+        }
+        throw error;
+      }
       return { sent: true, text };
     },
 
@@ -333,6 +350,10 @@ export function registerIpc(context: IpcContext): void {
 
     'comments.send': ({ commentId, sessionId }) => core.comments.send(commentId, sessionId),
     'comments.sendAll': ({ taskId, sessionId }) => core.comments.sendAll(taskId, sessionId),
+    'comments.markSent': ({ commentIds, sessionId, sessionTitle }) =>
+      core.comments.markSent({ commentIds, sessionId, sessionTitle }),
+    'comments.bulkAction': ({ taskId, action, mode }) =>
+      core.comments.bulkAction({ taskId, action, mode }),
 
     'sessions.list': ({ taskId }) => core.sessions.list(taskId),
     'sessions.history': ({ taskId }) => core.sessions.history(taskId),

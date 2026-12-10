@@ -4,6 +4,7 @@ import { CommentViewSchema } from './comments.js';
 import {
   AppSettingsPatchSchema,
   AppSettingsSchema,
+  CommentBulkActionSchema,
   HarnessProfileSchema,
   ProjectDiscoveryResultSchema,
   ProjectImportResultSchema,
@@ -713,6 +714,22 @@ export const rpcMethods = {
         .optional(),
       text: z.string(),
     }),
+  },
+  'comments.markSent': {
+    params: z.object({
+      commentIds: z.array(id).min(1).max(500),
+      sessionId: id.optional(),
+      sessionTitle: z.string().trim().min(1).max(200).optional(),
+    }),
+    result: z.object({ updated: z.number().int().nonnegative() }),
+  },
+  'comments.bulkAction': {
+    params: z.object({
+      taskId: id,
+      action: CommentBulkActionSchema,
+      mode: DiffModeSchema.optional(),
+    }),
+    result: z.object({ affected: z.number().int().nonnegative() }),
   },
 
   'sessions.list': {

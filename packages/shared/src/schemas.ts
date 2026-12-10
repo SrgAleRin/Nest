@@ -527,6 +527,18 @@ export type CommentSide = z.infer<typeof CommentSideSchema>;
 export const CommentStatusSchema = z.enum(['open', 'resolved']);
 export type CommentStatus = z.infer<typeof CommentStatusSchema>;
 
+/**
+ * Bulk cleanup of a task's notes: resolve or delete the ones whose hunk left
+ * the current view, or drop every note of the task.
+ */
+export const CommentBulkActionSchema = z.enum([
+  'resolve_stale',
+  'clear_resolved',
+  'clear_stale',
+  'clear_all',
+]);
+export type CommentBulkAction = z.infer<typeof CommentBulkActionSchema>;
+
 export const ReviewCommentSchema = z.object({
   id: z.string().min(1),
   taskId: z.string().min(1),
@@ -547,6 +559,12 @@ export const ReviewCommentSchema = z.object({
    * created before the comparison was recorded.
    */
   anchorMode: DiffModeSchema.nullable(),
+  /** ISO timestamp when this note was last sent to an agent; null when unsent or edited since sending. */
+  sentAt: z.string().min(1).nullable(),
+  /** Session ID the note was last sent to, when known. */
+  sentSessionId: z.string().min(1).nullable(),
+  /** Readable session label captured when sent (e.g. `pi #1`), kept after the tab closes. */
+  sentSessionTitle: z.string().min(1).nullable(),
   createdAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });

@@ -52,14 +52,15 @@ in the registry (`HarnessRegistry.inputMode`, `packages/core/src/harness/paste.t
 
 | Mode | Profiles | What is written |
 |---|---|---|
-| `bracketed-paste` | `claude`, `codex`, `opencode`, `pi`, `copilot`, `zcode`, `qwen`, `fake` | `ESC[200~` + text (line breaks as `\n`) + `ESC[201~`, then one `\r` as a separate write |
-| `line` | `shell`, `dsh`, `custom` | no escape sequences: every non-empty line + `\r`, so each is sent separately |
+| `bracketed-paste` | `claude`, `codex`, `dsh`, `opencode`, `pi`, `copilot`, `zcode`, `qwen`, `fake` | `ESC[200~` + text (line breaks as `\n`) + `ESC[201~`, then one `\r` as a separate write |
+| `line` | `shell`, `custom` | no escape sequences: every non-empty line + `\r`, so each is sent separately |
 
 Why: agent TUIs enable bracketed paste and treat the whole block as one input — a single `Enter` sends
-the note as a whole. `shell` (especially `cmd.exe`), `dsh` and an arbitrary `custom` command do not
-confirm that mode: a literal `ESC[200~` would land in the transcript, so they get the text without
-escape sequences. A profile that is not registered gets `bracketed-paste` — the common case does not
-regress.
+the note as a whole. `shell` (especially `cmd.exe`) and an arbitrary `custom` command do not confirm
+that mode: a literal `ESC[200~` would land in the transcript, so they get the text without escape
+sequences. Live testing of `dsh-tui` confirms it enables bracketed paste (`CSI ?2004h`), so `dsh` uses
+`bracketed-paste` too. A profile that is not registered gets `bracketed-paste` — the common case does
+not regress.
 
 The submit `\r` always follows the body as its own PTY write, never in the same chunk as `ESC[201~`, and
 not before the block has settled. A TUI keeps a paste burst open for a moment after the last byte it
@@ -70,15 +71,25 @@ Windows ConPTY with codex-cli 0.174.0 (Rust/ratatui, `ESC[?2004h`, no Kitty keyb
 submits. Copilot CLI 1.0.116 (Node/Ink, `ESC[?2004h`, `ESC[>4;2m`, Kitty flags only queried with
 `ESC[?u`) re-renders the block asynchronously on top of that window.
 
-The Enter therefore waits for two things (`writeTextAndSettle` in
+A trailing literal backslash in `bracketed-paste` mode would sit immediately before the `\r`, and TUIs
+such as `pi` and Claude Code read `\` + Enter as a line continuation: they delete the backslash and
+insert a newline instead of submitting. When the block is submitted, a trailing `\` therefore gets one
+space appended inside the paste; a quick paste (`submit: false`) keeps the text exactly as composed.
+
+The Enter therefore waits in two phases (`writeTextAndSettle` in
 `packages/core/src/services/sessions.ts`):
 
 1. A minimum pause from `pasteSubmitDelayMs()` in `packages/core/src/harness/paste.ts` — 300 ms by
-default, plus one millisecond per 64 characters of body (capped at 500 ms), because the window starts
-after the last byte the TUI consumed and a large block takes longer to arrive.
-2. A quiet window of 80 ms on the PTY output, polled every 40 ms, so a re-render that is still in
-flight delays the keypress instead of swallowing it. The wait is bounded: after a further 900 ms the
-`\r` goes out regardless, so a spinner or a streaming status line can never block submission.
+   default, plus one millisecond per 64 characters of body (capped at 500 ms), because the window starts
+   after the last byte the TUI consumed and a large block takes longer to arrive.
+2. A **post-paste echo** before any quiet window counts. An idle agent has an old last-output time, so
+   silence alone would look settled before the TUI echoed the block. The settle captures an output
+   sequence number before the write and remembers whether output arrived after it, up to a bounded echo
+   wait (`pasteEchoWaitMs()`, 1200 ms by default, scaling slightly with the body and scaled down when the
+   pause is configured small). Once the echo arrived, the Enter waits for a 200 ms quiet window after the
+   last output byte, polled every 40 ms. A CLI that never echoes still submits when the echo bound is
+   reached, and a spinner or streaming status line is released by a further bound (1200 ms after the
+   echo), so nothing can block submission forever.
 
 ConPTY delivers a large write intact (1024-character reads, nothing dropped up to at least 16 KB,
 measured), so the body is written in one call. A keypress whose session stops, closes or exits inside
@@ -86,9 +97,10 @@ the settle window is dropped instead of written, and `askAgent` reports `session
 a delivered prompt.
 
 Verification: `packages/core/test/paste.test.ts` pins the exact bytes for both modes, the mode choice
-by `harnessId`, the size-dependent pause and the settle behaviour (output that keeps arriving holds the
-Enter, output that never stops still releases it). Use the protocol below to verify input against a
-real CLI and record its version.
+by `harnessId`, the size-dependent pause and echo wait, the trailing-backslash guard and the settle
+behaviour (output that keeps arriving holds the Enter, an idle session waits for the echo before its
+quiet window, output that never arrives or never stops still releases it). Use the protocol below to
+verify input against a real CLI and record its version.
 
 ## Conversation history
 
