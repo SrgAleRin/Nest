@@ -9,7 +9,9 @@ import {
   type CommentStatus,
   type CommentView,
   type DiffFile,
+  type DiffLine,
   type DiffMode,
+  type GitDiff,
   type ReviewComment,
   type Task,
 } from '@nest/shared';
@@ -21,6 +23,18 @@ import { toComment, type CommentRow } from './rows.js';
 import type { GitService } from './git.js';
 import type { SessionService } from './sessions.js';
 import type { TaskService } from './tasks.js';
+
+/**
+ * A note outside the viewed file still needs to know whether its own file is on
+ * the patch. Up to this many such files are read one by one; beyond it a single
+ * whole-tree diff is the cheaper answer.
+ */
+const MAX_PLACEMENT_FILE_DIFFS = 5;
+/**
+ * Context rows a whole-tree diff leaves around a change (`--unified=3`). A
+ * single-file diff draws eighty, so its anchors are narrowed back to this.
+ */
+const WHOLE_DIFF_CONTEXT = 3;
 
 export interface CommentAnchorInput {
   /** Comparison the commented line numbers came from. */
@@ -96,6 +110,22 @@ export class CommentsService {
     const contentCache = new Map<string, Promise<string[] | null>>();
     const comments: ReviewComment[] = [];
 
+    // Every side read starts first, then the rows are walked: a note's file and
+    // side are independent of the next note's, so awaiting them one after the
+    // other costs one spawn or file read per note on the way to the first row.
+    for (const row of rows) {
+      if (!row.anchor_text) continue;
+      const source = sourceForRow(row);
+      if (!source) continue;
+      const cacheKey = `${row.file_path}\u0000${sourceKey(source)}`;
+      if (contentCache.has(cacheKey)) continue;
+      const lines = readSideLines(task.workspacePath, row.file_path, source);
+      // A refusal (a link leaving the workspace) is raised at the row that owns
+      // it, not as an unhandled rejection while earlier rows are still awaited.
+      void lines.catch(() => {});
+      contentCache.set(cacheKey, lines);
+    }
+
     for (const row of rows) {
       const comment = toComment(row);
       if (!row.anchor_text) {
@@ -109,13 +139,7 @@ export class CommentsService {
         continue;
       }
 
-      const cacheKey = `${row.file_path}\u0000${sourceKey(source)}`;
-      let lines = contentCache.get(cacheKey);
-      if (!lines) {
-        lines = readSideLines(task.workspacePath, row.file_path, source);
-        contentCache.set(cacheKey, lines);
-      }
-      const content = await lines;
+      const content = await contentCache.get(`${row.file_path}\u0000${sourceKey(source)}`)!;
 
       const length = comment.endLine - comment.line + 1;
       const line = content ? findAnchorLine(content, row.anchor_text, comment.line) : null;
@@ -319,54 +343,110 @@ export class CommentsService {
   ): Promise<CommentPlacement[]> {
     if (comments.length === 0) return [];
 
-    // Without a diff nothing can be matched to a row; notes stay reachable
-    // in the outside-patch area instead of disappearing.
-    const [overview, selected] = await Promise.all([
-      comments.some((comment) => comment.filePath !== path)
-        ? this.git.diff(taskId, { mode }).catch(() => null)
-        : null,
-      path !== undefined && comments.some((comment) => comment.filePath === path)
+    // A stale note already lost its hunk on the side it was written on, so no
+    // patch can draw it: it needs no diff at all. Switching files in a task
+    // whose notes all went stale must not spawn one.
+    const livePaths = new Set<string>();
+    for (const comment of comments) {
+      if (!comment.stale) livePaths.add(comment.filePath);
+    }
+    if (livePaths.size === 0) {
+      return comments.map((): CommentPlacement => ({ kind: 'stale' }));
+    }
+
+    const otherPaths = [...livePaths].filter((filePath) => filePath !== path);
+    // The viewed file is read alone, as the panel asks for it. The other files
+    // with notes are read one by one instead of paying a whole-repository diff;
+    // only a large set of them falls back to that single call.
+    const perFileOthers = path !== undefined && otherPaths.length <= MAX_PLACEMENT_FILE_DIFFS;
+    const selectedRequest =
+      path !== undefined && livePaths.has(path)
         ? this.git.diff(taskId, { mode, path }).catch(() => null)
-        : null,
+        : null;
+    const perFileRequests = perFileOthers
+      ? otherPaths.map((filePath) =>
+          this.git.diff(taskId, { mode, path: filePath }).catch(() => null),
+        )
+      : [];
+    const overviewRequest =
+      otherPaths.length === 0 || perFileOthers
+        ? null
+        : this.git.diff(taskId, { mode }).catch(() => null);
+    const [selected, overview, perFileDiffs] = await Promise.all([
+      selectedRequest,
+      overviewRequest,
+      Promise.all(perFileRequests),
     ]);
-    const files = [
-      ...(overview?.files.filter((file) => file.path !== path) ?? []),
-      ...(selected?.files.filter((file) => file.path === path) ?? []),
-    ];
-    const anchors = visibleAnchors(files);
-    const onPatch = new Set(files.map((file) => file.path));
+    const otherAnswers: Array<GitDiff | null> = perFileOthers ? perFileDiffs : [overview];
+
+    // Without a diff nothing can be matched to a row; notes stay reachable in
+    // the outside-patch area instead of disappearing.
+    const ownFiles = selected?.files.filter((file) => file.path === path) ?? [];
+    const otherFiles: DiffFile[] = [];
+    for (const answer of otherAnswers) {
+      for (const file of answer?.files ?? []) {
+        // The viewed file keeps the context its own diff gave it.
+        if (file.path !== path) otherFiles.push(file);
+      }
+    }
+    const anchors = visibleAnchors(ownFiles);
+    // A one-file diff draws eighty context rows where the whole-tree diff drew
+    // three. Narrowing them back keeps a note that far from a hunk off the
+    // patch, exactly as the whole-tree answer had it.
+    for (const file of otherFiles) addAnchors(anchors, file, WHOLE_DIFF_CONTEXT);
+    const onPatch = new Set([...ownFiles, ...otherFiles].map((file) => file.path));
+    // A `both` patch already says which side of each file it touched, so the
+    // local change of a note's file needs no second diff in that mode. A file
+    // the answer left out has no local change, which is an answer too.
+    const knownChanges = mode === 'both' ? stagedByPath([...ownFiles, ...otherFiles]) : null;
+    if (knownChanges) {
+      if (selected && path !== undefined && !knownChanges.has(path)) {
+        knownChanges.set(path, { staged: false, unstaged: false });
+      }
+      const noChange = (): LocalChange => ({ staged: false, unstaged: false });
+      if (perFileOthers) {
+        for (const [index, filePath] of otherPaths.entries()) {
+          if (otherAnswers[index] && !knownChanges.has(filePath)) {
+            knownChanges.set(filePath, noChange());
+          }
+        }
+      } else if (overview && !overview.truncated) {
+        for (const filePath of otherPaths) {
+          if (!knownChanges.has(filePath)) knownChanges.set(filePath, noChange());
+        }
+      }
+    }
     const localChanges = new Map<string, Promise<LocalChange>>();
     const indexText = new Map<string, Promise<string[] | null>>();
 
-    const placements: CommentPlacement[] = [];
-    for (const comment of comments) {
-      if (comment.stale) {
-        placements.push({ kind: 'stale' });
-        continue;
-      }
-      if (anchors.has(anchorKey(comment.filePath, comment.side, comment.line))) {
-        placements.push({ kind: 'inline' });
-        continue;
-      }
+    // Notes are placed in parallel; the caches above keep that to one diff and
+    // one side read per file.
+    return Promise.all(
+      comments.map(async (comment): Promise<CommentPlacement> => {
+        if (comment.stale) return { kind: 'stale' };
+        if (anchors.has(anchorKey(comment.filePath, comment.side, comment.line))) {
+          return { kind: 'inline' };
+        }
 
-      let changes = localChanges.get(comment.filePath);
-      if (!changes) {
-        changes = this.localChange(taskId, comment.filePath);
-        localChanges.set(comment.filePath, changes);
-      }
-      const local = await changes;
+        let changes = localChanges.get(comment.filePath);
+        if (!changes) {
+          const known = knownChanges?.get(comment.filePath);
+          changes = known ? Promise.resolve(known) : this.localChange(taskId, comment.filePath);
+          localChanges.set(comment.filePath, changes);
+        }
+        const local = await changes;
 
-      const reason = await this.outsideReason({
-        comment,
-        mode,
-        fileOnPatch: onPatch.has(comment.filePath),
-        local,
-        taskId,
-        indexText,
-      });
-      placements.push({ kind: 'outside', reason });
-    }
-    return placements;
+        const reason = await this.outsideReason({
+          comment,
+          mode,
+          fileOnPatch: onPatch.has(comment.filePath),
+          local,
+          taskId,
+          indexText,
+        });
+        return { kind: 'outside', reason };
+      }),
+    );
   }
 
   private async outsideReason(input: {
@@ -434,22 +514,58 @@ interface LocalChange {
 }
 
 /**
+ * Which side of every file a `both` patch touched, per file: a file with any
+ * staged hunk is staged, one with any unstaged hunk is unstaged, and a file can
+ * be both.
+ */
+function stagedByPath(files: DiffFile[]): Map<string, LocalChange> {
+  const changes = new Map<string, LocalChange>();
+  for (const file of files) {
+    const current = changes.get(file.path) ?? { staged: false, unstaged: false };
+    if (file.staged) current.staged = true;
+    else current.unstaged = true;
+    changes.set(file.path, current);
+  }
+  return changes;
+}
+
+/**
  * Anchor keys of every line the patch actually draws. The rule matches the
  * Diff panel: a removed line belongs to the old side, everything else to the
  * new side.
  */
 function visibleAnchors(files: DiffFile[]): Set<string> {
   const anchors = new Set<string>();
-  for (const file of files) {
-    for (const hunk of file.hunks) {
-      for (const line of hunk.lines) {
-        const side: CommentSide = line.type === 'del' ? 'old' : 'new';
-        const anchor = side === 'old' ? line.oldLine : line.newLine;
-        if (anchor !== null) anchors.add(anchorKey(file.path, side, anchor));
-      }
-    }
-  }
+  for (const file of files) addAnchors(anchors, file, Infinity);
   return anchors;
+}
+
+/**
+ * Adds the anchors of one file. `context` caps how far a context row may sit
+ * from the nearest change and still count, so a diff read with a wide context
+ * answers the way the narrow one would have: a line ten rows away from a hunk
+ * is not drawn on a patch that keeps three.
+ */
+function addAnchors(anchors: Set<string>, file: DiffFile, context: number): void {
+  for (const hunk of file.hunks) {
+    hunk.lines.forEach((line, index) => {
+      if (line.type === 'context' && !nearChange(hunk.lines, index, context)) return;
+      const side: CommentSide = line.type === 'del' ? 'old' : 'new';
+      const anchor = side === 'old' ? line.oldLine : line.newLine;
+      if (anchor !== null) anchors.add(anchorKey(file.path, side, anchor));
+    });
+  }
+}
+
+function nearChange(lines: DiffLine[], index: number, context: number): boolean {
+  if (context === Infinity) return true;
+  const from = Math.max(0, index - context);
+  const to = Math.min(lines.length - 1, index + context);
+  for (let at = from; at <= to; at += 1) {
+    const type = lines[at]?.type;
+    if (type === 'add' || type === 'del') return true;
+  }
+  return false;
 }
 
 function anchorKey(filePath: string, side: CommentSide, line: number): string {

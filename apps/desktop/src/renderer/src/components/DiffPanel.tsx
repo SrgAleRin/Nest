@@ -22,6 +22,7 @@ import type {
   DiffMode,
   GitCommit,
   GitDiff,
+  GitFile,
   HarnessProfile,
   NestClient,
   ReviewComment,
@@ -47,13 +48,10 @@ import type { CodeMirrorDiffChunksInfo, CodeMirrorDiffHandle } from './CodeMirro
 import { DiffPanelSkeleton } from './PanelSkeletons';
 import { panelPhase } from '../panelState';
 import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
-import { diffDrafts } from '../state/diffDrafts';
+import { diffCache } from '../state/diffCache';
+import { diffDraftIsCurrent, diffDrafts } from '../state/diffDrafts';
 import type { GitSelection, GitSide } from '../state/gitSnapshot';
-import type {
-  CompareDiffTarget,
-  FilePreviewTarget,
-  HistoryDiffTarget,
-} from '../state/centerTabs';
+import type { CompareDiffTarget, FilePreviewTarget, HistoryDiffTarget } from '../state/centerTabs';
 import {
   readDiffShowWhitespace,
   splitWhitespaceSegments,
@@ -329,10 +327,6 @@ function WorkingDiffPanel({
   /** Path and side of the open row; a change here opens its own view again. */
   const targetKey = targetPath === null ? '' : `${targetPath}\u0000${targetSide ?? ''}`;
 
-  const [diff, setDiff] = useState<GitDiff | null>(null);
-  const [loadedRequest, setLoadedRequest] = useState<DiffRequest | null>(null);
-  const [comments, setComments] = useState<CommentView[]>([]);
-  const [highlights, setHighlights] = useState<Map<DiffHunk, HunkHighlight>>(new Map());
   const [mode, setMode] = useState<DiffMode>(() => initialMode(target, DEFAULT_DIFF_MODE));
   /** The selection the mode was opened for; a new row opens on its own side. */
   const [modeTargetKey, setModeTargetKey] = useState(targetKey);
@@ -342,6 +336,57 @@ function WorkingDiffPanel({
     setModeTargetKey(targetKey);
     if (targetSide !== null) setMode(targetSide);
   }
+
+  const taskId = task?.id ?? null;
+  /** Exactly what the view asks git for: task, comparison and (maybe) one file. */
+  const request = useMemo<DiffRequest | null>(
+    () => (taskId ? { taskId, mode, path: targetPath } : null),
+    [taskId, mode, targetPath],
+  );
+
+  /**
+   * Reads the cache only on mount (lazy state) or when the wanted view changes;
+   * never on every render, because a cache read moves the LRU entry and this
+   * panel re-renders for many reasons (typing, highlights, virtualisation).
+   */
+  function readInitialWorking(req: DiffRequest | null, version: number) {
+    return req === null ? null : diffCache.getWorking(req.taskId, req.mode, req.path, version);
+  }
+
+  /**
+   * The view whose answer the panel is showing, with the refresh it belongs to.
+   * `loaded?.request` is the very object of `request` when the two match, so a
+   * switch to a cached file is one render with no state to catch up on.
+   */
+  const [loaded, setLoaded] = useState<{ request: DiffRequest; version: number } | null>(() =>
+    request !== null && readInitialWorking(request, refreshKey) !== null
+      ? { request, version: refreshKey }
+      : null,
+  );
+  const loadedRequest = loaded?.request ?? null;
+  const [diff, setDiff] = useState<GitDiff | null>(
+    () => readInitialWorking(request, refreshKey)?.diff ?? null,
+  );
+  const [comments, setComments] = useState<CommentView[]>(
+    () => readInitialWorking(request, refreshKey)?.comments ?? [],
+  );
+  /**
+   * The `(request, refreshKey)` the cache was last consulted for. It gates the
+   * render-phase read below, so a re-render of the same view never touches the
+   * cache again. The mount's lazy initializers seed it, so the first render is
+   * covered too.
+   */
+  const [applied, setApplied] = useState<{ request: DiffRequest; version: number } | null>(() =>
+    request !== null ? { request, version: refreshKey } : null,
+  );
+  /** The notes the view is showing; a load that lost the epoch keeps them. */
+  const commentsRef = useRef<CommentView[]>(comments);
+  commentsRef.current = comments;
+  /** What the committed render has applied, for the effect's skip check. */
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
+  const [highlights, setHighlights] = useState<Map<DiffHunk, HunkHighlight>>(new Map());
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -403,8 +448,35 @@ function WorkingDiffPanel({
     [snapshotStore, task],
   );
   const statusFiles = useSyncExternalStore(snapshotStore.subscribe, readStatusFiles);
+  /**
+   * The status a prefetch decision reads. A ref rather than a dependency keeps
+   * `load` stable across status ticks that do not change the wanted diff.
+   */
+  const statusFilesRef = useRef<readonly GitFile[] | null>(statusFiles);
+  statusFilesRef.current = statusFiles;
 
-  const taskId = task?.id ?? null;
+  /**
+   * A switch to a file the panel already has cached is applied during render:
+   * `setLoaded` stores the new `request` object itself, so `loadedRequest ===
+   * request` holds in the same committed render and neither the previous file
+   * nor a false "not in this comparison" can flash for a frame.
+   */
+  if (
+    request !== null &&
+    (applied === null || applied.request !== request || applied.version !== refreshKey)
+  ) {
+    setApplied({ request, version: refreshKey });
+    const cached = diffCache.getWorking(request.taskId, request.mode, request.path, refreshKey);
+    if (cached !== null) {
+      // The cache answers this view: drop any in-flight fetch for the old one.
+      requestSeq.current += 1;
+      setDiff(cached.diff);
+      setLoaded({ request, version: refreshKey });
+      setComments(cached.comments);
+      setError(null);
+      setLoading(false);
+    }
+  }
 
   const activeSession = useMemo(
     () => pickActiveSession(sessions, selectedSessionId),
@@ -436,11 +508,6 @@ function WorkingDiffPanel({
   });
 
   /** Exactly what the view asks git for: task, comparison and (maybe) one file. */
-  const request = useMemo<DiffRequest | null>(
-    () => (taskId ? { taskId, mode, path: targetPath } : null),
-    [taskId, mode, targetPath],
-  );
-
   const counts = useMemo(
     () => (statusFiles ? countSides(statusFiles) : diffSideCounts(diff)),
     [statusFiles, diff],
@@ -454,11 +521,57 @@ function WorkingDiffPanel({
   const allFilesMode = targetPath === null;
 
   const load = useCallback(
-    async (wanted: DiffRequest) => {
+    async (wanted: DiffRequest, version: number, options?: { force?: boolean }) => {
       const seq = (requestSeq.current += 1);
       const epoch = commentsEpoch.current;
+      // A manual Refresh must not trust the cache: the index or a ref may have
+      // moved behind the panel's back, so both the diff and the editor re-read.
+      if (options?.force) {
+        diffCache.invalidateTask(wanted.taskId);
+        diffDrafts.invalidateTask(wanted.taskId);
+      }
       setLoading(true);
       setError(null);
+
+      // Start `git.readDiffEdit` alongside `git.diff`: when the answer mounts
+      // the in-place editor, the draft is already loaded, so the editor draws
+      // its own lines on the first render instead of one more roundtrip later.
+      const prefetchMode: DiffEditMode | null = wanted.mode === 'staged' ? null : wanted.mode;
+      const prefetchPath = wanted.path;
+      if (prefetchMode !== null && prefetchPath !== null) {
+        const draftEntry = diffDrafts.getEntry(wanted.taskId, prefetchPath, prefetchMode);
+        const prefetch = shouldPrefetchDiffEdit(
+          wanted,
+          statusFilesRef.current,
+          diffDraftIsCurrent(draftEntry, version),
+        );
+        if (prefetch !== null) {
+          void client
+            .invoke('git.readDiffEdit', {
+              taskId: wanted.taskId,
+              path: prefetchPath,
+              mode: prefetchMode,
+              ...(prefetch.oldPath !== null ? { oldPath: prefetch.oldPath } : {}),
+            })
+            .then(
+              (snapshot) => {
+                // A superseded request no longer describes the open file.
+                if (seq !== requestSeq.current) return;
+                diffDrafts.applyLoaded(
+                  wanted.taskId,
+                  prefetchPath,
+                  prefetchMode,
+                  snapshot,
+                  version,
+                );
+              },
+              // Swallowed here: if the file does mount the editor, its own read
+              // reports `UNSUPPORTED_CODES` and the error display cleanly.
+              () => undefined,
+            );
+        }
+      }
+
       try {
         const [nextDiff, nextComments] = await Promise.all([
           client.invoke('git.diff', {
@@ -477,9 +590,16 @@ function WorkingDiffPanel({
         if (seq !== requestSeq.current) return;
         if (!isCurrentDiffAnswer(wanted, wantedRequest.current, nextDiff.descriptor)) return;
         setDiff(nextDiff);
-        setLoadedRequest(wanted);
+        setLoaded({ request: wanted, version });
         // Notes written while this request was in flight win over its answer.
+        const cachedComments = commentsEpoch.current === epoch ? nextComments : commentsRef.current;
         if (commentsEpoch.current === epoch) setComments(nextComments);
+        // Record `version`, the refresh the request started at, so a fetch that
+        // an older refresh began is never served under a newer `refreshKey`.
+        diffCache.setWorking(wanted.taskId, wanted.mode, wanted.path, version, {
+          diff: nextDiff,
+          comments: cachedComments,
+        });
       } catch (loadError) {
         if (seq !== requestSeq.current) return;
         setError(errorMessage(loadError));
@@ -497,53 +617,37 @@ function WorkingDiffPanel({
       // not be drawn either.
       requestSeq.current += 1;
       setDiff(null);
-      setLoadedRequest(null);
+      setLoaded(null);
       setComments([]);
       setError(null);
       setLoading(false);
       return;
     }
-    void load(request);
+    if (loadedRef.current?.request === request && loadedRef.current.version === refreshKey) {
+      // The render-phase cache hit already drew this exact view: cancel any
+      // older in-flight fetch and do nothing else, keeping zero IPC and zero
+      // redundant state writes.
+      requestSeq.current += 1;
+      return;
+    }
+    const cached = diffCache.getWorking(request.taskId, request.mode, request.path, refreshKey);
+    if (cached !== null) {
+      // The cache holds exactly this view at this refresh: drop any request
+      // still in flight and draw the cached diff and notes immediately.
+      requestSeq.current += 1;
+      setDiff(cached.diff);
+      setLoaded({ request, version: refreshKey });
+      setComments(cached.comments);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    void load(request, refreshKey);
   }, [load, request, refreshKey]);
 
   // Leaving the panel drops every half-typed note: the editor's textarea goes
   // away with it, and composer ids of a fresh mount restart from zero.
   useEffect(() => resetDiffComposerDrafts, []);
-
-  useEffect(() => {
-    if (!diff) {
-      setHighlights(new Map());
-      return;
-    }
-
-    let cancelled = false;
-    const hunks: Array<{ file: DiffFile; hunk: DiffHunk }> = [];
-    let budget = MAX_HIGHLIGHT_TOTAL_LINES;
-    for (const file of diff.files) {
-      const lines = file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0);
-      if (lines === 0 || lines > MAX_HIGHLIGHT_FILE_LINES || lines > budget) continue;
-      budget -= lines;
-      for (const hunk of file.hunks) hunks.push({ file, hunk });
-    }
-
-    void Promise.all(
-      hunks.map(async ({ file, hunk }) => ({
-        hunk,
-        result: await highlightHunk(hunk, file.path),
-      })),
-    ).then((results) => {
-      if (cancelled) return;
-      const next = new Map<DiffHunk, HunkHighlight>();
-      for (const { hunk, result } of results) {
-        if (result) next.set(hunk, result);
-      }
-      setHighlights(next);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [diff]);
 
   /**
    * The answer restricted to the selected file. A path-filtered diff contains
@@ -554,7 +658,13 @@ function WorkingDiffPanel({
     () => pickTargetFile(diff?.files ?? [], targetPath),
     [diff, targetPath],
   );
-  const targetMissing = targetPath !== null && diff !== null && targetFile === null;
+  /** `loadedRequest === request`: the current diff really answers the wanted view. */
+  const requestMatches = request !== null && loadedRequest === request;
+  // `targetMissing` only means "not in this comparison" once the answer for
+  // *this* request has landed; while a new file loads, `diff` still holds the
+  // previous file, so reporting a miss would flash a false message.
+  const targetMissing =
+    requestMatches && targetPath !== null && diff !== null && targetFile === null;
   /**
    * The open file has no change on this side: the other side is offered as an
    * explicit action, built from the store's own status, never switched into.
@@ -565,12 +675,15 @@ function WorkingDiffPanel({
   );
   const shownDiff = useMemo<GitDiff | null>(() => {
     if (!diff || targetPath === null) return diff;
+    // Switching to a single file that is still loading: draw nothing rather than
+    // the previous file's rows under the new file's title.
+    if (!requestMatches) return null;
     const files = targetFile ? [targetFile] : [];
     if (files.length === diff.files.length && files[0] === diff.files[0]) {
       return diff;
     }
     return { ...diff, files };
-  }, [diff, targetPath, targetFile]);
+  }, [diff, targetPath, targetFile, requestMatches]);
 
   /**
    * One mount of the in-place editor: the task, the comparison and the file.
@@ -635,6 +748,48 @@ function WorkingDiffPanel({
         : new Set<string>(),
     [allFilesMode, diff, request, mode, embeddedUnsupported, expandedLargeFiles],
   );
+
+  /**
+   * Tokenize the hunks the virtualised plain rows draw. A file the in-place
+   * editor renders draws its own lines, so highlighting it here would be Shiki
+   * work whose result nobody reads: the single-file view is one editor, and in
+   * `All files` the embedded editors are skipped one by one.
+   */
+  useEffect(() => {
+    if (!diff || useInPlaceEditor) {
+      setHighlights(new Map());
+      return;
+    }
+
+    let cancelled = false;
+    const hunks: Array<{ file: DiffFile; hunk: DiffHunk }> = [];
+    let budget = MAX_HIGHLIGHT_TOTAL_LINES;
+    for (const file of diff.files) {
+      if (embeddedFiles.has(rowFileKey(file))) continue;
+      const lines = file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0);
+      if (lines === 0 || lines > MAX_HIGHLIGHT_FILE_LINES || lines > budget) continue;
+      budget -= lines;
+      for (const hunk of file.hunks) hunks.push({ file, hunk });
+    }
+
+    void Promise.all(
+      hunks.map(async ({ file, hunk }) => ({
+        hunk,
+        result: await highlightHunk(hunk, file.path),
+      })),
+    ).then((results) => {
+      if (cancelled) return;
+      const next = new Map<DiffHunk, HunkHighlight>();
+      for (const { hunk, result } of results) {
+        if (result) next.set(hunk, result);
+      }
+      setHighlights(next);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [diff, embeddedFiles, useInPlaceEditor]);
 
   /**
    * The key of a file's editor row, or `null` when the file keeps the plain
@@ -816,12 +971,29 @@ function WorkingDiffPanel({
     rowKeyIndex(rows, jumpedKey),
   );
 
+  const scrollToTop = useCallback(() => {
+    const element = scrollRef.current;
+    if (element) element.scrollTop = 0;
+  }, []);
+  // When switching from the in-place editor back to the virtualised plain
+  // rows, the `.diff-scroll` element mounts fresh on this commit while the
+  // virtualizer still holds the stale `scrollOffset` of the last plain list
+  // (e.g. scrolled to line 800 of `All files`). Resetting the virtualizer on
+  // every remount of the plain scroll container keeps the new view at line 1.
+  useLayoutEffect(() => {
+    if (useInPlaceEditor) return;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    virtualizer.scrollOffset = 0;
+    virtualizer.measure();
+  }, [useInPlaceEditor, virtualizer]);
+
   useInitialDiffScroll(
-    loadedRequest === request ? loadedRequest : null,
+    !useInPlaceEditor && loadedRequest === request ? loadedRequest : null,
     rows,
     changeBlocks[0],
     virtualizer,
     setJumpedKey,
+    scrollToTop,
   );
 
   function jumpToChange(index: number): void {
@@ -918,8 +1090,11 @@ function WorkingDiffPanel({
         },
       });
       // The note was just written on a visible row of this view.
+      const added: CommentView = { ...comment, placement: { kind: 'inline' } };
       commentsEpoch.current += 1;
-      setComments((prev) => [...prev, { ...comment, placement: { kind: 'inline' } }]);
+      setComments((prev) => [...prev, added]);
+      // Keep every cached working diff of the task in sync with the new note.
+      diffCache.updateWorkingComments(task.id, (prev) => [...prev, added]);
       setComposer(null);
       setDraft('');
     } catch (error) {
@@ -941,8 +1116,7 @@ function WorkingDiffPanel({
         ...(patch.status ? { status: patch.status } : {}),
       });
       // Editing or resolving a note does not move it; keep the placement.
-      commentsEpoch.current += 1;
-      setComments((prev) =>
+      const applyUpdate = (prev: CommentView[]): CommentView[] =>
         prev.map((item) =>
           item.id === next.id
             ? {
@@ -953,8 +1127,10 @@ function WorkingDiffPanel({
                 updatedAt: next.updatedAt,
               }
             : item,
-        ),
-      );
+        );
+      commentsEpoch.current += 1;
+      setComments(applyUpdate);
+      diffCache.updateWorkingComments(comment.taskId, applyUpdate);
     } catch (error) {
       onNotify('error', errorMessage(error));
     } finally {
@@ -966,8 +1142,11 @@ function WorkingDiffPanel({
     setBusy(true);
     try {
       await client.invoke('comments.remove', { commentId: comment.id });
+      const applyRemove = (prev: CommentView[]): CommentView[] =>
+        prev.filter((item) => item.id !== comment.id);
       commentsEpoch.current += 1;
-      setComments((prev) => prev.filter((item) => item.id !== comment.id));
+      setComments(applyRemove);
+      diffCache.updateWorkingComments(comment.taskId, applyRemove);
     } catch (error) {
       onNotify('error', errorMessage(error));
     } finally {
@@ -1083,6 +1262,19 @@ function WorkingDiffPanel({
     if (needsModeSwitch(comment, mode)) setMode(openTargetMode(comment, mode));
   }
 
+  /**
+   * Drops every cached diff of the task before the window bumps `refreshKey`:
+   * the index, the worktree or a ref moved, so neither the working diffs nor
+   * the loaded editor texts of the previous state mean anything any more.
+   * `onChanged` bumps `refreshKey`, and the effect above reloads the open view
+   * once from disk; there is no second manual `load` here to run a third time.
+   */
+  function invalidateDiff(taskId: string): void {
+    diffCache.invalidateTask(taskId);
+    diffDrafts.invalidateTask(taskId);
+    onChanged();
+  }
+
   /** Stage or unstage one file without leaving the diff; the file stays on disk. */
   async function changeStage(file: DiffFile, action: 'stage' | 'unstage'): Promise<void> {
     if (!task) return;
@@ -1093,9 +1285,7 @@ function WorkingDiffPanel({
         paths: [file.path],
       });
       // Other panels show the same index, so the whole window refreshes.
-      onChanged();
-      // Only the view that was on screen reloads, with the same file and side.
-      if (request) await load(request);
+      invalidateDiff(task.id);
     } catch (stageError) {
       onNotify('error', errorMessage(stageError));
     } finally {
@@ -1116,11 +1306,10 @@ function WorkingDiffPanel({
         hunk: row.hunk,
         start: row.lineIndex,
       });
-      onChanged();
+      invalidateDiff(request.taskId);
     } catch (error) {
       onNotify('error', errorMessage(error));
     } finally {
-      if (wantedRequest.current === request) await load(request);
       setBusy(false);
     }
   }
@@ -1146,8 +1335,11 @@ function WorkingDiffPanel({
   }
 
   function finishCmSave(): void {
-    onChanged();
-    if (request && wantedRequest.current === request) void load(request);
+    if (!request) {
+      onChanged();
+      return;
+    }
+    invalidateDiff(request.taskId);
   }
 
   /** Opens a non-deleted working-tree file and reveals it in the Files tree. */
@@ -1413,9 +1605,12 @@ function WorkingDiffPanel({
           showWhitespace={showWhitespace}
           onToggleWhitespace={onToggleWhitespace}
           onMode={setMode}
-          onRefresh={() => request && void load(request)}
+          onRefresh={() => request && void load(request, refreshKey, { force: true })}
         />
-        <ErrorState title="Diff unavailable" onRetry={() => request && void load(request)}>
+        <ErrorState
+          title="Diff unavailable"
+          onRetry={() => request && void load(request, refreshKey, { force: true })}
+        >
           {error}
         </ErrorState>
       </div>
@@ -1440,7 +1635,7 @@ function WorkingDiffPanel({
         showWhitespace={showWhitespace}
         onToggleWhitespace={onToggleWhitespace}
         onMode={setMode}
-        onRefresh={() => request && void load(request)}
+        onRefresh={() => request && void load(request, refreshKey, { force: true })}
         onShowAll={target ? showAllFiles : undefined}
         sendNotes={{ count: openNoteCount, busy, run: () => void sendAllNotes() }}
         onPrevious={
@@ -2465,15 +2660,26 @@ function useInitialDiffScroll(
   firstChange: number | undefined,
   virtualizer: Virtualizer<HTMLDivElement, Element>,
   onJump?: (key: string | null) => void,
+  onResetScroll?: () => void,
 ): void {
   const positioned = useRef<object | null>(null);
   const visible = virtualizer.range !== null;
   useLayoutEffect(() => {
-    if (request === null || positioned.current === request || !visible) return;
+    if (request === null) {
+      positioned.current = null;
+      return;
+    }
+    if (positioned.current === request || !visible) return;
     positioned.current = request;
+    // Reset any stale scroll offset left over from a taller list before
+    // jumping to the first change: when a new diff is shorter than the old
+    // scrollTop, TanStack Virtual can otherwise compute its initial range from
+    // the stale offset before clamping.
+    onResetScroll?.();
+    virtualizer.scrollToOffset(0);
     virtualizer.scrollToIndex(firstChange ?? 0, { align: 'start' });
     onJump?.(firstChange === undefined ? null : (rows[firstChange]?.key ?? null));
-  }, [firstChange, onJump, request, rows, virtualizer, visible]);
+  }, [firstChange, onJump, onResetScroll, request, rows, virtualizer, visible]);
 }
 
 const OVERVIEW_SLOTS = 120;
@@ -2611,6 +2817,40 @@ function fileEditKey(taskId: string, mode: DiffMode, path: string): string {
   return `${taskId}\u0000${mode}\u0000${path}`;
 }
 
+/**
+ * Whether `load` should fetch `git.readDiffEdit` in parallel with `git.diff`,
+ * so the in-place editor mounts with its text on the very first render.
+ *
+ * `null` means the request is not editable or the draft is already fresh. The
+ * decisions mirror the mount rules of `CodeMirrorDiffEditor`: a conflict, a
+ * deleted worktree file, a staged-only file and the whole-tree/staged views
+ * never draw an editor, so prefetching them would only spend a roundtrip.
+ * `statusFiles === null` prefetches optimistically: the answer is applied
+ * silently and a rejection is swallowed.
+ */
+export function shouldPrefetchDiffEdit(
+  request: DiffRequest,
+  statusFiles: readonly GitFile[] | null,
+  draftCurrent: boolean,
+): { oldPath: string | null } | null {
+  if (request.path === null || request.mode === 'staged' || draftCurrent) return null;
+  if (statusFiles === null) return { oldPath: null };
+  const file = statusFiles.find((candidate) => candidate.path === request.path);
+  if (file === undefined) {
+    // A file committed on the branch is not in the working-tree status, but it
+    // is still editable against the base ref.
+    return request.mode === 'base' ? { oldPath: null } : null;
+  }
+  // A conflict is neither staged nor unstaged, and the Diff panel keeps it
+  // read-only: there is no editable text to load.
+  if (file.conflict) return null;
+  if (file.worktreeStatus === 'D') return null;
+  // In `unstaged` and `both` a staged-only file has nothing to edit on the
+  // worktree side; its row is read-only.
+  if ((request.mode === 'unstaged' || request.mode === 'both') && !file.unstaged) return null;
+  return { oldPath: file.oldPath ?? null };
+}
+
 /** `buildRows` matches on the side: a staged and an unstaged row differ. */
 function rowFileKey(file: DiffFile): string {
   return `${file.staged ? 's' : 'w'}\u0000${file.path}`;
@@ -2731,10 +2971,19 @@ function HistoryDiffPanel({
 }) {
   const { hash, path, oldPath = null } = historyTarget;
   const taskId = task?.id ?? null;
-  const [commit, setCommit] = useState<GitCommit | null>(null);
-  const [files, setFiles] = useState<DiffFile[] | null>(null);
+  // A commit is content-addressed: the cache may hold exactly this view from a
+  // previous visit, so start from it instead of a skeleton. Read inside lazy
+  // initializers only, so re-renders never churn the LRU cache.
+  const [commit, setCommit] = useState<GitCommit | null>(() =>
+    taskId === null ? null : (diffCache.getCommitDiff(taskId, hash, path, oldPath)?.commit ?? null),
+  );
+  const [files, setFiles] = useState<DiffFile[] | null>(() =>
+    taskId === null ? null : (diffCache.getCommitDiff(taskId, hash, path, oldPath)?.files ?? null),
+  );
   /** Every changed file of the commit, even while one file is requested. */
-  const [allFiles, setAllFiles] = useState<CommitFileSummary[]>([]);
+  const [allFiles, setAllFiles] = useState<CommitFileSummary[]>(() =>
+    taskId === null ? [] : (diffCache.getCommitSummary(taskId, hash)?.files ?? []),
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [highlights, setHighlights] = useState<Map<DiffHunk, HunkHighlight>>(new Map());
@@ -2742,34 +2991,55 @@ function HistoryDiffPanel({
   /** Only the newest request may write state; the target can change mid-flight. */
   const requestSeq = useRef(0);
 
-  const load = useCallback(async () => {
-    if (!taskId) return;
-    const seq = (requestSeq.current += 1);
-    setLoading(true);
-    setError(null);
-    try {
-      const [next, summary] = await Promise.all([
-        client.invoke('git.commitDiff', {
-          taskId,
-          hash,
-          ...(path !== null ? { path } : {}),
-          ...(path !== null && oldPath !== null ? { oldPath } : {}),
-        }),
-        client.invoke('git.commitSummary', { taskId, hash }),
-      ]);
-      if (seq !== requestSeq.current) return;
-      setCommit(next.commit);
-      setFiles(next.files);
-      setAllFiles(summary.files);
-    } catch (loadError) {
-      if (seq !== requestSeq.current) return;
-      const message = errorMessage(loadError);
-      setError(message);
-      onNotify('error', message);
-    } finally {
-      if (seq === requestSeq.current) setLoading(false);
-    }
-  }, [client, hash, oldPath, onNotify, path, taskId]);
+  const load = useCallback(
+    async (force = false) => {
+      if (!taskId) return;
+      const seq = (requestSeq.current += 1);
+      // Commit hashes never change, so the diff and summary stay valid across
+      // watcher ticks: only a manual Refresh reads them again.
+      const cachedDiff = force ? null : diffCache.getCommitDiff(taskId, hash, path, oldPath);
+      const cachedSummary = force ? null : diffCache.getCommitSummary(taskId, hash);
+      if (cachedDiff !== null && cachedSummary !== null) {
+        setCommit(cachedDiff.commit);
+        setFiles(cachedDiff.files);
+        setAllFiles(cachedSummary.files);
+        setError(null);
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      setError(null);
+      try {
+        const [next, summary] = await Promise.all([
+          cachedDiff !== null
+            ? Promise.resolve(cachedDiff)
+            : client.invoke('git.commitDiff', {
+                taskId,
+                hash,
+                ...(path !== null ? { path } : {}),
+                ...(path !== null && oldPath !== null ? { oldPath } : {}),
+              }),
+          cachedSummary !== null
+            ? Promise.resolve(cachedSummary)
+            : client.invoke('git.commitSummary', { taskId, hash }),
+        ]);
+        if (seq !== requestSeq.current) return;
+        if (cachedDiff === null) diffCache.setCommitDiff(taskId, hash, path, oldPath, next);
+        if (cachedSummary === null) diffCache.setCommitSummary(taskId, hash, summary);
+        setCommit(next.commit);
+        setFiles(next.files);
+        setAllFiles(summary.files);
+      } catch (loadError) {
+        if (seq !== requestSeq.current) return;
+        const message = errorMessage(loadError);
+        setError(message);
+        onNotify('error', message);
+      } finally {
+        if (seq === requestSeq.current) setLoading(false);
+      }
+    },
+    [client, hash, oldPath, onNotify, path, taskId],
+  );
 
   useEffect(() => {
     void load();
@@ -3001,7 +3271,7 @@ function HistoryDiffPanel({
           >
             <WhitespaceIcon size={13} />
           </button>
-          <button className="mini-btn" onClick={() => void load()} disabled={loading}>
+          <button className="mini-btn" onClick={() => void load(true)} disabled={loading}>
             {loading ? 'Loading…' : 'Refresh'}
           </button>
         </div>
@@ -3059,7 +3329,7 @@ function HistoryDiffPanel({
     return (
       <div className="diff-panel">
         {banner}
-        <ErrorState title="Commit patch unavailable" onRetry={() => void load()}>
+        <ErrorState title="Commit patch unavailable" onRetry={() => void load(true)}>
           {error}
         </ErrorState>
       </div>
@@ -3152,39 +3422,64 @@ function CompareDiffPanel({
 }) {
   const { base, head, path } = compareTarget;
   const taskId = task?.id ?? null;
-  const [result, setResult] = useState<{ files: DiffFile[]; mergeBase: string | null } | null>(
-    null,
-  );
+  // A comparison of two revisions is valid until a ref moves, which is what
+  // `refreshKey` tracks: a revisit of the same pair and file starts from it.
+  // Read inside a lazy initializer only, so re-renders never churn the cache.
+  const [result, setResult] = useState<{
+    files: DiffFile[];
+    mergeBase: string | null;
+  } | null>(() => {
+    if (taskId === null) return null;
+    const cached = diffCache.getCompareDiff(taskId, base, head, path, refreshKey);
+    return cached === null ? null : { files: cached.files, mergeBase: cached.mergeBase };
+  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [highlights, setHighlights] = useState<Map<DiffHunk, HunkHighlight>>(new Map());
   const scrollRef = useRef<HTMLDivElement | null>(null);
   /** Only the newest request may write state; the target can change mid-flight. */
   const requestSeq = useRef(0);
+  /** The version a comparison belongs to; a ref keeps `load` stable. */
+  const refreshKeyRef = useRef(refreshKey);
+  refreshKeyRef.current = refreshKey;
 
-  const load = useCallback(async () => {
-    if (!taskId) return;
-    const seq = (requestSeq.current += 1);
-    setLoading(true);
-    setError(null);
-    try {
-      const next = await client.invoke('git.compareDiff', {
-        taskId,
-        base,
-        head,
-        ...(path !== null ? { path } : {}),
-      });
-      if (seq !== requestSeq.current) return;
-      setResult({ files: next.files, mergeBase: next.mergeBase });
-    } catch (loadError) {
-      if (seq !== requestSeq.current) return;
-      const message = errorMessage(loadError);
-      setError(message);
-      onNotify('error', message);
-    } finally {
-      if (seq === requestSeq.current) setLoading(false);
-    }
-  }, [base, client, head, onNotify, path, taskId]);
+  const load = useCallback(
+    async (force = false) => {
+      if (!taskId) return;
+      const seq = (requestSeq.current += 1);
+      const version = refreshKeyRef.current;
+      if (!force) {
+        const cached = diffCache.getCompareDiff(taskId, base, head, path, version);
+        if (cached !== null) {
+          setResult({ files: cached.files, mergeBase: cached.mergeBase });
+          setError(null);
+          setLoading(false);
+          return;
+        }
+      }
+      setLoading(true);
+      setError(null);
+      try {
+        const next = await client.invoke('git.compareDiff', {
+          taskId,
+          base,
+          head,
+          ...(path !== null ? { path } : {}),
+        });
+        if (seq !== requestSeq.current) return;
+        diffCache.setCompareDiff(taskId, base, head, path, version, next);
+        setResult({ files: next.files, mergeBase: next.mergeBase });
+      } catch (loadError) {
+        if (seq !== requestSeq.current) return;
+        const message = errorMessage(loadError);
+        setError(message);
+        onNotify('error', message);
+      } finally {
+        if (seq === requestSeq.current) setLoading(false);
+      }
+    },
+    [base, client, head, onNotify, path, taskId],
+  );
 
   useEffect(() => {
     void load();
@@ -3281,7 +3576,7 @@ function CompareDiffPanel({
           >
             <WhitespaceIcon size={13} />
           </button>
-          <button className="mini-btn" onClick={() => void load()} disabled={loading}>
+          <button className="mini-btn" onClick={() => void load(true)} disabled={loading}>
             {loading ? 'Loading…' : 'Refresh'}
           </button>
         </div>
@@ -3308,7 +3603,7 @@ function CompareDiffPanel({
     return (
       <div className="diff-panel">
         {banner}
-        <ErrorState title="Comparison unavailable" onRetry={() => void load()}>
+        <ErrorState title="Comparison unavailable" onRetry={() => void load(true)}>
           {error}
         </ErrorState>
       </div>

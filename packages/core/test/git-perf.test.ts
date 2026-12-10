@@ -276,6 +276,158 @@ describe('operationStatus', () => {
   });
 });
 
+describe('single-file diff', () => {
+  it(
+    'answers one path without reading the whole change set',
+    async () => {
+      const { repoPath, taskId } = await makeRepo('single-file-diff');
+      writeFileSync(path.join(repoPath, 'tracked.txt'), 'one\n', 'utf8');
+      commit(repoPath, 'tracked');
+      writeFileSync(path.join(repoPath, 'tracked.txt'), 'one\ntwo\n', 'utf8');
+      // More changes than the whole-tree guard allows, none of them this path.
+      for (let index = 0; index <= MAX_WHOLE_DIFF_FILES; index += 1) {
+        writeFileSync(path.join(repoPath, `bulk-${index}.txt`), `${index}\n`, 'utf8');
+      }
+
+      const diff = await core!.git.diff(taskId, { mode: 'unstaged', path: 'tracked.txt' });
+
+      expect(diff.truncated).toBeUndefined();
+      expect(diff.files.map((file) => `${file.path}:${file.status}:${file.staged}`)).toEqual([
+        'tracked.txt:modified:false',
+      ]);
+      // The working file is read once: the count comes from that same read.
+      expect(diff.files[0]).toMatchObject({ additions: 1, worktreeLineCount: 2 });
+    },
+    HEAVY_FIXTURE_TIMEOUT_MS,
+  );
+
+  it('adds an untracked file at the root and inside a new directory', async () => {
+    const { repoPath, taskId } = await makeRepo('single-untracked');
+    writeFileSync(path.join(repoPath, 'root.txt'), 'root\n', 'utf8');
+    mkdirSync(path.join(repoPath, 'new dir', 'inner'), { recursive: true });
+    writeFileSync(path.join(repoPath, 'new dir', 'inner', 'deep.txt'), 'deep\n', 'utf8');
+
+    const root = await core!.git.diff(taskId, { path: 'root.txt' });
+    expect(root.files.map((file) => `${file.path}:${file.status}:${file.additions}`)).toEqual([
+      'root.txt:added:1',
+    ]);
+
+    // The status reports one `new dir/` entry; the diff still reaches the file.
+    const deep = await core!.git.diff(taskId, { path: 'new dir/inner/deep.txt' });
+    expect(deep.files.map((file) => file.path)).toEqual(['new dir/inner/deep.txt']);
+
+    // A directory pathspec names no file of its own, so its children are listed.
+    const dir = await core!.git.diff(taskId, { path: 'new dir/' });
+    expect(dir.files.map((file) => file.path)).toEqual(['new dir/inner/deep.txt']);
+  });
+
+  it('answers an unchanged path with no files', async () => {
+    const { taskId } = await makeRepo('single-unchanged');
+
+    const diff = await core!.git.diff(taskId, { mode: 'base', path: 'README.md' });
+
+    expect(diff.files).toEqual([]);
+    expect(diff.descriptor).toMatchObject({ mode: 'base', anchorSide: 'worktree' });
+  });
+});
+
+describe('diff edit refusals', () => {
+  it('keeps the exact code of every refused edit', async () => {
+    const { repoPath, taskId } = await makeRepo('edit-refusals');
+    writeFileSync(path.join(repoPath, 'text.txt'), 'one\n', 'utf8');
+    writeFileSync(path.join(repoPath, 'binary.bin'), Buffer.from([1, 0, 2]), 'utf8');
+    writeFileSync(path.join(repoPath, 'gone.txt'), 'gone\n', 'utf8');
+    writeFileSync(path.join(repoPath, 'big.txt'), 'small\n', 'utf8');
+    commit(repoPath, 'files');
+
+    writeFileSync(path.join(repoPath, 'text.txt'), 'one\ntwo\n', 'utf8');
+    writeFileSync(path.join(repoPath, 'binary.bin'), Buffer.from([1, 0, 3]));
+    rmSync(path.join(repoPath, 'gone.txt'));
+    writeFileSync(path.join(repoPath, 'big.txt'), `${'x'.repeat(600 * 1024)}\n`, 'utf8');
+    writeFileSync(path.join(repoPath, 'staged.txt'), 'staged\n', 'utf8');
+    git(['add', '--', 'staged.txt'], repoPath);
+    writeFileSync(path.join(repoPath, 'untracked.txt'), 'untracked\n', 'utf8');
+    writeFileSync(path.join(repoPath, 'untracked.bin'), Buffer.from([0, 1]));
+
+    /** The snapshot of an editable file, or the code of the refusal. */
+    const edit = async (filePath: string, mode: 'unstaged' | 'both' | 'base' = 'both') =>
+      core!.git.readDiffEdit(taskId, filePath, mode).then(
+        (snapshot) => ({ snapshot, code: undefined }),
+        (error: { code?: string }) => ({ snapshot: undefined, code: error.code }),
+      );
+
+    // A modified text file opens with the index as its baseline...
+    expect(await edit('text.txt')).toMatchObject({
+      snapshot: { text: 'one\ntwo\n', originalText: 'one\n' },
+    });
+    // ...and an untracked one against an empty baseline.
+    expect(await edit('untracked.txt')).toMatchObject({
+      snapshot: { text: 'untracked\n', originalText: '' },
+    });
+    // In base mode a staged-only file is compared with the base ref.
+    expect(await edit('staged.txt', 'base')).toMatchObject({
+      snapshot: { text: 'staged\n', originalText: '' },
+    });
+
+    // Everything else keeps the code it answered before this shortcut existed.
+    for (const refused of ['binary.bin', 'gone.txt', 'staged.txt', 'README.md', 'untracked.bin']) {
+      expect(await edit(refused)).toMatchObject({ code: 'diff_edit_unavailable' });
+    }
+    expect(await edit('big.txt')).toMatchObject({ code: 'diff_edit_too_large' });
+  });
+
+  it('refuses a conflicted file before anything else', async () => {
+    const { repoPath, taskId } = await makeRepo('edit-conflict');
+    writeFileSync(path.join(repoPath, 'app.txt'), 'base\n', 'utf8');
+    commit(repoPath, 'base');
+    git(['checkout', '-q', '-b', 'side'], repoPath);
+    writeFileSync(path.join(repoPath, 'app.txt'), 'side\n', 'utf8');
+    commit(repoPath, 'side');
+    git(['checkout', '-q', 'main'], repoPath);
+    writeFileSync(path.join(repoPath, 'app.txt'), 'main\n', 'utf8');
+    commit(repoPath, 'main');
+    tryGit(['merge', '--no-ff', 'side'], repoPath);
+
+    for (const mode of ['both', 'unstaged', 'base'] as const) {
+      await expect(core!.git.readDiffEdit(taskId, 'app.txt', mode)).rejects.toMatchObject({
+        code: 'diff_edit_conflict',
+      });
+    }
+  });
+
+  it('answers a conflict before a base ref that cannot be resolved', async () => {
+    const { repoPath, taskId } = await makeRepo('edit-conflict-unborn');
+    // A repository without a commit cannot resolve a base ref at all; the
+    // unmerged entries are written straight into the index.
+    git(['update-ref', '-d', 'refs/heads/main'], repoPath);
+    git(['rm', '-r', '--cached', '--quiet', '--', '.'], repoPath);
+    rmSync(path.join(repoPath, 'README.md'), { force: true });
+    const blobs = ['base\n', 'ours\n', 'theirs\n'].map((content) =>
+      execFileSync('git', ['hash-object', '-w', '--stdin'], {
+        cwd: repoPath,
+        input: content,
+        encoding: 'utf8',
+        windowsHide: true,
+      }).trim(),
+    );
+    execFileSync('git', ['update-index', '--index-info'], {
+      cwd: repoPath,
+      input: blobs.map((sha, index) => `100644 ${sha} ${index + 1}\tapp.txt\n`).join(''),
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+
+    // The base ref fails on its own for any other path in this repository...
+    await expect(core!.git.readDiffEdit(taskId, 'README.md', 'base')).rejects.toMatchObject({
+      code: 'no_head',
+    });
+    // ...and the unmerged path is still reported as the conflict it is.
+    await expect(core!.git.readDiffEdit(taskId, 'app.txt', 'base')).rejects.toMatchObject({
+      code: 'diff_edit_conflict',
+    });
+  });
+});
+
 describe('whole-tree diff guard', () => {
   it(
     'refuses a whole-tree diff above the limit but still diffs one file',

@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { encodePreservingMixedEol, splitRawLines } from './diff-edit.js';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { encodePreservingMixedEol, readOriginalDiffEditText, splitRawLines } from './diff-edit.js';
+import '../../test/gitEnv.js';
 
 describe('encodePreservingMixedEol', () => {
   it('keeps untouched line endings intact and uses defaultEol for edited or inserted lines', () => {
@@ -54,5 +59,77 @@ describe('encodePreservingMixedEol', () => {
       return `line ${i}${i % 7 === 0 ? '\n' : '\r\n'}`;
     }).join('');
     expect(out.toString('utf8')).toBe(expected);
+  });
+});
+
+/**
+ * Baselines are read from git objects, so these tests need a real repository.
+ * A blob that revision does not hold is the interesting case: it must read as an
+ * empty document instead of failing, because a new file has no baseline.
+ */
+describe('readOriginalDiffEditText', () => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'nest-diff-edit-'));
+  const repoPath = path.join(tempRoot, 'repo');
+
+  function git(args: string[]): string {
+    return execFileSync('git', args, { cwd: repoPath, encoding: 'utf8', windowsHide: true }).trim();
+  }
+
+  function write(name: string, content: string): void {
+    writeFileSync(path.join(repoPath, name), content, 'utf8');
+  }
+
+  beforeAll(() => {
+    mkdirSync(repoPath, { recursive: true });
+    git(['init', '-b', 'main']);
+    git(['config', 'user.name', 'Nest']);
+    git(['config', 'user.email', 'nest@example.com']);
+    write('tracked.txt', 'tracked\n');
+    write('rename-source.txt', 'source\n');
+    git(['add', '.']);
+    git(['commit', '-m', 'init']);
+  });
+
+  afterAll(() => {
+    rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  it('reads the index blob of a tracked file', async () => {
+    write('tracked.txt', 'tracked\nstaged\n');
+    git(['add', 'tracked.txt']);
+
+    expect(await readOriginalDiffEditText(repoPath, 'tracked.txt', { kind: 'index' })).toBe(
+      'tracked\nstaged\n',
+    );
+    expect(
+      await readOriginalDiffEditText(repoPath, 'tracked.txt', { kind: 'ref', ref: 'main' }),
+    ).toBe('tracked\n');
+  });
+
+  it('reads an empty baseline for a path that side does not hold', async () => {
+    write('fresh.txt', 'fresh\n');
+
+    // Untracked in the index, and never committed: both sides are absent.
+    expect(await readOriginalDiffEditText(repoPath, 'fresh.txt', { kind: 'index' })).toBe('');
+    expect(
+      await readOriginalDiffEditText(repoPath, 'fresh.txt', { kind: 'ref', ref: 'main' }),
+    ).toBe('');
+  });
+
+  it('falls back to the rename source when the destination has no baseline', async () => {
+    git(['mv', 'rename-source.txt', 'rename-target.txt']);
+
+    // `main` holds the source of the rename, not its destination.
+    expect(
+      await readOriginalDiffEditText(repoPath, 'rename-target.txt', { kind: 'ref', ref: 'main' }),
+    ).toBe('');
+    expect(
+      await readOriginalDiffEditText(
+        repoPath,
+        'rename-target.txt',
+        { kind: 'ref', ref: 'main' },
+        'rename-source.txt',
+      ),
+    ).toBe('source\n');
   });
 });

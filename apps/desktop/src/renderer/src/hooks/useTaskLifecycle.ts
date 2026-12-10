@@ -17,6 +17,8 @@ import { startFailureMessage, taskToSelect, type StartFailure } from '../newTask
 import { arePathsEqual } from '../sidebarPaths';
 import type { CenterTabsStore } from '../state/centerTabs';
 import { forgetTaskViews } from '../state/centerTabs';
+import { diffCache } from '../state/diffCache';
+import { diffDrafts } from '../state/diffDrafts';
 import { filesViewActions } from '../state/filesView';
 import { graphMemory } from '../state/graphMemory';
 import { harnessHistoryCache } from '../state/harnessHistoryCache';
@@ -489,6 +491,8 @@ export function useTaskLifecycle({
             files: filesViewActions,
             graph: graphMemory,
             history: harnessHistoryCache,
+            drafts: diffDrafts,
+            diffCache,
           },
           task.id,
         );
@@ -794,6 +798,8 @@ export function useTaskLifecycle({
             files: filesViewActions,
             graph: graphMemory,
             history: harnessHistoryCache,
+            drafts: diffDrafts,
+            diffCache,
           },
           task.id,
         );
@@ -1016,6 +1022,8 @@ export function useTaskLifecycle({
               files: filesViewActions,
               graph: graphMemory,
               history: harnessHistoryCache,
+              drafts: diffDrafts,
+              diffCache,
             },
             task.id,
           );
@@ -1074,6 +1082,8 @@ export function useTaskLifecycle({
               files: filesViewActions,
               graph: graphMemory,
               history: harnessHistoryCache,
+              drafts: diffDrafts,
+              diffCache,
             },
             task.id,
           );

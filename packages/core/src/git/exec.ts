@@ -30,13 +30,26 @@ export interface GitOptions {
   noOptionalLocks?: boolean;
 }
 
+/**
+ * Output of a failed command as text. A `gitBuffer` call reads bytes, so its
+ * stderr arrives as a Buffer and must be decoded before it is trimmed: calling
+ * `.trim()` on it would throw a TypeError instead of reporting a NestError.
+ */
+function outputText(value: string | Buffer | undefined): string {
+  if (value === undefined) return '';
+  return Buffer.isBuffer(value) ? value.toString('utf8') : value;
+}
+
 /** Every git failure becomes a NestError with the command and its stderr. */
 function toGitError(args: string[], error: unknown): NestError {
-  const err = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string };
+  const err = error as NodeJS.ErrnoException & {
+    stderr?: string | Buffer;
+    stdout?: string | Buffer;
+  };
   if (err.code === 'ENOENT') {
     return new NestError('git_not_found', 'git is not installed or not on PATH');
   }
-  const details = (err.stderr || err.stdout || err.message || '').trim();
+  const details = (outputText(err.stderr) || outputText(err.stdout) || err.message || '').trim();
   return new NestError('git_failed', `git ${args.join(' ')} failed`, details);
 }
 
@@ -115,6 +128,15 @@ export async function gitBuffer(
   } catch (error) {
     throw toGitError(fullArgs, error);
   }
+}
+
+/** {@link gitBuffer} for a read-only command that must not take the index lock. */
+export async function gitReadBuffer(
+  cwd: string,
+  args: string[],
+  options: GitOptions = {},
+): Promise<Buffer> {
+  return gitBuffer(cwd, args, { ...options, noOptionalLocks: true });
 }
 
 /**

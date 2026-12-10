@@ -3,6 +3,7 @@ import type { DiffEditMode, DiffEditSnapshot } from '@nest/shared';
 import {
   EMPTY_DIFF_DRAFT,
   createDiffDraftsStore,
+  diffDraftIsCurrent,
   diffDraftKey,
   resetTaskDrafts,
   taskHasDirtyDraft,
@@ -112,6 +113,122 @@ describe('loading', () => {
     store.applyLoaded(TASK, PATH, MODE, snapshot());
     expect(emits).toBe(0);
     expect(store.getSnapshot()).toBe(before);
+  });
+});
+
+describe('freshness and invalidation', () => {
+  it('applyLoaded records the version it was read at and clears stale', () => {
+    const store = loaded();
+    expect(entryOf(store).loadedVersion).toBeNull();
+
+    store.applyLoaded(TASK, PATH, MODE, snapshot(), 2);
+    expect(entryOf(store).loadedVersion).toBe(2);
+    expect(entryOf(store).stale).toBe(false);
+
+    store.invalidateTask(TASK);
+    expect(entryOf(store).stale).toBe(true);
+
+    store.applyLoaded(TASK, PATH, MODE, snapshot(), 2);
+    expect(entryOf(store).stale).toBe(false);
+    expect(entryOf(store).loadedVersion).toBe(2);
+  });
+
+  it('the current-version rule is what makes switching back to a file free', () => {
+    const store = loaded();
+    store.applyLoaded(TASK, PATH, MODE, snapshot(), 2);
+    const current = entryOf(store);
+
+    // Read at this git version: opening the file needs no IPC.
+    expect(diffDraftIsCurrent(current, 2)).toBe(true);
+    // Another version, or a commit that invalidated the entry, needs a read.
+    expect(diffDraftIsCurrent(current, 3)).toBe(false);
+    store.invalidateTask(TASK);
+    expect(diffDraftIsCurrent(entryOf(store), 2)).toBe(false);
+
+    // The rule never excuses an entry that was never read.
+    expect(diffDraftIsCurrent(EMPTY_DIFF_DRAFT, 0)).toBe(false);
+  });
+
+  it('a dirty draft stays current through an invalidation, so it is never dropped', () => {
+    const store = loaded();
+    store.applyLoaded(TASK, PATH, MODE, snapshot(), 2);
+    store.setDraftText(TASK, PATH, MODE, 'my draft\n');
+
+    store.invalidateTask(TASK);
+
+    // `invalidateTask` leaves dirty entries alone, so the mount keeps the draft.
+    expect(diffDraftIsCurrent(entryOf(store), 2)).toBe(true);
+    expect(entryOf(store).dirty).toBe(true);
+  });
+
+  it('a read without a version keeps the recorded one', () => {
+    const store = loaded();
+    store.applyLoaded(TASK, PATH, MODE, snapshot(), 3);
+    store.applyLoaded(TASK, PATH, MODE, snapshot({ text: 'newer\n', fileHash: HASH_2 }));
+    expect(entryOf(store).loadedVersion).toBe(3);
+  });
+
+  it('a new version emits even when the content is identical, the same version does not', () => {
+    const store = loaded();
+    store.applyLoaded(TASK, PATH, MODE, snapshot(), 2);
+    const before = store.getSnapshot();
+    let emits = 0;
+    store.subscribe(() => {
+      emits += 1;
+    });
+
+    store.applyLoaded(TASK, PATH, MODE, snapshot(), 2);
+    expect(emits).toBe(0);
+    expect(store.getSnapshot()).toBe(before);
+
+    store.applyLoaded(TASK, PATH, MODE, snapshot(), 3);
+    expect(emits).toBe(1);
+    expect(entryOf(store).loadedVersion).toBe(3);
+  });
+
+  it('invalidateTask marks clean entries stale and leaves dirty ones untouched', () => {
+    const store = loaded();
+    store.setDraftText(TASK, PATH, MODE, 'my draft\n');
+    store.applyLoaded(TASK, OTHER_PATH, MODE, snapshot());
+    store.applyLoaded(OTHER_TASK, PATH, MODE, snapshot());
+
+    store.invalidateTask(TASK);
+
+    // The dirty draft keeps its text and stays mounted: it was never stale.
+    expect(entryOf(store).dirty).toBe(true);
+    expect(entryOf(store).draftText).toBe('my draft\n');
+    expect(entryOf(store).stale).toBe(false);
+    // The clean entry of the task is stale; the other task is untouched.
+    expect(entryOf(store, TASK, OTHER_PATH).stale).toBe(true);
+    expect(entryOf(store, OTHER_TASK).stale).toBe(false);
+  });
+
+  it('invalidateTask neither writes nor emits when nothing changes', () => {
+    const store = loaded();
+    const before = store.getSnapshot();
+    let emits = 0;
+    store.subscribe(() => {
+      emits += 1;
+    });
+
+    // An empty draft map and an already stale entry are both no-ops.
+    store.invalidateTask(OTHER_TASK);
+    expect(emits).toBe(0);
+    expect(store.getSnapshot()).toBe(before);
+
+    store.invalidateTask(TASK);
+    expect(emits).toBe(1);
+    const stale = store.getSnapshot();
+    store.invalidateTask(TASK);
+    expect(emits).toBe(1);
+    expect(store.getSnapshot()).toBe(stale);
+  });
+
+  it('invalidateTask skips entries that were never read', () => {
+    const store = createDiffDraftsStore();
+    store.beginLoad(TASK, PATH, MODE);
+    store.invalidateTask(TASK);
+    expect(entryOf(store).stale).toBe(false);
   });
 });
 

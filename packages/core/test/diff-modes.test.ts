@@ -357,6 +357,56 @@ describe('diff modes', () => {
   });
 });
 
+describe('single-file diff', () => {
+  it('diffs one modified file and keeps its working line count', async () => {
+    const diff = await core!.git.diff(worktreeId, { mode: 'unstaged', path: 'context.txt' });
+
+    expect(diff.descriptor).toMatchObject({ mode: 'unstaged', anchorSide: 'worktree' });
+    expect(diff.files.map((file) => `${file.path}:${file.staged}:${file.status}`)).toEqual([
+      'context.txt:false:modified',
+    ]);
+    expect(fileByPath(diff, 'context.txt')?.worktreeLineCount).toBe(200);
+  });
+
+  it('diffs an untracked file at the root as one addition block', async () => {
+    const name = 'single untracked.txt';
+    write('one\ntwo\n', name);
+
+    const diff = await core!.git.diff(worktreeId, { mode: 'unstaged', path: name });
+
+    expect(diff.files.map((file) => `${file.path}:${file.status}:${file.additions}`)).toEqual([
+      `${name}:added:2`,
+    ]);
+    // The patch was built from the working file, so its line count is already
+    // known: the file is not read a second time.
+    expect(fileByPath(diff, name)?.worktreeLineCount).toBe(2);
+  });
+
+  it('reaches a file inside a new directory, by file and by directory path', async () => {
+    mkdirSync(path.join(workspace, 'new dir'), { recursive: true });
+    write('nested\n', 'new dir/inner file.txt');
+
+    const file = await core!.git.diff(worktreeId, {
+      mode: 'unstaged',
+      path: 'new dir/inner file.txt',
+    });
+    expect(file.files.map((entry) => entry.path)).toEqual(['new dir/inner file.txt']);
+
+    // The status reports the whole new tree as one `new dir/` entry, which is
+    // the path the panel asks for when the directory is picked.
+    const dir = await core!.git.diff(worktreeId, { mode: 'unstaged', path: 'new dir/' });
+    expect(dir.files.map((entry) => entry.path)).toEqual(['new dir/inner file.txt']);
+  });
+
+  it('answers an unchanged path with no files and no truncation note', async () => {
+    const diff = await core!.git.diff(worktreeId, { mode: 'both', path: 'base.txt' });
+
+    expect(diff.files).toEqual([]);
+    expect(diff.truncated).toBeUndefined();
+    expect(diff.descriptor).toMatchObject({ mode: 'both', anchorSide: 'mixed' });
+  });
+});
+
 describe('stage and unstage from the diff panel', () => {
   it('stages and unstages a tracked file without touching the worktree copy', async () => {
     const before = read('unstaged-only.ts');

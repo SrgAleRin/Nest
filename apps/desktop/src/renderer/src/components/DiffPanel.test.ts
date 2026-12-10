@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DiffFile, DiffHunk, DiffLine } from '@nest/shared';
+import type { DiffFile, DiffHunk, DiffLine, GitFile } from '@nest/shared';
 import {
   clearDiffSelection,
   DiffFileHeader,
@@ -9,9 +9,11 @@ import {
   extractHistoryLineExcerpt,
   firstDiffLine,
   renderCompareRow,
+  shouldPrefetchDiffEdit,
   type DiffRow,
   type HistoryAskTargets,
 } from './DiffPanel';
+import type { DiffRequest } from '../diffTarget';
 import {
   clampPreviewLine,
   FilePreview,
@@ -338,5 +340,89 @@ describe('historical diff line ask', () => {
     };
     const html = renderToStaticMarkup(renderCompareRow(metaRow, new Map(), false, ask));
     expect(html).not.toContain('data-testid="history-line-ask"');
+  });
+});
+
+describe('shouldPrefetchDiffEdit', () => {
+  function gitFile(overrides: Partial<GitFile> & { path: string }): GitFile {
+    return {
+      oldPath: null,
+      copied: false,
+      indexStatus: ' ',
+      worktreeStatus: 'M',
+      conflict: false,
+      staged: false,
+      unstaged: true,
+      untracked: false,
+      additions: 1,
+      deletions: 0,
+      stagedAdditions: 0,
+      stagedDeletions: 0,
+      unstagedAdditions: 1,
+      unstagedDeletions: 0,
+      ...overrides,
+    };
+  }
+
+  function request(overrides: Partial<DiffRequest> = {}): DiffRequest {
+    return { taskId: 'task-1', mode: 'unstaged', path: 'src/app.ts', ...overrides };
+  }
+
+  it('prefetches nothing for the whole tree, the staged side or a fresh draft', () => {
+    const files = [gitFile({ path: 'src/app.ts' })];
+    expect(shouldPrefetchDiffEdit(request({ path: null }), files, false)).toBeNull();
+    expect(shouldPrefetchDiffEdit(request({ mode: 'staged' }), files, false)).toBeNull();
+    expect(shouldPrefetchDiffEdit(request(), files, true)).toBeNull();
+  });
+
+  it('prefetches optimistically while the status has not loaded', () => {
+    expect(shouldPrefetchDiffEdit(request(), null, false)).toEqual({ oldPath: null });
+    expect(shouldPrefetchDiffEdit(request({ mode: 'base' }), null, false)).toEqual({
+      oldPath: null,
+    });
+  });
+
+  it('skips a conflicted or worktree-deleted file: neither draws an editor', () => {
+    const conflicted = [gitFile({ path: 'src/app.ts', conflict: true })];
+    expect(shouldPrefetchDiffEdit(request(), conflicted, false)).toBeNull();
+
+    const deleted = [gitFile({ path: 'src/app.ts', worktreeStatus: 'D', unstaged: true })];
+    expect(shouldPrefetchDiffEdit(request(), deleted, false)).toBeNull();
+  });
+
+  it('skips a staged-only file in the unstaged and both views', () => {
+    const stagedOnly = [gitFile({ path: 'src/app.ts', staged: true, unstaged: false })];
+    expect(shouldPrefetchDiffEdit(request({ mode: 'unstaged' }), stagedOnly, false)).toBeNull();
+    expect(shouldPrefetchDiffEdit(request({ mode: 'both' }), stagedOnly, false)).toBeNull();
+  });
+
+  it('prefetches a modified, an untracked and a renamed unstaged file', () => {
+    const modified = [gitFile({ path: 'src/app.ts', worktreeStatus: 'M' })];
+    expect(shouldPrefetchDiffEdit(request(), modified, false)).toEqual({ oldPath: null });
+
+    const untracked = [
+      gitFile({ path: 'src/new.ts', worktreeStatus: '?', untracked: true, unstaged: true }),
+    ];
+    expect(shouldPrefetchDiffEdit(request({ path: 'src/new.ts' }), untracked, false)).toEqual({
+      oldPath: null,
+    });
+
+    const renamed = [gitFile({ path: 'src/new.ts', oldPath: 'src/old.ts', worktreeStatus: 'R' })];
+    expect(shouldPrefetchDiffEdit(request({ path: 'src/new.ts' }), renamed, false)).toEqual({
+      oldPath: 'src/old.ts',
+    });
+  });
+
+  it('prefetches a base-mode file that the working-tree status does not list', () => {
+    const otherFile = [gitFile({ path: 'src/other.ts' })];
+    expect(shouldPrefetchDiffEdit(request({ mode: 'base' }), otherFile, false)).toEqual({
+      oldPath: null,
+    });
+  });
+
+  it('skips a file the working-tree status does not list outside base mode', () => {
+    const otherFile = [gitFile({ path: 'src/other.ts' })];
+    expect(shouldPrefetchDiffEdit(request({ mode: 'unstaged' }), otherFile, false)).toBeNull();
+    expect(shouldPrefetchDiffEdit(request({ mode: 'both' }), otherFile, false)).toBeNull();
   });
 });
