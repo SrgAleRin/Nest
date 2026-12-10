@@ -1,6 +1,25 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openDatabase, migrate } from '../src/db/database.js';
 import { migrations } from '../src/db/migrations.js';
+
+describe('open settings', () => {
+  it('runs WAL with synchronous NORMAL on a file database', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'nest-db-'));
+    const db = openDatabase(path.join(root, 'nest.db'));
+    try {
+      // NORMAL (1) skips the per-commit fsync of FULL while still surviving an
+      // app crash; the journal mode has to be WAL for that trade to hold.
+      expect(db.prepare('PRAGMA synchronous').get()).toEqual({ synchronous: 1 });
+      expect(db.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
+    } finally {
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('baseline migration', () => {
   it('applies from scratch and is idempotent', () => {

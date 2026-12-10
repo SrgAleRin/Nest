@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { GitFile } from '@nest/shared';
 import { createCore, type Core } from '../src/index.js';
 import {
@@ -13,6 +13,73 @@ import {
   chunkPaths,
 } from '../src/services/git.js';
 import './gitEnv.js';
+
+/**
+ * Bytes every file was asked to read, keyed by resolved path. `open` and
+ * `readFile` are wrapped and the real implementation still does the work, so a
+ * test can prove a huge file is never loaded instead of trusting a code path.
+ */
+const readBytes = vi.hoisted(() => new Map<string, number>());
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const { resolve } = await import('node:path');
+  type Handle = import('node:fs/promises').FileHandle;
+  const realOpen = actual.open as unknown as (target: string, flags?: string) => Promise<Handle>;
+  const keyOf = (target: string): string => {
+    const resolved = resolve(target);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  const record = (target: string, bytes: number): void => {
+    const key = keyOf(target);
+    readBytes.set(key, (readBytes.get(key) ?? 0) + bytes);
+  };
+  const open = (async (target: string, flags?: string) => {
+    const handle = await realOpen(target, flags);
+    const key = keyOf(target);
+    if (!readBytes.has(key)) readBytes.set(key, 0);
+    const realRead = handle.read.bind(handle) as unknown as (
+      ...args: unknown[]
+    ) => Promise<{ bytesRead: number }>;
+    handle.read = (async (...args: unknown[]) => {
+      const result = await realRead(...args);
+      record(target, result.bytesRead);
+      return result;
+    }) as unknown as typeof handle.read;
+    return handle;
+  }) as unknown as typeof actual.open;
+  // A whole-file read is recorded too, so a regression back to it is caught.
+  const realReadFile = actual.readFile as unknown as (
+    target: string,
+    options?: unknown,
+  ) => Promise<unknown>;
+  const readFile = (async (target: string, options?: unknown) => {
+    const data = await realReadFile(target, options);
+    const size =
+      typeof data === 'string' ? Buffer.byteLength(data) : Buffer.isBuffer(data) ? data.length : 0;
+    record(target, size);
+    return data;
+  }) as unknown as typeof actual.readFile;
+  return { ...actual, default: actual, open, readFile };
+});
+
+/** The 8000 bytes git sniffs for the NUL byte that makes a file binary. */
+const SNIFF_BYTES = 8000;
+/** The 1 MB cap an untracked file must stay below to reach the diff. */
+const UNTRACKED_CAP_BYTES = 1024 * 1024;
+
+/** Bytes read from `target` so far, or 0 when it was never read or opened. */
+function readTotal(target: string): number {
+  const resolved = path.resolve(target);
+  const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return readBytes.get(key) ?? 0;
+}
+
+/** Forgets what `target` read so far, so one call can be measured on its own. */
+function resetReadTotal(target: string): void {
+  const resolved = path.resolve(target);
+  readBytes.delete(process.platform === 'win32' ? resolved.toLowerCase() : resolved);
+}
 
 // realpath expands Windows 8.3 names (RUNNER~1) so git output and the task
 // workspace path are the same string.
@@ -525,4 +592,106 @@ describe('whole-tree diff guard', () => {
     },
     HEAVY_FIXTURE_TIMEOUT_MS,
   );
+});
+
+describe('untracked file reads', () => {
+  it('skips an oversized untracked file without reading it whole', async () => {
+    const { repoPath, taskId } = await makeRepo('oversized-untracked');
+    const huge = path.join(repoPath, 'huge.log');
+    writeFileSync(huge, 'dump\n'.repeat(300_000), 'utf8');
+    writeFileSync(path.join(repoPath, 'small.txt'), 'one\ntwo\n', 'utf8');
+
+    const status = await core!.git.statusWithCounts(taskId);
+    const byPath = new Map(status.files.map((file) => [file.path, file]));
+
+    expect(byPath.get('huge.log')).toMatchObject({ untracked: true, additions: null });
+    // The file below the cap still reports its lines.
+    expect(byPath.get('small.txt')).toMatchObject({ additions: 2 });
+    // The size comes from `stat`, so a 1.5 MB dump never reaches memory.
+    expect(readTotal(huge)).toBeLessThanOrEqual(SNIFF_BYTES);
+
+    resetReadTotal(huge);
+    const diff = await core!.git.diff(taskId, { path: 'huge.log' });
+    expect(diff.files).toEqual([]);
+    // Not even opened again: the stat in the status read answered it.
+    expect(readTotal(huge)).toBe(0);
+  });
+
+  it('skips a binary untracked file at the first NUL byte', async () => {
+    const { repoPath, taskId } = await makeRepo('binary-untracked');
+    const binary = path.join(repoPath, 'blob.bin');
+    // The NUL byte sits inside the sniff window, so the rest must stay unread.
+    const bytes = Buffer.alloc(500_000, 0x41);
+    bytes[100] = 0;
+    writeFileSync(binary, bytes);
+
+    const status = await core!.git.statusWithCounts(taskId);
+
+    expect(status.files.map((file) => [file.path, file.additions])).toEqual([['blob.bin', null]]);
+    expect(readTotal(binary)).toBeLessThanOrEqual(SNIFF_BYTES);
+
+    // The sniff window is read once; the rest of the binary is never touched.
+    resetReadTotal(binary);
+    const diff = await core!.git.diff(taskId, { path: 'blob.bin' });
+    expect(diff.files).toEqual([]);
+    expect(readTotal(binary)).toBeLessThanOrEqual(SNIFF_BYTES);
+  });
+
+  it('reads a text file under the cap once and counts its lines', async () => {
+    const { repoPath, taskId } = await makeRepo('text-untracked');
+    const text = path.join(repoPath, 'notes.txt');
+    writeFileSync(text, 'first\nsecond\n', 'utf8');
+
+    const status = await core!.git.statusWithCounts(taskId);
+
+    expect(status.files.map((file) => [file.path, file.additions])).toEqual([['notes.txt', 2]]);
+    expect(readTotal(text)).toBe(Buffer.byteLength('first\nsecond\n'));
+  });
+
+  it('counts the lines of every line-ending shape', async () => {
+    const cases: [string, number][] = [
+      ['', 0],
+      ['\n', 0],
+      ['\r\n', 0],
+      ['a', 1],
+      ['a\n', 1],
+      ['a\r\n', 1],
+      ['a\nb', 2],
+      ['a\r\nb', 2],
+      ['a\r\nb\r\n', 2],
+      ['a\rb', 1],
+      ['\n\n', 2],
+    ];
+    const { repoPath, taskId } = await makeRepo('line-counts');
+    cases.forEach(([content], index) => {
+      writeFileSync(path.join(repoPath, `counted-${index}.txt`), content, 'utf8');
+    });
+
+    const status = await core!.git.statusWithCounts(taskId);
+    const byPath = new Map(status.files.map((file) => [file.path, file.additions]));
+
+    cases.forEach(([, lines], index) => {
+      expect(byPath.get(`counted-${index}.txt`)).toBe(lines);
+    });
+  });
+});
+
+describe('untracked size cap', () => {
+  it('counts a file under the cap and skips one above it', async () => {
+    // The 1 MB cap is asserted through behavior: a file just under it is
+    // counted, one just above it is not.
+    const { repoPath, taskId } = await makeRepo('cap-edge');
+    const under = path.join(repoPath, 'under.txt');
+    const over = path.join(repoPath, 'over.txt');
+    writeFileSync(under, 'x'.repeat(UNTRACKED_CAP_BYTES - 1), 'utf8');
+    writeFileSync(over, 'x'.repeat(UNTRACKED_CAP_BYTES + 1), 'utf8');
+
+    const status = await core!.git.statusWithCounts(taskId);
+    const byPath = new Map(status.files.map((file) => [file.path, file.additions]));
+
+    expect(byPath.get('under.txt')).toBe(1);
+    expect(byPath.get('over.txt')).toBeNull();
+    expect(readTotal(under)).toBe(UNTRACKED_CAP_BYTES - 1);
+    expect(readTotal(over)).toBe(0);
+  });
 });

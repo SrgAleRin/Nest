@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
+import type { Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +16,37 @@ import { conversationContext, openCodeContext, transcriptTurn } from './transcri
  */
 const CONTINUE_SLACK_MS = 15_000;
 
+/**
+ * How much of a transcript is read first: enough for the metadata records
+ * (`session_meta`, `cwd`, `sessionId`) and a short first prompt. A conversation
+ * from another workspace is then rejected after 16 KB instead of a megabyte.
+ */
+const META_HEAD_BYTES = 16 * 1024;
+
+/**
+ * Largest head a transcript scan reads when the metadata prefix is not enough.
+ * Codex writes a large AGENTS.md wrapper and dozens of events before the prompt
+ * the user typed, so anything smaller can miss the first real user message.
+ */
 const HEAD_BYTES = 1024 * 1024;
+
+/** Lines `firstUserText` looks through for the first real prompt. */
+const PROMPT_SCAN_LINES = 200;
+
+/** Lines a Claude session id and its cwd may be written on inside the header. */
+const CLAUDE_META_LINES = 20;
+
+/** Files stat'ed at once while walking a sessions tree. */
+const STAT_CONCURRENCY = 16;
+
+/** Candidate files read at once; coarse enough to keep newest-first order. */
+const READ_CONCURRENCY = 8;
+
+/** Conversations the history picker shows. */
+const HISTORY_LIMIT = 50;
+
+/** Files read for the history picker, with room for duplicate conversation ids. */
+const HISTORY_SCAN_LIMIT = HISTORY_LIMIT + 10;
 
 /** Longest tab title a discovered conversation may produce. */
 const TITLE_MAX = 60;
@@ -94,6 +125,34 @@ interface Candidate {
   mtimeMs: number;
 }
 
+/** Filename check applied before a file is stat'ed, so only candidates cost anything. */
+type PathFilter = (filePath: string) => boolean;
+
+/** How much of a scan the caller actually needs; both bounds end it early. */
+interface ScanLimits {
+  /** Stop reading older files once this many conversations were collected. */
+  limit?: number;
+  /** Stop as soon as a conversation with this id was collected. */
+  targetId?: string;
+}
+
+interface ClaudeHeader {
+  sessionId: string | null;
+  sessionCwd: string | null;
+}
+
+/**
+ * What a transcript's header says about the workspace that owns it.
+ *
+ * `matched` is this workspace, `foreign` is another one and ends the scan right
+ * there, and `incomplete` means the window ended before the header could be
+ * judged, so a wider read may still settle it.
+ */
+interface HeaderScan<T> {
+  kind: 'matched' | 'foreign' | 'incomplete';
+  value: T | null;
+}
+
 interface Conversation {
   id: string;
   createdAtMs: number | null;
@@ -151,7 +210,7 @@ export class HarnessDiscovery {
 
   async history(harnessId: HarnessId, cwd: string): Promise<HarnessConversation[]> {
     const entries = await this.historyEntries(harnessId, cwd);
-    return entries.slice(0, 50).map((entry) => ({
+    return entries.slice(0, HISTORY_LIMIT).map((entry) => ({
       harnessId,
       id: entry.id,
       // The stored title is the raw first prompt, long enough to clean; the
@@ -175,13 +234,16 @@ export class HarnessDiscovery {
     cwd: string,
     conversationId: string,
   ): Promise<string | null> {
-    const entries = await this.collect(harnessId, cwd, 0, true);
+    // The id is already proven, so the scan ends as soon as it turns up.
+    const entries = await this.collect(harnessId, cwd, 0, true, { targetId: conversationId });
     const entry = entries.find((item) => item.id === conversationId);
     return entry ? cleanConversationTitle(entry.title) : null;
   }
 
   async context(harnessId: HarnessId, cwd: string, id: string): Promise<string> {
-    const entry = (await this.historyEntries(harnessId, cwd)).find((item) => item.id === id);
+    // Looking one id up must not stop at the newest page of the history.
+    const entries = await this.collect(harnessId, cwd, 0, true, { targetId: id });
+    const entry = entries.find((item) => item.id === id);
     if (!entry) return '';
     if (entry.transcriptPath) return conversationContext(harnessId, entry.transcriptPath);
     if (harnessId === 'opencode') {
@@ -201,7 +263,9 @@ export class HarnessDiscovery {
   }
 
   private async historyEntries(harnessId: HarnessId, cwd: string): Promise<Conversation[]> {
-    const entries = await this.collect(harnessId, cwd, 0, true);
+    // Newest first, and the picker only shows `HISTORY_LIMIT`, so older files
+    // cannot change the answer.
+    const entries = await this.collect(harnessId, cwd, 0, true, { limit: HISTORY_SCAN_LIMIT });
     const seen = new Set<string>();
     return entries
       .sort((a, b) => stamp(b, true) - stamp(a, true))
@@ -217,22 +281,23 @@ export class HarnessDiscovery {
     cwd: string,
     windowStartMs: number,
     includeUpdated: boolean,
+    limits: ScanLimits = {},
   ): Promise<Conversation[]> {
     switch (harnessId) {
       case 'opencode':
         return this.findOpenCode(cwd, windowStartMs, includeUpdated);
       case 'codex':
-        return this.findCodex(cwd, windowStartMs);
+        return this.findCodex(cwd, windowStartMs, limits);
       case 'pi':
-        return this.findPi(cwd, windowStartMs);
+        return this.findPi(cwd, windowStartMs, limits);
       case 'copilot':
-        return this.findCopilot(cwd, windowStartMs);
+        return this.findCopilot(cwd, windowStartMs, limits);
       case 'claude':
-        return this.findClaude(cwd, windowStartMs);
+        return this.findClaude(cwd, windowStartMs, limits);
       case 'qwen':
-        return this.findQwen(cwd, windowStartMs);
+        return this.findQwen(cwd, windowStartMs, limits);
       case 'fake':
-        return this.findFake(cwd, windowStartMs);
+        return this.findFake(cwd, windowStartMs, limits);
       default:
         return Promise.resolve([]);
     }
@@ -287,7 +352,11 @@ export class HarnessDiscovery {
     return found;
   }
 
-  private async findCodex(cwd: string, sinceMs: number): Promise<Conversation[]> {
+  private async findCodex(
+    cwd: string,
+    sinceMs: number,
+    limits: ScanLimits = {},
+  ): Promise<Conversation[]> {
     const root = this.env.CODEX_HOME
       ? path.join(this.env.CODEX_HOME, 'sessions')
       : path.join(this.homeDir, '.codex', 'sessions');
@@ -295,61 +364,47 @@ export class HarnessDiscovery {
     const files = await recentFiles(
       root,
       sinceMs,
-      (candidate) =>
-        candidate.path.endsWith('.jsonl') && path.basename(candidate.path).startsWith('rollout-'),
+      (filePath) => filePath.endsWith('.jsonl') && path.basename(filePath).startsWith('rollout-'),
     );
 
-    const found: Conversation[] = [];
-    for (const file of files) {
-      const head = await readHead(file.path);
-      if (!head) continue;
-      for (const line of firstLines(head, 5)) {
-        const record = parseJsonObject(line);
-        if (!record) continue;
-        if (record.type !== 'session_meta') continue;
-        const payload = asRecord(record.payload);
-        if (!payload) continue;
-        const id = payload.id;
-        const sessionCwd = payload.cwd;
-        if (typeof id === 'string' && typeof sessionCwd === 'string' && samePath(sessionCwd, cwd)) {
-          found.push(transcriptConversation('codex', id, file, head));
-          break;
-        }
+    return scanCandidates(files, limits, async (file) => {
+      const scan = await readTranscriptMeta(file.path, (lines) => codexSessionId(lines, cwd));
+      if (!scan || scan.verdict.kind !== 'matched' || typeof scan.verdict.value !== 'string') {
+        return null;
       }
-    }
-    return found;
+      const title = await firstUserTitle('codex', file.path, scan.prefix);
+      return transcriptConversation(scan.verdict.value, file, title);
+    });
   }
 
-  private async findPi(cwd: string, sinceMs: number): Promise<Conversation[]> {
+  private async findPi(
+    cwd: string,
+    sinceMs: number,
+    limits: ScanLimits = {},
+  ): Promise<Conversation[]> {
     const root =
       this.env.PI_CODING_AGENT_SESSION_DIR ||
       path.join(
         this.env.PI_CODING_AGENT_DIR || path.join(this.homeDir, '.pi', 'agent'),
         'sessions',
       );
-    const files = await recentFiles(root, sinceMs, (candidate) =>
-      candidate.path.endsWith('.jsonl'),
-    );
+    const files = await recentFiles(root, sinceMs, (filePath) => filePath.endsWith('.jsonl'));
 
-    const found: Conversation[] = [];
-    for (const file of files) {
-      const head = await readHead(file.path);
-      if (!head) continue;
-      for (const line of firstLines(head, 5)) {
-        const record = parseJsonObject(line);
-        if (!record) continue;
-        const id = record.id;
-        const sessionCwd = record.cwd;
-        if (typeof id === 'string' && typeof sessionCwd === 'string' && samePath(sessionCwd, cwd)) {
-          found.push(transcriptConversation('pi', id, file, head));
-          break;
-        }
+    return scanCandidates(files, limits, async (file) => {
+      const scan = await readTranscriptMeta(file.path, (lines) => piSessionId(lines, cwd));
+      if (!scan || scan.verdict.kind !== 'matched' || typeof scan.verdict.value !== 'string') {
+        return null;
       }
-    }
-    return found;
+      const title = await firstUserTitle('pi', file.path, scan.prefix);
+      return transcriptConversation(scan.verdict.value, file, title);
+    });
   }
 
-  private async findCopilot(cwd: string, sinceMs: number): Promise<Conversation[]> {
+  private async findCopilot(
+    cwd: string,
+    sinceMs: number,
+    limits: ScanLimits = {},
+  ): Promise<Conversation[]> {
     const root = path.join(this.homeDir, '.copilot', 'session-state');
     // `workspace.yaml` is written when the session starts, before any turn, and
     // Copilot refuses to resume a session it has no conversation for ("No
@@ -358,17 +413,16 @@ export class HarnessDiscovery {
     const files = await recentFiles(
       root,
       sinceMs,
-      (candidate) => path.basename(candidate.path) === 'events.jsonl',
+      (filePath) => path.basename(filePath) === 'events.jsonl',
     );
 
-    const found: Conversation[] = [];
-    for (const file of files) {
+    return scanCandidates(files, limits, async (file) => {
       const dir = path.dirname(file.path);
       const text = await readText(path.join(dir, 'workspace.yaml'));
-      if (!text) continue;
+      if (!text) return null;
       const id = yamlField(text, 'id') ?? path.basename(dir);
       const sessionCwd = yamlField(text, 'cwd');
-      if (!sessionCwd || !samePath(sessionCwd, cwd)) continue;
+      if (!sessionCwd || !samePath(sessionCwd, cwd)) return null;
       // The conversation was created when its workspace was written, however
       // recently it was updated, so a session that already existed before this
       // tab started can never be adopted as `exact`.
@@ -377,97 +431,98 @@ export class HarnessDiscovery {
       // early in a session the first user message of `events.jsonl` is the only
       // title there is.
       const summary = yamlField(text, 'summary');
-      const head = summary ? null : await readHead(file.path);
-      found.push({
+      const title = summary
+        ? capConversationTitle(summary)
+        : capConversationTitle(await firstUserTitleFromFile('copilot', file.path));
+      return {
         id,
         createdAtMs,
         updatedAtMs: file.mtimeMs,
-        title: capConversationTitle(summary ?? firstUserText('copilot', head ?? '')),
+        title,
         transcriptPath: file.path,
-      });
-    }
-    return found;
+      };
+    });
   }
 
-  private async findClaude(cwd: string, sinceMs: number): Promise<Conversation[]> {
+  private async findClaude(
+    cwd: string,
+    sinceMs: number,
+    limits: ScanLimits = {},
+  ): Promise<Conversation[]> {
     const root = path.join(this.homeDir, '.claude', 'projects');
-    const files = await recentFiles(root, sinceMs, (candidate) =>
-      candidate.path.endsWith('.jsonl'),
-    );
+    // Claude names each project directory after an encoded cwd, but a transcript
+    // may sit in a folder that does not encode this workspace (older layouts, a
+    // custom folder name) and still record the real cwd inside, so the whole tree
+    // is walked and the recorded `cwd` decides.
+    const files = await recentFiles(root, sinceMs, (filePath) => filePath.endsWith('.jsonl'));
     const encodedDir = encodeCwd(cwd);
 
-    const found: Conversation[] = [];
-    for (const file of files) {
-      const head = await readHead(file.path);
-      if (!head) continue;
-
-      let sessionId: string | null = null;
-      let sessionCwd: string | null = null;
-      for (const line of firstLines(head, 20)) {
-        const record = parseJsonObject(line);
-        if (!record) continue;
-        if (typeof record.sessionId === 'string') sessionId = record.sessionId;
-        if (typeof record.cwd === 'string') sessionCwd = record.cwd;
-        if (sessionId && sessionCwd) break;
-      }
-
+    return scanCandidates(files, limits, async (file) => {
+      const scan = await readTranscriptMeta(file.path, (lines, widened) =>
+        claudeHeader(lines, cwd, widened),
+      );
+      if (!scan || scan.verdict.kind === 'foreign') return null;
+      const { sessionId, sessionCwd } = scan.verdict.value ?? { sessionId: null, sessionCwd: null };
       const id = sessionId ?? path.basename(file.path, '.jsonl');
-      if (sessionCwd && samePath(sessionCwd, cwd)) {
-        found.push(transcriptConversation('claude', id, file, head));
-      } else if (!sessionCwd && path.basename(path.dirname(file.path)) === encodedDir) {
-        found.push(fileConversation(id, file));
+      if (scan.verdict.kind === 'matched' && sessionCwd !== null) {
+        const title = await firstUserTitle('claude', file.path, scan.prefix);
+        return transcriptConversation(id, file, title);
       }
-    }
-    return found;
+      // Without a recorded cwd only the encoded project directory can scope the
+      // file, and its text must not be exported.
+      if (path.basename(path.dirname(file.path)) !== encodedDir) return null;
+      return fileConversation(id, file);
+    });
   }
 
-  private async findQwen(cwd: string, sinceMs: number): Promise<Conversation[]> {
+  private async findQwen(
+    cwd: string,
+    sinceMs: number,
+    limits: ScanLimits = {},
+  ): Promise<Conversation[]> {
     const base =
       this.env.QWEN_HOME || this.env.QWEN_RUNTIME_DIR || path.join(this.homeDir, '.qwen');
     const projectDir = path.join(base, 'projects', encodeQwenCwd(cwd));
     if (!(await directoryExists(projectDir))) return [];
 
-    const files = await recentFiles(path.join(projectDir, 'chats'), sinceMs, (candidate) =>
-      candidate.path.endsWith('.jsonl'),
+    const files = await recentFiles(path.join(projectDir, 'chats'), sinceMs, (filePath) =>
+      filePath.endsWith('.jsonl'),
     );
-    const found: Conversation[] = [];
-    for (const file of files) {
-      const head = await readHead(file.path);
-      const sessionCwd =
-        head &&
-        firstLines(head, 30)
-          .map((line) => parseJsonObject(line)?.cwd)
-          .find((value): value is string => typeof value === 'string');
+
+    return scanCandidates(files, limits, async (file) => {
       const id = path.basename(file.path, '.jsonl');
-      if (sessionCwd && !samePath(sessionCwd, cwd)) continue;
+      const scan = await readTranscriptMeta(file.path, (lines) => qwenHeader(lines, cwd));
+      if (!scan) return fileConversation(id, file);
+      if (scan.verdict.kind === 'foreign') return null;
       // Older logs may only be scoped by their encoded directory. Do not
       // export text unless the original, unencoded cwd is recorded.
-      found.push(
-        sessionCwd ? transcriptConversation('qwen', id, file, head) : fileConversation(id, file),
-      );
-    }
-    return found;
+      if (scan.verdict.kind === 'incomplete') return fileConversation(id, file);
+      const title = await firstUserTitle('qwen', file.path, scan.prefix);
+      return transcriptConversation(id, file, title);
+    });
   }
 
-  private async findFake(cwd: string, sinceMs: number): Promise<Conversation[]> {
+  private async findFake(
+    cwd: string,
+    sinceMs: number,
+    limits: ScanLimits = {},
+  ): Promise<Conversation[]> {
     const root = this.env.NEST_FAKE_SESSION_DIR;
     if (!root) return [];
 
-    const files = await recentFiles(root, sinceMs, (candidate) => candidate.path.endsWith('.json'));
+    const files = await recentFiles(root, sinceMs, (filePath) => filePath.endsWith('.json'));
 
-    const found: Conversation[] = [];
-    for (const file of files) {
+    return scanCandidates(files, limits, async (file) => {
       const text = await readText(file.path);
-      if (!text) continue;
+      if (!text) return null;
       const record = parseJsonObject(text);
-      if (!record) continue;
+      if (!record) return null;
       const id = record.id;
       const sessionCwd = record.cwd;
-      if (typeof id === 'string' && typeof sessionCwd === 'string' && samePath(sessionCwd, cwd)) {
-        found.push(fileConversation(id, file));
-      }
-    }
-    return found;
+      if (typeof id !== 'string' || typeof sessionCwd !== 'string') return null;
+      if (!samePath(sessionCwd, cwd)) return null;
+      return fileConversation(id, file);
+    });
   }
 }
 
@@ -589,13 +644,15 @@ function fileConversation(id: string, file: Candidate): Conversation {
 }
 
 function transcriptConversation(
-  harnessId: HarnessId,
   id: string,
   file: Candidate,
-  head: string,
+  title: string | undefined,
 ): Conversation {
-  const title = capConversationTitle(firstUserText(harnessId, head));
-  return { ...fileConversation(id, file), transcriptPath: file.path, title };
+  return {
+    ...fileConversation(id, file),
+    transcriptPath: file.path,
+    title: capConversationTitle(title),
+  };
 }
 
 /** Keeps the raw first prompt whole enough for `cleanConversationTitle`. */
@@ -703,7 +760,7 @@ function codexResponseUserText(lines: string[]): string | undefined {
  * prompt and tool setup as their own events before the prompt the user typed.
  */
 function firstUserText(harnessId: HarnessId, head: string): string | undefined {
-  const lines = firstLines(head, 200);
+  const lines = firstLines(head, PROMPT_SCAN_LINES);
   if (harnessId === 'codex') {
     return codexEventUserText(lines) ?? codexResponseUserText(lines);
   }
@@ -847,15 +904,26 @@ async function directoryExists(dirPath: string): Promise<boolean> {
 async function recentFiles(
   root: string,
   sinceMs: number,
-  accept: (candidate: Candidate) => boolean,
+  acceptPath: PathFilter,
 ): Promise<Candidate[]> {
-  const files = await walkFiles(root);
+  const files = await walkFiles(root, 6, acceptPath);
   return files
-    .filter((candidate) => candidate.mtimeMs >= sinceMs && accept(candidate))
+    .filter((candidate) => candidate.mtimeMs >= sinceMs)
     .sort((left, right) => right.mtimeMs - left.mtimeMs);
 }
 
-async function walkFiles(root: string, maxDepth = 6): Promise<Candidate[]> {
+/**
+ * Collects the files under `root`, newest first.
+ *
+ * The filename filter runs before `fs.stat`, so a sessions tree full of lock
+ * files, images and unrelated logs costs a directory listing, not one stat per
+ * file. Stats run in small batches so a deep tree does not serialize syscalls.
+ */
+async function walkFiles(
+  root: string,
+  maxDepth: number,
+  acceptPath: PathFilter,
+): Promise<Candidate[]> {
   const result: Candidate[] = [];
 
   const visit = async (dir: string, depth: number): Promise<void> => {
@@ -867,36 +935,37 @@ async function walkFiles(root: string, maxDepth = 6): Promise<Candidate[]> {
       return;
     }
 
+    const files: string[] = [];
+    const directories: string[] = [];
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await visit(full, depth + 1);
-      } else if (entry.isFile()) {
-        try {
-          const stat = await fs.stat(full);
-          result.push({ path: full, mtimeMs: stat.mtimeMs });
-        } catch {
-          // the file may disappear while we scan
-        }
+      if (entry.isDirectory()) directories.push(full);
+      else if (entry.isFile() && acceptPath(full)) files.push(full);
+    }
+
+    for (let index = 0; index < files.length; index += STAT_CONCURRENCY) {
+      const batch = files.slice(index, index + STAT_CONCURRENCY);
+      const stats = await Promise.all(batch.map((filePath) => statOrNull(filePath)));
+      for (let offset = 0; offset < batch.length; offset += 1) {
+        const filePath = batch[offset];
+        const stat = stats[offset];
+        // the file may disappear while we scan
+        if (filePath && stat) result.push({ path: filePath, mtimeMs: stat.mtimeMs });
       }
     }
+
+    for (const child of directories) await visit(child, depth + 1);
   };
 
   await visit(root, 0);
   return result;
 }
 
-async function readHead(filePath: string): Promise<string | null> {
-  let handle: FileHandle | undefined;
+async function statOrNull(filePath: string): Promise<Stats | null> {
   try {
-    handle = await fs.open(filePath, 'r');
-    const buffer = Buffer.alloc(HEAD_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, bytesRead).toString('utf8');
+    return await fs.stat(filePath);
   } catch {
     return null;
-  } finally {
-    await handle?.close().catch(() => {});
   }
 }
 
@@ -906,6 +975,171 @@ async function readText(filePath: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+interface Prefix {
+  text: string;
+  /** Size the read asked for; `HEAD_BYTES` means the whole head was read. */
+  maxBytes: number;
+  /** The file may hold more bytes than `text` shows. */
+  truncated: boolean;
+}
+
+async function readPrefix(filePath: string, maxBytes: number): Promise<Prefix | null> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await fs.open(filePath, 'r');
+    const buffer = Buffer.allocUnsafe(maxBytes);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return {
+      text: buffer.subarray(0, bytesRead).toString('utf8'),
+      maxBytes,
+      truncated: bytesRead === maxBytes,
+    };
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+/**
+ * Lines `prefix` shows whole. A buffer cut mid-line only keeps the lines that
+ * were terminated, so a half-written JSON record is never parsed.
+ */
+function completeLines(prefix: Prefix): string[] {
+  const lines = prefix.text.split(/\r?\n/);
+  if (prefix.truncated && !prefix.text.endsWith('\n')) lines.pop();
+  return lines;
+}
+
+/**
+ * Reads a transcript's header, and widens the window only when the header could
+ * not be judged yet.
+ *
+ * `matched` and `foreign` are final, so another workspace's transcript costs one
+ * 16 KB read instead of a megabyte, which is the whole point of the smaller
+ * window. Only a window cut off before a header record appeared is read again,
+ * which keeps a session whose first records are huge from regressing.
+ */
+async function readTranscriptMeta<T>(
+  filePath: string,
+  extract: (lines: string[], widened: boolean) => HeaderScan<T>,
+): Promise<{ verdict: HeaderScan<T>; prefix: Prefix } | null> {
+  const first = await readPrefix(filePath, META_HEAD_BYTES);
+  if (!first) return null;
+  const verdict = extract(completeLines(first), false);
+  if (verdict.kind !== 'incomplete' || !first.truncated) return { verdict, prefix: first };
+  const full = await readPrefix(filePath, HEAD_BYTES);
+  if (!full) return { verdict, prefix: first };
+  return { verdict: extract(completeLines(full), true), prefix: full };
+}
+
+/**
+ * First user prompt of a transcript.
+ *
+ * The metadata window usually holds it; only when the file continues past that
+ * window, no prompt was written in it yet, and the whole head was not read
+ * already is the larger head read.
+ */
+async function firstUserTitle(
+  harnessId: HarnessId,
+  filePath: string,
+  prefix: Prefix,
+): Promise<string | undefined> {
+  const title = firstUserText(harnessId, prefix.text);
+  if (title !== undefined || !prefix.truncated || prefix.maxBytes >= HEAD_BYTES) return title;
+  const full = await readPrefix(filePath, HEAD_BYTES);
+  return full ? firstUserText(harnessId, full.text) : undefined;
+}
+
+async function firstUserTitleFromFile(
+  harnessId: HarnessId,
+  filePath: string,
+): Promise<string | undefined> {
+  const prefix = await readPrefix(filePath, META_HEAD_BYTES);
+  return prefix ? firstUserTitle(harnessId, filePath, prefix) : undefined;
+}
+
+function codexSessionId(lines: string[], cwd: string): HeaderScan<string> {
+  for (const line of lines.slice(0, 5)) {
+    const record = parseJsonObject(line);
+    if (!record || record.type !== 'session_meta') continue;
+    const payload = asRecord(record.payload);
+    if (!payload) continue;
+    const id = payload.id;
+    const sessionCwd = payload.cwd;
+    if (typeof id !== 'string' || typeof sessionCwd !== 'string') continue;
+    return { kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign', value: id };
+  }
+  return { kind: 'incomplete', value: null };
+}
+
+function piSessionId(lines: string[], cwd: string): HeaderScan<string> {
+  for (const line of lines.slice(0, 5)) {
+    const record = parseJsonObject(line);
+    if (!record) continue;
+    const id = record.id;
+    const sessionCwd = record.cwd;
+    if (typeof id !== 'string' || typeof sessionCwd !== 'string') continue;
+    return { kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign', value: id };
+  }
+  return { kind: 'incomplete', value: null };
+}
+
+/**
+ * Claude writes `sessionId` on its first records and the real `cwd` a few lines
+ * later, so a window that shows an id but no cwd says nothing yet: only a read
+ * wide enough to hold the cwd record may call the workspace foreign.
+ */
+function claudeHeader(lines: string[], cwd: string, widened: boolean): HeaderScan<ClaudeHeader> {
+  let sessionId: string | null = null;
+  let sessionCwd: string | null = null;
+  const budget = widened ? PROMPT_SCAN_LINES : CLAUDE_META_LINES;
+  for (const line of lines.slice(0, budget)) {
+    const record = parseJsonObject(line);
+    if (!record) continue;
+    if (typeof record.sessionId === 'string') sessionId = record.sessionId;
+    if (typeof record.cwd === 'string') sessionCwd = record.cwd;
+    if (sessionId !== null && sessionCwd !== null) break;
+  }
+  const value = { sessionId, sessionCwd };
+  if (sessionCwd === null) return { kind: 'incomplete', value };
+  return { kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign', value };
+}
+
+function qwenHeader(lines: string[], cwd: string): HeaderScan<string> {
+  for (const line of lines.slice(0, 30)) {
+    const sessionCwd = parseJsonObject(line)?.cwd;
+    if (typeof sessionCwd !== 'string') continue;
+    return { kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign', value: sessionCwd };
+  }
+  return { kind: 'incomplete', value: null };
+}
+
+/**
+ * Reads candidate files newest first and stops as soon as the caller has what
+ * it asked for: enough conversations for a history page, or the one id it needs.
+ */
+async function scanCandidates(
+  files: Candidate[],
+  limits: ScanLimits,
+  read: (file: Candidate) => Promise<Conversation | null>,
+): Promise<Conversation[]> {
+  const found: Conversation[] = [];
+
+  for (let index = 0; index < files.length; index += READ_CONCURRENCY) {
+    const batch = files.slice(index, index + READ_CONCURRENCY);
+    const conversations = await Promise.all(batch.map((file) => read(file)));
+    for (const conversation of conversations) {
+      if (!conversation) continue;
+      found.push(conversation);
+      if (limits.targetId !== undefined && conversation.id === limits.targetId) return found;
+      if (limits.limit !== undefined && found.length >= limits.limit) return found;
+    }
+  }
+
+  return found;
 }
 
 function firstLines(text: string, count: number): string[] {

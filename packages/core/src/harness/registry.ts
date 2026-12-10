@@ -1,5 +1,11 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  accessSync,
+  constants as fsConstants,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AppSettings, HarnessId, HarnessProfile } from '@nest/shared';
@@ -419,15 +425,104 @@ function resolveShellCommand(): string {
   return process.env.SHELL || 'bash';
 }
 
-function commandExists(command: string): boolean {
-  if (/[\\/]/.test(command)) return existsSync(command);
+/** What Windows appends to a bare name when `PATHEXT` is not set. */
+const DEFAULT_PATHEXT = ['.COM', '.EXE', '.BAT', '.CMD'];
+
+/**
+ * Whether `command` resolves to a file, without spawning `where.exe`/`which`.
+ *
+ * `list()` asks this for every harness on first use, so the old child process
+ * blocked the main thread for hundreds of milliseconds at startup. The lookup
+ * here is the same one those tools do: `PATH` plus, on Windows, `PATHEXT`, with
+ * `X_OK` on POSIX. `platform` and `env` are arguments so tests can describe a
+ * Windows or POSIX machine on any host.
+ */
+export function commandExistsInEnv(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const target = command.trim();
+  if (!target) return false;
+  const windows = platform === 'win32';
+
+  // An explicit path is taken as written; a missing suffix is still filled in
+  // on Windows, where `C:\tools\agent` means `agent.exe`.
+  if (/[\\/]/.test(target)) {
+    if (existsSync(target)) return true;
+    if (!windows) return false;
+    return pathExtensions(env).some((extension) => isFile(target + extension));
+  }
+
+  const directories = pathDirectories(env, platform);
+  if (!windows) {
+    return directories.some((directory) => isExecutableFile(path.join(directory, target)));
+  }
+
+  const extensions = pathExtensions(env);
+  const lower = target.toLowerCase();
+  const listed = extensions.some((extension) => lower.endsWith(extension.toLowerCase()));
+
+  return directories.some((directory) => {
+    // `claude.exe` is looked up verbatim, `claude` gets every `PATHEXT` suffix.
+    if (listed) return isFile(path.join(directory, target));
+    if (extensions.some((extension) => isFile(path.join(directory, target + extension)))) {
+      return true;
+    }
+    // A name with a dot of its own may sit on disk exactly as written.
+    return /\.[^\\/]+$/.test(target) && isFile(path.join(directory, target));
+  });
+}
+
+/** The `PATH` entries to search: quoted Windows entries unwrapped, blanks dropped. */
+function pathDirectories(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
+  const raw = environmentValue(env, 'PATH');
+  if (!raw) return [];
+  // Spelled out rather than `path.delimiter`, which describes the host, not
+  // the machine the caller asked about.
+  const separator = platform === 'win32' ? ';' : ':';
+  return raw
+    .split(separator)
+    .map((entry) => entry.replace(/^"+|"+$/g, '').trim())
+    .filter((entry) => entry.length > 0);
+}
+
+/** Windows executable suffixes, falling back to the shell default. */
+function pathExtensions(env: NodeJS.ProcessEnv): string[] {
+  const raw = environmentValue(env, 'PATHEXT') ?? '';
+  const parsed = raw
+    .split(';')
+    .map((extension) => extension.trim())
+    .filter((extension) => extension.length > 0);
+  return parsed.length > 0 ? parsed : DEFAULT_PATHEXT;
+}
+
+/** `process.env` is case-insensitive on Windows; a plain object is not. */
+function environmentValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const direct = env[name];
+  if (direct !== undefined) return direct;
+  const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === name);
+  return key === undefined ? undefined : env[key];
+}
+
+function isFile(target: string): boolean {
   try {
-    execFileSync(process.platform === 'win32' ? 'where.exe' : 'which', [command], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
+    return statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isExecutableFile(target: string): boolean {
+  if (!isFile(target)) return false;
+  try {
+    accessSync(target, fsConstants.X_OK);
     return true;
   } catch {
     return false;
   }
+}
+
+function commandExists(command: string): boolean {
+  return commandExistsInEnv(command, process.env);
 }

@@ -1,5 +1,5 @@
 import type { GitStatus, HarnessProfile, Session, Task, TaskWorkflowStatus } from '@nest/shared';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent as ReactDragEvent } from 'react';
 import type { StartFailure } from '../../newTask';
 import { WORKFLOW_STATUS_LABELS, type TaskAgentState, type WorkspaceItem } from '../../sidebarPlan';
@@ -303,8 +303,12 @@ function RenameInput({ task, onCommit, onCancel }: RenameInputProps) {
  * it; a checkout card leads with its branch and, in the detailed layout, keeps
  * git facts and agent activity on a second row. Purely presentational: every
  * mutation leaves through a prop.
+ *
+ * Memoized: the sidebar renders every visible row on each of its own renders,
+ * and a card only changes when its own task, selection or git status does. The
+ * sidebar hands it stable callbacks, so the comparison is a plain prop check.
  */
-export function WorkspaceCard({
+const WorkspaceCardRow = ({
   item,
   selected,
   focused,
@@ -341,7 +345,7 @@ export function WorkspaceCard({
   onDropCard,
   onDragEndCard,
   dragOver = false,
-}: WorkspaceCardProps) {
+}: WorkspaceCardProps) => {
   const { task, project, summary } = item;
   const isCheckout = task.kind === 'checkout';
   const [workflowPickerOpen, setWorkflowPickerOpen] = useState(false);
@@ -851,4 +855,12 @@ export function WorkspaceCard({
       ) : null}
     </div>
   );
-}
+};
+
+/**
+ * The card as the sidebar mounts it. `React.memo` compares the props the
+ * sidebar passes; because the sidebar hands out stable callbacks and the same
+ * `gitStatus.data` object while a status only flips its `loading` flag, a git
+ * update of one task re-renders that task's card and no other.
+ */
+export const WorkspaceCard = memo(WorkspaceCardRow);

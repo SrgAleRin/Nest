@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { NestClient, PluginCommandArgs } from '@nest/shared';
+import type { NestClient, PluginCommandArgs, Session } from '@nest/shared';
 import { DEFAULT_TERMINAL_PREFERENCES, resolveTerminalPalette } from '@nest/shared';
 import { Badge, IconButton } from '@nest/ui';
 import { BootSkeleton, FatalScreen } from './components/Boot';
@@ -28,6 +28,7 @@ import { shouldAutoFocusTerminal } from './terminalFocus';
 import {
   createCenterTabsStore,
   forgetTaskViews,
+  type CenterSurface,
   type CompareDiffTarget,
   type FilePreviewTarget,
   type GraphFocus,
@@ -41,6 +42,7 @@ import { harnessHistoryCache } from './state/harnessHistoryCache';
 import { createGitSnapshotStore, type GitSnapshotStore } from './state/gitSnapshot';
 import { GitSnapshotProvider, useGitSnapshotFor } from './state/GitSnapshotProvider';
 import { applyOperationProgress, settleOperation } from './state/taskOperations';
+import { createTaskVersionStore } from './state/gitVersions';
 import { upsertSession } from './state/sessions';
 import { emitSessionReset, eventSessionData } from './state/terminalBus';
 import { sessionEndEffect } from './notifications';
@@ -101,7 +103,10 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   const [revealNonce, setRevealNonce] = useState(0);
   /** `Inspect branch…` from the palette focuses the graph's ref picker. */
   const [graphPickerNonce, setGraphPickerNonce] = useState(0);
-  const [gitVersions, setGitVersions] = useState<Record<string, number>>({});
+  // Every task keeps its own git revision, but only the selected one is read:
+  // a background `git:changed` bumps a counter in this store without waking the
+  // shell, so the sidebar, the terminals and the right panel stay as they are.
+  const gitVersions = useMemo(createTaskVersionStore, []);
 
   const notify = useCallback(
     (level: 'info' | 'warn' | 'error', message: string, action?: NoticeAction) => {
@@ -208,6 +213,27 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     centerTabs,
   });
 
+  // The exit overlay of a terminal draws these two buttons, so their identity
+  // reaches `TerminalView`'s props: a fresh arrow every render would repaint
+  // every warm terminal. The wrappers only discard the promise.
+  const resumeSessionAction = useCallback(
+    (session: Session) => void resumeSession(session),
+    [resumeSession],
+  );
+  const restartSessionAction = useCallback(
+    (session: Session) => void restartSession(session),
+    [restartSession],
+  );
+  // One stable "show this surface" callback: the quick-send flow in the center
+  // bundles it into a callback the terminal views compare by reference.
+  const activateCenterSurface = useCallback(
+    (surface: CenterSurface) => {
+      if (!selectedTaskId) return;
+      centerTabs.activateCenterSurface(selectedTaskId, surface);
+    },
+    [centerTabs, selectedTaskId],
+  );
+
   const {
     operations,
     setOperations,
@@ -290,7 +316,16 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   }, [gitStore, removingTasks]);
 
   const selectedTask = tasks.find((task) => task.id === selectedTaskId) ?? null;
-  const gitVersion = selectedTaskId ? (gitVersions[selectedTaskId] ?? 0) : 0;
+  // Re-render only when the selected task's counter moves; a bump for any other
+  // task stays in the store and never reaches this listener.
+  const gitVersion = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        selectedTaskId === null ? () => {} : gitVersions.subscribe(selectedTaskId, listener),
+      [gitVersions, selectedTaskId],
+    ),
+    () => (selectedTaskId === null ? 0 : gitVersions.get(selectedTaskId)),
+  );
   // Header badge and status bar read the store's snapshot; the persisted task
   // branch stays as the fallback while the first read is in flight or when the
   // workspace is gone.
@@ -314,10 +349,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
 
   const bumpGit = useCallback(() => {
     if (!selectedTaskId) return;
-    setGitVersions((prev) => ({
-      ...prev,
-      [selectedTaskId]: (prev[selectedTaskId] ?? 0) + 1,
-    }));
+    gitVersions.bump(selectedTaskId);
     // The diff drafts and the diff cache belong to the previous git state: the
     // drafts go stale and the versioned diff entries miss on the next read.
     diffDrafts.invalidateTask(selectedTaskId);
@@ -325,7 +357,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     // A local operation re-reads the same snapshot the header and the panel
     // show; invalidate coalesces it with a watcher event for the same tick.
     gitStore.invalidate(selectedTaskId);
-  }, [gitStore, selectedTaskId]);
+  }, [gitStore, gitVersions, selectedTaskId]);
 
   /**
    * Runs a command a plugin contributed. The renderer never sends code: only
@@ -642,20 +674,21 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
               },
               taskId,
             );
+            // The task is gone, so its git revision counter goes with it.
+            gitVersions.forget(taskId);
           }
           return;
         case 'git:changed':
           // Changes are reported per task: watching every workspace must not
           // refetch the panels of the task the user is looking at. The store
           // marks the task stale and coalesces the reload; the version keeps the
-          // panel's own refresh working unchanged.
+          // panel's own refresh working unchanged. A bump for a task that is not
+          // selected only touches the version store, so the shell does not
+          // re-render for a change the user cannot see.
           diffDrafts.invalidateTask(event.taskId);
           diffCache.invalidateTask(event.taskId);
           gitStore.invalidate(event.taskId);
-          setGitVersions((prev) => ({
-            ...prev,
-            [event.taskId]: (prev[event.taskId] ?? 0) + 1,
-          }));
+          gitVersions.bump(event.taskId);
           return;
         case 'notification':
           notify(event.level, event.message);
@@ -686,6 +719,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     centerTabs,
     client,
     gitStore,
+    gitVersions,
     notify,
     refreshExtensions,
     refreshPlugins,
@@ -1021,18 +1055,15 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onRenameSession={(session, title) => void renameSession(session, title)}
           renameSessionNonce={renameSessionNonce}
           onReorderSessions={(sessionIds) => void reorderSessions(sessionIds)}
-          onResume={(session) => void resumeSession(session)}
-          onNewSession={(session) => void restartSession(session)}
+          onResume={resumeSessionAction}
+          onNewSession={restartSessionAction}
           onError={reportError}
           onOpenPalette={openPalette}
           onOpenSettings={() => setSettingsOpen(true)}
           onAddProject={() => void addProject()}
           onGitChanged={bumpGit}
           onNotify={notify}
-          onActivateSurface={(surface) => {
-            if (!selectedTaskId) return;
-            centerTabs.activateCenterSurface(selectedTaskId, surface);
-          }}
+          onActivateSurface={activateCenterSurface}
           onCloseTab={(tab) => {
             if (!selectedTaskId) return;
             centerTabs.closeCenterTab(selectedTaskId, tab);
@@ -1076,10 +1107,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           newSessionDefault={settings?.newSessionDefault ?? 'ask'}
           onSelectSession={selectSessionTab}
           onStartSession={(harnessId) => void startSession(harnessId)}
-          onActivateSurface={(surface) => {
-            if (!selectedTaskId) return;
-            centerTabs.activateCenterSurface(selectedTaskId, surface);
-          }}
+          onActivateSurface={activateCenterSurface}
           pluginPanels={pluginSnapshot.panels}
           onRunPluginCommand={runPluginCommand}
         />

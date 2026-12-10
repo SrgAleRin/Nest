@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { NestClient, Session, Task } from '@nest/shared';
-import { DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
+import { DEFAULT_TERMINAL_PREFERENCES, BUILTIN_TERMINAL_THEMES } from '@nest/shared';
 import {
   MOUNT_LIMIT,
   TerminalPane,
@@ -13,6 +13,8 @@ import {
   resolveActiveSessionId,
   resolveMountedSessions,
   resolveTerminalKeyAction,
+  resolveViewTargets,
+  sameTerminalView,
   selectableTerminalText,
   type TerminalContextMenuInput,
   type TerminalKeyEvent,
@@ -114,6 +116,28 @@ describe('resolveActiveSessionId', () => {
 
   it('activates nothing without a selection', () => {
     expect(resolveActiveSessionId([session('a')], null)).toBeNull();
+  });
+});
+
+describe('resolveViewTargets', () => {
+  const active = { currentAgent: session('a'), otherAgents: [session('b')] };
+
+  it('hands the active view its computed targets', () => {
+    expect(resolveViewTargets('a', 'a', active)).toBe(active);
+  });
+
+  it('gives inactive views one shared empty value, not a fresh array per render', () => {
+    // The memoized terminal view compares `otherAgents` by reference: a new
+    // empty array here would repaint every warm terminal on every render.
+    const first = resolveViewTargets('a', 'b', active);
+    const second = resolveViewTargets('a', 'c', active);
+    expect(first.currentAgent).toBeNull();
+    expect(first.otherAgents).toEqual([]);
+    expect(first.otherAgents).toBe(second.otherAgents);
+  });
+
+  it('treats every view as inactive when nothing is selected', () => {
+    expect(resolveViewTargets(null, 'a', active).currentAgent).toBeNull();
   });
 });
 
@@ -521,5 +545,84 @@ describe('buildTerminalContextMenuItems', () => {
     menuItem(buildTerminalContextMenuItems(input), 'Send to Claude #1')?.onSelect?.();
 
     expect(input.onQuickSend).toHaveBeenCalledWith(agent, { sameSession: false });
+  });
+});
+
+type TerminalViewProps = Parameters<typeof sameTerminalView>[0];
+
+/** A complete set of `TerminalView` props; override one field per assertion. */
+function viewProps(overrides: Partial<TerminalViewProps> = {}): TerminalViewProps {
+  return {
+    client,
+    session: session('agent-1'),
+    terminal: DEFAULT_TERMINAL_PREFERENCES,
+    terminalTheme: BUILTIN_TERMINAL_THEMES.nest,
+    active: true,
+    visible: true,
+    findNonce: 0,
+    clearSelectionNonce: 0,
+    canResume: false,
+    currentAgent: null,
+    otherAgents: [],
+    displayNames: {},
+    onError: () => undefined,
+    onResume: () => undefined,
+    onNewSession: () => undefined,
+    onOpenPalette: () => undefined,
+    onQuickSend: () => undefined,
+    onAskSelection: () => undefined,
+    onSelectionChange: () => undefined,
+    ...overrides,
+  };
+}
+
+describe('sameTerminalView', () => {
+  it('skips an inactive view when its interaction callbacks or names change', () => {
+    const prev = viewProps({ active: false });
+
+    // An inactive view draws none of these, so it must not repaint for them.
+    expect(
+      sameTerminalView(prev, {
+        ...prev,
+        displayNames: { 'agent-1': 'Claude #1' },
+        onError: () => undefined,
+        onOpenPalette: () => undefined,
+        onQuickSend: () => undefined,
+        onAskSelection: () => undefined,
+        onSelectionChange: () => undefined,
+      }),
+    ).toBe(true);
+  });
+
+  it('re-renders an active view when a ref-stored interaction callback changes', () => {
+    const prev = viewProps();
+
+    expect(sameTerminalView(prev, { ...prev, onError: () => undefined })).toBe(false);
+    expect(sameTerminalView(prev, { ...prev, onOpenPalette: () => undefined })).toBe(false);
+    expect(sameTerminalView(prev, { ...prev, onQuickSend: () => undefined })).toBe(false);
+    expect(sameTerminalView(prev, { ...prev, onAskSelection: () => undefined })).toBe(false);
+    expect(sameTerminalView(prev, { ...prev, onSelectionChange: () => undefined })).toBe(false);
+  });
+
+  it('re-renders an active view when its targets or displayed names change', () => {
+    const prev = viewProps();
+
+    expect(sameTerminalView(prev, { ...prev, otherAgents: [session('agent-2')] })).toBe(false);
+    expect(
+      sameTerminalView(prev, { ...prev, displayNames: { 'agent-1': 'Claude #1' } }),
+    ).toBe(false);
+  });
+
+  it('re-renders when the view flips between active and inactive', () => {
+    const inactive = viewProps({ active: false });
+
+    expect(sameTerminalView(inactive, { ...inactive, active: true })).toBe(false);
+    expect(sameTerminalView({ ...inactive, active: true }, inactive)).toBe(false);
+  });
+
+  it('skips a render when an active view receives the very same values', () => {
+    const prev = viewProps();
+
+    expect(sameTerminalView(prev, { ...prev })).toBe(true);
   });
 });

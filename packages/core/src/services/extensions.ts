@@ -105,6 +105,22 @@ export class ExtensionService {
   private readonly emitEvent: (event: NestEvent) => void;
   /** Last runtime failure per plugin id; memory only, a restart clears it. */
   private readonly runtimeErrors = new Map<string, string>();
+  /**
+   * `list()` walks every package folder and parses its manifest and themes on
+   * each call, and the window asks for it several times while starting: once
+   * per `extensions.list`, `activeThemes()` and the plugin host. The snapshot
+   * is kept until a mutation or a package folder changes underneath it.
+   */
+  private listCache: ExtensionRecord[] | null = null;
+  /**
+   * Folder and manifest timestamps of the snapshot. Installing, dropping or
+   * editing a package by hand moves them, so the next `list()` re-reads disk
+   * instead of trusting a folder that no longer matches its row.
+   */
+  private listFingerprint = '';
+  /** `total_changes()` of this connection when the snapshot was taken. */
+  private listChanges = -1;
+  private readonly changeCount: () => number;
 
   constructor(options: ExtensionServiceOptions) {
     this.db = options.db;
@@ -112,6 +128,9 @@ export class ExtensionService {
     this.currentVersion = options.currentVersion;
     this.emitEvent = options.onEvent ?? (() => {});
     mkdirSync(this.packagesRoot, { recursive: true });
+    // Prepared once: the counter check is far cheaper than re-reading disk.
+    const statement = this.db.prepare('SELECT total_changes() AS total');
+    this.changeCount = () => Number((statement.get() as { total: number }).total ?? 0);
   }
 
   private get packagesRoot(): string {
@@ -124,6 +143,28 @@ export class ExtensionService {
    * keep the app from starting.
    */
   list(): ExtensionRecord[] {
+    const fingerprint = this.diskFingerprint();
+    const changes = this.changeCount();
+    if (this.listCache && fingerprint === this.listFingerprint && changes === this.listChanges) {
+      return this.listCache.map(cloneRecord);
+    }
+
+    const records = this.readList();
+    this.listCache = records;
+    this.listFingerprint = fingerprint;
+    this.listChanges = changes;
+    return records.map(cloneRecord);
+  }
+
+  /** Drops the cached snapshot, e.g. after files were changed elsewhere. */
+  invalidate(): void {
+    this.listCache = null;
+    this.listFingerprint = '';
+    this.listChanges = -1;
+  }
+
+  /** The uncached walk over SQLite and the package folders. */
+  private readList(): ExtensionRecord[] {
     const rows = this.db.prepare('SELECT * FROM extensions').all() as unknown as ExtensionRow[];
     const rowsById = new Map(rows.map((row) => [row.id, row]));
 
@@ -134,6 +175,38 @@ export class ExtensionService {
     return records.sort(
       (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
     );
+  }
+
+  /**
+   * Cheap stand-in for "the packages folder is what it was": the folder list
+   * plus one `mtimeMs` per package folder and for its manifest. A package
+   * added, removed, renamed, replaced (an install renames a staging folder
+   * into place) or a hand-edited manifest changes it, which costs a single
+   * `readdir` and two `stat` calls per package instead of reading, parsing and
+   * validating every manifest and theme. A theme file rewritten in place is
+   * not covered; nothing writes those behind the install path, and
+   * `readSandboxMain()` re-reads its bundle from disk regardless.
+   */
+  private diskFingerprint(): string {
+    let entries;
+    try {
+      entries = readdirSync(this.packagesRoot, { withFileTypes: true });
+    } catch {
+      return 'missing';
+    }
+
+    return entries
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map((entry) => {
+        const dir = path.join(this.packagesRoot, entry.name);
+        const info = lstatOrNull(dir);
+        const manifest = lstatOrNull(path.join(dir, EXTENSION_MANIFEST_FILENAME));
+        return `${entry.name}:${info ? Math.trunc(info.mtimeMs) : 'gone'}:${
+          manifest ? `${Math.trunc(manifest.mtimeMs)}:${manifest.size}` : 'gone'
+        }`;
+      })
+      .sort()
+      .join('\n');
   }
 
   /** Themes of the enabled, valid extensions; what the UI may apply. */
@@ -221,6 +294,7 @@ export class ExtensionService {
 
     if (backupDir) await rm(backupDir, { recursive: true, force: true }).catch(() => {});
 
+    this.invalidate();
     this.emitEvent({ type: 'extensions:changed' });
     return { extension: this.record(manifest.id), replacedVersion };
   }
@@ -283,6 +357,7 @@ export class ExtensionService {
       )
       .run(id, enabled ? 1 : 0, existingRow?.installed_at ?? now, now);
 
+    this.invalidate();
     this.emitEvent({ type: 'extensions:changed' });
     return this.record(id);
   }
@@ -327,6 +402,7 @@ export class ExtensionService {
       .run(id, existingRow?.installed_at ?? now, now, capabilitiesHash(current.capabilities));
 
     this.runtimeErrors.delete(id);
+    this.invalidate();
     this.emitEvent({ type: 'extensions:changed' });
     return this.record(id);
   }
@@ -336,6 +412,7 @@ export class ExtensionService {
     this.assertId(id);
     if (error === null) this.runtimeErrors.delete(id);
     else this.runtimeErrors.set(id, error);
+    this.invalidate();
     this.emitEvent({ type: 'extensions:changed' });
   }
 
@@ -388,6 +465,7 @@ export class ExtensionService {
     this.db.prepare('DELETE FROM extensions WHERE id = ?').run(id);
     await rm(path.join(this.packagesRoot, id), { recursive: true, force: true });
     this.runtimeErrors.delete(id);
+    this.invalidate();
     this.emitEvent({ type: 'extensions:changed' });
   }
 
@@ -1015,6 +1093,11 @@ function lstatOrNull(target: string): Stats | null {
   } catch {
     return null;
   }
+}
+
+/** A copy a caller may mutate without reaching into the cached snapshot. */
+function cloneRecord(record: ExtensionRecord): ExtensionRecord {
+  return structuredClone(record);
 }
 
 function errorMessage(error: unknown): string {

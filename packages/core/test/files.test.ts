@@ -9,10 +9,17 @@ import './gitEnv.js';
 
 const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'nest-files-'));
 const repoPath = path.join(tempRoot, 'repo');
+/** The 512 KB cap on a revision preview. */
+const MAX_PREVIEW_BYTES = 512 * 1024;
 const largeContent = 'x'.repeat(600 * 1024);
 const largeBinarySize = 64 * 1024;
 const largeBinary = Buffer.alloc(largeBinarySize, 0x41);
 largeBinary[0] = 0;
+// Above the preview cap as well, so a binary blob in history proves it is not
+// reported as a truncated text preview.
+const hugeBinarySize = 3 * MAX_PREVIEW_BYTES;
+const hugeBinary = Buffer.alloc(hugeBinarySize, 0x41);
+hugeBinary[0] = 0;
 let core: Core | null = null;
 let taskId = '';
 
@@ -29,6 +36,7 @@ beforeAll(async () => {
   writeFileSync(path.join(repoPath, 'blob.bin'), Buffer.from([0, 1, 2, 3, 0]));
   writeFileSync(path.join(repoPath, 'large.txt'), largeContent, 'utf8');
   writeFileSync(path.join(repoPath, 'large-blob.bin'), largeBinary);
+  writeFileSync(path.join(repoPath, 'huge-blob.bin'), hugeBinary);
   writeFileSync(path.join(repoPath, 'blame file.txt'), 'first\nlast\n', 'utf8');
   writeFileSync(
     path.join(repoPath, 'many-lines.txt'),
@@ -143,6 +151,52 @@ describe('workspace files', () => {
   it('returns no history for untracked files and rejects paths outside the workspace', async () => {
     expect(await core!.files.blame(taskId, 'notes.md')).toEqual([]);
     await expect(core!.files.blame(taskId, '../outside.txt')).rejects.toMatchObject({
+      code: 'invalid_path',
+    });
+  });
+});
+
+describe('revision files', () => {
+  it('truncates a preview above the cap and reports the full size', async () => {
+    const content = await core!.files.read(taskId, 'large.txt', 'main');
+
+    expect(content).toMatchObject({ path: 'large.txt', binary: false, truncated: true });
+    // The size comes from the object, not from the bytes the preview kept.
+    expect(content.size).toBe(largeContent.length);
+    expect(content.text).toHaveLength(MAX_PREVIEW_BYTES);
+  });
+
+  it('marks a binary blob in a revision and returns no text', async () => {
+    const content = await core!.files.read(taskId, 'large-blob.bin', 'main');
+
+    expect(content).toMatchObject({ binary: true, text: '', truncated: false });
+    expect(content.size).toBe(largeBinarySize);
+  });
+
+  it('reports a large binary blob as untruncated, like the worktree read', async () => {
+    const content = await core!.files.read(taskId, 'huge-blob.bin', 'main');
+
+    // The read stops at the first NUL byte, so the size comes from the object
+    // and no text is ever a truncated preview of a binary file.
+    expect(content).toMatchObject({ path: 'huge-blob.bin', binary: true, text: '' });
+    expect(content.size).toBe(hugeBinarySize);
+    expect(content.truncated).toBe(false);
+  });
+
+  it('keeps the error codes of a revision path', async () => {
+    await expect(core!.files.read(taskId, 'missing.txt', 'main')).rejects.toMatchObject({
+      code: 'file_missing',
+    });
+    await expect(core!.files.read(taskId, 'src', 'main')).rejects.toMatchObject({
+      code: 'not_a_file',
+    });
+    await expect(core!.files.read(taskId, 'README.md', 'no-such-ref')).rejects.toMatchObject({
+      code: 'ref_missing',
+    });
+  });
+
+  it('rejects an invalid revision path', async () => {
+    await expect(core!.files.read(taskId, '../outside.txt', 'main')).rejects.toMatchObject({
       code: 'invalid_path',
     });
   });

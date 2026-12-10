@@ -1,4 +1,12 @@
-import type { GitStatus, HarnessProfile, Project, ProjectRoot, Session, Task } from '@nest/shared';
+import type {
+  GitStatus,
+  HarnessProfile,
+  Project,
+  ProjectRoot,
+  Session,
+  Task,
+  TaskWorkflowStatus,
+} from '@nest/shared';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
@@ -158,6 +166,9 @@ const ROW_HEIGHT_SCALE: Record<SidebarTextSize, number> = {
   large: 1.12,
 };
 
+/** One shared empty list: a task without sessions never allocates for a summary. */
+const EMPTY_SESSIONS: Session[] = [];
+
 /** Background git reads wait for the panel to settle, never for the first paint. */
 const GIT_BATCH_DELAY_MS = 250;
 /** Statuses fetched in one deferred batch. */
@@ -168,8 +179,6 @@ const GIT_BATCH_SIZE = 8;
  * event landed while the user was switching branches.
  */
 const GIT_BACKGROUND_REFRESH_MS = 45_000;
-
-type WorkspaceRow = Extract<SidebarRow, { kind: 'workspace-card' }>;
 
 type SidebarContextMenu = {
   /** Where the menu opened; the menu itself is portalled and clamped. */
@@ -279,6 +288,19 @@ function droppedDirectoryPath(data: DataTransfer): string | null {
 }
 
 /**
+ * What is merged per project, as a string: two maps with the same signature
+ * hold the same projects and the same merged tasks, so one can stand for the
+ * other and its consumers keep their references.
+ */
+function mergedSignature(groups: Map<string, Task[]>): string {
+  let signature = '';
+  for (const [projectId, merged] of groups) {
+    signature += `${projectId}\u0000${merged.map((task) => task.id).join('\u0001')}\u0002`;
+  }
+  return signature;
+}
+
+/**
  * The nearest header above a row that contains it. A collapsed header focuses
  * it with ArrowLeft, so the tree is walkable without a pointer.
  */
@@ -324,6 +346,15 @@ export function Sidebar(props: SidebarProps) {
     onClose,
     onOpenPanel,
     onSetArchiveOpen,
+    onNewTask,
+    onAddProject,
+    onSelectTask,
+    onSelectSession,
+    onReorderTasks,
+    onReorderProjects,
+    onUpdateTask,
+    onRetryStart,
+    onAbortOperation,
   } = props;
 
   const [view, setView] = useState<SidebarViewState>(() => readSidebarView(browserStorage()));
@@ -395,6 +426,17 @@ export function Sidebar(props: SidebarProps) {
 
   const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
 
+  /** Sessions of each task in one pass: a summary costs a lookup, not a scan. */
+  const sessionsByTaskId = useMemo(() => {
+    const byTaskId = new Map<string, Session[]>();
+    for (const session of sessions) {
+      const group = byTaskId.get(session.taskId);
+      if (group) group.push(session);
+      else byTaskId.set(session.taskId, [session]);
+    }
+    return byTaskId;
+  }, [sessions]);
+
   /** The visible cards in list order; a `Shift+Click` range follows this order. */
   const orderedCardIds = useMemo(
     () => rows.flatMap((row) => (row.kind === 'workspace-card' ? [row.item.task.id] : [])),
@@ -413,13 +455,38 @@ export function Sidebar(props: SidebarProps) {
     [effectiveMultiSelection.ids, tasksById],
   );
 
-  /** Merged worktrees per project, for the header badge and the project menu. */
+  /** One set for every card: a look-up per row instead of a scan per row. */
+  const multiSelectedIds = useMemo(
+    () => new Set(effectiveMultiSelection.ids),
+    [effectiveMultiSelection.ids],
+  );
+
+  /**
+   * Merged worktrees per project, for the header badge and the project menu.
+   *
+   * `gitState` moves for things that cannot change this map: a `loading` flip
+   * or a status whose `mergedIntoBase` stays put. The map is rebuilt (one pass
+   * over the tasks) but the previous one is kept when it reads the same, so no
+   * consumer sees a new reference for news that is not about merges.
+   */
+  const mergedMemo = useRef<{ signature: string; tasks: Task[]; groups: Map<string, Task[]> }>({
+    signature: '',
+    tasks: [],
+    groups: new Map(),
+  });
   const mergedByProject = useMemo(() => {
     const gitStatusByTaskId: Record<string, GitStatus | null> = {};
     for (const [taskId, snapshot] of Object.entries(gitState)) {
       gitStatusByTaskId[taskId] = snapshot.status.data;
     }
-    return mergedWorktreesByProject(tasks, gitStatusByTaskId);
+    const groups = mergedWorktreesByProject(tasks, gitStatusByTaskId);
+    const signature = mergedSignature(groups);
+    const previous = mergedMemo.current;
+    // The same tasks at the same merges: the previous map holds the same Task
+    // objects, so it can stand in for the new one.
+    if (previous.tasks === tasks && previous.signature === signature) return previous.groups;
+    mergedMemo.current = { signature, tasks, groups };
+    return groups;
   }, [gitState, tasks]);
 
   /** The first top-level header keeps its spacing; the ones after it separate. */
@@ -478,25 +545,25 @@ export function Sidebar(props: SidebarProps) {
     null;
 
   const newTaskDefault = useCallback(() => {
-    if (defaultProject) props.onNewTask(defaultProject.id);
-    else props.onAddProject();
-  }, [defaultProject, props]);
+    if (defaultProject) onNewTask(defaultProject.id);
+    else onAddProject();
+  }, [defaultProject, onAddProject, onNewTask]);
 
   const selectTask = useCallback(
     (taskId: string) => {
       setFocusedKey(`card:${taskId}`);
-      props.onSelectTask(taskId);
+      onSelectTask(taskId);
       if (drawer) onClose();
     },
-    [drawer, onClose, props],
+    [drawer, onClose, onSelectTask],
   );
 
   const selectSession = useCallback(
     (session: Session) => {
-      props.onSelectSession(session);
+      onSelectSession(session);
       if (drawer) onClose();
     },
-    [drawer, onClose, props],
+    [drawer, onClose, onSelectSession],
   );
 
   /**
@@ -670,11 +737,55 @@ export function Sidebar(props: SidebarProps) {
     (task: Task) =>
       buildTaskActivitySummary({
         task,
-        sessions: sessions.filter((session) => session.taskId === task.id),
+        sessions: sessionsByTaskId.get(task.id) ?? EMPTY_SESSIONS,
         unread,
         startFailure: startFailures[task.id],
       }),
-    [sessions, startFailures, unread],
+    [sessionsByTaskId, startFailures, unread],
+  );
+
+  // The card callbacks below receive the card back, so they must not be built
+  // per render: a new lambda for every row defeats `React.memo` on the card and
+  // makes every row re-render whenever anything in the panel changes.
+  const toggleUnread = useCallback(
+    (target: Task) => onUpdateTask(target, { unread: !summaryOfTask(target).hasUnread }),
+    [onUpdateTask, summaryOfTask],
+  );
+
+  const setWorkflowStatus = useCallback(
+    (target: Task, workflowStatus: TaskWorkflowStatus) => onUpdateTask(target, { workflowStatus }),
+    [onUpdateTask],
+  );
+
+  const commitRename = useCallback(
+    (target: Task, title: string) => {
+      setRenamingTaskId(null);
+      onUpdateTask(target, { title });
+    },
+    [onUpdateTask],
+  );
+
+  const cancelRename = useCallback(() => setRenamingTaskId(null), []);
+
+  const beginEditNotes = useCallback((taskId: string) => {
+    setRenamingTaskId(null);
+    setEditingNotesTaskId(taskId);
+  }, []);
+
+  const saveNotes = useCallback(
+    (target: Task, notes: string | null) => {
+      setEditingNotesTaskId(null);
+      onUpdateTask(target, { notes });
+    },
+    [onUpdateTask],
+  );
+
+  const cancelNotes = useCallback(() => setEditingNotesTaskId(null), []);
+
+  const openWorkspaceContextMenu = useCallback(
+    (target: WorkspaceItem, anchor: { x: number; y: number }) =>
+      setContextMenu({ kind: 'workspace', item: target, anchor }),
+    [],
   );
 
   const groupKeyForTask = useCallback(
@@ -765,31 +876,61 @@ export function Sidebar(props: SidebarProps) {
 
   /** The displayed order of the group a card belongs to, for manual moves. */
   const taskIdsInGroup = useCallback(
-    (item: WorkspaceItem): string[] => {
-      const groupKey = cardGroupKeyOf(item);
-      return plan.visibleItems
+    (groupKey: string): string[] =>
+      plan.visibleItems
         .filter((other) => cardGroupKeyOf(other) === groupKey)
-        .map((other) => other.task.id);
-    },
+        .map((other) => other.task.id),
     [cardGroupKeyOf, plan.visibleItems],
   );
+
+  /**
+   * The group of every visible card. Drag handlers only get a task id back, so
+   * they look the group up instead of closing over their own row.
+   */
+  const groupKeyByTaskId = useMemo(() => {
+    const byTaskId = new Map<string, string>();
+    for (const item of plan.visibleItems) byTaskId.set(item.task.id, cardGroupKeyOf(item));
+    return byTaskId;
+  }, [cardGroupKeyOf, plan.visibleItems]);
 
   const endDrag = useCallback(() => {
     setDragState(null);
     setDragOverKey(null);
   }, []);
 
+  const startDragCard = useCallback(
+    (taskId: string) => {
+      const groupKey = groupKeyByTaskId.get(taskId);
+      if (groupKey === undefined) return;
+      setDragState({ kind: 'task', taskId, groupKey });
+      setDragOverKey(null);
+    },
+    [groupKeyByTaskId],
+  );
+
+  const dragOverCard = useCallback(
+    (targetTaskId: string) => {
+      const dragged = dragState;
+      if (dragged?.kind !== 'task' || dragged.taskId === targetTaskId) return;
+      const groupKey = groupKeyByTaskId.get(targetTaskId);
+      if (groupKey === undefined || dragged.groupKey !== groupKey) return;
+      setDragOverKey(`card:${targetTaskId}`);
+    },
+    [dragState, groupKeyByTaskId],
+  );
+
   const dropOnCard = useCallback(
-    (row: WorkspaceRow, targetTaskId: string) => {
+    (targetTaskId: string) => {
       const dragged = dragState;
       endDrag();
       if (!dragged || dragged.kind !== 'task') return;
-      if (dragged.groupKey !== cardGroupKeyOf(row.item)) return;
-      const ordered = taskIdsInGroup(row.item);
+      const groupKey = groupKeyByTaskId.get(targetTaskId);
+      if (groupKey === undefined || dragged.groupKey !== groupKey) return;
+      const ordered = taskIdsInGroup(groupKey);
       const next = reorderIds(ordered, dragged.taskId, targetTaskId);
-      if (next !== ordered) props.onReorderTasks(next);
+      if (next !== ordered) onReorderTasks(next);
     },
-    [cardGroupKeyOf, dragState, endDrag, props, taskIdsInGroup],
+    [dragState, endDrag, groupKeyByTaskId, onReorderTasks, taskIdsInGroup],
   );
 
   const projectIdsInOrder = useMemo(
@@ -820,9 +961,9 @@ export function Sidebar(props: SidebarProps) {
       if (draggedRow.depth !== targetRow.depth) return;
       if (parentHeaderKey(rows, draggedRow) !== parentHeaderKey(rows, targetRow)) return;
       const next = reorderIds(projectIdsInOrder, dragged.projectId, targetProjectId);
-      if (next !== projectIdsInOrder) props.onReorderProjects(next);
+      if (next !== projectIdsInOrder) onReorderProjects(next);
     },
-    [dragState, endDrag, projectIdsInOrder, projectRows, props, rows],
+    [dragState, endDrag, onReorderProjects, projectIdsInOrder, projectRows, rows],
   );
 
   const onListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
@@ -1111,18 +1252,13 @@ export function Sidebar(props: SidebarProps) {
     }
     if (row.kind === 'pending-task') {
       return (
-        <PendingTaskRow
-          operation={row.operation}
-          depth={row.depth}
-          onAbort={props.onAbortOperation}
-        />
+        <PendingTaskRow operation={row.operation} depth={row.depth} onAbort={onAbortOperation} />
       );
     }
 
     if (row.kind === 'workspace-card') {
       const item = row.item;
       const task = item.task;
-      const groupKey = cardGroupKeyOf(item);
       // A removal takes a while: the card becomes a non-interactive row, so the
       // user sees the workspace is going away and cannot open it meanwhile.
       if (isRemoving(removingTasks, task.id)) {
@@ -1157,45 +1293,23 @@ export function Sidebar(props: SidebarProps) {
           onToggleSessionsExpanded={toggleSessionsExpanded}
           renaming={renamingTaskId === task.id}
           editingNotes={editingNotesTaskId === task.id}
-          multiSelected={effectiveMultiSelection.ids.includes(task.id)}
+          multiSelected={multiSelectedIds.has(task.id)}
           onCardClick={handleCardClick}
           onSelectTask={selectTask}
           onSelectSession={selectSession}
-          onRetryStart={props.onRetryStart}
-          onToggleUnread={(target) =>
-            props.onUpdateTask(target, { unread: !item.summary.hasUnread })
-          }
-          onSetWorkflowStatus={(target, workflowStatus) =>
-            props.onUpdateTask(target, { workflowStatus })
-          }
-          onBeginRename={(taskId) => setRenamingTaskId(taskId)}
-          onCommitRename={(target, title) => {
-            setRenamingTaskId(null);
-            props.onUpdateTask(target, { title });
-          }}
-          onCancelRename={() => setRenamingTaskId(null)}
-          onEditNotes={(taskId) => {
-            setRenamingTaskId(null);
-            setEditingNotesTaskId(taskId);
-          }}
-          onSaveNotes={(target, notes) => {
-            setEditingNotesTaskId(null);
-            props.onUpdateTask(target, { notes });
-          }}
-          onCancelNotes={() => setEditingNotesTaskId(null)}
-          onOpenContextMenu={(target, anchor) =>
-            setContextMenu({ kind: 'workspace', item: target, anchor })
-          }
-          onDragStartCard={(taskId) => {
-            setDragState({ kind: 'task', taskId, groupKey });
-            setDragOverKey(null);
-          }}
-          onDragOverCard={(targetTaskId) => {
-            if (dragState?.kind !== 'task') return;
-            if (dragState.groupKey !== groupKey || dragState.taskId === targetTaskId) return;
-            setDragOverKey(row.key);
-          }}
-          onDropCard={(targetTaskId) => dropOnCard(row, targetTaskId)}
+          onRetryStart={onRetryStart}
+          onToggleUnread={toggleUnread}
+          onSetWorkflowStatus={setWorkflowStatus}
+          onBeginRename={setRenamingTaskId}
+          onCommitRename={commitRename}
+          onCancelRename={cancelRename}
+          onEditNotes={beginEditNotes}
+          onSaveNotes={saveNotes}
+          onCancelNotes={cancelNotes}
+          onOpenContextMenu={openWorkspaceContextMenu}
+          onDragStartCard={startDragCard}
+          onDragOverCard={dragOverCard}
+          onDropCard={dropOnCard}
           onDragEndCard={endDrag}
           dragOver={dragOverKey === row.key}
         />
@@ -1208,7 +1322,9 @@ export function Sidebar(props: SidebarProps) {
         row={row}
         focused={focusedKey === row.key}
         firstGroup={row.key === firstTopLevelHeaderKey}
-        subgroupSeparated={row.depth > 0 && previousRow !== undefined && previousRow.depth > row.depth}
+        subgroupSeparated={
+          row.depth > 0 && previousRow !== undefined && previousRow.depth > row.depth
+        }
         mergedCount={
           row.kind === 'group-header' && row.project
             ? (mergedByProject.get(row.project.id)?.length ?? 0)

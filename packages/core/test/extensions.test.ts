@@ -532,6 +532,98 @@ describe('broken packages on disk', () => {
   });
 });
 
+describe('extension list cache', () => {
+  it('hands every caller its own copy of the snapshot', async () => {
+    const harness = openService();
+    const { sourceDir } = writePackage({ id: 'demo' });
+    await harness.service.install(sourceDir);
+
+    const first = harness.service.list();
+    expect(first).toMatchObject([{ id: 'demo', status: 'active' }]);
+
+    // A caller that edits what it got must not reach the cached snapshot.
+    const [record] = first;
+    record!.status = 'error';
+    record!.themes.length = 0;
+    record!.themes.push({ ...record!.themes[0]! });
+
+    const second = harness.service.list();
+    expect(second).toMatchObject([{ id: 'demo', status: 'active' }]);
+    expect(second[0]?.themes.map((theme) => theme.fullId)).toEqual(['demo/midnight']);
+    expect(harness.service.activeThemes().map((theme) => theme.fullId)).toEqual(['demo/midnight']);
+    harness.db.close();
+  });
+
+  it('notices a package dropped into the folder by hand', () => {
+    const harness = openService();
+    const { sourceDir } = writePackage({ id: 'demo' });
+    expect(harness.service.list()).toEqual([]);
+
+    cpSync(sourceDir, installedDir(harness, 'demo'), { recursive: true });
+    expect(harness.service.list()).toMatchObject([{ id: 'demo', status: 'active' }]);
+    harness.db.close();
+  });
+
+  it('notices a manifest edited behind the install path', async () => {
+    const harness = openService();
+    const { sourceDir } = writePackage({ id: 'demo' });
+    await harness.service.install(sourceDir);
+    expect(harness.service.list()).toMatchObject([{ id: 'demo', status: 'active' }]);
+
+    writeFileSync(
+      path.join(installedDir(harness, 'demo'), 'nest-plugin.json'),
+      '{ not json',
+      'utf8',
+    );
+
+    const [record] = harness.service.list();
+    expect(record).toMatchObject({ id: 'demo', status: 'error', themes: [] });
+    expect(record?.error).toContain('not valid JSON');
+    harness.db.close();
+  });
+
+  it('serves the snapshot until a mutation drops it, then re-reads disk', async () => {
+    const harness = openService();
+    const { sourceDir } = writePackage({ id: 'demo' });
+    await harness.service.install(sourceDir);
+    expect(harness.service.activeThemes().map((theme) => theme.fullId)).toEqual(['demo/midnight']);
+
+    // Rewriting a theme in place changes neither the package folder nor the
+    // manifest, so a repeated read is answered from the snapshot.
+    writeFileSync(
+      path.join(installedDir(harness, 'demo'), 'themes', 'midnight.json'),
+      '{ nope',
+      'utf8',
+    );
+    expect(harness.service.activeThemes().map((theme) => theme.fullId)).toEqual(['demo/midnight']);
+
+    // A mutation drops it; the next read sees the broken theme.
+    harness.service.setEnabled('demo', true);
+    const [record] = harness.service.list();
+    expect(record).toMatchObject({ id: 'demo', status: 'error', themes: [] });
+    expect(record?.error).toContain('not valid JSON');
+    harness.db.close();
+  });
+
+  it('drops the snapshot when the plugin runtime state changes', async () => {
+    const harness = openService();
+    const { sourceDir } = writePackage({ id: 'demo' });
+    await harness.service.install(sourceDir);
+    expect(harness.service.list()).toMatchObject([{ status: 'active' }]);
+
+    // A runtime error is memory only: no row and no folder changes, so only
+    // the explicit invalidation can make it visible.
+    harness.service.setRuntimeError('demo', 'Plugin crashed on start');
+    expect(harness.service.list()).toMatchObject([
+      { id: 'demo', status: 'faulted', runtimeError: 'Plugin crashed on start' },
+    ]);
+
+    harness.service.setRuntimeError('demo', null);
+    expect(harness.service.list()).toMatchObject([{ id: 'demo', status: 'active' }]);
+    harness.db.close();
+  });
+});
+
 describe('atomic replacement', () => {
   it('keeps the installed version when a replacement fails', async () => {
     const harness = openService();

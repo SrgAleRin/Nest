@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { open, type FileHandle } from 'node:fs/promises';
 import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
 import type { FileBlameRange, FileContent, WorkspaceFile, WorkspaceFiles } from '@nest/shared';
@@ -192,6 +193,90 @@ async function assertRevision(cwd: string, ref: string): Promise<string> {
 }
 
 /**
+ * Bytes of one blob, read only as far as the preview needs.
+ *
+ * Git streams the object into a pipe, so the child is stopped at the preview cap
+ * and at the first NUL byte of the sniff window: a 40 MB blob in history is
+ * neither decoded into a string nor fully buffered. The caller decides what the
+ * collected bytes mean, exactly like the working-tree read does.
+ */
+function readBlobPreview(cwd: string, target: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const args = ['--no-optional-locks', 'cat-file', 'blob', target];
+    const command = `git ${args.join(' ')}`;
+    const child = spawn('git', args, {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const chunks: Buffer[] = [];
+    let collected = 0;
+    let sniff = Buffer.alloc(0);
+    let stderr = '';
+    let settled = false;
+
+    const settle = (error: NestError | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(Buffer.concat(chunks).subarray(0, MAX_PREVIEW_BYTES));
+    };
+
+    /** The bytes collected so far answer the read, so git does not have to finish. */
+    const stop = (error: NestError | null): void => {
+      // A destroyed stream stops buffered pipe chunks from landing in `chunks`
+      // after the promise settled; the kill then ends git itself.
+      child.stdout?.destroy();
+      child.kill();
+      settle(error);
+    };
+
+    // A stalled git must not hold the preview open forever; the timer is armed
+    // before any stream so a fast failure still clears it.
+    const timer = setTimeout(() => {
+      stop(new NestError('git_failed', `${command} timed out`));
+    }, LIST_TIMEOUT_MS);
+    // A pending timeout is no reason to keep the process alive.
+    timer.unref();
+
+    child.stdout!.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      chunks.push(chunk);
+      collected += chunk.length;
+      // The sniff window is git's own binary test; once a NUL byte lands in it,
+      // no further byte can change the answer.
+      if (sniff.length < BINARY_CHECK_BYTES) {
+        const room = BINARY_CHECK_BYTES - sniff.length;
+        sniff = Buffer.concat([sniff, chunk.subarray(0, room)]);
+        if (sniff.includes(0)) {
+          stop(null);
+          return;
+        }
+      }
+      if (collected >= MAX_PREVIEW_BYTES) stop(null);
+    });
+
+    child.stderr!.on('data', (chunk: Buffer) => {
+      if (stderr.length < 4096) stderr += chunk.toString('utf8');
+    });
+
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      settle(
+        error.code === 'ENOENT'
+          ? new NestError('git_not_found', 'git is not installed or not on PATH')
+          : new NestError('git_failed', `${command} failed`, error.message),
+      );
+    });
+
+    child.on('close', (code) => {
+      if (code === 0) settle(null);
+      else settle(new NestError('git_failed', `${command} failed`, stderr.trim()));
+    });
+  });
+}
+
+/**
  * A file of a revision, read from Git objects only: the worktree is never
  * touched and the file does not have to exist on disk at all.
  */
@@ -199,27 +284,33 @@ async function readRevisionFile(cwd: string, filePath: string, ref: string): Pro
   const revision = await assertRevision(cwd, ref);
   const target = `${revision}:${assertRevisionPath(filePath)}`;
 
-  // `cat-file -t` tells a missing path, a directory and a blob apart in one trip.
-  const type = await gitReadOrNull(cwd, ['cat-file', '-t', target]);
-  if (!type) throw new NestError('file_missing', `${filePath} was not found`);
-  if (type !== 'blob') throw new NestError('not_a_file', `${filePath} is not a file`);
+  // One `cat-file --batch-check` answers the type and the size of the object in
+  // a single spawn, where a missing path, a directory and a blob each say which
+  // they are: `blob 42`, `tree 42` or `<target> missing`.
+  const info = await gitReadOrNull(cwd, ['cat-file', '--batch-check=%(objecttype) %(objectsize)'], {
+    input: `${target}\n`,
+    timeout: LIST_TIMEOUT_MS,
+  });
+  if (info === null || info === '' || info.endsWith(' missing')) {
+    throw new NestError('file_missing', `${filePath} was not found`);
+  }
+  const [objectType, sizeText] = info.split(' ');
+  if (objectType !== 'blob') throw new NestError('not_a_file', `${filePath} is not a file`);
 
-  const [{ stdout: sizeRaw }, { stdout }] = await Promise.all([
-    gitRead(cwd, ['cat-file', '-s', target], { timeout: LIST_TIMEOUT_MS }),
-    gitRead(cwd, ['show', target], { timeout: LIST_TIMEOUT_MS }),
-  ]);
-  const objectSize = Number(sizeRaw.trim());
-  const bytes = Buffer.from(stdout, 'utf8');
-  const preview = bytes.length > MAX_PREVIEW_BYTES ? bytes.subarray(0, MAX_PREVIEW_BYTES) : bytes;
-  const binary = preview.subarray(0, BINARY_CHECK_BYTES).includes(0);
+  const objectSize = Number(sizeText);
+  const bytes = await readBlobPreview(cwd, target);
+  const binary = bytes.subarray(0, BINARY_CHECK_BYTES).includes(0);
   const size = Number.isFinite(objectSize) ? objectSize : bytes.length;
 
   return {
     path: filePath,
     size,
-    text: binary ? '' : preview.toString('utf8'),
+    text: binary ? '' : bytes.toString('utf8'),
     binary,
-    truncated: size > preview.length,
+    // Same rule as the working-tree read: a binary file returns no text at all,
+    // so it is never a truncated preview; a text one is truncated only above the
+    // cap, which is where the bounded read stopped.
+    truncated: !binary && size > MAX_PREVIEW_BYTES,
   };
 }
 

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -52,6 +60,34 @@ const SEARCH_DECORATIONS = {
  * remounts xterm nor replays its scrollback.
  */
 export const MOUNT_LIMIT = 16;
+
+/** No tab of the selected task is a live agent, so there is no quick-send target. */
+const NO_CURRENT_AGENT: Session | null = null;
+/** Shared empty list: an inactive view must not allocate a new array every render. */
+const EMPTY_OTHER_AGENTS: readonly Session[] = [];
+const EMPTY_TARGETS: QuickSendTargets = {
+  currentAgent: NO_CURRENT_AGENT,
+  otherAgents: EMPTY_OTHER_AGENTS,
+};
+
+export interface QuickSendTargets {
+  currentAgent: Session | null;
+  otherAgents: readonly Session[];
+}
+
+/**
+ * The quick-send targets of one mounted view. Only the active view can open the
+ * context menu that offers them, so an inactive terminal gets the shared empty
+ * value: a fresh array per render would repaint every warm terminal for a menu
+ * it can never show.
+ */
+export function resolveViewTargets(
+  activeSessionId: string | null,
+  sessionId: string,
+  activeTargets: QuickSendTargets,
+): QuickSendTargets {
+  return sessionId === activeSessionId ? activeTargets : EMPTY_TARGETS;
+}
 
 /**
  * Moves a session to the front of the mounted list and drops the oldest entry
@@ -407,7 +443,16 @@ export function TerminalPane(props: TerminalPaneProps) {
     });
   }, [pool]);
 
-  const mountedSessions = resolveMountedSessions(pool, mounted);
+  const mountedSessions = useMemo(() => resolveMountedSessions(pool, mounted), [mounted, pool]);
+
+  // Quick-send targets belong to the active view only: its context menu offers
+  // the other live agents. Inactive views get the shared empty value, and the
+  // active one reuses its memoized arrays so a re-render of the pane does not
+  // repaint every warm terminal.
+  const activeTargets = useMemo<QuickSendTargets>(() => {
+    if (task === null || activeSessionId === null) return EMPTY_TARGETS;
+    return pickQuickSendTargets(props.sessions, task.id, activeSessionId);
+  }, [activeSessionId, props.sessions, task]);
 
   return (
     <div className="terminal-body">
@@ -449,10 +494,7 @@ export function TerminalPane(props: TerminalPaneProps) {
       ) : null}
 
       {mountedSessions.map((session) => {
-        const targets: { currentAgent: Session | null; otherAgents: Session[] } =
-          task === null
-            ? { currentAgent: null, otherAgents: [] }
-            : pickQuickSendTargets(props.sessions, task.id, session.id);
+        const targets = resolveViewTargets(activeSessionId, session.id, activeTargets);
         return (
           <TerminalView
             key={session.id}
@@ -702,27 +744,7 @@ export function StartScreen({
   );
 }
 
-function TerminalView({
-  client,
-  session,
-  terminal,
-  terminalTheme,
-  active,
-  visible,
-  findNonce = 0,
-  clearSelectionNonce = 0,
-  canResume,
-  currentAgent,
-  otherAgents,
-  displayNames,
-  onError,
-  onResume,
-  onNewSession,
-  onOpenPalette,
-  onQuickSend,
-  onAskSelection,
-  onSelectionChange,
-}: {
+interface TerminalViewProps {
   client: NestClient;
   session: Session;
   terminal: TerminalPreferences;
@@ -754,7 +776,29 @@ function TerminalView({
   ) => Promise<boolean> | void;
   onAskSelection?: (selection: AskTerminalSelectionContext) => void;
   onSelectionChange?: (sessionId: string, text: string | null) => void;
-}) {
+}
+
+function TerminalViewImpl({
+  client,
+  session,
+  terminal,
+  terminalTheme,
+  active,
+  visible,
+  findNonce = 0,
+  clearSelectionNonce = 0,
+  canResume,
+  currentAgent,
+  otherAgents,
+  displayNames,
+  onError,
+  onResume,
+  onNewSession,
+  onOpenPalette,
+  onQuickSend,
+  onAskSelection,
+  onSelectionChange,
+}: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -1512,3 +1556,64 @@ function TerminalView({
     </div>
   );
 }
+
+/** Shallow value equality: `sessionLabels` rebuilds the map for the same names. */
+function sameDisplayNames(
+  prev: Readonly<Record<string, string>>,
+  next: Readonly<Record<string, string>>,
+): boolean {
+  if (prev === next) return true;
+  const prevKeys = Object.keys(prev);
+  if (prevKeys.length !== Object.keys(next).length) return false;
+  return prevKeys.every((key) => prev[key] === next[key]);
+}
+
+/**
+ * Whether two renders of a mounted terminal draw the same thing.
+ *
+ * A `session:status` for one tab rebuilds the whole sessions array, so the
+ * array — and the `displayNames` map and the quick-send targets — get new
+ * references even when this view's session did not change. Comparing the drawn
+ * values instead of the references keeps every other warm terminal still.
+ *
+ * An inactive view draws only the common props: it cannot be interacted with, so
+ * it never needs `currentAgent`, `otherAgents`, `displayNames` or the
+ * interaction callbacks, and it re-renders the moment it becomes active. An
+ * active view, however, stores `onError`, `onOpenPalette`, `onQuickSend`,
+ * `onAskSelection` and `onSelectionChange` in refs: skipping their comparison
+ * would leave those refs stale on the terminal the user is looking at, so they
+ * are compared whenever `next.active` is true. `onResume`/`onNewSession` are
+ * drawn by the exit overlay, so they are always compared.
+ */
+export function sameTerminalView(prev: TerminalViewProps, next: TerminalViewProps): boolean {
+  const sameCommon =
+    prev.client === next.client &&
+    prev.session === next.session &&
+    prev.terminal === next.terminal &&
+    prev.terminalTheme === next.terminalTheme &&
+    prev.active === next.active &&
+    prev.visible === next.visible &&
+    prev.findNonce === next.findNonce &&
+    prev.clearSelectionNonce === next.clearSelectionNonce &&
+    prev.canResume === next.canResume &&
+    prev.onResume === next.onResume &&
+    prev.onNewSession === next.onNewSession;
+  if (!sameCommon) return false;
+  // Both inactive: the view draws nothing that the remaining props feed.
+  if (!next.active) return true;
+  // Active: every interaction callback can reach the live terminal through a
+  // ref, so a changed reference has to re-render it and refresh those refs.
+  return (
+    prev.currentAgent === next.currentAgent &&
+    prev.otherAgents === next.otherAgents &&
+    sameDisplayNames(prev.displayNames, next.displayNames) &&
+    prev.onError === next.onError &&
+    prev.onOpenPalette === next.onOpenPalette &&
+    prev.onQuickSend === next.onQuickSend &&
+    prev.onAskSelection === next.onAskSelection &&
+    prev.onSelectionChange === next.onSelectionChange
+  );
+}
+
+/** Memoized so a status change in one tab never repaints the other fifteen. */
+const TerminalView = memo(TerminalViewImpl, sameTerminalView);
