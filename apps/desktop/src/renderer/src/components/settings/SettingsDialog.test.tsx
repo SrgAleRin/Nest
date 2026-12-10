@@ -326,6 +326,10 @@ describe('describeCapabilities', () => {
     );
   });
 
+  it('names the system metrics kind in words', () => {
+    expect(describeCapabilities([{ kind: 'system:metrics' }])).toBe('Permissions: system metrics');
+  });
+
   it('lists the HTTPS hosts a network plugin asked for', () => {
     expect(
       describeCapabilities([

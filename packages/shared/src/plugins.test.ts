@@ -9,11 +9,15 @@ import {
   PLUGIN_MAX_UI_BYTES,
   PLUGIN_MAX_UI_DEPTH,
   PLUGIN_MAX_UI_NODES,
+  PluginCapabilitySchema,
   PluginHostPatternSchema,
   PluginHostToMainMessageSchema,
   PluginScopedIdSchema,
   PluginSettingDefinitionSchema,
   PluginSlotSnapshotSchema,
+  PluginStatusBarContributionSchema,
+  PluginStatusBarItemStateSchema,
+  PluginSystemMetricsSchema,
   PluginUiNodeSchema,
   PluginUiTreeSchema,
   canonicalCapabilitiesJson,
@@ -493,6 +497,305 @@ describe('extension records carry plugin state', () => {
           themes: [],
         }).success,
       ).toBe(true);
+    }
+  });
+});
+
+describe('system:metrics capability', () => {
+  it('accepts the capability and rejects extra fields', () => {
+    expect(PluginCapabilitySchema.safeParse({ kind: 'system:metrics' }).success).toBe(true);
+    expect(PluginCapabilitySchema.safeParse({ kind: 'system:metrics', hosts: [] }).success).toBe(
+      false,
+    );
+    expect(PluginCapabilitySchema.safeParse({ kind: 'system:all' }).success).toBe(false);
+  });
+
+  it('keeps canonicalCapabilitiesJson stable and distinct', () => {
+    const capabilities: PluginCapability[] = [
+      { kind: 'system:metrics' },
+      { kind: 'storage:own' },
+      { kind: 'net:https', hosts: ['b.example.com', 'a.example.com'] },
+    ];
+    const reordered: PluginCapability[] = [
+      { kind: 'net:https', hosts: ['a.example.com', 'b.example.com'] },
+      { kind: 'system:metrics' },
+      { kind: 'storage:own' },
+    ];
+    const withoutMetrics: PluginCapability[] = [
+      { kind: 'storage:own' },
+      { kind: 'net:https', hosts: ['b.example.com', 'a.example.com'] },
+    ];
+    expect(canonicalCapabilitiesJson(capabilities)).toBe(canonicalCapabilitiesJson(reordered));
+    expect(canonicalCapabilitiesJson(capabilities)).not.toBe(
+      canonicalCapabilitiesJson(withoutMetrics),
+    );
+    expect(canonicalCapabilitiesJson([{ kind: 'system:metrics' }])).toBe(
+      '[{"kind":"system:metrics"}]',
+    );
+  });
+});
+
+describe('plugin ui meter and sparkline nodes', () => {
+  it('accepts valid meter and sparkline nodes', () => {
+    const nodes: PluginUiNode[] = [
+      { type: 'meter', label: 'CPU', value: '42%', percent: 42, tone: 'accent' },
+      { type: 'meter', label: 'Memory', percent: 0 },
+      { type: 'meter', label: 'Disk', percent: 100 },
+      {
+        type: 'sparkline',
+        label: 'Load',
+        value: '1.2',
+        values: [1, 2, 3],
+        min: 0,
+        max: 10,
+        tone: 'success',
+      },
+      { type: 'sparkline', values: [] },
+      { type: 'sparkline', values: [1], min: 5, max: 5 },
+      {
+        type: 'stack',
+        children: [
+          { type: 'meter', label: 'Nested', percent: 50 },
+          { type: 'sparkline', values: [0.5, 0.75] },
+        ],
+      },
+    ];
+    for (const node of nodes) {
+      expect(PluginUiNodeSchema.safeParse(node).success).toBe(true);
+    }
+    expect(validatePluginUiTree(nodes)).toBeNull();
+    expect(PluginUiTreeSchema.safeParse(nodes).success).toBe(true);
+  });
+
+  it('rejects out-of-range, non-finite and malformed meter nodes', () => {
+    for (const value of [
+      { type: 'meter', label: 'CPU', percent: -1 },
+      { type: 'meter', label: 'CPU', percent: 101 },
+      { type: 'meter', label: 'CPU', percent: Number.NaN },
+      { type: 'meter', label: 'CPU', percent: Number.POSITIVE_INFINITY },
+      { type: 'meter', label: 'CPU', percent: '42' },
+      { type: 'meter', label: '', percent: 10 },
+      { type: 'meter', percent: 10 },
+      { type: 'meter', label: 'CPU', percent: 10, tone: 'primary' },
+      { type: 'meter', label: 'CPU', percent: 10, html: '<b>x</b>' },
+      { type: 'meter', label: 'CPU', percent: 10, value: 'x'.repeat(161) },
+    ]) {
+      expect(PluginUiNodeSchema.safeParse(value).success).toBe(false);
+    }
+  });
+
+  it('rejects malformed sparkline nodes', () => {
+    for (const value of [
+      { type: 'sparkline', values: [1, Number.NaN] },
+      { type: 'sparkline', values: [1, Number.POSITIVE_INFINITY] },
+      { type: 'sparkline', values: Array.from({ length: 121 }, (_unused, index) => index) },
+      { type: 'sparkline', values: [1], min: 10, max: 1 },
+      { type: 'sparkline', values: [1], min: '0' },
+      { type: 'sparkline' },
+      { type: 'sparkline', values: ['1'] },
+      { type: 'sparkline', values: [1], label: 'x'.repeat(121) },
+      { type: 'sparkline', values: [1], value: 'x'.repeat(161) },
+      { type: 'sparkline', values: [1], extra: true },
+    ]) {
+      expect(PluginUiNodeSchema.safeParse(value).success).toBe(false);
+    }
+    expect(
+      PluginUiNodeSchema.safeParse({
+        type: 'sparkline',
+        values: Array.from({ length: 120 }, (_unused, index) => index),
+      }).success,
+    ).toBe(true);
+  });
+
+  it('counts meter and sparkline nodes as leaves of a tree', () => {
+    const nodes: PluginUiNode[] = Array.from({ length: PLUGIN_MAX_UI_NODES }, (_unused, index) =>
+      index % 2 === 0
+        ? { type: 'meter', label: 'CPU', percent: 10 }
+        : { type: 'sparkline', values: [1, 2] },
+    );
+    expect(validatePluginUiTree(nodes)).toBeNull();
+    expect(
+      validatePluginUiTree([...nodes, { type: 'sparkline', values: [1] } as PluginUiNode]),
+    ).toContain('nodes');
+    expect(
+      validatePluginUiTree([
+        {
+          type: 'stack',
+          children: [{ type: 'stack', children: [{ type: 'meter', label: 'x', percent: 1 }] }],
+        },
+      ]),
+    ).toBeNull();
+  });
+});
+
+describe('plugin status bar panel links', () => {
+  it('accepts a panel id on a contribution and on an item state', () => {
+    expect(
+      PluginStatusBarContributionSchema.safeParse({
+        id: 'cpu.status',
+        text: 'CPU 42%',
+        panel: 'cpu-meter',
+      }).success,
+    ).toBe(true);
+    expect(
+      PluginStatusBarContributionSchema.safeParse({
+        id: 'cpu.status',
+        text: 'CPU 42%',
+        command: 'cpu.refresh',
+        panel: 'cpu-meter',
+      }).success,
+    ).toBe(true);
+    expect(
+      PluginStatusBarItemStateSchema.safeParse({
+        extensionId: 'system-monitor',
+        itemId: 'cpu.status',
+        fullId: 'system-monitor/cpu.status',
+        text: 'CPU 42%',
+        panel: 'cpu-meter',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('rejects path-like and non-kebab panel ids', () => {
+    for (const panel of ['../bad', 'Bad', 'cpu/meter', 'cpu.meter', '', 'cpu_meter']) {
+      expect(
+        PluginStatusBarContributionSchema.safeParse({
+          id: 'cpu.status',
+          text: 'CPU',
+          panel,
+        }).success,
+      ).toBe(false);
+      expect(
+        PluginStatusBarItemStateSchema.safeParse({
+          extensionId: 'system-monitor',
+          itemId: 'cpu.status',
+          fullId: 'system-monitor/cpu.status',
+          text: 'CPU',
+          panel,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it('accepts and rejects a panel id on statusBar:set', () => {
+    expect(
+      PluginHostToMainMessageSchema.safeParse({
+        type: 'statusBar:set',
+        itemId: 'cpu.status',
+        text: 'CPU 42%',
+        panel: 'cpu-meter',
+      }).success,
+    ).toBe(true);
+    for (const panel of ['../bad', 'Cpu-Meter', 'cpu_meter']) {
+      expect(
+        PluginHostToMainMessageSchema.safeParse({
+          type: 'statusBar:set',
+          itemId: 'cpu.status',
+          text: 'CPU 42%',
+          panel,
+        }).success,
+      ).toBe(false);
+    }
+  });
+});
+
+describe('system:metrics host message', () => {
+  it('accepts a request with an id and rejects a missing or oversized one', () => {
+    expect(
+      PluginHostToMainMessageSchema.safeParse({ type: 'system:metrics', requestId: 'r1' }).success,
+    ).toBe(true);
+    expect(PluginHostToMainMessageSchema.safeParse({ type: 'system:metrics' }).success).toBe(false);
+    expect(
+      PluginHostToMainMessageSchema.safeParse({ type: 'system:metrics', requestId: '' }).success,
+    ).toBe(false);
+    expect(
+      PluginHostToMainMessageSchema.safeParse({
+        type: 'system:metrics',
+        requestId: 'r'.repeat(101),
+      }).success,
+    ).toBe(false);
+    expect(
+      PluginHostToMainMessageSchema.safeParse({ type: 'system:metrics', requestId: 'r1', extra: 1 })
+        .success,
+    ).toBe(false);
+  });
+});
+
+describe('plugin system metrics payload', () => {
+  const metrics = {
+    sampledAt: '2026-01-01T00:00:00.000Z',
+    uptimeSeconds: 3600,
+    cpu: {
+      model: 'AMD Ryzen 9',
+      logicalCores: 2,
+      usagePercent: 42.5,
+      cores: [
+        { core: 0, usagePercent: 40 },
+        { core: 1, usagePercent: 45 },
+      ],
+    },
+    memory: {
+      totalBytes: 16 * 1024 ** 3,
+      freeBytes: 8 * 1024 ** 3,
+      usedBytes: 8 * 1024 ** 3,
+      usedPercent: 50,
+    },
+    disk: {
+      mount: 'C:',
+      totalBytes: 512 * 1024 ** 3,
+      freeBytes: 256 * 1024 ** 3,
+      usedBytes: 256 * 1024 ** 3,
+      usedPercent: 50,
+    },
+    app: {
+      processCount: 1,
+      totalCpuPercent: 12.5,
+      totalWorkingSetBytes: 1024 ** 3,
+      processes: [
+        {
+          pid: 4242,
+          type: 'Browser',
+          name: 'Nest',
+          cpuPercent: 12.5,
+          workingSetBytes: 1024 ** 3,
+          privateBytes: 512 * 1024 ** 2,
+        },
+      ],
+    },
+  };
+
+  it('parses a complete snapshot, with and without a disk', () => {
+    const parsed = PluginSystemMetricsSchema.parse(metrics);
+    expect(parsed.cpu.cores).toHaveLength(2);
+    expect(parsed.disk?.mount).toBe('C:');
+    expect(PluginSystemMetricsSchema.safeParse({ ...metrics, disk: null }).success).toBe(true);
+    expect(
+      PluginSystemMetricsSchema.safeParse({
+        ...metrics,
+        app: { processCount: 0, totalCpuPercent: 0, totalWorkingSetBytes: 0, processes: [] },
+      }).success,
+    ).toBe(true);
+  });
+
+  it('rejects out-of-range percentages and negative byte counts', () => {
+    const process = metrics.app.processes[0] as Record<string, unknown>;
+    for (const value of [
+      { ...metrics, cpu: { ...metrics.cpu, usagePercent: 101 } },
+      { ...metrics, cpu: { ...metrics.cpu, logicalCores: 0 } },
+      { ...metrics, memory: { ...metrics.memory, usedPercent: -1 } },
+      { ...metrics, memory: { ...metrics.memory, totalBytes: -1 } },
+      { ...metrics, disk: { ...metrics.disk, usedPercent: 101 } },
+      { ...metrics, disk: { ...metrics.disk, freeBytes: -1 } },
+      { ...metrics, uptimeSeconds: -1 },
+      { ...metrics, sampledAt: '' },
+      { ...metrics, app: { ...metrics.app, processes: [{ ...process, pid: -1 }] } },
+      { ...metrics, app: { ...metrics.app, processes: [{ ...process, cpuPercent: -0.5 }] } },
+      {
+        ...metrics,
+        cpu: { ...metrics.cpu, cores: [{ core: 0, usagePercent: Number.NaN }] },
+      },
+    ]) {
+      expect(PluginSystemMetricsSchema.safeParse(value).success).toBe(false);
     }
   });
 });

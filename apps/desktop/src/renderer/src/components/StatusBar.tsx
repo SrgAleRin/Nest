@@ -45,6 +45,8 @@ export interface StatusBarProps {
   onRevealWorkspace: (workspacePath: string) => void;
   onOpenSettings: () => void;
   onRunPluginCommand: (extensionId: string, command: string) => void;
+  /** Opens a plugin's own panel in the right split; omitted when there is none. */
+  onOpenPluginPanel?: (extensionId: string, panelId: string) => void;
   /** Fixes "now" for reset times and "updated" ages; defaults to the clock. */
   now?: number;
 }
@@ -292,6 +294,7 @@ export function StatusBarView({
   onRevealWorkspace,
   onOpenSettings,
   onRunPluginCommand,
+  onOpenPluginPanel,
   now,
   usageOpen,
   onToggleUsage,
@@ -419,8 +422,11 @@ export function StatusBarView({
                 aria-hidden="true"
               />
             );
-            // An item with a command is a button; one without is plain text.
-            if (!item.command) {
+            // A clickable item is one that names a command, a panel, or both;
+            // an item with neither is a reading, so it stays plain text.
+            const panel = item.panel;
+            const command = item.command;
+            if (panel === undefined && command === undefined) {
               return (
                 <span
                   key={item.fullId}
@@ -432,14 +438,16 @@ export function StatusBarView({
                 </span>
               );
             }
-            const command = item.command;
             return (
               <button
                 key={item.fullId}
                 type="button"
                 className="status-plugin-item"
                 title={item.tooltip ?? item.text}
-                onClick={() => onRunPluginCommand(item.extensionId, command)}
+                onClick={() => {
+                  if (panel !== undefined) onOpenPluginPanel?.(item.extensionId, panel);
+                  if (command !== undefined) onRunPluginCommand(item.extensionId, command);
+                }}
               >
                 {dot}
                 {item.text}

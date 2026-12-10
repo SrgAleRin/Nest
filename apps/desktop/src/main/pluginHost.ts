@@ -14,9 +14,16 @@ import {
   type PluginSlotSnapshot,
   type PluginStatusBarItemState,
   type PluginHostToMainMessage,
+  type PluginSystemMetrics,
+  type PluginSystemProcessMetric,
   type SandboxExtensionManifest,
 } from '@nest/shared';
-import { NestError, type Core } from '@nest/core';
+import {
+  NestError,
+  SystemMetricsSampler,
+  type Core,
+  type SystemMetricsBaseSample,
+} from '@nest/core';
 
 /**
  * Sandboxed plugin runtime.
@@ -423,6 +430,14 @@ export interface PluginRuntimeManagerOptions {
   /** Overrides for tests and unusual layouts. */
   hostUrl?: URL;
   preloadPath?: string;
+  /** Directory the disk sample reads; defaults to Electron's user data folder. */
+  diskPath?: string;
+  /** Sampler override for tests; defaults to a real `SystemMetricsSampler`. */
+  systemMetricsSampler?: SystemMetricsSampler;
+  /** Process metrics override for tests; defaults to `app.getAppMetrics`. */
+  appMetrics?: () => readonly ElectronProcessMetricLike[];
+  /** Coalescing window for `system:metrics`, so polls share one app reading. */
+  metricsCacheMs?: number;
 }
 
 interface PendingCall {
@@ -453,6 +468,97 @@ function errorMessage(error: unknown): string {
   return typeof error === 'string' ? error : String(error);
 }
 
+/**
+ * Structural mirror of Electron's `ProcessMetric`, so the metric conversion is
+ * unit-testable without an Electron process. Electron reports `workingSetSize`
+ * and `privateBytes` in kilobytes, while the plugin contract uses bytes.
+ */
+export interface ElectronProcessMetricLike {
+  pid: number;
+  type: string;
+  name?: string;
+  serviceName?: string;
+  cpu: { percentCPUUsage: number };
+  memory: { workingSetSize: number; privateBytes?: number };
+}
+
+const APP_METRIC_NAME_MAX = 120;
+const APP_METRIC_TYPE_MAX = 64;
+/** Coalescing window for `app.getAppMetrics()`, whose CPU deltas reset on call. */
+const SYSTEM_METRICS_CACHE_MS = 500;
+
+/** Clamp to a non-negative one-decimal percentage, never NaN or Infinity. */
+function finitePercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.round(value * 10) / 10);
+}
+
+/** Electron memory counters are KiB; the plugin contract speaks bytes. */
+function kilobytesToBytes(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.round(value * 1024));
+}
+
+/** One `app.getAppMetrics()` reading, converted into the plugin contract. */
+export function sampleAppMetrics(
+  appMetrics: readonly ElectronProcessMetricLike[],
+): PluginSystemMetrics['app'] {
+  let totalCpuPercent = 0;
+  let totalWorkingSetBytes = 0;
+  const processes: PluginSystemProcessMetric[] = [];
+
+  for (const metric of appMetrics) {
+    const cpuPercent = finitePercent(metric.cpu.percentCPUUsage);
+    const workingSetBytes = kilobytesToBytes(metric.memory.workingSetSize);
+    totalCpuPercent += cpuPercent;
+    totalWorkingSetBytes += workingSetBytes;
+
+    const processMetric: PluginSystemProcessMetric = {
+      pid: Math.max(0, Math.trunc(metric.pid)),
+      type: metric.type.slice(0, APP_METRIC_TYPE_MAX) || 'Unknown',
+      cpuPercent,
+      workingSetBytes,
+    };
+    const name = (metric.name ?? '').trim() || (metric.serviceName ?? '').trim();
+    if (name.length > 0) processMetric.name = name.slice(0, APP_METRIC_NAME_MAX);
+    if (metric.memory.privateBytes !== undefined) {
+      processMetric.privateBytes = kilobytesToBytes(metric.memory.privateBytes);
+    }
+    processes.push(processMetric);
+  }
+
+  return {
+    processCount: processes.length,
+    totalCpuPercent: finitePercent(totalCpuPercent),
+    totalWorkingSetBytes,
+    processes,
+  };
+}
+
+/** Machine sample plus the app's own process metrics, ready for the sandbox. */
+export function buildPluginSystemMetrics(
+  base: SystemMetricsBaseSample,
+  appMetrics: readonly ElectronProcessMetricLike[],
+): PluginSystemMetrics {
+  return {
+    sampledAt: base.sampledAt,
+    uptimeSeconds: base.uptimeSeconds,
+    cpu: base.cpu,
+    memory: base.memory,
+    disk: base.disk,
+    app: sampleAppMetrics(appMetrics),
+  };
+}
+
+/** Electron's user data folder, or the working directory outside Electron. */
+function safeUserDataPath(): string {
+  try {
+    return app.getPath('userData');
+  } catch {
+    return process.cwd();
+  }
+}
+
 function messageBytes(message: unknown): number {
   try {
     const json = JSON.stringify(message);
@@ -477,7 +583,12 @@ export class PluginRuntimeManager {
   private readonly maxRestarts: number;
   private readonly hostUrl: URL;
   private readonly preloadPath: string;
+  private readonly systemMetricsSampler: SystemMetricsSampler;
+  private readonly appMetrics: () => readonly ElectronProcessMetricLike[];
+  private readonly metricsCacheMs: number;
   private readonly hosts = new Map<string, PluginHostSlot>();
+  private metricsCache: { at: number; value: PluginSystemMetrics } | null = null;
+  private metricsInFlight: Promise<PluginSystemMetrics> | null = null;
 
   constructor(options: PluginRuntimeManagerOptions) {
     this.core = options.core;
@@ -490,6 +601,11 @@ export class PluginRuntimeManager {
     this.maxRestarts = options.maxRestarts ?? PLUGIN_RESTART_LIMIT;
     this.hostUrl = options.hostUrl ?? currentPluginHostUrl();
     this.preloadPath = options.preloadPath ?? path.join(__dirname, '../preload/pluginHost.js');
+    this.systemMetricsSampler =
+      options.systemMetricsSampler ??
+      new SystemMetricsSampler({ diskPath: options.diskPath ?? safeUserDataPath() });
+    this.appMetrics = options.appMetrics ?? (() => app.getAppMetrics());
+    this.metricsCacheMs = options.metricsCacheMs ?? SYSTEM_METRICS_CACHE_MS;
     ipcMain.on(PLUGIN_HOST_CHANNEL, this.handleHostMessage);
   }
 
@@ -539,6 +655,8 @@ export class PluginRuntimeManager {
         if (command !== undefined) state.command = command;
         const tone = runtime?.tone ?? item.tone;
         if (tone !== undefined) state.tone = tone;
+        const panel = runtime?.panel ?? item.panel;
+        if (panel !== undefined) state.panel = panel;
         statusBarItems.push(state);
       }
 
@@ -833,6 +951,12 @@ export class PluginRuntimeManager {
         ) {
           return;
         }
+        if (
+          message.panel !== undefined &&
+          !(slot.manifest.contributes.panels ?? []).some((panel) => panel.id === message.panel)
+        ) {
+          return;
+        }
         const state: PluginStatusBarItemState = {
           extensionId: slot.extension.id,
           itemId: declared.id,
@@ -842,6 +966,7 @@ export class PluginRuntimeManager {
         if (message.tooltip !== undefined) state.tooltip = message.tooltip;
         if (message.command !== undefined) state.command = message.command;
         if (message.tone !== undefined) state.tone = message.tone;
+        if (message.panel !== undefined) state.panel = message.panel;
         slot.statusBarItems.set(declared.id, state);
         this.emitSnapshot();
         return;
@@ -911,6 +1036,24 @@ export class PluginRuntimeManager {
       case 'notifications:show': {
         if (!this.hasCapability(slot, 'notifications:show')) return;
         this.showNotification?.({ title: message.title, body: message.body });
+        return;
+      }
+
+      case 'system:metrics': {
+        if (!this.hasCapability(slot, 'system:metrics')) {
+          this.respondError(
+            slot,
+            message.requestId,
+            'System metrics are not allowed for this plugin',
+          );
+          return;
+        }
+        try {
+          const metrics = await this.readSystemMetrics();
+          this.respond(slot, message.requestId, metrics);
+        } catch (error) {
+          this.respondError(slot, message.requestId, errorMessage(error));
+        }
         return;
       }
 
@@ -1049,9 +1192,37 @@ export class PluginRuntimeManager {
 
   private hasCapability(
     slot: PluginHostSlot,
-    kind: 'storage:own' | 'settings:own' | 'notifications:show',
+    kind: 'storage:own' | 'settings:own' | 'notifications:show' | 'system:metrics',
   ): boolean {
     return slot.manifest.capabilities.some((capability) => capability.kind === kind);
+  }
+
+  /**
+   * One coalesced system reading. `app.getAppMetrics()` resets Electron's CPU
+   * deltas, so a burst of plugin polls inside the cache window shares one call
+   * instead of zeroing each other's measurements.
+   */
+  private async readSystemMetrics(): Promise<PluginSystemMetrics> {
+    const now = Date.now();
+    if (this.metricsCache && now - this.metricsCache.at < this.metricsCacheMs) {
+      return this.metricsCache.value;
+    }
+    if (this.metricsInFlight) return this.metricsInFlight;
+
+    const pending = this.sampleSystemMetrics();
+    this.metricsInFlight = pending;
+    try {
+      const value = await pending;
+      this.metricsCache = { at: Date.now(), value };
+      return value;
+    } finally {
+      this.metricsInFlight = null;
+    }
+  }
+
+  private async sampleSystemMetrics(): Promise<PluginSystemMetrics> {
+    const base = await this.systemMetricsSampler.sample();
+    return buildPluginSystemMetrics(base, this.appMetrics());
   }
 
   private declaresStatusBarItem(slot: PluginHostSlot, itemId: string): boolean {

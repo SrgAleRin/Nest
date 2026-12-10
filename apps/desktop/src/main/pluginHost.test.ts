@@ -1,11 +1,23 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  PluginSystemMetricsSchema,
+  type ExtensionRecord,
+  type SandboxExtensionManifest,
+  type PluginStatusBarItemState,
+} from '@nest/shared';
+import type { Core, SystemMetricsBaseSample, SystemMetricsSampler } from '@nest/core';
+import type { ElectronProcessMetricLike } from './pluginHost';
 
 // The module under test imports Electron for the runtime manager; the security
 // helpers are pure, so a stub is enough and nothing here starts a window.
 vi.mock('electron', () => ({
-  app: { isPackaged: false },
+  app: {
+    isPackaged: false,
+    getPath: () => path.join(process.cwd(), 'user-data'),
+    getAppMetrics: () => [],
+  },
   ipcMain: { on: () => undefined },
   session: { fromPartition: () => ({}) },
   BrowserWindow: class {},
@@ -14,10 +26,12 @@ vi.mock('electron', () => ({
 const {
   assertAllowedPluginHttpsUrl,
   assertSafePluginDns,
+  buildPluginSystemMetrics,
   isAllowedPluginHostRequest,
   isPrivateIpAddress,
   performRestrictedHttpsRequest,
   pluginHostUrlFrom,
+  PluginRuntimeManager,
 } = await import('./pluginHost');
 
 const PUBLIC_LOOKUP = async (): Promise<Array<{ address: string; family: number }>> => [
@@ -376,5 +390,332 @@ describe('plugin host document', () => {
         devHost,
       ),
     ).toBe(false);
+  });
+});
+
+const BASE_SAMPLE: SystemMetricsBaseSample = {
+  sampledAt: '2026-01-01T00:00:00.000Z',
+  uptimeSeconds: 3600,
+  cpu: {
+    model: 'Test CPU',
+    logicalCores: 4,
+    usagePercent: 12.3,
+    cores: [
+      { core: 0, usagePercent: 10 },
+      { core: 1, usagePercent: 14.6 },
+    ],
+  },
+  memory: {
+    totalBytes: 8_000_000_000,
+    freeBytes: 2_000_000_000,
+    usedBytes: 6_000_000_000,
+    usedPercent: 75,
+  },
+  disk: {
+    mount: 'C:',
+    totalBytes: 1_000_000,
+    freeBytes: 400_000,
+    usedBytes: 600_000,
+    usedPercent: 60,
+  },
+};
+
+const DEFAULT_APP_METRICS: readonly ElectronProcessMetricLike[] = [
+  {
+    pid: 4242,
+    type: 'Browser',
+    name: 'Nest',
+    cpu: { percentCPUUsage: 3.14 },
+    memory: { workingSetSize: 200_000, privateBytes: 150_000 },
+  },
+];
+
+function makeRecord(overrides: Partial<ExtensionRecord> = {}): ExtensionRecord {
+  return {
+    id: 'demo-plugin',
+    name: 'Demo',
+    version: '1.0.0',
+    description: null,
+    publisher: null,
+    license: null,
+    execution: 'sandbox',
+    engineRange: '*',
+    enabled: true,
+    status: 'active',
+    error: null,
+    sourcePath: null,
+    installedAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    themes: [],
+    pluginApi: 1,
+    capabilities: [],
+    consentGranted: true,
+    panels: [],
+    commands: [],
+    statusBarItems: [],
+    settingsSchema: [],
+    runtimeError: null,
+    ...overrides,
+  };
+}
+
+interface FakeSlot {
+  extension: ExtensionRecord;
+  manifest: SandboxExtensionManifest;
+  panels: Map<string, unknown>;
+  statusBarItems: Map<string, PluginStatusBarItemState>;
+  commands: Map<string, unknown>;
+  transfers: Set<AbortController>;
+  messageTimes: number[];
+  restarts: number[];
+  ready: boolean;
+  stopped: boolean;
+  startupTimer: null;
+  win: {
+    isDestroyed: () => boolean;
+    webContents: { send: (_channel: string, message: unknown) => void };
+  };
+}
+
+function createSlot(
+  record: ExtensionRecord,
+  capabilities: SandboxExtensionManifest['capabilities'],
+  contributes: SandboxExtensionManifest['contributes'],
+): { slot: FakeSlot; sent: Array<Record<string, unknown>> } {
+  const sent: Array<Record<string, unknown>> = [];
+  const slot: FakeSlot = {
+    extension: record,
+    manifest: { capabilities, contributes } as unknown as SandboxExtensionManifest,
+    panels: new Map(),
+    statusBarItems: new Map(),
+    commands: new Map(),
+    transfers: new Set(),
+    messageTimes: [],
+    restarts: [],
+    ready: true,
+    stopped: false,
+    startupTimer: null,
+    win: {
+      isDestroyed: () => false,
+      webContents: {
+        send: (_channel: string, message: unknown) => {
+          sent.push(message as Record<string, unknown>);
+        },
+      },
+    },
+  };
+  return { slot, sent };
+}
+
+function createManager(config: {
+  records: ExtensionRecord[];
+  appMetrics?: readonly ElectronProcessMetricLike[];
+  metricsCacheMs?: number;
+}): { manager: InstanceType<typeof PluginRuntimeManager>; sampleCalls: () => number } {
+  let samples = 0;
+  const sampler = {
+    sample: async (): Promise<SystemMetricsBaseSample> => {
+      samples += 1;
+      return BASE_SAMPLE;
+    },
+  } as unknown as SystemMetricsSampler;
+  const manager = new PluginRuntimeManager({
+    core: { extensions: { list: () => config.records } } as unknown as Core,
+    safeMode: false,
+    onSnapshotChanged: () => undefined,
+    hostUrl: new URL('file:///pluginHost.html'),
+    preloadPath: '/preload.js',
+    systemMetricsSampler: sampler,
+    appMetrics: () => config.appMetrics ?? DEFAULT_APP_METRICS,
+    metricsCacheMs: config.metricsCacheMs ?? 500,
+  });
+  return { manager, sampleCalls: () => samples };
+}
+
+function callDispatch(
+  manager: InstanceType<typeof PluginRuntimeManager>,
+  slot: FakeSlot,
+  message: unknown,
+): Promise<void> {
+  return (manager as unknown as { dispatch: (s: FakeSlot, m: unknown) => Promise<void> }).dispatch(
+    slot,
+    message,
+  );
+}
+
+function attachSlot(
+  manager: InstanceType<typeof PluginRuntimeManager>,
+  record: ExtensionRecord,
+  slot: FakeSlot,
+): void {
+  (manager as unknown as { hosts: Map<string, FakeSlot> }).hosts.set(record.id, slot);
+}
+
+describe('buildPluginSystemMetrics', () => {
+  it('converts KiB to bytes, trims names, totals the app processes and validates', () => {
+    const longName = 'x'.repeat(200);
+    const metrics = buildPluginSystemMetrics(BASE_SAMPLE, [
+      {
+        pid: 100,
+        type: 'Browser',
+        name: ' main ',
+        cpu: { percentCPUUsage: 2.44 },
+        memory: { workingSetSize: 1000, privateBytes: 500 },
+      },
+      {
+        pid: 200,
+        type: 'Tab',
+        serviceName: longName,
+        cpu: { percentCPUUsage: Number.NaN },
+        memory: { workingSetSize: 2 },
+      },
+      {
+        pid: 300,
+        type: 'GPU',
+        name: '',
+        serviceName: '',
+        cpu: { percentCPUUsage: -5 },
+        memory: { workingSetSize: Number.POSITIVE_INFINITY },
+      },
+    ]);
+
+    expect(metrics.app.processCount).toBe(3);
+    expect(metrics.app.processes[0]).toMatchObject({
+      pid: 100,
+      type: 'Browser',
+      name: 'main',
+      cpuPercent: 2.4,
+      workingSetBytes: 1000 * 1024,
+      privateBytes: 500 * 1024,
+    });
+    // A missing name falls back to serviceName, then is capped at 120 chars.
+    expect(metrics.app.processes[1]?.name).toHaveLength(120);
+    expect(metrics.app.processes[1]?.cpuPercent).toBe(0);
+    expect(metrics.app.processes[1]?.workingSetBytes).toBe(2 * 1024);
+    expect(metrics.app.processes[1]?.privateBytes).toBeUndefined();
+    // An empty name is omitted, and non-finite values are clamped to zero.
+    expect(metrics.app.processes[2]?.name).toBeUndefined();
+    expect(metrics.app.processes[2]?.cpuPercent).toBe(0);
+    expect(metrics.app.processes[2]?.workingSetBytes).toBe(0);
+    expect(metrics.app.totalCpuPercent).toBe(2.4);
+    expect(metrics.app.totalWorkingSetBytes).toBe(1000 * 1024 + 2 * 1024);
+
+    expect(() => PluginSystemMetricsSchema.parse(metrics)).not.toThrow();
+  });
+});
+
+describe('PluginRuntimeManager system:metrics', () => {
+  it('denies metrics without the capability', async () => {
+    const record = makeRecord();
+    const { manager } = createManager({ records: [record] });
+    const { slot, sent } = createSlot(record, [], {
+      panels: [],
+      commands: [],
+      statusBarItems: [],
+    });
+
+    await callDispatch(manager, slot, { type: 'system:metrics', requestId: 'r1' });
+
+    expect(sent).toEqual([
+      {
+        type: 'response',
+        requestId: 'r1',
+        ok: false,
+        error: 'System metrics are not allowed for this plugin',
+      },
+    ]);
+  });
+
+  it('returns valid metrics when the capability is present', async () => {
+    const record = makeRecord({ capabilities: [{ kind: 'system:metrics' }] });
+    const { manager } = createManager({ records: [record] });
+    const { slot, sent } = createSlot(record, [{ kind: 'system:metrics' }], {
+      panels: [],
+      commands: [],
+      statusBarItems: [],
+    });
+
+    await callDispatch(manager, slot, { type: 'system:metrics', requestId: 'r2' });
+
+    expect(sent).toHaveLength(1);
+    const response = sent[0] as { ok: boolean; data: unknown };
+    expect(response.ok).toBe(true);
+    expect(() => PluginSystemMetricsSchema.parse(response.data)).not.toThrow();
+    expect(response.data).toMatchObject({
+      sampledAt: BASE_SAMPLE.sampledAt,
+      app: { processCount: 1 },
+    });
+  });
+
+  it('coalesces concurrent samples so one app reading serves every plugin', async () => {
+    const record = makeRecord({ capabilities: [{ kind: 'system:metrics' }] });
+    const { manager, sampleCalls } = createManager({ records: [record] });
+    const { slot } = createSlot(record, [{ kind: 'system:metrics' }], {
+      panels: [],
+      commands: [],
+      statusBarItems: [],
+    });
+
+    await Promise.all([
+      callDispatch(manager, slot, { type: 'system:metrics', requestId: 'a' }),
+      callDispatch(manager, slot, { type: 'system:metrics', requestId: 'b' }),
+    ]);
+
+    expect(sampleCalls()).toBe(1);
+  });
+});
+
+describe('PluginRuntimeManager statusBar:set panel wiring', () => {
+  it('rejects a status bar item that targets an undeclared panel', async () => {
+    const record = makeRecord({
+      panels: [{ id: 'demo-panel', title: 'Demo' }],
+      statusBarItems: [{ id: 'demo.status', text: 'Demo' }],
+    });
+    const { manager } = createManager({ records: [record] });
+    const { slot, sent } = createSlot(record, [], {
+      panels: [{ id: 'demo-panel', title: 'Demo' }],
+      commands: [],
+      statusBarItems: [{ id: 'demo.status', text: 'Demo' }],
+    });
+    attachSlot(manager, record, slot);
+
+    await callDispatch(manager, slot, {
+      type: 'statusBar:set',
+      itemId: 'demo.status',
+      text: 'Hi',
+      panel: 'ghost-panel',
+    });
+
+    expect(slot.statusBarItems.has('demo.status')).toBe(false);
+    expect(sent).toEqual([]);
+    expect(manager.snapshot().statusBarItems[0]?.panel).toBeUndefined();
+  });
+
+  it('accepts a declared panel and surfaces it in snapshot()', async () => {
+    const record = makeRecord({
+      panels: [{ id: 'demo-panel', title: 'Demo' }],
+      statusBarItems: [{ id: 'demo.status', text: 'Demo', panel: 'demo-panel' }],
+    });
+    const { manager } = createManager({ records: [record] });
+    const { slot } = createSlot(record, [], {
+      panels: [{ id: 'demo-panel', title: 'Demo' }],
+      commands: [],
+      statusBarItems: [{ id: 'demo.status', text: 'Demo' }],
+    });
+    attachSlot(manager, record, slot);
+
+    await callDispatch(manager, slot, {
+      type: 'statusBar:set',
+      itemId: 'demo.status',
+      text: 'Hi',
+      panel: 'demo-panel',
+    });
+
+    expect(slot.statusBarItems.get('demo.status')?.panel).toBe('demo-panel');
+    expect(manager.snapshot().statusBarItems[0]).toMatchObject({
+      itemId: 'demo.status',
+      text: 'Hi',
+      panel: 'demo-panel',
+    });
   });
 });

@@ -10418,6 +10418,165 @@ code,
   font: calc(11px * var(--text-scale)) var(--mono);
 }
 
+/*
+ * A meter is a labelled bar, so the label sits above the track and its value
+ * reads in the same monospace as every other number in the app. The track is a
+ * hairline wash rather than a surface, which keeps it quiet in a dense panel.
+ */
+.plugin-meter {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--density));
+  min-width: 0;
+}
+
+.plugin-meter-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: calc(11.5px * var(--text-scale));
+}
+
+.plugin-meter-label {
+  min-width: 0;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-meter-value {
+  margin-left: auto;
+  color: var(--text);
+  font: calc(11px * var(--text-scale)) var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-meter-track {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 75%, transparent);
+  overflow: hidden;
+}
+
+.plugin-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--blue);
+  transition: width 120ms ease;
+}
+
+.plugin-meter-fill.tone-neutral {
+  background: var(--dim);
+}
+
+.plugin-meter-fill.tone-accent {
+  background: var(--blue);
+}
+
+.plugin-meter-fill.tone-success {
+  background: var(--green);
+}
+
+.plugin-meter-fill.tone-warn {
+  background: var(--amber);
+}
+
+.plugin-meter-fill.tone-danger {
+  background: var(--red);
+}
+
+/*
+ * A sparkline carries its colour on the SVG (`color` and the inherited
+ * `stroke`), so one tone class paints both the area wash and the stroke.
+ * `preserveAspectRatio="none"` stretches the box, so the stroke width is kept
+ * in device pixels by `vector-effect`.
+ */
+.plugin-sparkline {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--density));
+  min-width: 0;
+}
+
+.plugin-sparkline-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: calc(11.5px * var(--text-scale));
+}
+
+.plugin-sparkline-label {
+  min-width: 0;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-sparkline-value {
+  margin-left: auto;
+  color: var(--text);
+  font: calc(11px * var(--text-scale)) var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-sparkline-svg {
+  display: block;
+  width: 100%;
+  height: calc(28px * var(--density));
+  color: var(--blue);
+  stroke: var(--blue);
+  overflow: visible;
+}
+
+.plugin-sparkline-svg.tone-neutral {
+  color: var(--dim);
+  stroke: var(--dim);
+}
+
+.plugin-sparkline-svg.tone-accent {
+  color: var(--blue);
+  stroke: var(--blue);
+}
+
+.plugin-sparkline-svg.tone-success {
+  color: var(--green);
+  stroke: var(--green);
+}
+
+.plugin-sparkline-svg.tone-warn {
+  color: var(--amber);
+  stroke: var(--amber);
+}
+
+.plugin-sparkline-svg.tone-danger {
+  color: var(--red);
+  stroke: var(--red);
+}
+
+.plugin-sparkline-area {
+  fill: currentColor;
+  stroke: none;
+}
+
+.plugin-sparkline-stroke {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.plugin-sparkline-empty {
+  display: block;
+  padding: calc(5px * var(--density)) 0;
+  border-bottom: 1px dashed var(--border-soft);
+  color: var(--dim);
+  font-size: calc(10.5px * var(--text-scale));
+}
+
 .plugin-dot,
 .status-plugin-dot {
   display: inline-block;

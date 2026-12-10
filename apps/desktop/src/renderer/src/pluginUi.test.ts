@@ -45,6 +45,105 @@ function render(panel: PluginPanelState): string {
   return renderToStaticMarkup(createElement(PluginPanelView, { panel, onRunCommand: () => {} }));
 }
 
+/** A panel holding only the nodes under test. */
+function panelOf(nodes: PluginPanelState['nodes']): PluginPanelState {
+  return { ...demoPanel, nodes };
+}
+
+describe('PluginPanelView meter', () => {
+  it('draws a progressbar with the label, the percent and the tone', () => {
+    const html = render(panelOf([{ type: 'meter', label: 'CPU', percent: 46.4, tone: 'warn' }]));
+
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-label="CPU"');
+    expect(html).toContain('aria-valuemin="0"');
+    expect(html).toContain('aria-valuemax="100"');
+    expect(html).toContain('aria-valuenow="46"');
+    expect(html).toContain('plugin-meter-fill tone-warn');
+    expect(html).toContain('width:46.4%');
+    // Without a value the reading is the percent, rounded for the bar.
+    expect(html).toContain('>46%<');
+  });
+
+  it('prefers the value the plugin supplied', () => {
+    const html = render(
+      panelOf([{ type: 'meter', label: 'Disk', percent: 44, value: '223 / 512 GB' }]),
+    );
+
+    expect(html).toContain('>223 / 512 GB</span>');
+    expect(html).toContain('plugin-meter-fill tone-accent');
+  });
+
+  it('clamps a percent that leaves the 0–100 range', () => {
+    expect(render(panelOf([{ type: 'meter', label: 'Over', percent: 140 }]))).toContain(
+      'aria-valuenow="100"',
+    );
+    expect(render(panelOf([{ type: 'meter', label: 'Under', percent: -20 }]))).toContain(
+      'aria-valuenow="0"',
+    );
+    expect(render(panelOf([{ type: 'meter', label: 'Broken', percent: Number.NaN }]))).toContain(
+      'width:0%',
+    );
+  });
+});
+
+describe('PluginPanelView sparkline', () => {
+  it('says so when there is nothing to plot', () => {
+    const html = render(panelOf([{ type: 'sparkline', values: [], label: 'Quiet' }]));
+
+    expect(html).toContain('plugin-sparkline-empty');
+    expect(html).toContain('No data');
+    expect(html).not.toContain('plugin-sparkline-svg');
+    expect(html).toContain('plugin-sparkline-label');
+  });
+
+  it('draws a single value as a flat line across the box', () => {
+    const html = render(panelOf([{ type: 'sparkline', values: [5] }]));
+
+    expect(html).toContain('plugin-sparkline-svg');
+    expect(html).toContain('points="0,14 120,14"');
+    expect(html).toContain('fill-opacity="0.14"');
+  });
+
+  it('maps a series onto the padded box and keeps the tone', () => {
+    const html = render(
+      panelOf([
+        {
+          type: 'sparkline',
+          label: 'Load',
+          value: '3 samples',
+          values: [0, 50, 100],
+          min: 0,
+          max: 100,
+          tone: 'danger',
+        },
+      ]),
+    );
+
+    expect(html).toContain('plugin-sparkline-head');
+    expect(html).toContain('>Load</span>');
+    expect(html).toContain('>3 samples</span>');
+    expect(html).toContain('viewBox="0 0 120 28"');
+    expect(html).toContain('preserveAspectRatio="none"');
+    expect(html).toContain('plugin-sparkline-svg tone-danger');
+    expect(html).toContain('class="plugin-sparkline-stroke" points="0,26 60,14 120,2"');
+    expect(html).toContain('points="0,26 60,14 120,2 120,26 0,26"');
+  });
+
+  it('flattens a series whose values never move', () => {
+    const html = render(panelOf([{ type: 'sparkline', values: [7, 7, 7] }]));
+
+    expect(html).toContain('points="0,14 60,14 120,14"');
+  });
+
+  it('reads min and max from the values when the node omits them', () => {
+    const html = render(panelOf([{ type: 'sparkline', values: [2, 4] }]));
+
+    expect(html).toContain('points="0,26 120,2"');
+    expect(html).toContain('plugin-sparkline-svg tone-accent');
+  });
+});
+
 describe('rightSectionOf', () => {
   it('keeps the three built-in sections', () => {
     expect(rightSectionOf('files')).toBe('files');

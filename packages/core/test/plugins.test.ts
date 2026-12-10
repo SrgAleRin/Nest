@@ -55,20 +55,19 @@ function writeSandboxPackage(options: SandboxPackageOptions = {}): {
     main,
     capabilities: options.capabilities ?? [{ kind: 'storage:own' }],
     engines: { nest: '*' },
-    contributes:
-      options.contributes ?? {
-        themes: themes.map(({ id: themeId, title, path: themePath }) => ({
-          id: themeId,
-          title,
-          path: themePath,
-        })),
-        commands: [{ id: 'demo.refresh', title: 'Refresh' }],
-        panels: [{ id: 'demo-panel', title: 'Demo' }],
-        statusBarItems: [{ id: 'demo.status', text: 'Demo', command: 'demo.refresh' }],
-        settings: [
-          { key: 'apiUrl', type: 'string', title: 'API URL', default: 'https://example.com' },
-        ],
-      },
+    contributes: options.contributes ?? {
+      themes: themes.map(({ id: themeId, title, path: themePath }) => ({
+        id: themeId,
+        title,
+        path: themePath,
+      })),
+      commands: [{ id: 'demo.refresh', title: 'Refresh' }],
+      panels: [{ id: 'demo-panel', title: 'Demo' }],
+      statusBarItems: [{ id: 'demo.status', text: 'Demo', command: 'demo.refresh' }],
+      settings: [
+        { key: 'apiUrl', type: 'string', title: 'API URL', default: 'https://example.com' },
+      ],
+    },
   };
 
   const sourceDir = path.join(tempRoot, `src-${id}-${(counter += 1)}`);
@@ -222,6 +221,39 @@ describe('sandbox package install', () => {
     });
     harness.db.close();
   });
+
+  it('accepts a status bar item that targets a declared panel', async () => {
+    const harness = openService();
+    const { sourceDir } = writeSandboxPackage({
+      contributes: {
+        panels: [{ id: 'demo-panel', title: 'Demo' }],
+        statusBarItems: [{ id: 'demo.status', text: 'Demo', panel: 'demo-panel' }],
+      },
+    });
+
+    const result = await harness.service.install(sourceDir);
+    expect(result.extension.statusBarItems).toEqual([
+      { id: 'demo.status', text: 'Demo', panel: 'demo-panel' },
+    ]);
+    harness.db.close();
+  });
+
+  it('rejects a status bar item that targets an undeclared panel', async () => {
+    const harness = openService();
+    const { sourceDir } = writeSandboxPackage({
+      contributes: {
+        panels: [{ id: 'demo-panel', title: 'Demo' }],
+        statusBarItems: [{ id: 'demo.status', text: 'Demo', panel: 'missing-panel' }],
+      },
+    });
+
+    await expect(harness.service.install(sourceDir)).rejects.toMatchObject({
+      code: 'invalid_manifest',
+      message: expect.stringContaining('targets unknown panel missing-panel'),
+    });
+    expect(harness.service.list()).toEqual([]);
+    harness.db.close();
+  });
 });
 
 describe('sandbox plugin consent', () => {
@@ -267,6 +299,30 @@ describe('sandbox plugin consent', () => {
       { id: 'demo-plugin', status: 'active', enabled: true, consentGranted: true },
     ]);
     reopenedDb.close();
+  });
+
+  it('asks for consent before activating a system metrics plugin', async () => {
+    const harness = openService();
+    const { sourceDir } = writeSandboxPackage({
+      capabilities: [{ kind: 'system:metrics' }],
+    });
+
+    const installed = await harness.service.install(sourceDir);
+    expect(installed.extension).toMatchObject({
+      status: 'awaiting_consent',
+      enabled: false,
+      consentGranted: false,
+      capabilities: [{ kind: 'system:metrics' }],
+    });
+
+    const granted = harness.service.grantConsent('demo-plugin');
+    expect(granted).toMatchObject({
+      status: 'active',
+      enabled: true,
+      consentGranted: true,
+      capabilities: [{ kind: 'system:metrics' }],
+    });
+    harness.db.close();
   });
 
   it('keeps consent for an unchanged capability set, even reordered', async () => {
@@ -510,9 +566,7 @@ describe('plugin store', () => {
       'invalid_plugin_settings',
     );
     expect(
-      catchError(() =>
-        store.updateSettings('alpha', definitions, { apiUrl: 'z'.repeat(21) }),
-      ).code,
+      catchError(() => store.updateSettings('alpha', definitions, { apiUrl: 'z'.repeat(21) })).code,
     ).toBe('invalid_plugin_settings');
     expect(
       catchError(() => store.updateSettings('alpha', definitions, { enabled: 'yes' })).code,

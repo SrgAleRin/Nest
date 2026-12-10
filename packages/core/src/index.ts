@@ -98,13 +98,9 @@ export function createCore(options: CoreOptions): Core {
   const pluginStore = new PluginStoreService(db);
   const usage = new UsageService(options.usage);
 
-  tasks.onBeforeRemove((task) =>
-    sessions.stopTasksAndWait([task.id], { subject: 'task' }),
-  );
+  tasks.onBeforeRemove((task) => sessions.stopTasksAndWait([task.id], { subject: 'task' }));
 
-  tasks.onBeforeArchive((task) =>
-    sessions.stopTasksAndWait([task.id], { subject: 'task' }),
-  );
+  tasks.onBeforeArchive((task) => sessions.stopTasksAndWait([task.id], { subject: 'task' }));
 
   // A project deletion owns every PTY of every task, including the main
   // checkout. Unconfirmed stops throw and keep the project and its rows.
@@ -145,10 +141,24 @@ export {
   resolveWorktreesRoot,
 } from './services/settings.js';
 export type { ResolvedWorktreeParent, WorktreeParentSource } from './services/settings.js';
-export { ExtensionService, capabilitiesHash, validatePackageDirectory } from './services/extensions.js';
+export {
+  ExtensionService,
+  capabilitiesHash,
+  validatePackageDirectory,
+} from './services/extensions.js';
 export type { ExtensionServiceOptions, ValidatedPackage } from './services/extensions.js';
 export { PluginStoreService } from './services/pluginStore.js';
 export { UsageService, type UsageServiceOptions } from './services/usage.js';
+export { SystemMetricsSampler } from './services/systemMetrics.js';
+export type {
+  SystemCpuCoreSample,
+  SystemDiskSample,
+  SystemMetricsBaseSample,
+  SystemMetricsCpuInfo,
+  SystemMetricsCpuTimes,
+  SystemMetricsFsStats,
+  SystemMetricsSamplerOptions,
+} from './services/systemMetrics.js';
 export { parseUnifiedDiff, buildUntrackedDiff } from './git/diff.js';
 export { gitDir } from './git/exec.js';
 export { detectOperation } from './git/conflicts.js';

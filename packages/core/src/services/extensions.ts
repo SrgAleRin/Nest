@@ -268,7 +268,10 @@ export class ExtensionService {
         current.status !== 'error' &&
         current.status !== 'incompatible'
       ) {
-        throw new NestError('consent_required', 'Plugin permissions must be approved before enabling');
+        throw new NestError(
+          'consent_required',
+          'Plugin permissions must be approved before enabling',
+        );
       }
     } else {
       this.runtimeErrors.delete(id);
@@ -859,10 +862,7 @@ interface MainRead {
 }
 
 /** Reads the sandbox entry point: a plain file, size-capped and UTF-8 text. */
-async function readMain(
-  sourceDir: string,
-  manifest: SandboxExtensionManifest,
-): Promise<MainRead> {
+async function readMain(sourceDir: string, manifest: SandboxExtensionManifest): Promise<MainRead> {
   const mainPath = await assertNoSymlinkSegments(sourceDir, manifest.main);
   const info = await lstat(mainPath);
   assertMainFile(info.isFile(), info.size, manifest.main);
@@ -928,11 +928,18 @@ function assertUniqueContributions(manifest: ExtensionManifest): void {
   );
 
   const known = new Set(commandIds);
+  const panelIds = new Set((contributes.panels ?? []).map((panel) => panel.id));
   for (const item of contributes.statusBarItems ?? []) {
     if (item.command !== undefined && !known.has(item.command)) {
       throw new NestError(
         'invalid_manifest',
         `Extension ${manifest.id} status bar item ${item.id} calls unknown command ${item.command}`,
+      );
+    }
+    if (item.panel !== undefined && !panelIds.has(item.panel)) {
+      throw new NestError(
+        'invalid_manifest',
+        `Extension ${manifest.id} status bar item ${item.id} targets unknown panel ${item.panel}`,
       );
     }
   }

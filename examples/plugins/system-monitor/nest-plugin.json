@@ -1,0 +1,120 @@
+{
+  "manifestVersion": 2,
+  "id": "system-monitor",
+  "name": "System Monitor",
+  "version": "0.1.0",
+  "description": "Monitors CPU, RAM, disk and Nest processes with live meters, history sparklines and a status bar summary.",
+  "execution": "sandbox",
+  "pluginApi": 1,
+  "main": "main.js",
+  "engines": {
+    "nest": ">=0.21.0"
+  },
+  "capabilities": [
+    {
+      "kind": "system:metrics"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "resources",
+        "title": "Resources",
+        "icon": "gauge"
+      }
+    ],
+    "commands": [
+      {
+        "id": "system-monitor.refresh",
+        "title": "System Monitor: Refresh now"
+      },
+      {
+        "id": "system-monitor.toggle-pause",
+        "title": "System Monitor: Pause or resume polling"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "system-monitor.summary",
+        "text": "CPU — · RAM —",
+        "tooltip": "Click to open Resources panel",
+        "panel": "resources",
+        "tone": "neutral"
+      }
+    ],
+    "settings": [
+      {
+        "key": "pollIntervalSec",
+        "type": "integer",
+        "title": "Poll interval (seconds)",
+        "description": "How often the plugin samples CPU, memory, disk and Nest processes.",
+        "default": 2,
+        "minimum": 1,
+        "maximum": 60
+      },
+      {
+        "key": "cpuWarnPercent",
+        "type": "integer",
+        "title": "CPU warning threshold (%)",
+        "description": "CPU load at or above this value turns amber.",
+        "default": 70,
+        "minimum": 10,
+        "maximum": 99
+      },
+      {
+        "key": "cpuDangerPercent",
+        "type": "integer",
+        "title": "CPU danger threshold (%)",
+        "description": "CPU load at or above this value turns red.",
+        "default": 90,
+        "minimum": 20,
+        "maximum": 100
+      },
+      {
+        "key": "ramWarnPercent",
+        "type": "integer",
+        "title": "RAM warning threshold (%)",
+        "description": "Memory use at or above this value turns amber.",
+        "default": 75,
+        "minimum": 10,
+        "maximum": 99
+      },
+      {
+        "key": "ramDangerPercent",
+        "type": "integer",
+        "title": "RAM danger threshold (%)",
+        "description": "Memory use at or above this value turns red.",
+        "default": 90,
+        "minimum": 20,
+        "maximum": 100
+      },
+      {
+        "key": "showPerCore",
+        "type": "boolean",
+        "title": "Show per-core CPU table",
+        "description": "Adds a table with the load of every logical core.",
+        "default": true
+      },
+      {
+        "key": "showProcesses",
+        "type": "boolean",
+        "title": "Show Nest processes table",
+        "description": "Adds a table of the app's processes sorted by RAM.",
+        "default": true
+      },
+      {
+        "key": "notifyHighLoad",
+        "type": "boolean",
+        "title": "Notify on high load",
+        "description": "Shows a desktop notification when CPU or RAM first reaches its danger threshold.",
+        "default": false
+      }
+    ]
+  }
+}

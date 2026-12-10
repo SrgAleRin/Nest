@@ -658,6 +658,42 @@ describe('StatusBarView right edge', () => {
     expect(markup({ pluginItems: [pluginItem] })).toContain('status-plugin-dot tone-accent');
   });
 
+  it('opens the panel a plugin item names, without a command', () => {
+    const onOpenPluginPanel = vi.fn();
+    const element = tree({
+      pluginItems: [{ ...pluginItem, command: undefined, panel: 'board' }],
+      onOpenPluginPanel,
+    });
+    const item = byClass(element, 'status-plugin-item')!;
+
+    expect(item.type).toBe('button');
+    click(item.props)!();
+    expect(onOpenPluginPanel).toHaveBeenCalledWith('acme.board', 'board');
+  });
+
+  it('opens the panel and runs the command when an item names both', () => {
+    const onOpenPluginPanel = vi.fn();
+    const onRunPluginCommand = vi.fn();
+    const element = tree({
+      pluginItems: [{ ...pluginItem, panel: 'board' }],
+      onOpenPluginPanel,
+      onRunPluginCommand,
+    });
+    const item = byClass(element, 'status-plugin-item')!;
+
+    click(item.props)!();
+    expect(onOpenPluginPanel).toHaveBeenCalledWith('acme.board', 'board');
+    expect(onRunPluginCommand).toHaveBeenCalledWith('acme.board', 'board.sync');
+  });
+
+  it('keeps an item with neither a command nor a panel as plain text', () => {
+    const element = tree({ pluginItems: [{ ...pluginItem, command: undefined }] });
+    const item = byClass(element, 'status-plugin-item')!;
+
+    expect(item.type).toBe('span');
+    expect(click(item.props)).toBeNull();
+  });
+
   it('keeps the update button text the e2e suite asserts on', () => {
     const downloaded: UpdateStatus = {
       state: 'downloaded',

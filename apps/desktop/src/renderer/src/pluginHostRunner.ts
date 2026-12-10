@@ -8,6 +8,8 @@
  * there is no `window.nest`, no `ipcRenderer` and no Node here.
  */
 
+import type { PluginSystemMetrics } from '@nest/shared';
+
 type PluginCommandArgs = Record<string, string | number | boolean>;
 type PluginSettingValues = Record<string, string | number | boolean>;
 type PluginTone = 'neutral' | 'accent' | 'success' | 'warn' | 'danger';
@@ -17,6 +19,8 @@ interface PluginStatusBarItem {
   text: string;
   tooltip?: string;
   command?: string;
+  /** Opens the named panel of the same extension; may sit next to `command`. */
+  panel?: string;
   tone?: PluginTone;
 }
 
@@ -49,6 +53,7 @@ interface PluginApi {
   onSettingsChange(handler: (settings: PluginSettingValues) => void): void;
   notifications: { show(title: string, body: string): void };
   net: { httpsRequest(options: PluginHttpsRequest): Promise<PluginHttpsResponse> };
+  system: { getMetrics(): Promise<PluginSystemMetrics> };
 }
 
 interface PluginHostBridge {
@@ -133,6 +138,7 @@ function createApi(extensionId: string): PluginApi {
           text: item.text,
           ...(item.tooltip === undefined ? {} : { tooltip: item.tooltip }),
           ...(item.command === undefined ? {} : { command: item.command }),
+          ...(item.panel === undefined ? {} : { panel: item.panel }),
           ...(item.tone === undefined ? {} : { tone: item.tone }),
         });
       },
@@ -181,6 +187,11 @@ function createApi(extensionId: string): PluginApi {
           status: typeof result.status === 'number' ? result.status : 0,
           text: typeof result.text === 'string' ? result.text : '',
         };
+      },
+    },
+    system: {
+      async getMetrics(): Promise<PluginSystemMetrics> {
+        return (await callHost({ type: 'system:metrics' })) as PluginSystemMetrics;
       },
     },
   };

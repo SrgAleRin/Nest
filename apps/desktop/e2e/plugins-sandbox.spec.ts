@@ -30,6 +30,7 @@ import {
 const repoRoot = path.resolve(__dirname, '..', '..', '..');
 const helloPanelDir = path.join(repoRoot, 'examples', 'plugins', 'hello-panel');
 const modelPricesDir = path.join(repoRoot, 'examples', 'plugins', 'model-prices');
+const systemMonitorDir = path.join(repoRoot, 'examples', 'plugins', 'system-monitor');
 
 let tempRoot = '';
 let repoPath = '';
@@ -474,6 +475,83 @@ test('installs model-prices, asks again when permissions grow, and disables clea
     expect(info.version.length).toBeGreaterThan(0);
     await expect(statusItem(page, /^Prices/)).toHaveCount(1);
     await expect(pluginTab(page, 'hello-panel/hello')).toBeVisible();
+  } finally {
+    await app.close().catch(() => {});
+  }
+});
+
+test('installs system-monitor, opens Resources from the status bar, draws meters/sparklines, and pauses', async () => {
+  test.setTimeout(300_000);
+  const root = path.join(tempRoot, 'system-monitor');
+  const app = await launchNest({ root });
+
+  try {
+    const page = await app.firstWindow();
+    await page.waitForSelector('.app', { timeout: 60_000 });
+
+    const row = await installFolder(app, page, systemMonitorDir, 'System Monitor');
+    await expect(row.locator('.extensions-badge')).toHaveText('awaiting_consent');
+    await expect(row.locator('.extensions-capabilities')).toContainText('system metrics');
+    await approveConsent(row);
+    await closeSettings(page);
+
+    const resourcesTab = pluginTab(page, 'system-monitor/resources');
+    await expect(resourcesTab).toBeVisible({ timeout: 60_000 });
+
+    // Live readings arrive in the status bar; clicking it opens the Resources panel.
+    const livePill = statusItem(page, /CPU \d+% · RAM \d+%/);
+    await expect(livePill).toHaveCount(1, { timeout: 60_000 });
+    await expect(resourcesTab).toHaveAttribute('aria-selected', 'false');
+    await livePill.click();
+    await expect(resourcesTab).toHaveAttribute('aria-selected', 'true');
+
+    const panel = pluginPanel(page);
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText('System Resources');
+    await expect(panel.locator('.plugin-meter')).toHaveCount(3);
+    await expect(panel.locator('.plugin-meter-track[role="progressbar"]')).toHaveCount(3);
+    await expect(panel.locator('.plugin-sparkline-svg')).toHaveCount(2);
+    await expect(indicator(page, 'Nest App')).toBeVisible();
+    await expect(panel.locator('.plugin-table')).toHaveCount(2);
+
+    // Pause stops the loop and updates the status bar without hiding the snapshot.
+    await panel.getByRole('button', { name: 'Pause', exact: true }).click();
+    await expect(statusItem(page, 'CPU · paused')).toHaveCount(1);
+    await expect(panel).toContainText('Paused · Last sampled');
+
+    // Manual Refresh while paused samples once and keeps the paused state.
+    await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(statusItem(page, 'CPU · paused')).toHaveCount(1);
+    await expect(panel.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
+
+    // Resume returns to live polling.
+    await panel.getByRole('button', { name: 'Resume', exact: true }).click();
+    await expect(statusItem(page, /CPU \d+% · RAM \d+%/)).toHaveCount(1, { timeout: 60_000 });
+
+    // Updating plugin settings hides the per-core table without restarting the plugin.
+    await openSettingsTab(page, 'Extensions');
+    const monitorRow = extensionRow(page, 'System Monitor');
+    await monitorRow.getByRole('button', { name: 'Plugin settings' }).click();
+    await monitorRow.getByLabel('Show per-core CPU table').uncheck();
+    await monitorRow.getByRole('button', { name: 'Save plugin settings' }).click();
+    await expect(monitorRow.locator('.extensions-settings-status')).toHaveText(
+      'Plugin settings saved',
+    );
+    await closeSettings(page);
+
+    await expect(panel.locator('.plugin-table')).toHaveCount(1);
+
+    // Disabling tears down the panel and the status bar item at once.
+    await openSettingsTab(page, 'Extensions');
+    await extensionRow(page, 'System Monitor').getByLabel('Enabled').uncheck();
+    await expect(extensionRow(page, 'System Monitor').locator('.extensions-badge')).toHaveText(
+      'disabled',
+      { timeout: 60_000 },
+    );
+    await closeSettings(page);
+
+    await expect(resourcesTab).toHaveCount(0);
+    await expect(statusItem(page, /CPU/)).toHaveCount(0);
   } finally {
     await app.close().catch(() => {});
   }

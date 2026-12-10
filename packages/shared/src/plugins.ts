@@ -69,6 +69,7 @@ export const PluginCapabilitySchema = z.discriminatedUnion('kind', [
     kind: z.literal('net:https'),
     hosts: z.array(PluginHostPatternSchema).min(1).max(16),
   }),
+  z.strictObject({ kind: z.literal('system:metrics') }),
 ]);
 export type PluginCapability = z.infer<typeof PluginCapabilitySchema>;
 
@@ -142,6 +143,8 @@ export const PluginStatusBarContributionSchema = z.strictObject({
   text: z.string().trim().min(1).max(80),
   tooltip: z.string().trim().max(240).optional(),
   command: PluginScopedIdSchema.optional(),
+  /** A panel this item opens or focuses on click; the id matches a panel contribution. */
+  panel: KebabIdSchema.optional(),
   tone: PluginToneSchema.optional(),
 });
 export type PluginStatusBarContribution = z.infer<typeof PluginStatusBarContributionSchema>;
@@ -243,6 +246,24 @@ export interface PluginUiDividerNode {
   type: 'divider';
 }
 
+export interface PluginUiMeterNode {
+  type: 'meter';
+  label: string;
+  value?: string;
+  percent: number;
+  tone?: PluginTone;
+}
+
+export interface PluginUiSparklineNode {
+  type: 'sparkline';
+  label?: string;
+  value?: string;
+  values: number[];
+  min?: number;
+  max?: number;
+  tone?: PluginTone;
+}
+
 export interface PluginUiStackNode {
   type: 'stack';
   direction?: 'vertical' | 'horizontal';
@@ -257,6 +278,8 @@ export type PluginUiNode =
   | PluginUiButtonNode
   | PluginUiTableNode
   | PluginUiDividerNode
+  | PluginUiMeterNode
+  | PluginUiSparklineNode
   | PluginUiStackNode;
 
 const PluginUiTextNodeSchema = z.strictObject({
@@ -300,6 +323,30 @@ const PluginUiTableNodeSchema = z.strictObject({
 
 const PluginUiDividerNodeSchema = z.strictObject({ type: z.literal('divider') });
 
+const PluginUiMeterNodeSchema = z.strictObject({
+  type: z.literal('meter'),
+  label: z.string().min(1).max(120),
+  value: z.string().max(160).optional(),
+  percent: z.number().finite().min(0).max(100),
+  tone: PluginToneSchema.optional(),
+});
+
+const PluginUiSparklineNodeSchema = z
+  .strictObject({
+    type: z.literal('sparkline'),
+    label: z.string().max(120).optional(),
+    value: z.string().max(160).optional(),
+    values: z.array(z.number().finite()).max(120),
+    min: z.number().finite().optional(),
+    max: z.number().finite().optional(),
+    tone: PluginToneSchema.optional(),
+  })
+  .superRefine((node, ctx) => {
+    if (node.min !== undefined && node.max !== undefined && node.min > node.max) {
+      ctx.addIssue({ code: 'custom', message: 'min must not be greater than max' });
+    }
+  });
+
 const PluginUiStackNodeSchema = z.strictObject({
   type: z.literal('stack'),
   direction: z.enum(['vertical', 'horizontal']).optional(),
@@ -314,6 +361,8 @@ export const PluginUiNodeSchema: z.ZodType<PluginUiNode> = z.lazy(() =>
     PluginUiButtonNodeSchema,
     PluginUiTableNodeSchema,
     PluginUiDividerNodeSchema,
+    PluginUiMeterNodeSchema,
+    PluginUiSparklineNodeSchema,
     PluginUiStackNodeSchema,
   ]),
 );
@@ -383,6 +432,7 @@ export const PluginStatusBarItemStateSchema = z.object({
   text: z.string().min(1).max(120),
   tooltip: z.string().max(240).optional(),
   command: PluginScopedIdSchema.optional(),
+  panel: KebabIdSchema.optional(),
   tone: PluginToneSchema.optional(),
 });
 export type PluginStatusBarItemState = z.infer<typeof PluginStatusBarItemStateSchema>;
@@ -417,6 +467,57 @@ export const PluginHttpsRequestSchema = z.strictObject({
 });
 export type PluginHttpsRequest = z.infer<typeof PluginHttpsRequestSchema>;
 
+export const PluginSystemCpuCoreSchema = z.object({
+  core: z.number().int().min(0),
+  usagePercent: z.number().finite().min(0).max(100),
+});
+export type PluginSystemCpuCore = z.infer<typeof PluginSystemCpuCoreSchema>;
+
+export const PluginSystemProcessMetricSchema = z.object({
+  pid: z.number().int().nonnegative(),
+  type: z.string().min(1).max(64),
+  name: z.string().max(120).optional(),
+  cpuPercent: z.number().finite().min(0),
+  workingSetBytes: z.number().finite().nonnegative(),
+  privateBytes: z.number().finite().nonnegative().optional(),
+});
+export type PluginSystemProcessMetric = z.infer<typeof PluginSystemProcessMetricSchema>;
+
+export const PluginSystemDiskSchema = z.object({
+  mount: z.string().min(1).max(120),
+  totalBytes: z.number().finite().nonnegative(),
+  freeBytes: z.number().finite().nonnegative(),
+  usedBytes: z.number().finite().nonnegative(),
+  usedPercent: z.number().finite().min(0).max(100),
+});
+export type PluginSystemDisk = z.infer<typeof PluginSystemDiskSchema>;
+
+/** A host-gathered snapshot of machine and app resource usage for `system:metrics`. */
+export const PluginSystemMetricsSchema = z.object({
+  sampledAt: z.string().min(1),
+  uptimeSeconds: z.number().finite().nonnegative(),
+  cpu: z.object({
+    model: z.string().max(200),
+    logicalCores: z.number().int().min(1),
+    usagePercent: z.number().finite().min(0).max(100),
+    cores: z.array(PluginSystemCpuCoreSchema),
+  }),
+  memory: z.object({
+    totalBytes: z.number().finite().nonnegative(),
+    freeBytes: z.number().finite().nonnegative(),
+    usedBytes: z.number().finite().nonnegative(),
+    usedPercent: z.number().finite().min(0).max(100),
+  }),
+  disk: PluginSystemDiskSchema.nullable(),
+  app: z.object({
+    processCount: z.number().int().nonnegative(),
+    totalCpuPercent: z.number().finite().min(0),
+    totalWorkingSetBytes: z.number().finite().nonnegative(),
+    processes: z.array(PluginSystemProcessMetricSchema),
+  }),
+});
+export type PluginSystemMetrics = z.infer<typeof PluginSystemMetricsSchema>;
+
 /** Keys a plugin may use in its own storage namespace. */
 export const PluginStorageKeySchema = z
   .string()
@@ -441,7 +542,12 @@ export const PluginHostToMainMessageSchema = z.discriminatedUnion('type', [
     text: z.string().min(1).max(120),
     tooltip: z.string().max(240).optional(),
     command: PluginScopedIdSchema.optional(),
+    panel: KebabIdSchema.optional(),
     tone: PluginToneSchema.optional(),
+  }),
+  z.strictObject({
+    type: z.literal('system:metrics'),
+    requestId: z.string().min(1).max(100),
   }),
   z.strictObject({ type: z.literal('statusBar:clear'), itemId: PluginScopedIdSchema }),
   z.strictObject({

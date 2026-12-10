@@ -1110,6 +1110,12 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         }}
         onOpenSettings={() => setSettingsOpen(true)}
         onRunPluginCommand={(extensionId, command) => void runPluginCommand(extensionId, command)}
+        // A plugin status item that names a panel opens it in the right split,
+        // through the same tab id the panel list uses.
+        onOpenPluginPanel={(extensionId, panelId) => {
+          setRightTab(pluginTabOf({ fullId: `${extensionId}/${panelId}` }));
+          rightLayout.openPanel();
+        }}
       />
 
       {newTaskProject ? (
