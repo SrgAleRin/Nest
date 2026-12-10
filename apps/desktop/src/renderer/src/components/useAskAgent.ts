@@ -19,6 +19,17 @@ import type { NoticeAction, Notify } from '../hooks/useAppBootstrap';
 import { errorMessage } from '../utils';
 
 /**
+ * A successful `sessions.askAgent` delivery: which note the prompt came from,
+ * the session that received it and the label the toast uses for it. Callers
+ * use it to persist the note's sent state after the prompt actually left.
+ */
+export interface AskAgentDeliveredEvent {
+  target: AskAgentTarget;
+  session: Session;
+  displayName: string;
+}
+
+/**
  * The state behind one `Ask Agent` dialog, shared by the graph, the historical
  * diff and the file preview.
  *
@@ -47,6 +58,8 @@ export interface UseAskAgentInput {
   onActivateSurface: (surface: CenterSurface) => void;
   /** Shows the toast a successful send leaves behind; optional. */
   onNotify?: Notify;
+  /** Runs after a successful delivery, e.g. to persist the note as sent. */
+  onDelivered?: (event: AskAgentDeliveredEvent) => void | Promise<void>;
 }
 
 export interface AskAgentController {
@@ -107,6 +120,8 @@ export interface AskAgentDeliveryInput {
   onSelectSession: (sessionId: string) => void;
   onActivateSurface: (surface: CenterSurface) => void;
   onNotify?: Notify;
+  /** Best-effort follow-up after the prompt left; never turns a send into a failure. */
+  onDelivered?: () => void | Promise<void>;
 }
 
 /**
@@ -126,6 +141,13 @@ export async function deliverAskAgent(input: AskAgentDeliveryInput): Promise<str
     });
   } catch (error) {
     return errorMessage(error);
+  }
+  // The prompt already reached the PTY: a failing side effect must not make the
+  // caller think the delivery failed and re-open the composer over it.
+  try {
+    await input.onDelivered?.();
+  } catch {
+    /* delivery already succeeded */
   }
   input.onClose();
   input.onNotify?.(
@@ -152,6 +174,7 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
     onStartSession,
     onActivateSurface,
     onNotify,
+    onDelivered,
   } = input;
   const [state, setState] = useState<AskAgentState | null>(null);
 
@@ -294,12 +317,17 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
       return;
     }
     setState((current) => (current === null ? current : askAgentSending(current)));
+    const displayName = labels.displayNames[target.id] ?? target.title;
     void deliverAskAgent({
       client,
       taskId,
       session: target,
-      displayName: labels.displayNames[target.id] ?? target.title,
+      displayName,
       prompt,
+      // Let the caller persist the note as sent; a throw there never reverts it.
+      onDelivered: onDelivered
+        ? () => onDelivered({ target: state.draft.target, session: target, displayName })
+        : undefined,
       // The dialog closes at once; only the toast keeps the way to the session.
       onClose: close,
       onSelectSession,
@@ -316,6 +344,7 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
     eligible,
     labels,
     onActivateSurface,
+    onDelivered,
     onNotify,
     onSelectSession,
     prompt,

@@ -146,4 +146,60 @@ describe('deliver ask agent', () => {
     expect(calls).toEqual([]);
     expect(notices).toEqual([]);
   });
+
+  it('calls onDelivered after a successful send and skips it when the send fails', async () => {
+    let delivered = 0;
+    const base = {
+      taskId: 'task-a',
+      session: session({ id: 'agent-1' }),
+      displayName: 'Codex #2',
+      prompt: 'the prompt',
+      onClose: () => {},
+      onSelectSession: () => {},
+      onActivateSurface: () => {},
+      onDelivered: () => {
+        delivered += 1;
+      },
+    };
+
+    const ok = await deliverAskAgent({ ...base, client: client(async () => {}) });
+    expect(ok).toBeNull();
+    expect(delivered).toBe(1);
+
+    delivered = 0;
+    const failed = await deliverAskAgent({
+      ...base,
+      client: client(async () => {
+        throw new Error('nope');
+      }),
+    });
+    expect(failed).toBe('nope');
+    // The prompt never left, so nothing was persisted as sent.
+    expect(delivered).toBe(0);
+  });
+
+  it('still closes and notifies when onDelivered throws', async () => {
+    const calls: string[] = [];
+    const notices: string[] = [];
+
+    const refusal = await deliverAskAgent({
+      client: client(async () => {}),
+      taskId: 'task-a',
+      session: session({ id: 'agent-1' }),
+      displayName: 'Codex #2',
+      prompt: 'the prompt',
+      onClose: () => calls.push('close'),
+      onSelectSession: () => {},
+      onActivateSurface: () => {},
+      onNotify: () => notices.push('notified'),
+      onDelivered: () => {
+        throw new Error('persist failed');
+      },
+    });
+
+    // The send itself succeeded: the side-effect failure must not look like it.
+    expect(refusal).toBeNull();
+    expect(calls).toEqual(['close']);
+    expect(notices).toEqual(['notified']);
+  });
 });

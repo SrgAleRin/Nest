@@ -213,6 +213,22 @@ function uiButton(label: string, className: string, onClick: () => void): HTMLBu
 /* ---------- widgets ---------- */
 
 /**
+ * Text of the sent badge on an open note, or `null` when it shows none. Only an
+ * open note that already went out is marked; a resolved one reads as resolved.
+ */
+export function commentSentBadgeLabel(
+  comment: Pick<CommentView, 'sentAt' | 'sentSessionTitle' | 'status'>,
+): string | null {
+  if (comment.sentAt === null || comment.status !== 'open') return null;
+  return comment.sentSessionTitle === null ? 'Sent' : `Sent · ${comment.sentSessionTitle}`;
+}
+
+/** The send action reads `Resend…` once an open note has been delivered. */
+export function commentSendActionLabel(comment: Pick<CommentView, 'sentAt' | 'status'>): string {
+  return comment.sentAt !== null && comment.status === 'open' ? 'Resend…' : 'Send to agent…';
+}
+
+/**
  * One saved note, drawn exactly like the patch row's `CommentThread` of
  * `DiffPanel.tsx`: same classes, same labels, same order of actions.
  */
@@ -238,7 +254,8 @@ class CommentThreadWidget extends WidgetType {
   /**
    * Rebuilds the decoration set without touching the DOM while the note, the
    * session and the busy flag are unchanged: an open `Edit` box survives a
-   * reload of the draft list.
+   * reload of the draft list. The sent state is part of the comparison, so a
+   * note that just went out redraws its badge and its button at once.
    */
   override eq(other: CommentThreadWidget): boolean {
     return (
@@ -248,6 +265,8 @@ class CommentThreadWidget extends WidgetType {
       this.comment.stale === other.comment.stale &&
       this.comment.line === other.comment.line &&
       this.comment.endLine === other.comment.endLine &&
+      this.comment.sentAt === other.comment.sentAt &&
+      this.comment.sentSessionTitle === other.comment.sentSessionTitle &&
       this.activeSessionTitle === other.activeSessionTitle &&
       this.busy === other.busy
     );
@@ -276,12 +295,23 @@ class CommentThreadWidget extends WidgetType {
     const anchor = element('span', 'comment-anchor');
     anchor.textContent = `${comment.filePath}:${formatRange(comment)}`;
     head.append(status, anchor);
+    // An open note that was already delivered shows where it went, so the user
+    // can tell a fresh draft from one they sent and forgot about.
+    const badge = commentSentBadgeLabel(comment);
+    if (badge !== null) {
+      const sent = element('span', 'comment-sent-badge');
+      sent.textContent = badge;
+      sent.title = `Sent at ${comment.sentAt}`;
+      head.append(sent);
+    }
     root.append(head);
 
     if (comment.stale) {
       const stale = element('div', 'comment-stale');
       stale.textContent =
-        'The anchored line was removed or changed; this note may no longer apply.';
+        comment.sentAt === null
+          ? 'The anchored line was removed or changed; this note may no longer apply.'
+          : 'Code changed since this note was sent — it may already be addressed.';
       root.append(stale);
     }
 
@@ -333,7 +363,7 @@ class CommentThreadWidget extends WidgetType {
 
     const actions = element('div', 'comment-actions');
     const send = commentAction(
-      'Send to agent…',
+      commentSendActionLabel(comment),
       'comment-action primary',
       () => callbacksRef.current.onSend(comment),
       [SEND_PATH],

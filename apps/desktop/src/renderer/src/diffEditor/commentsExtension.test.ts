@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { RefObject } from 'react';
 import { Chunk, unifiedMergeView } from '@codemirror/merge';
 import { EditorState, Text } from '@codemirror/state';
+import type { WidgetType } from '@codemirror/view';
 import type { CommentView } from '@nest/shared';
 import {
+  commentSendActionLabel,
+  commentSentBadgeLabel,
   createDiffCommentsExtension,
   diffCommentsDecorations,
   diffComposerDraft,
@@ -82,6 +85,16 @@ function mergedState(
       createDiffCommentsExtension({ comments, composer: draft, callbacksRef }),
     ],
   });
+}
+
+/** The widgets a state's decoration field holds, in document order. */
+function widgets(state: EditorState): WidgetType[] {
+  const out: WidgetType[] = [];
+  state.field(diffCommentsDecorations).between(0, state.doc.length, (_from, _to, value) => {
+    const widget = value.spec.widget;
+    if (widget !== undefined) out.push(widget);
+  });
+  return out;
 }
 
 describe('resolveInlineCommentPosition', () => {
@@ -191,6 +204,85 @@ describe('createDiffCommentsExtension', () => {
   it('only highlights the range of a new-side composer', () => {
     const state = mergedState(['a', 'b', 'c'], ['a', 'B', 'c'], [], { ...composer, side: 'old' });
     expect(state.field(diffCommentsDecorations).size).toBe(1);
+  });
+});
+
+describe('CommentThreadWidget eq', () => {
+  it('redraws when the note becomes sent or its session title changes', () => {
+    const base = comment({ line: 2, side: 'new', id: 'note' });
+    const unsent = mergedState(['a', 'b', 'c'], ['a', 'B', 'c'], [base], null);
+    const unsentAgain = mergedState(['a', 'b', 'c'], ['a', 'B', 'c'], [base], null);
+    const sent = mergedState(
+      ['a', 'b', 'c'],
+      ['a', 'B', 'c'],
+      [{ ...base, sentAt: '2026-01-02T00:00:00.000Z', sentSessionTitle: null }],
+      null,
+    );
+    const sentTitled = mergedState(
+      ['a', 'b', 'c'],
+      ['a', 'B', 'c'],
+      [{ ...base, sentAt: '2026-01-02T00:00:00.000Z', sentSessionTitle: 'pi #1' }],
+      null,
+    );
+
+    const [first] = widgets(unsent);
+    const [second] = widgets(unsentAgain);
+    const [becameSent] = widgets(sent);
+    const [titled] = widgets(sentTitled);
+
+    // Same content: the DOM survives a rebuild.
+    expect(first?.eq(second as WidgetType)).toBe(true);
+    // A new `sentAt` or `sentSessionTitle` must redraw the widget at once.
+    expect(first?.eq(becameSent as WidgetType)).toBe(false);
+    expect(becameSent?.eq(titled as WidgetType)).toBe(false);
+  });
+});
+
+describe('comment sent labels', () => {
+  it('marks only an open note that was delivered', () => {
+    expect(commentSentBadgeLabel(comment({ line: 2, side: 'new' }))).toBeNull();
+    expect(
+      commentSentBadgeLabel(comment({ line: 2, side: 'new', sentAt: '2026-01-02T00:00:00.000Z' })),
+    ).toBe('Sent');
+    expect(
+      commentSentBadgeLabel(
+        comment({
+          line: 2,
+          side: 'new',
+          sentAt: '2026-01-02T00:00:00.000Z',
+          sentSessionTitle: 'pi #1',
+        }),
+      ),
+    ).toBe('Sent · pi #1');
+    // A resolved note reads as resolved, not as sent.
+    expect(
+      commentSentBadgeLabel(
+        comment({
+          line: 2,
+          side: 'new',
+          status: 'resolved',
+          sentAt: '2026-01-02T00:00:00.000Z',
+          sentSessionTitle: 'pi #1',
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it('labels the send action Resend only for an open delivered note', () => {
+    expect(commentSendActionLabel(comment({ line: 2, side: 'new' }))).toBe('Send to agent…');
+    expect(
+      commentSendActionLabel(comment({ line: 2, side: 'new', sentAt: '2026-01-02T00:00:00.000Z' })),
+    ).toBe('Resend…');
+    expect(
+      commentSendActionLabel(
+        comment({
+          line: 2,
+          side: 'new',
+          status: 'resolved',
+          sentAt: '2026-01-02T00:00:00.000Z',
+        }),
+      ),
+    ).toBe('Send to agent…');
   });
 });
 
