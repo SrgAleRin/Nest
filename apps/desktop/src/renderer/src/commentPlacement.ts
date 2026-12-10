@@ -3,6 +3,7 @@ import type {
   CommentView,
   DiffMode,
   NestClient,
+  ReviewComment,
   Session,
 } from '@nest/shared';
 
@@ -254,4 +255,300 @@ export function openTargetMode(comment: CommentView, current: DiffMode): DiffMod
 /** True when "Open" has to switch the panel to another comparison. */
 export function needsModeSwitch(comment: CommentView, current: DiffMode): boolean {
   return openTargetMode(comment, current) !== current;
+}
+
+/**
+ * The unified Notes drawer: one list over every note of the task, split into
+ * the tabs the user thinks in (`unsent`, `sent`, `open`, `resolved`) instead of
+ * the places the diff happens to draw them.
+ *
+ * A note is classified twice. The workflow state says where it is in the send
+ * loop; the relevance badge says whether the code it was written on is still
+ * in front of the user. The two are independent: a sent note can still be
+ * inline, and an unsent note can be off-patch.
+ */
+
+/** Tabs of the drawer, in the order they are shown. */
+export type NotesFilterTab = 'unsent' | 'sent' | 'open' | 'resolved';
+
+/** Where a note is in the send/review loop. */
+export type NoteWorkflowState = 'unsent' | 'sent' | 'resolved';
+
+/**
+ * Send bookkeeping the drawer reads. Both fields are optional because a note
+ * that was never sent carries neither; core adds them to the stored comment.
+ */
+export interface NoteSendFields {
+  /** Timestamp of the last send; absent or `null` while the note is unsent. */
+  sentAt?: string | null;
+  /** Title of the session the note went to, shown in the badge. */
+  sentSessionTitle?: string | null;
+}
+
+/** A note as the drawer sees it: the placed comment plus its send bookkeeping. */
+export type NoteView = CommentView & NoteSendFields;
+
+export interface NotesCounts {
+  total: number;
+  open: number;
+  unsent: number;
+  sent: number;
+  resolved: number;
+  /** Open notes whose anchored code changed (`stale`) or moved into history (`committed`). */
+  strayOpen: number;
+  /** All notes (open or resolved) that are `stale` or `committed`. */
+  strayAll: number;
+  /** Open notes outside the currently shown patch. */
+  outsideOpen: number;
+}
+
+export interface NotesFileGroup {
+  filePath: string;
+  /** Short basename for compact headings; full path stays in `filePath`. */
+  fileName: string;
+  /** True when this group matches the single file currently open in the diff. */
+  currentFile: boolean;
+  comments: CommentView[];
+}
+
+export interface NoteBadge {
+  label: string;
+  tone: 'unsent' | 'sent' | 'resolved' | 'changed' | 'committed' | 'staged' | 'other';
+  title?: string;
+}
+
+export interface NoteNavigationTarget {
+  /** Comparison mode to show. */
+  mode: DiffMode;
+  /** True when the diff panel needs to change its `mode`. */
+  switchMode: boolean;
+  /**
+   * File path to open in the diff selection, or `null` when the panel is in
+   * all-files view (no single-file filter) or already on that file.
+   */
+  targetFilePath: string | null;
+}
+
+/** The send timestamp, or `null` for a note that was never sent. */
+function sentAtOf(comment: NoteSendFields): string | null {
+  return comment.sentAt ?? null;
+}
+
+/** Last segment of a path, whichever separator the platform uses. */
+function baseName(filePath: string): string {
+  const index = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+  return index === -1 ? filePath : filePath.slice(index + 1);
+}
+
+export function noteWorkflowState(
+  comment: Pick<ReviewComment, 'status'> & NoteSendFields,
+): NoteWorkflowState {
+  if (comment.status === 'resolved') return 'resolved';
+  return sentAtOf(comment) === null ? 'unsent' : 'sent';
+}
+
+/**
+ * A note the panel cannot place where it was written: its text is gone, or the
+ * hunk left the working tree for history. Kept reachable instead of hidden.
+ */
+export function isStrayNote(comment: CommentView): boolean {
+  if (comment.stale || comment.placement.kind === 'stale') return true;
+  return comment.placement.kind === 'outside' && comment.placement.reason === 'committed';
+}
+
+/** Every counter the drawer tabs and toolbar badges need, in one pass. */
+export function countNotes(comments: readonly NoteView[]): NotesCounts {
+  const counts: NotesCounts = {
+    total: 0,
+    open: 0,
+    unsent: 0,
+    sent: 0,
+    resolved: 0,
+    strayOpen: 0,
+    strayAll: 0,
+    outsideOpen: 0,
+  };
+  for (const comment of comments) {
+    counts.total += 1;
+    if (isStrayNote(comment)) counts.strayAll += 1;
+    if (comment.status === 'resolved') {
+      counts.resolved += 1;
+      continue;
+    }
+    counts.open += 1;
+    if (sentAtOf(comment) === null) counts.unsent += 1;
+    else counts.sent += 1;
+    if (isStrayNote(comment)) counts.strayOpen += 1;
+    if (comment.placement.kind === 'outside') counts.outsideOpen += 1;
+  }
+  return counts;
+}
+
+/** The notes a tab shows; each tab is a stable slice of the same list. */
+export function filterNotesByTab(
+  comments: readonly NoteView[],
+  tab: NotesFilterTab,
+): CommentView[] {
+  return comments.filter((comment) => {
+    if (tab === 'resolved') return comment.status === 'resolved';
+    if (comment.status !== 'open') return false;
+    if (tab === 'open') return true;
+    const unsent = sentAtOf(comment) === null;
+    return tab === 'unsent' ? unsent : !unsent;
+  });
+}
+
+/** Where the drawer opens: the work that still needs the user, else the archive. */
+export function defaultNotesTab(counts: NotesCounts): NotesFilterTab {
+  if (counts.unsent > 0) return 'unsent';
+  if (counts.sent > 0) return 'sent';
+  if (counts.resolved > 0) return 'resolved';
+  return 'open';
+}
+
+/**
+ * Groups the notes by file: the file the user is looking at comes first, the
+ * rest stay alphabetical, and every list reads top to bottom of the file.
+ */
+export function groupNotesByFile(
+  comments: readonly CommentView[],
+  currentTargetPath: string | null,
+): NotesFileGroup[] {
+  const byFile = new Map<string, CommentView[]>();
+  for (const comment of comments) {
+    const list = byFile.get(comment.filePath);
+    if (list) list.push(comment);
+    else byFile.set(comment.filePath, [comment]);
+  }
+
+  const groups: NotesFileGroup[] = [];
+  for (const [filePath, list] of byFile) {
+    list.sort((a, b) => a.line - b.line || a.createdAt.localeCompare(b.createdAt));
+    groups.push({
+      filePath,
+      fileName: baseName(filePath),
+      currentFile: currentTargetPath !== null && filePath === currentTargetPath,
+      comments: list,
+    });
+  }
+
+  groups.sort((a, b) => {
+    if (a.currentFile !== b.currentFile) return a.currentFile ? -1 : 1;
+    return a.filePath.localeCompare(b.filePath);
+  });
+  return groups;
+}
+
+/** The workflow half of a note's badge, for an inline thread and a drawer card. */
+export function noteWorkflowBadge(
+  comment: Pick<ReviewComment, 'status'> & NoteSendFields,
+): NoteBadge {
+  switch (noteWorkflowState(comment)) {
+    case 'resolved':
+      return { label: 'Resolved', tone: 'resolved' };
+    case 'sent': {
+      const sentAt = sentAtOf(comment);
+      return {
+        label: comment.sentSessionTitle ? `Sent · ${comment.sentSessionTitle}` : 'Sent',
+        tone: 'sent',
+        title: sentAt ? `Sent at ${sentAt}` : undefined,
+      };
+    }
+    default:
+      return { label: 'Unsent', tone: 'unsent' };
+  }
+}
+
+/**
+ * Why the note is not sitting on the visible patch, as a short badge. `null`
+ * when it is inline: a badge on the visible row would only repeat itself.
+ */
+export function noteRelevanceBadge(comment: CommentView): NoteBadge | null {
+  if (comment.stale || comment.placement.kind === 'stale') {
+    return {
+      label: 'Code changed',
+      tone: 'changed',
+      title: 'The anchored code was modified or removed; check if already addressed.',
+    };
+  }
+  if (comment.placement.kind === 'inline') return null;
+
+  const reason = comment.placement.reason;
+  switch (reason) {
+    case 'committed':
+      return { label: 'Committed', tone: 'committed', title: outsideReasonHint(reason) };
+    case 'staged':
+      return { label: 'Staged', tone: 'staged', title: outsideReasonHint(reason) };
+    case 'other_mode':
+      return { label: 'Other side', tone: 'other', title: outsideReasonHint(reason) };
+    case 'file_not_in_diff':
+      return { label: 'Other file', tone: 'other', title: outsideReasonHint(reason) };
+    case 'not_in_patch':
+      return { label: 'Outside hunks', tone: 'other', title: outsideReasonHint(reason) };
+  }
+}
+
+/**
+ * Where clicking a note's path or `Open` goes: the comparison it was written
+ * against, and the file to select when the panel is filtered to one file.
+ */
+export function openNoteNavigation(
+  comment: CommentView,
+  currentMode: DiffMode,
+  currentTargetPath: string | null,
+): NoteNavigationTarget {
+  const mode = openTargetMode(comment, currentMode);
+  return {
+    mode,
+    switchMode: mode !== currentMode,
+    targetFilePath:
+      currentTargetPath !== null && currentTargetPath !== comment.filePath
+        ? comment.filePath
+        : null,
+  };
+}
+
+/** Notes the diff draws inline: resolved ones leave the rows once they are closed. */
+export function visibleInlineComments(comments: readonly CommentView[]): CommentView[] {
+  return comments.filter((comment) => comment.status === 'open');
+}
+
+/**
+ * What the drawer's send button covers: new notes only while any exist, the
+ * whole open batch when everything was sent already, and nothing otherwise.
+ */
+export function sendNotesTargets(comments: readonly NoteView[]): {
+  targets: CommentView[];
+  unsentOnly: boolean;
+  label: string;
+} {
+  const open = comments.filter((comment) => comment.status === 'open');
+  const unsent = open.filter((comment) => sentAtOf(comment) === null);
+
+  if (unsent.length > 0) {
+    const label =
+      unsent.length === open.length
+        ? `Send all notes (${unsent.length})`
+        : `Send unsent (${unsent.length})`;
+    return { targets: unsent, unsentOnly: true, label };
+  }
+  if (open.length > 0) {
+    return { targets: open, unsentOnly: false, label: `Resend open (${open.length})` };
+  }
+  return { targets: [], unsentOnly: false, label: 'Send all notes' };
+}
+
+/** Toolbar label of the send button; the target list decides the wording. */
+export function sendNotesToolbarLabel(comments: readonly NoteView[]): string {
+  return sendNotesTargets(comments).label;
+}
+
+/** Toolbar label of the Notes button: how much work the drawer still holds. */
+export function notesToolbarLabel(counts: NotesCounts): string {
+  if (counts.total === 0) return 'Notes';
+  if (counts.open === 0) return `Notes · ${counts.resolved} resolved`;
+  const parts = [`Notes · ${counts.open} open`];
+  if (counts.unsent > 0) parts.push(`${counts.unsent} unsent`);
+  if (counts.strayOpen > 0) parts.push(`${counts.strayOpen} to check`);
+  return parts.join(' · ');
 }

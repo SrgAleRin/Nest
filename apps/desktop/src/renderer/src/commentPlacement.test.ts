@@ -8,9 +8,19 @@ import type {
 } from '@nest/shared';
 import {
   batchSendSummary,
+  countNotes,
+  defaultNotesTab,
+  filterNotesByTab,
+  groupNotesByFile,
   groupOutsideComments,
   inlineComments,
+  isStrayNote,
   needsModeSwitch,
+  noteRelevanceBadge,
+  notesToolbarLabel,
+  noteWorkflowBadge,
+  noteWorkflowState,
+  openNoteNavigation,
   openOutsideComments,
   openTargetMode,
   OUTSIDE_REASON_ORDER,
@@ -20,10 +30,16 @@ import {
   pickActiveSession,
   sendAllOpenComments,
   sendFailureNotice,
+  sendNotesTargets,
+  sendNotesToolbarLabel,
   staleComments,
+  visibleInlineComments,
 } from './commentPlacement';
+import type { NoteSendFields, NoteView } from './commentPlacement';
 
-function comment(patch: Partial<CommentView> & { placement?: CommentPlacement } = {}): CommentView {
+function comment(
+  patch: Partial<CommentView> & NoteSendFields & { placement?: CommentPlacement } = {},
+): NoteView {
   return {
     id: 'comment-1',
     taskId: 'task-1',
@@ -46,7 +62,10 @@ function comment(patch: Partial<CommentView> & { placement?: CommentPlacement } 
   };
 }
 
-function outside(reason: CommentOutsideReason, patch: Partial<CommentView> = {}): CommentView {
+function outside(
+  reason: CommentOutsideReason,
+  patch: Partial<CommentView> & NoteSendFields = {},
+): NoteView {
   return comment({ placement: { kind: 'outside', reason }, ...patch });
 }
 
@@ -281,5 +300,367 @@ describe('sendAllOpenComments', () => {
     expect(notices).toEqual([
       ['warn', 'No notes sent: no running session. 2 notes copied to the clipboard.'],
     ]);
+  });
+});
+
+/** An inline, open, never-sent note: the common case in these tests. */
+function fresh(patch: Partial<CommentView> & NoteSendFields = {}): NoteView {
+  return comment({ placement: { kind: 'inline' }, ...patch });
+}
+
+describe('noteWorkflowState', () => {
+  it('separates unsent, sent and resolved notes', () => {
+    expect(noteWorkflowState(fresh())).toBe('unsent');
+    expect(noteWorkflowState(fresh({ sentAt: '2026-11-20T11:00:00.000Z' }))).toBe('sent');
+    expect(noteWorkflowState({ status: 'resolved', sentAt: '2026-11-20T11:00:00.000Z' })).toBe(
+      'resolved',
+    );
+    expect(noteWorkflowState({ status: 'resolved' })).toBe('resolved');
+  });
+
+  it('treats a missing or null timestamp as unsent', () => {
+    expect(noteWorkflowState({ status: 'open', sentAt: null })).toBe('unsent');
+    expect(noteWorkflowState({ status: 'open', sentAt: undefined })).toBe('unsent');
+    expect(noteWorkflowState({ status: 'open' })).toBe('unsent');
+  });
+});
+
+describe('noteWorkflowBadge', () => {
+  it('labels an unsent note', () => {
+    expect(noteWorkflowBadge(fresh())).toEqual({ label: 'Unsent', tone: 'unsent' });
+  });
+
+  it('labels a sent note with the session and the send time', () => {
+    const sentAt = '2026-11-20T11:00:00.000Z';
+    expect(noteWorkflowBadge(fresh({ sentAt, sentSessionTitle: 'Claude Code' }))).toEqual({
+      label: 'Sent · Claude Code',
+      tone: 'sent',
+      title: `Sent at ${sentAt}`,
+    });
+    // No session title recorded: the plain label, the timestamp still in the title.
+    expect(noteWorkflowBadge({ status: 'open', sentAt })).toEqual({
+      label: 'Sent',
+      tone: 'sent',
+      title: `Sent at ${sentAt}`,
+    });
+    // A note that was never sent never claims to be sent.
+    expect(noteWorkflowBadge({ status: 'open' })).toEqual({ label: 'Unsent', tone: 'unsent' });
+  });
+
+  it('labels a resolved note regardless of the send state', () => {
+    const badge = noteWorkflowBadge({ status: 'resolved', sentAt: '2026-11-20T11:00:00.000Z' });
+    expect(badge).toEqual({ label: 'Resolved', tone: 'resolved' });
+  });
+});
+
+describe('noteRelevanceBadge', () => {
+  it('draws no badge for a note sitting on the visible diff', () => {
+    expect(noteRelevanceBadge(fresh())).toBeNull();
+  });
+
+  it('marks a note whose anchored code changed', () => {
+    const badge = noteRelevanceBadge(fresh({ stale: true }));
+    expect(badge).toMatchObject({ label: 'Code changed', tone: 'changed' });
+    expect(badge?.title).toContain('anchored code');
+    expect(noteRelevanceBadge(comment({ placement: { kind: 'stale' } }))).toMatchObject({
+      label: 'Code changed',
+    });
+  });
+
+  it('marks the reason the note is off-patch', () => {
+    const cases: [CommentOutsideReason, string, string][] = [
+      ['committed', 'Committed', 'committed'],
+      ['staged', 'Staged', 'staged'],
+      ['other_mode', 'Other side', 'other'],
+      ['file_not_in_diff', 'Other file', 'other'],
+      ['not_in_patch', 'Outside hunks', 'other'],
+    ];
+    for (const [reason, label, tone] of cases) {
+      const badge = noteRelevanceBadge(outside(reason));
+      expect(badge).toEqual({ label, tone, title: outsideReasonHint(reason) });
+    }
+  });
+});
+
+describe('countNotes', () => {
+  it('counts every tab and every stray or off-patch note', () => {
+    const comments = [
+      fresh({ id: 'unsent-inline' }),
+      outside('staged', { id: 'unsent-staged' }),
+      fresh({ id: 'sent', sentAt: '2026-11-20T11:00:00.000Z' }),
+      fresh({ id: 'resolved', status: 'resolved' }),
+      comment({
+        id: 'stale-sent',
+        placement: { kind: 'stale' },
+        sentAt: '2026-11-20T11:00:00.000Z',
+      }),
+      outside('committed', { id: 'committed-open' }),
+      outside('committed', { id: 'committed-resolved', status: 'resolved' }),
+      outside('not_in_patch', { id: 'outside-unsent' }),
+    ];
+
+    expect(countNotes(comments)).toEqual({
+      total: 8,
+      open: 6,
+      unsent: 4,
+      sent: 2,
+      resolved: 2,
+      strayOpen: 2,
+      strayAll: 3,
+      outsideOpen: 3,
+    });
+  });
+
+  it('reports zeros for an empty list', () => {
+    expect(countNotes([])).toEqual({
+      total: 0,
+      open: 0,
+      unsent: 0,
+      sent: 0,
+      resolved: 0,
+      strayOpen: 0,
+      strayAll: 0,
+      outsideOpen: 0,
+    });
+  });
+
+  it('counts a stale note through the flag even when it is placed inline', () => {
+    expect(isStrayNote(fresh({ stale: true }))).toBe(true);
+    expect(isStrayNote(outside('committed', { stale: true }))).toBe(true);
+    expect(isStrayNote(outside('staged'))).toBe(false);
+    expect(isStrayNote(fresh())).toBe(false);
+    expect(countNotes([fresh({ stale: true, status: 'resolved' })])).toMatchObject({
+      strayOpen: 0,
+      strayAll: 1,
+      resolved: 1,
+    });
+  });
+});
+
+describe('filterNotesByTab', () => {
+  const comments = [
+    fresh({ id: 'unsent' }),
+    fresh({ id: 'sent', sentAt: '2026-11-20T11:00:00.000Z' }),
+    fresh({ id: 'resolved', status: 'resolved' }),
+    outside('staged', { id: 'unsent-staged' }),
+    outside('committed', { id: 'sent-committed', sentAt: '2026-11-20T11:00:00.000Z' }),
+    comment({ id: 'stale', placement: { kind: 'stale' }, status: 'resolved' }),
+  ];
+
+  it('splits the notes by tab', () => {
+    expect(filterNotesByTab(comments, 'unsent').map((item) => item.id)).toEqual([
+      'unsent',
+      'unsent-staged',
+    ]);
+    expect(filterNotesByTab(comments, 'sent').map((item) => item.id)).toEqual([
+      'sent',
+      'sent-committed',
+    ]);
+    expect(filterNotesByTab(comments, 'open').map((item) => item.id)).toEqual([
+      'unsent',
+      'sent',
+      'unsent-staged',
+      'sent-committed',
+    ]);
+    expect(filterNotesByTab(comments, 'resolved').map((item) => item.id)).toEqual([
+      'resolved',
+      'stale',
+    ]);
+  });
+
+  it('never shows a note on two tabs and keeps the counts matching the slices', () => {
+    const counts = countNotes(comments);
+    const unsent = filterNotesByTab(comments, 'unsent');
+    const sent = filterNotesByTab(comments, 'sent');
+    const resolved = filterNotesByTab(comments, 'resolved');
+    expect(unsent.length).toBe(counts.unsent);
+    expect(sent.length).toBe(counts.sent);
+    expect(resolved.length).toBe(counts.resolved);
+    expect(unsent.length + sent.length + resolved.length).toBe(counts.total);
+  });
+});
+
+describe('defaultNotesTab', () => {
+  it('opens where the work is', () => {
+    const counts = (
+      patch: Partial<ReturnType<typeof countNotes>>,
+    ): ReturnType<typeof countNotes> => ({ ...countNotes([]), ...patch });
+    expect(defaultNotesTab(counts({ total: 1, open: 1, unsent: 1 }))).toBe('unsent');
+    expect(defaultNotesTab(counts({ total: 2, open: 2, sent: 1, unsent: 1 }))).toBe('unsent');
+    expect(defaultNotesTab(counts({ total: 1, open: 1, sent: 1 }))).toBe('sent');
+    expect(defaultNotesTab(counts({ total: 1, resolved: 1 }))).toBe('resolved');
+    expect(defaultNotesTab(counts({}))).toBe('open');
+  });
+});
+describe('groupNotesByFile', () => {
+  it('pins the open file first and keeps the rest alphabetical', () => {
+    const groups = groupNotesByFile(
+      [
+        fresh({ id: 'c', filePath: 'src/z.ts' }),
+        fresh({ id: 'b', filePath: 'src/b.ts' }),
+        fresh({ id: 'a', filePath: 'src/a.ts' }),
+      ],
+      'src/z.ts',
+    );
+    expect(groups.map((group) => group.filePath)).toEqual(['src/z.ts', 'src/a.ts', 'src/b.ts']);
+    expect(groups.map((group) => group.currentFile)).toEqual([true, false, false]);
+    expect(groups.map((group) => group.fileName)).toEqual(['z.ts', 'a.ts', 'b.ts']);
+  });
+
+  it('sorts notes by line, then by creation time', () => {
+    const groups = groupNotesByFile(
+      [
+        fresh({ id: 'late', line: 40 }),
+        fresh({ id: 'first', line: 4, createdAt: '2026-11-20T10:00:00.000Z' }),
+        fresh({ id: 'second', line: 4, createdAt: '2026-11-20T12:00:00.000Z' }),
+      ],
+      null,
+    );
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.comments.map((item) => item.id)).toEqual(['first', 'second', 'late']);
+  });
+
+  it('takes the basename from either separator', () => {
+    const groups = groupNotesByFile(
+      [
+        fresh({ id: 'posix', filePath: 'packages/core/src/db/migrations.ts' }),
+        fresh({ id: 'win', filePath: 'apps\\desktop\\src\\main\\ipc.ts' }),
+        fresh({ id: 'bare', filePath: 'README.md' }),
+      ],
+      null,
+    );
+    const names = groups.map((group) => group.fileName);
+    expect(names).toContain('migrations.ts');
+    expect(names).toContain('ipc.ts');
+    expect(names).toContain('README.md');
+    expect(groups.every((group) => group.currentFile === false)).toBe(true);
+  });
+
+  it('keeps every note of a file together and returns nothing for an empty list', () => {
+    expect(groupNotesByFile([], 'src/a.ts')).toEqual([]);
+    const single = groupNotesByFile([fresh({ id: 'a' }), fresh({ id: 'b', line: 30 })], 'src/a.ts');
+    expect(single[0]?.comments.map((item) => item.id)).toEqual(['a', 'b']);
+  });
+});
+
+describe('openNoteNavigation', () => {
+  it('switches the file when a single file is open on another one', () => {
+    const navigation = openNoteNavigation(fresh({ filePath: 'src/a.ts' }), 'unstaged', 'src/b.ts');
+    expect(navigation).toEqual({
+      mode: 'unstaged',
+      switchMode: false,
+      targetFilePath: 'src/a.ts',
+    });
+  });
+
+  it('stays on the file when it is already open, and keeps the all-files view', () => {
+    expect(openNoteNavigation(fresh({ filePath: 'src/a.ts' }), 'unstaged', 'src/a.ts')).toEqual({
+      mode: 'unstaged',
+      switchMode: false,
+      targetFilePath: null,
+    });
+    expect(openNoteNavigation(fresh({ filePath: 'src/a.ts' }), 'unstaged', null)).toEqual({
+      mode: 'unstaged',
+      switchMode: false,
+      targetFilePath: null,
+    });
+  });
+
+  it('switches the comparison for a note written on another side', () => {
+    const staged = openNoteNavigation(
+      outside('staged', { anchorMode: 'unstaged' }),
+      'unstaged',
+      null,
+    );
+    expect(staged).toEqual({ mode: 'staged', switchMode: true, targetFilePath: null });
+
+    const other = openNoteNavigation(
+      outside('other_mode', { anchorMode: 'base', filePath: 'src/a.ts' }),
+      'staged',
+      'src/other.ts',
+    );
+    expect(other).toEqual({ mode: 'base', switchMode: true, targetFilePath: 'src/a.ts' });
+  });
+});
+
+describe('visibleInlineComments', () => {
+  it('hides resolved notes from the diff rows', () => {
+    const comments = [
+      fresh({ id: 'open' }),
+      fresh({ id: 'resolved', status: 'resolved' }),
+      outside('staged', { id: 'outside-resolved', status: 'resolved' }),
+    ];
+    expect(visibleInlineComments(comments).map((item) => item.id)).toEqual(['open']);
+    expect(visibleInlineComments([])).toEqual([]);
+  });
+
+  it('keeps the open rows of the diff, whatever their placement', () => {
+    const comments = [fresh({ id: 'inline' }), outside('not_in_patch', { id: 'off-patch' })];
+    expect(visibleInlineComments(comments).map((item) => item.id)).toEqual(['inline', 'off-patch']);
+  });
+});
+
+describe('sendNotesTargets', () => {
+  it('sends the whole batch while every open note is new', () => {
+    const comments = [fresh({ id: 'a' }), fresh({ id: 'b', status: 'resolved' })];
+    const result = sendNotesTargets(comments);
+    expect(result.unsentOnly).toBe(true);
+    expect(result.label).toBe('Send all notes (1)');
+    expect(result.targets.map((item) => item.id)).toEqual(['a']);
+    expect(sendNotesToolbarLabel(comments)).toBe('Send all notes (1)');
+  });
+
+  it('sends only the new notes when some were already sent', () => {
+    const comments = [
+      fresh({ id: 'old', sentAt: '2026-11-20T11:00:00.000Z' }),
+      fresh({ id: 'new-1' }),
+      fresh({ id: 'new-2' }),
+    ];
+    const result = sendNotesTargets(comments);
+    expect(result.unsentOnly).toBe(true);
+    expect(result.label).toBe('Send unsent (2)');
+    expect(result.targets.map((item) => item.id)).toEqual(['new-1', 'new-2']);
+  });
+
+  it('resends the open batch when everything was sent already', () => {
+    const comments = [
+      fresh({ id: 'a', sentAt: '2026-11-20T11:00:00.000Z' }),
+      fresh({ id: 'b', sentAt: '2026-11-20T11:00:00.000Z' }),
+    ];
+    const result = sendNotesTargets(comments);
+    expect(result.unsentOnly).toBe(false);
+    expect(result.label).toBe('Resend open (2)');
+    expect(result.targets.map((item) => item.id)).toEqual(['a', 'b']);
+  });
+
+  it('offers nothing when every note is resolved', () => {
+    const comments = [fresh({ id: 'a', status: 'resolved' })];
+    expect(sendNotesTargets(comments)).toEqual({
+      targets: [],
+      unsentOnly: false,
+      label: 'Send all notes',
+    });
+    expect(sendNotesTargets([]).label).toBe('Send all notes');
+  });
+});
+
+describe('notesToolbarLabel', () => {
+  it('summarises the drawer in the toolbar', () => {
+    expect(notesToolbarLabel(countNotes([]))).toBe('Notes');
+    expect(
+      notesToolbarLabel(
+        countNotes([
+          fresh({ id: 'a' }),
+          fresh({ id: 'b' }),
+          comment({ id: 'c', placement: { kind: 'stale' } }),
+        ]),
+      ),
+    ).toBe('Notes · 3 open · 3 unsent · 1 to check');
+    expect(notesToolbarLabel(countNotes([fresh({ id: 'a', status: 'resolved' })]))).toBe(
+      'Notes · 1 resolved',
+    );
+    expect(
+      notesToolbarLabel(countNotes([fresh({ id: 'a', sentAt: '2026-11-20T11:00:00.000Z' })])),
+    ).toBe('Notes · 1 open');
   });
 });
