@@ -11,6 +11,7 @@ import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import type { Virtualizer } from '@tanstack/react-virtual';
 import { DEFAULT_DIFF_MODE } from '@nest/shared';
 import type {
+  CommentBulkAction,
   CommentSide,
   CommitFileSummary,
   CommentView,
@@ -63,6 +64,7 @@ import {
   diffSideCounts,
   initialMode,
   isCurrentDiffAnswer,
+  isTypingTarget,
   missingTargetMessage,
   otherSideAction,
   pickTargetFile,
@@ -84,15 +86,16 @@ import {
 } from '../diffMode';
 import {
   batchSendSummary,
-  groupOutsideComments,
-  needsModeSwitch,
-  openOutsideComments,
-  openTargetMode,
-  outsideSummary,
+  countNotes,
+  defaultNotesTab,
+  notesToolbarLabel,
+  openNoteNavigation,
   pickActiveSession,
-  sendAllOpenComments,
   sendFailureNotice,
-  type OutsideSection,
+  sendNotesTargets,
+  visibleInlineComments,
+  type NotesCounts,
+  type NotesFilterTab,
 } from '../commentPlacement';
 import { diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
 import {
@@ -103,12 +106,17 @@ import {
   type AskCommitContext,
 } from '../state/askAgent';
 import { AskAgentDialog } from './AskAgentDialog';
+import { NotesDrawer } from './NotesDrawer';
 import { useAskAgent } from './useAskAgent';
 import type { CenterSurface } from '../state/centerTabs';
 import { highlightHunk, tokenStyle, type HunkHighlight } from '../highlight';
 import { DIFF_OVERVIEW_SLOTS } from '../diffEditor/chunks';
 import type { DiffOverviewMark } from '../diffEditor/chunks';
-import { resetDiffComposerDrafts } from '../diffEditor/commentsExtension';
+import {
+  commentSendActionLabel,
+  commentSentBadgeLabel,
+  resetDiffComposerDrafts,
+} from '../diffEditor/commentsExtension';
 import '../diffTarget.css';
 
 /**
@@ -351,9 +359,15 @@ function WorkingDiffPanel({
   } | null>(null);
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [draft, setDraft] = useState('');
-  /** Saved note the panel is scrolling to, after "Open" from the off-patch area. */
+  /** Saved note the panel is scrolling to, after "Open" from the notes drawer. */
   const [focusCommentId, setFocusCommentId] = useState<string | null>(null);
-  const [outsideOpen, setOutsideOpen] = useState(true);
+  /**
+   * The notes drawer is closed by default: the diff owns the whole body until
+   * the user asks for the note list, and opening it goes straight to the tab
+   * that still needs work.
+   */
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesTab, setNotesTab] = useState<NotesFilterTab>('unsent');
   const scrollRef = useRef<HTMLDivElement | null>(null);
   /** Escape hatch into the mounted editor: change navigation and line scroll. */
   const cmHandleRef = useRef<CodeMirrorDiffHandle | null>(null);
@@ -410,11 +424,6 @@ function WorkingDiffPanel({
     () => pickActiveSession(sessions, selectedSessionId),
     [sessions, selectedSessionId],
   );
-  const openComments = useMemo(
-    () => comments.filter((comment) => comment.status === 'open' && comment.taskId === taskId),
-    [comments, taskId],
-  );
-  const openNoteCount = openComments.length;
 
   /**
    * `Send` on one review comment or a batch opens the same agent composer the
@@ -433,6 +442,29 @@ function WorkingDiffPanel({
     onStartSession: askAgent?.onStartSession ?? (() => undefined),
     onActivateSurface: askAgent?.onActivateSurface ?? (() => undefined),
     onNotify,
+    /**
+     * A delivered batch is a sent batch: the note keeps its text, gains the
+     * session it went to and shows the `Sent` badge on both diff surfaces.
+     */
+    onDelivered: async ({ target: askTarget, session, displayName }) => {
+      if (askTarget.kind !== 'review-comments' || askTarget.comments.length === 0) return;
+      const commentIds = askTarget.comments.map((item) => item.id);
+      await client.invoke('comments.markSent', {
+        commentIds,
+        sessionId: session.id,
+        sessionTitle: displayName,
+      });
+      const sentAt = new Date().toISOString();
+      const idSet = new Set(commentIds);
+      commentsEpoch.current += 1;
+      setComments((prev) =>
+        prev.map((item) =>
+          idSet.has(item.id)
+            ? { ...item, sentAt, sentSessionId: session.id, sentSessionTitle: displayName }
+            : item,
+        ),
+      );
+    },
   });
 
   /** Exactly what the view asks git for: task, comparison and (maybe) one file. */
@@ -604,16 +636,21 @@ function WorkingDiffPanel({
 
   /**
    * Core places notes against the whole comparison; with one file open, notes
-   * of the other files belong in `Outside this patch` with their reason.
+   * of the other files stay listed with the reason they are not drawn inline.
    */
   const placedComments = useMemo(
     () => restrictComments(comments, targetPath),
     [comments, targetPath],
   );
-  /** Notes of the file in the in-place editor: inline threads and stale ones. */
+  /** What the notes drawer and its toolbar button count and send. */
+  const notesCounts = useMemo(() => countNotes(placedComments), [placedComments]);
+  const sendBatch = useMemo(() => sendNotesTargets(placedComments), [placedComments]);
+  /** Notes of the file in the in-place editor: open inline threads and stale ones. */
   const inPlaceComments = useMemo(
     () =>
-      inPlacePath === null ? [] : placedComments.filter((item) => item.filePath === inPlacePath),
+      inPlacePath === null
+        ? []
+        : visibleInlineComments(placedComments).filter((item) => item.filePath === inPlacePath),
     [placedComments, inPlacePath],
   );
 
@@ -676,18 +713,25 @@ function WorkingDiffPanel({
     });
   }
 
+  /**
+   * The rows draw only the notes still open: a resolved note leaves the diff at
+   * once and stays reachable in the drawer's `Resolved` tab.
+   */
   const rows = useMemo(
-    () => buildRows(shownDiff, placedComments, composer, targetPath !== null, inPlaceKeyOf),
+    () =>
+      buildRows(
+        shownDiff,
+        visibleInlineComments(placedComments),
+        composer,
+        targetPath !== null,
+        inPlaceKeyOf,
+      ),
     [shownDiff, placedComments, composer, targetPath, inPlaceKeyOf],
   );
   const editableDraftPaths = useMemo(() => {
     if (targetPath !== null) return new Set(inPlacePath === null ? [] : [inPlacePath]);
     return new Set(rows.flatMap((row) => (row.kind === 'file-editor' ? [row.file.path] : [])));
   }, [inPlacePath, rows, targetPath]);
-
-  /** Notes that are real but not on this patch, grouped by why. */
-  const outsideGroups = useMemo(() => groupOutsideComments(placedComments), [placedComments]);
-  const outsideOpenNotes = useMemo(() => openOutsideComments(placedComments), [placedComments]);
 
   /**
    * Rows that must stay mounted even when scrolled away: the editor holding the
@@ -844,6 +888,24 @@ function WorkingDiffPanel({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [composer]);
 
+  /**
+   * Escape closes the notes drawer next. Registered in the same panel before
+   * the center pane's tab shortcut, so the drawer is what disappears first; an
+   * open composer, an open agent dialog or a field being typed into keeps the
+   * key, because it owns it.
+   */
+  useEffect(() => {
+    if (!notesOpen) return;
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (composer !== null || ask.dialog !== null || isTypingTarget(event.target)) return;
+      event.preventDefault();
+      setNotesOpen(false);
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [ask.dialog, composer, notesOpen]);
+
   // Use the viewport, not the overscan rows, to find the current file.
   const stickyFile = useMemo(() => {
     for (let index = firstVisible; index >= 0; index -= 1) {
@@ -940,7 +1002,9 @@ function WorkingDiffPanel({
         ...(patch.body ? { body: patch.body } : {}),
         ...(patch.status ? { status: patch.status } : {}),
       });
-      // Editing or resolving a note does not move it; keep the placement.
+      // Editing or resolving a note does not move it; keep the placement. The
+      // sent state comes from the answer: an edited note is unsent again, so
+      // its `Sent` badge has to disappear without a reload.
       commentsEpoch.current += 1;
       setComments((prev) =>
         prev.map((item) =>
@@ -951,6 +1015,9 @@ function WorkingDiffPanel({
                 status: next.status,
                 excerpt: next.excerpt,
                 updatedAt: next.updatedAt,
+                sentAt: next.sentAt,
+                sentSessionId: next.sentSessionId,
+                sentSessionTitle: next.sentSessionTitle,
               }
             : item,
         ),
@@ -1001,6 +1068,7 @@ function WorkingDiffPanel({
     try {
       const sentTexts: string[] = [];
       const unsentTexts: string[] = [];
+      const sentIds = new Set<string>();
       let failure: string | undefined;
 
       for (const comment of targets) {
@@ -1008,12 +1076,17 @@ function WorkingDiffPanel({
           commentId: comment.id,
           ...(activeSession ? { sessionId: activeSession.id } : {}),
         });
-        if (result.sent) sentTexts.push(result.text);
-        else {
+        if (result.sent) {
+          sentTexts.push(result.text);
+          sentIds.add(comment.id);
+        } else {
           unsentTexts.push(result.text);
           failure = result.reason ?? failure;
         }
       }
+
+      // The PTY has the prompt: the note shows where it went, without a reload.
+      markLocalSent(sentIds);
 
       if (targets.length === 1) {
         const notice = sendFailureNotice(
@@ -1037,6 +1110,30 @@ function WorkingDiffPanel({
     }
   }
 
+  /**
+   * The panel's own copy of `markSent`: every successfully delivered note of a
+   * batch is stamped with the session it reached, so the drawer and the inline
+   * threads stop calling it unsent until the next reload agrees.
+   */
+  function markLocalSent(ids: Set<string>): void {
+    if (ids.size === 0) return;
+    const sentAt = new Date().toISOString();
+    const session = activeSession;
+    commentsEpoch.current += 1;
+    setComments((prev) =>
+      prev.map((item) =>
+        ids.has(item.id)
+          ? {
+              ...item,
+              sentAt,
+              sentSessionId: session?.id ?? null,
+              sentSessionTitle: session?.title ?? null,
+            }
+          : item,
+      ),
+    );
+  }
+
   async function copyNotes(texts: string[]): Promise<void> {
     if (texts.length === 0) return;
     try {
@@ -1046,30 +1143,46 @@ function WorkingDiffPanel({
     }
   }
 
+  /**
+   * `Send all notes` / the drawer's batch button: only what the batch covers.
+   * Fresh notes are sent alone, a partially sent set sends its unsent ones, and
+   * a fully sent set resends the open notes.
+   */
   async function sendAllNotes(): Promise<void> {
-    if (!taskId || busy || openNoteCount === 0) return;
-    if (askAgent !== null) {
-      ask.open({
-        kind: 'review-comments',
-        comments: openComments.map(({ id, filePath, line, endLine, side, body }) => ({
-          id,
-          filePath,
-          line,
-          endLine,
-          side,
-          body,
-        })),
-      });
-      return;
-    }
+    if (busy || sendBatch.targets.length === 0) return;
+    await sendComments(sendBatch.targets);
+  }
+
+  /** Runs one of the drawer's cleanup actions and folds the new list back in. */
+  async function runBulkAction(action: CommentBulkAction): Promise<void> {
+    if (!taskId || busy) return;
     setBusy(true);
     try {
-      await sendAllOpenComments({
-        client,
+      const { affected } = await client.invoke('comments.bulkAction', {
         taskId,
-        activeSession: pickActiveSession(sessions, selectedSessionId),
-        onNotify,
+        action,
+        mode,
       });
+      // A reload that started before the delete must not bring the notes back.
+      commentsEpoch.current += 1;
+      setComments(
+        await client.invoke('comments.list', { taskId, mode, path: targetPath ?? undefined }),
+      );
+      if (affected === 0) return;
+      const notes = `${affected} note${affected === 1 ? '' : 's'}`;
+      switch (action) {
+        case 'resolve_stale':
+          onNotify('info', `Resolved ${notes} whose code changed`);
+          break;
+        case 'clear_resolved':
+          onNotify('info', `Deleted ${notes} that were resolved`);
+          break;
+        case 'clear_stale':
+          onNotify('info', `Deleted ${notes} whose code changed`);
+          break;
+        default:
+          onNotify('info', `Deleted ${notes}`);
+      }
     } catch (error) {
       onNotify('error', errorMessage(error));
     } finally {
@@ -1077,10 +1190,30 @@ function WorkingDiffPanel({
     }
   }
 
-  /** Opens an off-patch note: switch to its comparison, then scroll to it. */
+  /**
+   * Opens a note from the drawer: its comparison, its file, and the line it was
+   * written on. A resolved note has already left the diff rows, so it borrows
+   * the `focusCommentId` scroll only when it is still drawn.
+   */
   function openComment(comment: CommentView): void {
+    const nav = openNoteNavigation(comment, mode, targetPath);
     setFocusCommentId(comment.id);
-    if (needsModeSwitch(comment, mode)) setMode(openTargetMode(comment, mode));
+    if (nav.targetFilePath !== null && task !== null) {
+      const nextSide: GitSide = nav.mode === 'staged' ? 'staged' : 'unstaged';
+      snapshotStore.updateMemory(task.id, {
+        selection: { path: nav.targetFilePath, mode: nextSide },
+      });
+    }
+    if (nav.switchMode) setMode(nav.mode);
+  }
+
+  /**
+   * The toolbar `Notes` button: the first click opens the drawer on the tab
+   * that still needs work, every click after it only toggles.
+   */
+  function toggleNotes(): void {
+    if (!notesOpen) setNotesTab(defaultNotesTab(notesCounts));
+    setNotesOpen(!notesOpen);
   }
 
   /** Stage or unstage one file without leaving the diff; the file stays on disk. */
@@ -1224,7 +1357,9 @@ function WorkingDiffPanel({
             showWhitespace={showWhitespace}
             comments={placedComments.filter(
               (comment) =>
-                comment.filePath === row.file.path && comment.placement.kind === 'inline',
+                comment.filePath === row.file.path &&
+                comment.placement.kind === 'inline' &&
+                comment.status === 'open',
             )}
             composer={composer?.filePath === row.file.path ? composer : null}
             commentCallbacks={{
@@ -1442,7 +1577,17 @@ function WorkingDiffPanel({
         onMode={setMode}
         onRefresh={() => request && void load(request)}
         onShowAll={target ? showAllFiles : undefined}
-        sendNotes={{ count: openNoteCount, busy, run: () => void sendAllNotes() }}
+        sendNotes={{
+          count: sendBatch.targets.length,
+          label: sendBatch.label,
+          busy,
+          run: () => void sendAllNotes(),
+        }}
+        notesDrawer={{
+          counts: notesCounts,
+          open: notesOpen,
+          onToggle: toggleNotes,
+        }}
         onPrevious={
           useInPlaceEditor
             ? cmChunksInfo.hasPrevious
@@ -1477,25 +1622,6 @@ function WorkingDiffPanel({
           onNotify={onNotify}
         />
       ) : null}
-      <OutsidePatchNotes
-        comments={placedComments}
-        groups={outsideGroups}
-        openCount={outsideOpenNotes.length}
-        expanded={outsideOpen}
-        busy={busy}
-        activeSession={activeSession}
-        onToggle={() => setOutsideOpen((open) => !open)}
-        onOpen={openComment}
-        onSend={(comment) => void sendComments([comment])}
-        onSendAll={() => void sendComments(outsideOpenNotes)}
-        onResolve={(comment) =>
-          void updateComment(comment, {
-            status: comment.status === 'resolved' ? 'open' : 'resolved',
-          })
-        }
-        onSaveEdit={(comment, body) => void updateComment(comment, { body })}
-        onDelete={(comment) => void removeComment(comment)}
-      />
 
       {/*
        * One file, editable in place: its own header with Stage/Unstage sits
@@ -1517,143 +1643,172 @@ function WorkingDiffPanel({
       ) : null}
 
       <div className="diff-body">
-        {inPlace !== null ? (
-          <>
-            <div className="diff-cm-wrap">
-              <CodeMirrorDiffEditor
-                key={targetFileKey}
-                client={client}
-                taskId={inPlace.request.taskId}
-                path={inPlace.file.path}
-                // The file header sits right above the editor: the bar does not
-                // repeat the path a third time.
-                showPath={false}
-                oldPath={inPlace.file.oldPath}
-                mode={inPlace.mode}
-                refreshKey={refreshKey}
-                showWhitespace={showWhitespace}
-                comments={inPlaceComments}
-                composer={composer?.filePath === inPlace.file.path ? composer : null}
-                commentCallbacks={{
-                  activeSessionTitle: activeSession?.title ?? null,
-                  busy,
-                  onOpenComposer: (line, extend) =>
-                    openComposerForLine(inPlace.file, line, 'new', extend),
-                  onSubmitComposer: (body) => void addComment(body),
-                  onCancelComposer: () => setComposer(null),
-                  onSend: (comment) => void sendComments([comment]),
-                  onResolve: (comment) =>
-                    void updateComment(comment, {
-                      status: comment.status === 'resolved' ? 'open' : 'resolved',
-                    }),
-                  onSaveEdit: (comment, body) => void updateComment(comment, { body }),
-                  onDelete: (comment) => void removeComment(comment),
-                }}
-                renderStaleComments={(stale) =>
-                  stale.map((comment) => (
-                    <CommentThread
-                      key={comment.id}
-                      comment={comment}
-                      activeSession={activeSession}
-                      busy={busy}
-                      onSend={() => void sendComments([comment])}
-                      onResolve={() =>
-                        void updateComment(comment, {
-                          status: comment.status === 'resolved' ? 'open' : 'resolved',
-                        })
-                      }
-                      onSaveEdit={(body) => void updateComment(comment, { body })}
-                      onDelete={() => void removeComment(comment)}
-                    />
-                  ))
-                }
-                editorHandleRef={cmHandleRef}
-                onSaved={finishCmSave}
-                onOpenAtLine={
-                  onOpenFile
-                    ? (line) => onOpenFile({ path: inPlace.file.path, ref: null, line })
-                    : undefined
-                }
-                onUnsupported={(_code, message) => {
-                  if (targetFileKey !== null) setUnsupportedNotice({ key: targetFileKey, message });
-                }}
-                onChunksChange={setCmChunksInfo}
-              />
-            </div>
-            <CodeMirrorOverview
-              marks={cmChunksInfo.marks}
-              onJump={(line) => cmHandleRef.current?.scrollToLine(line)}
-            />
-          </>
-        ) : (
-          <>
-            <div className="diff-scroll" ref={scrollRef}>
-              {targetMissing && target ? (
-                <div className="diff-missing">
-                  <p className="diff-missing-text" role="status">
-                    {missingTargetMessage(target, mode)}
-                  </p>
-                  <div className="diff-missing-actions">
-                    {otherSide ? (
-                      <button
-                        type="button"
-                        className="mini-btn"
-                        data-testid="diff-other-side"
-                        title={`Open ${target.path} on its ${otherSide.mode} side`}
-                        onClick={() => switchSide(otherSide.mode)}
-                      >
-                        {otherSide.label}
-                      </button>
-                    ) : null}
-                    {target ? (
-                      <button className="diff-missing-back" onClick={showAllFiles}>
-                        Show all files
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              ) : diff?.files.length === 0 ? (
-                diff.truncated ? (
-                  <div className="panel-empty" data-testid="diff-truncated" role="status">
-                    {truncatedDiffMessage(diff.totalFiles ?? 0)}
-                  </div>
-                ) : (
-                  <div className="panel-empty">
-                    {emptyDiffMessage(mode, counts, diff.descriptor.baseRef)}
-                  </div>
-                )
-              ) : null}
-
-              <div className="diff-rows" style={{ height: virtualizer.getTotalSize() }}>
-                {virtualItems.map((item) => {
-                  const row = rows[item.index];
-                  if (!row) return null;
-                  return (
-                    <div
-                      key={item.key}
-                      data-index={item.index}
-                      ref={virtualizer.measureElement}
-                      className="diff-row"
-                      style={{ transform: `translateY(${item.start}px)` }}
-                    >
-                      {renderRow(row)}
-                    </div>
-                  );
-                })}
+        <div className="diff-body-main">
+          {inPlace !== null ? (
+            <>
+              <div className="diff-cm-wrap">
+                <CodeMirrorDiffEditor
+                  key={targetFileKey}
+                  client={client}
+                  taskId={inPlace.request.taskId}
+                  path={inPlace.file.path}
+                  // The file header sits right above the editor: the bar does not
+                  // repeat the path a third time.
+                  showPath={false}
+                  oldPath={inPlace.file.oldPath}
+                  mode={inPlace.mode}
+                  refreshKey={refreshKey}
+                  showWhitespace={showWhitespace}
+                  comments={inPlaceComments}
+                  composer={composer?.filePath === inPlace.file.path ? composer : null}
+                  commentCallbacks={{
+                    activeSessionTitle: activeSession?.title ?? null,
+                    busy,
+                    onOpenComposer: (line, extend) =>
+                      openComposerForLine(inPlace.file, line, 'new', extend),
+                    onSubmitComposer: (body) => void addComment(body),
+                    onCancelComposer: () => setComposer(null),
+                    onSend: (comment) => void sendComments([comment]),
+                    onResolve: (comment) =>
+                      void updateComment(comment, {
+                        status: comment.status === 'resolved' ? 'open' : 'resolved',
+                      }),
+                    onSaveEdit: (comment, body) => void updateComment(comment, { body }),
+                    onDelete: (comment) => void removeComment(comment),
+                  }}
+                  renderStaleComments={(stale) =>
+                    stale.map((comment) => (
+                      <CommentThread
+                        key={comment.id}
+                        comment={comment}
+                        activeSession={activeSession}
+                        busy={busy}
+                        onSend={() => void sendComments([comment])}
+                        onResolve={() =>
+                          void updateComment(comment, {
+                            status: comment.status === 'resolved' ? 'open' : 'resolved',
+                          })
+                        }
+                        onSaveEdit={(body) => void updateComment(comment, { body })}
+                        onDelete={() => void removeComment(comment)}
+                      />
+                    ))
+                  }
+                  editorHandleRef={cmHandleRef}
+                  onSaved={finishCmSave}
+                  onOpenAtLine={
+                    onOpenFile
+                      ? (line) => onOpenFile({ path: inPlace.file.path, ref: null, line })
+                      : undefined
+                  }
+                  onUnsupported={(_code, message) => {
+                    if (targetFileKey !== null)
+                      setUnsupportedNotice({ key: targetFileKey, message });
+                  }}
+                  onChunksChange={setCmChunksInfo}
+                />
               </div>
-            </div>
-
-            <DiffOverview rows={rows} onJump={jumpToChange} />
-            {stickyFile ? (
-              <DiffFileHeader
-                file={stickyFile}
-                mode={mode}
-                sticky
-                onOpenFile={openDiffFile(stickyFile, firstDiffLine(stickyFile))}
+              <CodeMirrorOverview
+                marks={cmChunksInfo.marks}
+                onJump={(line) => cmHandleRef.current?.scrollToLine(line)}
               />
-            ) : null}
-          </>
-        )}
+            </>
+          ) : (
+            <>
+              <div className="diff-scroll" ref={scrollRef}>
+                {targetMissing && target ? (
+                  <div className="diff-missing">
+                    <p className="diff-missing-text" role="status">
+                      {missingTargetMessage(target, mode)}
+                    </p>
+                    <div className="diff-missing-actions">
+                      {otherSide ? (
+                        <button
+                          type="button"
+                          className="mini-btn"
+                          data-testid="diff-other-side"
+                          title={`Open ${target.path} on its ${otherSide.mode} side`}
+                          onClick={() => switchSide(otherSide.mode)}
+                        >
+                          {otherSide.label}
+                        </button>
+                      ) : null}
+                      {target ? (
+                        <button className="diff-missing-back" onClick={showAllFiles}>
+                          Show all files
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : diff?.files.length === 0 ? (
+                  diff.truncated ? (
+                    <div className="panel-empty" data-testid="diff-truncated" role="status">
+                      {truncatedDiffMessage(diff.totalFiles ?? 0)}
+                    </div>
+                  ) : (
+                    <div className="panel-empty">
+                      {emptyDiffMessage(mode, counts, diff.descriptor.baseRef)}
+                    </div>
+                  )
+                ) : null}
+
+                <div className="diff-rows" style={{ height: virtualizer.getTotalSize() }}>
+                  {virtualItems.map((item) => {
+                    const row = rows[item.index];
+                    if (!row) return null;
+                    return (
+                      <div
+                        key={item.key}
+                        data-index={item.index}
+                        ref={virtualizer.measureElement}
+                        className="diff-row"
+                        style={{ transform: `translateY(${item.start}px)` }}
+                      >
+                        {renderRow(row)}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <DiffOverview rows={rows} onJump={jumpToChange} />
+              {stickyFile ? (
+                <DiffFileHeader
+                  file={stickyFile}
+                  mode={mode}
+                  sticky
+                  onOpenFile={openDiffFile(stickyFile, firstDiffLine(stickyFile))}
+                />
+              ) : null}
+            </>
+          )}
+        </div>
+        {/*
+         * The note list sits beside the diff, not above it: the code keeps the
+         * whole height and the drawer is mounted only while it is open.
+         */}
+        {notesOpen ? (
+          <NotesDrawer
+            comments={placedComments}
+            currentTargetPath={targetPath}
+            tab={notesTab}
+            busy={busy}
+            activeSession={activeSession}
+            onTabChange={setNotesTab}
+            onClose={() => setNotesOpen(false)}
+            onOpen={openComment}
+            onSend={(comment) => void sendComments([comment])}
+            onSendBatch={(targets) => void sendComments(targets)}
+            onResolve={(comment) =>
+              void updateComment(comment, {
+                status: comment.status === 'resolved' ? 'open' : 'resolved',
+              })
+            }
+            onSaveEdit={(comment, body) => void updateComment(comment, { body })}
+            onDelete={(comment) => void removeComment(comment)}
+            onBulkAction={(action) => void runBulkAction(action)}
+          />
+        ) : null}
       </div>
       {discard && discard.request === request ? (
         <ConfirmAction
@@ -1675,7 +1830,17 @@ function WorkingDiffPanel({
   );
 }
 
-function DiffHead({
+/**
+ * The toolbar label of the notes toggle: one compact token, so the diff toolbar
+ * stays on a single line. The full breakdown lives in the button's `title`.
+ */
+export function notesButtonLabel(counts: NotesCounts): string {
+  if (counts.total === 0) return 'Notes';
+  if (counts.open === 0) return `Notes (${counts.resolved} resolved)`;
+  return `Notes (${counts.open})`;
+}
+
+export function DiffHead({
   descriptor,
   count,
   mode,
@@ -1688,6 +1853,7 @@ function DiffHead({
   onRefresh,
   onShowAll,
   sendNotes,
+  notesDrawer,
   onPrevious,
   onNext,
 }: {
@@ -1703,7 +1869,17 @@ function DiffHead({
   onRefresh: () => void;
   /** Drops the single-file filter; absent while the whole patch is shown. */
   onShowAll?: (() => void) | undefined;
-  sendNotes?: { count: number; busy: boolean; run: () => void };
+  /**
+   * The panel's `Send` action: what the batch covers (unsent only, or every
+   * open note when all were sent already) and the wording that says which.
+   */
+  sendNotes?: { count: number; label: string; busy: boolean; run: () => void };
+  /** Opening the drawer turns the wide code view into a split body. */
+  notesDrawer?: {
+    counts: NotesCounts;
+    open: boolean;
+    onToggle: () => void;
+  };
   onPrevious?: (() => void) | undefined;
   onNext?: (() => void) | undefined;
 }) {
@@ -1752,15 +1928,27 @@ function DiffHead({
         ))}
       </div>
       <div className="diff-head-actions">
+        {notesDrawer ? (
+          <button
+            type="button"
+            className={`mini-btn diff-notes-toggle${notesDrawer.open ? ' selected' : ''}${notesDrawer.counts.unsent > 0 ? ' has-unsent' : ''}`}
+            data-testid="diff-notes-toggle"
+            aria-pressed={notesDrawer.open}
+            title={notesToolbarLabel(notesDrawer.counts)}
+            onClick={notesDrawer.onToggle}
+          >
+            {notesButtonLabel(notesDrawer.counts)}
+          </button>
+        ) : null}
         {sendNotes ? (
           <button
             type="button"
             className="mini-btn"
-            title="Send all open review notes for this workspace"
+            title="Send the review notes that still need an agent for this workspace"
             disabled={sendNotes.busy || sendNotes.count === 0}
             onClick={sendNotes.run}
           >
-            <SendIcon /> Send all notes{sendNotes.count > 0 ? ` (${sendNotes.count})` : ''}
+            <SendIcon /> {sendNotes.label}
           </button>
         ) : null}
         <button
@@ -2020,7 +2208,12 @@ export function DiffFileHeader({
   );
 }
 
-function CommentThread({
+/**
+ * One saved note drawn under the line it was written on. The sent badge, the
+ * stale wording and the send label follow the in-place editor's widget
+ * (`diffEditor/commentsExtension`), so both surfaces read the same.
+ */
+export function CommentThread({
   comment,
   activeSession,
   busy,
@@ -2050,6 +2243,9 @@ function CommentThread({
     setEditing(false);
   }
 
+  const sent = commentSentBadgeLabel(comment);
+  const sendLabel = commentSendActionLabel(comment);
+
   return (
     <div className={`comment-thread ${comment.status === 'resolved' ? 'resolved' : ''}`}>
       <div className="comment-head">
@@ -2057,10 +2253,17 @@ function CommentThread({
         <span className="comment-anchor">
           {comment.filePath}:{formatRange(comment)}
         </span>
+        {sent !== null ? (
+          <span className="comment-sent-badge" title={`Sent at ${comment.sentAt}`}>
+            {sent}
+          </span>
+        ) : null}
       </div>
       {comment.stale ? (
         <div className="comment-stale">
-          The anchored line was removed or changed; this note may no longer apply.
+          {comment.sentAt !== null && comment.status === 'open'
+            ? 'Code changed since this note was sent — it may already be addressed.'
+            : 'The anchored line was removed or changed; this note may no longer apply.'}
         </div>
       ) : null}
       {editing ? (
@@ -2102,200 +2305,7 @@ function CommentThread({
           }
         >
           <SendIcon size={11} />
-          Send to agent…
-        </button>
-        <button
-          className="comment-action"
-          onClick={() => {
-            setEditDraft(comment.body);
-            setEditing(true);
-          }}
-          disabled={busy}
-        >
-          Edit
-        </button>
-        <button className="comment-action" onClick={onResolve} disabled={busy}>
-          <CheckIcon size={11} />
-          {comment.status === 'resolved' ? 'Reopen' : 'Resolve'}
-        </button>
-        <button className="comment-action danger" onClick={onDelete} disabled={busy}>
-          <TrashIcon size={11} />
-          Delete
-        </button>
-      </div>
-    </div>
-  );
-}
-
-/**
- * Notes that are real but not on the current patch: staged away, committed,
- * written against another comparison, or on a file this patch does not touch.
- * Distinct from the stale notes (whose text is gone), always counted, and with
- * the same actions as an inline note: open, send, edit, resolve, delete.
- */
-function OutsidePatchNotes({
-  comments,
-  groups,
-  openCount,
-  expanded,
-  busy,
-  activeSession,
-  onToggle,
-  onOpen,
-  onSend,
-  onSendAll,
-  onResolve,
-  onSaveEdit,
-  onDelete,
-}: {
-  comments: CommentView[];
-  groups: OutsideSection[];
-  openCount: number;
-  expanded: boolean;
-  busy: boolean;
-  activeSession: Session | null;
-  onToggle: () => void;
-  onOpen: (comment: CommentView) => void;
-  onSend: (comment: CommentView) => void;
-  onSendAll: () => void;
-  onResolve: (comment: CommentView) => void;
-  onSaveEdit: (comment: CommentView, body: string) => void;
-  onDelete: (comment: CommentView) => void;
-}) {
-  const total = groups.reduce((sum, group) => sum + group.count, 0);
-  if (total === 0) return null;
-
-  return (
-    <section
-      className={`outside-notes ${expanded ? 'expanded' : ''}`}
-      aria-label="Notes outside this patch"
-    >
-      <header className="outside-head">
-        <button className="outside-toggle" onClick={onToggle} aria-expanded={expanded}>
-          <ChevronIcon size={11} />
-          <span className="section-label">Outside this patch</span>
-        </button>
-        <span className="outside-counts">{outsideSummary(comments)}</span>
-        {expanded && openCount > 0 ? (
-          <button
-            className="mini-btn"
-            onClick={onSendAll}
-            disabled={busy}
-            title={
-              activeSession
-                ? `Send ${openCount} open note(s) to an agent (default: ${activeSession.title})`
-                : 'Send open notes to an agent or copy to the clipboard'
-            }
-          >
-            Send open ({openCount})
-          </button>
-        ) : null}
-      </header>
-
-      {expanded
-        ? groups.map((group) => (
-            <div className="outside-group" key={group.reason}>
-              <div className="outside-group-head">
-                <span className={`outside-reason ${group.reason}`}>{group.label}</span>
-                <span className="outside-group-count">{group.count}</span>
-                <span className="outside-group-hint">{group.hint}</span>
-              </div>
-              {group.comments.map((comment) => (
-                <OutsideNote
-                  key={comment.id}
-                  comment={comment}
-                  busy={busy}
-                  onOpen={() => onOpen(comment)}
-                  onSend={() => onSend(comment)}
-                  onResolve={() => onResolve(comment)}
-                  onSaveEdit={(body) => onSaveEdit(comment, body)}
-                  onDelete={() => onDelete(comment)}
-                />
-              ))}
-            </div>
-          ))
-        : null}
-    </section>
-  );
-}
-
-function OutsideNote({
-  comment,
-  busy,
-  onOpen,
-  onSend,
-  onResolve,
-  onSaveEdit,
-  onDelete,
-}: {
-  comment: CommentView;
-  busy: boolean;
-  onOpen: () => void;
-  onSend: () => void;
-  onResolve: () => void;
-  onSaveEdit: (body: string) => void;
-  onDelete: () => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [editDraft, setEditDraft] = useState(comment.body);
-
-  function save(): void {
-    const body = editDraft.trim();
-    if (!body || body === comment.body) {
-      setEditing(false);
-      return;
-    }
-    onSaveEdit(body);
-    setEditing(false);
-  }
-
-  return (
-    <div className={`outside-note ${comment.status === 'resolved' ? 'resolved' : ''}`}>
-      <div className="comment-head">
-        <span className={`comment-status ${comment.status}`}>{comment.status}</span>
-        <span className="comment-anchor">
-          {comment.filePath}:{formatRange(comment)}
-        </span>
-        <span className="outside-side">{comment.side}</span>
-      </div>
-
-      {comment.excerpt ? <pre className="outside-excerpt">{comment.excerpt}</pre> : null}
-
-      {editing ? (
-        <div className="comment-edit">
-          <textarea
-            autoFocus
-            rows={3}
-            value={editDraft}
-            onChange={(event) => setEditDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-                event.preventDefault();
-                save();
-              }
-              if (event.key === 'Escape') setEditing(false);
-            }}
-          />
-          <div className="comment-actions">
-            <button className="comment-action primary" onClick={save} disabled={busy}>
-              Save
-            </button>
-            <button className="comment-action" onClick={() => setEditing(false)} disabled={busy}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="comment-body">{comment.body}</div>
-      )}
-
-      <div className="comment-actions">
-        <button className="comment-action primary" onClick={onSend} disabled={busy}>
-          <SendIcon size={11} />
-          Send
-        </button>
-        <button className="comment-action" onClick={onOpen} disabled={busy}>
-          Open
+          {sendLabel}
         </button>
         <button
           className="comment-action"

@@ -1012,7 +1012,7 @@ test('picks up an external add and branch switch without losing the draft', asyn
   }
 });
 
-test('keeps a note written on the staged side outside the unstaged patch and sends it', async () => {
+test('keeps a note written on the staged side in the notes drawer and sends it from there', async () => {
   const fixture = await openFixture({ prepare: seedStagedLineAboveWorktree });
   const { page } = fixture;
   try {
@@ -1033,21 +1033,33 @@ test('keeps a note written on the staged side outside the unstaged patch and sen
     await expect(page.locator('.comment-anchor')).toHaveText('mixed.txt:41');
 
     // The unstaged patch does not draw the note inline: the worktree stops ten
-    // lines in, so the staged addition has no line to land on and the note is
-    // reported outside this patch instead of dropped.
+    // lines in, so the staged addition has no line to land on. The note is kept
+    // in the drawer instead of being dropped.
     await openPatch(page, 'mixed.txt', 'unstaged');
     await expect(page.locator('.comment-thread')).toHaveCount(0);
-    const outside = page.locator('.outside-notes');
-    await expect(outside).toBeVisible({ timeout: 30_000 });
-    await expect(outside.locator('.section-label')).toHaveText('Outside this patch');
-    await expect(outside.locator('.outside-group-head')).toContainText('Other comparison');
-    await expect(outside.locator('.outside-note')).toContainText('this side is staged');
-    await expect(outside.locator('.outside-note .comment-anchor')).toHaveText('mixed.txt:41');
+
+    // Closed by default, so the diff keeps the whole body height: only the
+    // toolbar button says the notes are there.
+    const drawer = page.getByTestId('notes-drawer');
+    await expect(drawer).toHaveCount(0);
+    const notesToggle = page.getByTestId('diff-notes-toggle');
+    await expect(notesToggle).toBeVisible();
+    await expect(notesToggle).toHaveText('Notes (1)');
+
+    // Opening it lands on the unsent work, with the reason the note is not on
+    // the patch and the line it was written on.
+    await notesToggle.click();
+    await expect(drawer).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('notes-tab-unsent')).toHaveAttribute('aria-selected', 'true');
+    const card = page.getByTestId('notes-card');
+    await expect(card).toContainText('this side is staged');
+    await expect(card.locator('.note-badge', { hasText: 'Other side' })).toBeVisible();
+    await expect(card.locator('.notes-card-anchor')).toHaveText('L41');
 
     // Sending it opens the Ask Agent composer, which names the note it would
     // send. Only the composer's own `Send` writes to a PTY, so the note reaches
     // the harness from there.
-    await outside.locator('.outside-note').getByRole('button', { name: 'Send' }).click();
+    await card.getByRole('button', { name: 'Send', exact: true }).click();
     const askDialog = page.getByTestId('ask-agent-dialog');
     await expect(askDialog).toBeVisible({ timeout: 30_000 });
     await expect(askDialog.getByTestId('ask-agent-preview')).toContainText('mixed.txt:41');
@@ -1056,6 +1068,15 @@ test('keeps a note written on the staged side outside the unstaged patch and sen
     await expect(askDialog).toHaveCount(0, { timeout: 30_000 });
     const sentToast = page.getByTestId('toast');
     await expect(sentToast).toContainText('Sent to', { timeout: 30_000 });
+
+    // Delivery marks the note as sent: it leaves `Unsent` and shows up under
+    // `Sent`, where the card offers a resend instead.
+    await expect(page.getByTestId('notes-tab-unsent')).toHaveText(/Unsent\s*0/);
+    await page.getByTestId('notes-tab-sent').click();
+    const sentCard = page.getByTestId('notes-card');
+    await expect(sentCard.locator('.note-badge.tone-sent')).toContainText('Sent');
+    await expect(sentCard.getByRole('button', { name: /^Resend/ })).toBeVisible();
+
     // The text goes to the PTY wherever the center is showing, so the terminal
     // is opened to read it: a hidden layer draws nothing, exactly as the fit
     // does not run for a 0×0 box.

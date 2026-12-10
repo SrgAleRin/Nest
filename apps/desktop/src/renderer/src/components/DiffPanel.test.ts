@@ -1,17 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DiffFile, DiffHunk, DiffLine } from '@nest/shared';
+import type { DiffFile, DiffHunk, DiffLine, ReviewComment } from '@nest/shared';
 import {
   clearDiffSelection,
+  CommentThread,
   DiffFileHeader,
+  DiffHead,
   DiffLineContent,
   extractHistoryLineExcerpt,
   firstDiffLine,
+  notesButtonLabel,
   renderCompareRow,
   type DiffRow,
   type HistoryAskTargets,
 } from './DiffPanel';
+import type { NotesCounts } from '../commentPlacement';
 import {
   clampPreviewLine,
   FilePreview,
@@ -338,5 +342,154 @@ describe('historical diff line ask', () => {
     };
     const html = renderToStaticMarkup(renderCompareRow(metaRow, new Map(), false, ask));
     expect(html).not.toContain('data-testid="history-line-ask"');
+  });
+});
+
+describe('diff toolbar notes toggle', () => {
+  function counts(patch: Partial<NotesCounts> = {}): NotesCounts {
+    return {
+      total: 0,
+      open: 0,
+      unsent: 0,
+      sent: 0,
+      resolved: 0,
+      strayOpen: 0,
+      strayAll: 0,
+      outsideOpen: 0,
+      ...patch,
+    };
+  }
+
+  function head(patch: Record<string, unknown> = {}) {
+    return renderToStaticMarkup(
+      createElement(DiffHead, {
+        descriptor: null,
+        count: 1,
+        mode: 'both',
+        counts: { staged: 0, unstaged: 1 },
+        loading: false,
+        showWhitespace: false,
+        onToggleWhitespace: () => undefined,
+        onMode: () => undefined,
+        onRefresh: () => undefined,
+        ...patch,
+      }),
+    );
+  }
+
+  it('keeps the label to one compact token', () => {
+    expect(notesButtonLabel(counts())).toBe('Notes');
+    expect(notesButtonLabel(counts({ total: 3, open: 2, unsent: 1 }))).toBe('Notes (2)');
+    expect(notesButtonLabel(counts({ total: 2, resolved: 2 }))).toBe('Notes (2 resolved)');
+  });
+
+  it('draws the toggle only when the panel hands it the counts', () => {
+    expect(head()).not.toContain('data-testid="diff-notes-toggle"');
+
+    const closed = head({ notesDrawer: { counts: counts({ total: 2, open: 2 }), open: false } });
+    expect(closed).toContain('data-testid="diff-notes-toggle"');
+    expect(closed).toContain('aria-pressed="false"');
+    expect(closed).toContain('Notes (2)');
+    expect(closed).not.toContain('has-unsent');
+    expect(closed).not.toContain('diff-notes-toggle selected');
+    expect(closed).toContain('Notes · 2 open');
+  });
+
+  it('marks open and unsent states of the toggle', () => {
+    const open = head({
+      notesDrawer: {
+        counts: counts({ total: 2, open: 1, unsent: 1, sent: 0, resolved: 1 }),
+        open: true,
+      },
+    });
+    expect(open).toContain('aria-pressed="true"');
+    expect(open).toContain('has-unsent');
+    expect(open).toContain('diff-notes-toggle selected');
+    expect(open).toContain('Notes (1)');
+    expect(open).toContain('1 unsent');
+  });
+
+  it('prints the send label the batch decided', () => {
+    const html = head({
+      sendNotes: { count: 1, label: 'Send unsent (1)', busy: false, run: () => undefined },
+    });
+    expect(html).toContain('Send unsent (1)');
+    expect(html).not.toContain('Send all notes (1)');
+  });
+});
+
+describe('inline comment thread sent state', () => {
+  function comment(patch: Partial<ReviewComment> = {}): ReviewComment {
+    return {
+      id: 'comment-1',
+      taskId: 'task-1',
+      filePath: 'src/a.ts',
+      line: 12,
+      endLine: 12,
+      side: 'new',
+      body: 'Body',
+      status: 'open',
+      stale: false,
+      excerpt: null,
+      anchorMode: 'unstaged',
+      sentAt: null,
+      sentSessionId: null,
+      sentSessionTitle: null,
+      createdAt: '2026-11-20T10:00:00.000Z',
+      updatedAt: '2026-11-20T10:00:00.000Z',
+      ...patch,
+    };
+  }
+
+  function thread(patch: Partial<ReviewComment> = {}): string {
+    return renderToStaticMarkup(
+      createElement(CommentThread, {
+        comment: comment(patch),
+        activeSession: null,
+        busy: false,
+        onSend: () => undefined,
+        onResolve: () => undefined,
+        onSaveEdit: () => undefined,
+        onDelete: () => undefined,
+      }),
+    );
+  }
+
+  it('shows no sent badge and the plain send label before delivery', () => {
+    const html = thread();
+    expect(html).not.toContain('comment-sent-badge');
+    expect(html).toContain('Send to agent…');
+    expect(html).not.toContain('Resend…');
+  });
+
+  it('names the session a sent note reached and offers a resend', () => {
+    const html = thread({
+      sentAt: '2026-11-20T11:00:00.000Z',
+      sentSessionId: 'session-1',
+      sentSessionTitle: 'pi #1',
+    });
+    expect(html).toContain('comment-sent-badge');
+    expect(html).toContain('Sent · pi #1');
+    expect(html).toContain('Sent at 2026-11-20T11:00:00.000Z');
+    expect(html).toContain('Resend…');
+    expect(html).not.toContain('Send to agent…');
+  });
+
+  it('writes a sent-aware stale message only on an open sent note', () => {
+    expect(thread({ stale: true })).toContain(
+      'The anchored line was removed or changed; this note may no longer apply.',
+    );
+    expect(thread({ stale: true, sentAt: '2026-11-20T11:00:00.000Z' })).toContain(
+      'Code changed since this note was sent — it may already be addressed.',
+    );
+    expect(
+      thread({ stale: true, status: 'resolved', sentAt: '2026-11-20T11:00:00.000Z' }),
+    ).toContain('The anchored line was removed or changed; this note may no longer apply.');
+  });
+
+  it('never badges a resolved note as sent', () => {
+    const html = thread({ status: 'resolved', sentAt: '2026-11-20T11:00:00.000Z' });
+    expect(html).not.toContain('comment-sent-badge');
+    expect(html).toContain('Send to agent…');
   });
 });
