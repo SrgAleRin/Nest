@@ -563,7 +563,9 @@ describe('harness session discovery', () => {
     writeFile(
       path.join(directory, 'rollout-agents.jsonl'),
       line({ type: 'session_meta', payload: { id: 'codex-agents', cwd: repo } }) +
-        message('# AGENTS.md instructions for D:\\repo\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>') +
+        message(
+          '# AGENTS.md instructions for D:\\repo\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>',
+        ) +
         message('<environment_context>cwd</environment_context>') +
         message('Fix the tab title for Codex'),
     );
@@ -601,6 +603,182 @@ describe('harness session discovery', () => {
     await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
       id: 'codex-user-agents',
       title: 'AGENTS.md instructions need an update',
+    });
+  });
+
+  it('prefers Codex UserMessage events over injected response_item user context', async () => {
+    const home = path.join(root, 'codex-event-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '05');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+
+    writeFile(
+      path.join(directory, 'rollout-event.jsonl'),
+      line({ type: 'session_meta', payload: { id: 'codex-event', cwd: repo } }) +
+        line({
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>',
+              },
+              {
+                type: 'input_text',
+                text: '<environment_context><cwd>D:\\repo</cwd></environment_context>',
+              },
+            ],
+          },
+        }) +
+        // Even an unrecognized synthetic response_item must not beat the real UserMessage event.
+        line({
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [
+              { type: 'input_text', text: 'Warning: some future synthetic harness notice' },
+            ],
+          },
+        }) +
+        line({
+          type: 'event_msg',
+          payload: {
+            type: 'item_completed',
+            item: {
+              type: 'UserMessage',
+              content: [{ type: 'text', text: '## My request for Codex:\nFix git graph latency' }],
+            },
+          },
+        }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+      id: 'codex-event',
+      title: 'Fix git graph latency',
+    });
+    await expect(discovery.titleFor('codex', repo, 'codex-event')).resolves.toBe(
+      'Fix git graph latency',
+    );
+  });
+
+  it('reads Codex legacy user_message events and prompts with large attached images', async () => {
+    const home = path.join(root, 'codex-legacy-image-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '06');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+
+    writeFile(
+      path.join(directory, 'rollout-legacy.jsonl'),
+      line({ type: 'session_meta', payload: { id: 'codex-legacy', cwd: repo } }) +
+        line({
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>',
+              },
+            ],
+          },
+        }) +
+        // A base64 image in response_item pushes the event past 256 KiB.
+        line({
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [
+              { type: 'input_text', text: 'Redesign the diff viewer' },
+              { type: 'input_image', image_url: `data:image/png;base64,${'A'.repeat(300_000)}` },
+            ],
+          },
+        }) +
+        line({
+          type: 'event_msg',
+          payload: { type: 'user_message', message: 'Redesign the diff viewer' },
+        }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+      id: 'codex-legacy',
+      title: 'Redesign the diff viewer',
+    });
+  });
+
+  it('skips Codex AGENTS.md wrapper without directory path or with mixed content parts', async () => {
+    const home = path.join(root, 'codex-nodir-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '07');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+
+    writeFile(
+      path.join(directory, 'rollout-nodir.jsonl'),
+      line({ type: 'session_meta', payload: { id: 'codex-nodir', cwd: repo } }) +
+        line({
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>',
+              },
+              { type: 'input_text', text: '<environment_context>cwd</environment_context>' },
+            ],
+          },
+        }) +
+        line({
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [
+              { type: 'input_text', text: '<environment_context>cwd</environment_context>' },
+              { type: 'input_text', text: 'Investigate the slow commit list' },
+            ],
+          },
+        }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+      id: 'codex-nodir',
+      title: 'Investigate the slow commit list',
+    });
+  });
+
+  it('returns null title when a Codex rollout only has synthetic wrappers so far', async () => {
+    const home = path.join(root, 'codex-only-wrapper-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '08');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+
+    writeFile(
+      path.join(directory, 'rollout-only-wrapper.jsonl'),
+      line({ type: 'session_meta', payload: { id: 'codex-only-wrapper', cwd: repo } }) +
+        line({
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '# AGENTS.md instructions for D:\\repo\n\n<INSTRUCTIONS>\nBe brief.\n</INSTRUCTIONS>',
+              },
+            ],
+          },
+        }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+      id: 'codex-only-wrapper',
+      title: null,
     });
   });
 
