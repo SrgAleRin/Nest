@@ -253,9 +253,9 @@ export class UpdateService {
         `The downloaded update ${artifact.version} is no longer on disk`,
       );
     }
-    // Only this verified artifact is installed: the second flag restarts Nest
-    // after the installer finishes.
-    this.updater.quitAndInstall(false, true);
+    // Only this verified artifact is installed: run NSIS silently (`isSilent`)
+    // into the existing directory and relaunch Nest afterwards (`isForceRunAfter`).
+    this.updater.quitAndInstall(true, true);
   }
 
   private startRun(parsed: URL): void {

@@ -194,7 +194,7 @@ describe('UpdateService', () => {
       await flush();
 
       await h.service.install();
-      expect(h.updater.installs).toEqual([[false, true]]);
+      expect(h.updater.installs).toEqual([[true, true]]);
     } finally {
       h.restoreEnv();
     }
