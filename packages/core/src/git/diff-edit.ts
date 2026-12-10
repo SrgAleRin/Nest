@@ -5,7 +5,7 @@ import { decodeUtf8Normalized, encodeWithBomAndEol, MAX_DIFF_EDIT_BYTES } from '
 import { writeFileAtomically } from '../atomic-file.js';
 import { NestError } from '../errors.js';
 import { resolveInsideWorkspace } from '../paths.js';
-import { git, gitBuffer } from './exec.js';
+import { gitReadBuffer } from './exec.js';
 import { assertRef } from './refs.js';
 
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -303,21 +303,19 @@ export async function readOriginalDiffEditText(
   return '';
 }
 
-/** Blob bytes of a revision path, or null when that side has no such object. */
+/**
+ * Blob bytes of a revision path, or null when that side has no such object.
+ *
+ * The read is the existence probe: git exits non-zero for a path a revision
+ * does not hold, and `toGitError` reports that as `git_failed`, which is the
+ * only failure that means "nothing to show". A missing git binary or workspace
+ * keeps its own code and still reaches the caller.
+ */
 async function showBlob(cwd: string, spec: string): Promise<Buffer | null> {
-  // Existence is probed first: a failed `gitBuffer` call reports its stderr as
-  // a Buffer, so the missing-object case has no NestError code to match on.
-  if (!(await hasObject(cwd, spec))) return null;
-  return gitBuffer(cwd, ['show', spec]);
-}
-
-/** True when `spec` names an existing object; a missing one is not an error. */
-async function hasObject(cwd: string, spec: string): Promise<boolean> {
   try {
-    await git(cwd, ['cat-file', '-e', spec]);
-    return true;
+    return await gitReadBuffer(cwd, ['show', spec]);
   } catch (error) {
-    if (error instanceof NestError && error.code === 'git_failed') return false;
+    if (error instanceof NestError && error.code === 'git_failed') return null;
     throw error;
   }
 }

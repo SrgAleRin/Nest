@@ -497,6 +497,30 @@ describe('center tabs', () => {
       expect(history.clear).toHaveBeenCalledWith('task-a');
     });
 
+    it('drops the drafts of the removed task', () => {
+      const center = createCenterTabsStore();
+      const git = { forgetTask: () => undefined };
+      const files = { clear: () => undefined };
+      const drafts = { clearTask: vi.fn() };
+
+      forgetTaskViews({ git, center, files, drafts }, 'task-a');
+
+      expect(drafts.clearTask).toHaveBeenCalledTimes(1);
+      expect(drafts.clearTask).toHaveBeenCalledWith('task-a');
+    });
+
+    it('drops the diff cache of the removed task', () => {
+      const center = createCenterTabsStore();
+      const git = { forgetTask: () => undefined };
+      const files = { clear: () => undefined };
+      const diffCache = { clearTask: vi.fn() };
+
+      forgetTaskViews({ git, center, files, diffCache }, 'task-a');
+
+      expect(diffCache.clearTask).toHaveBeenCalledTimes(1);
+      expect(diffCache.clearTask).toHaveBeenCalledWith('task-a');
+    });
+
     it('works without a history cache, so older callers keep their shape', () => {
       const center = createCenterTabsStore();
       const git = { forgetTask: () => undefined };

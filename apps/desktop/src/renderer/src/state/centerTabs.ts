@@ -346,6 +346,8 @@ export function forgetTaskViews(
     files: { clear(taskId: string): void };
     graph?: { forgetTask(taskId: string): void };
     history?: { clear(taskId: string): void };
+    drafts?: { clearTask(taskId: string): void };
+    diffCache?: { clearTask(taskId: string): void };
   },
   taskId: string,
 ): void {
@@ -354,6 +356,8 @@ export function forgetTaskViews(
   targets.files.clear(taskId);
   targets.graph?.forgetTask(taskId);
   targets.history?.clear(taskId);
+  targets.drafts?.clearTask(taskId);
+  targets.diffCache?.clearTask(taskId);
 }
 
 /** Drops a task's center state; the next visit starts from the default. */

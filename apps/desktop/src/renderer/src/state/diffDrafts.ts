@@ -22,6 +22,14 @@ export interface DiffDraftEntry {
   draftText: string;
   /** The SHA-256 of the working file the entry was read from; `null` until read. */
   fileHash: string | null;
+  /** The git version (`refreshKey`) the entry was last read at; `null` until read. */
+  loadedVersion: number | null;
+  /**
+   * A commit or a baseline move landed after the entry was read, so the text it
+   * holds may already be history. A dirty entry is never marked stale: the
+   * user's draft must not be hidden or lost.
+   */
+  stale: boolean;
   /** `draftText` differs from what disk holds. */
   dirty: boolean;
   /** The file or the baseline moved while the draft was dirty. */
@@ -41,6 +49,8 @@ export const EMPTY_DIFF_DRAFT: DiffDraftEntry = Object.freeze({
   savedText: '',
   draftText: '',
   fileHash: null,
+  loadedVersion: null,
+  stale: false,
   dirty: false,
   externalChange: false,
   pendingSnapshot: null,
@@ -74,13 +84,22 @@ export function beginLoadDraft(entry: DiffDraftEntry): DiffDraftEntry {
  * the working file did not), a moved one raises the banner and parks the new
  * read until the user picks reload or overwrite.
  */
-export function loadedDiffDraft(entry: DiffDraftEntry, snapshot: DiffEditSnapshot): DiffDraftEntry {
+export function loadedDiffDraft(
+  entry: DiffDraftEntry,
+  snapshot: DiffEditSnapshot,
+  version?: number,
+): DiffDraftEntry {
+  // A read without a version keeps the one the entry already recorded: older
+  // callers still load text, they just cannot say which commit it belongs to.
+  const loadedVersion = version === undefined ? entry.loadedVersion : version;
   if (!entry.dirty) {
     const unchanged =
       entry.originalText === snapshot.originalText &&
       entry.savedText === snapshot.text &&
       entry.draftText === snapshot.text &&
       entry.fileHash === snapshot.fileHash &&
+      entry.loadedVersion === loadedVersion &&
+      !entry.stale &&
       !entry.loading &&
       entry.error === null &&
       !entry.externalChange &&
@@ -93,6 +112,8 @@ export function loadedDiffDraft(entry: DiffDraftEntry, snapshot: DiffEditSnapsho
       savedText: snapshot.text,
       draftText: snapshot.text,
       fileHash: snapshot.fileHash,
+      loadedVersion,
+      stale: false,
       dirty: false,
       externalChange: false,
       pendingSnapshot: null,
@@ -105,6 +126,8 @@ export function loadedDiffDraft(entry: DiffDraftEntry, snapshot: DiffEditSnapsho
   if (snapshot.fileHash === entry.fileHash) {
     if (
       entry.originalText === snapshot.originalText &&
+      entry.loadedVersion === loadedVersion &&
+      !entry.stale &&
       !entry.externalChange &&
       entry.pendingSnapshot === null &&
       !entry.loading &&
@@ -115,6 +138,8 @@ export function loadedDiffDraft(entry: DiffDraftEntry, snapshot: DiffEditSnapsho
     return {
       ...entry,
       originalText: snapshot.originalText,
+      loadedVersion,
+      stale: false,
       externalChange: false,
       pendingSnapshot: null,
       loading: false,
@@ -124,6 +149,8 @@ export function loadedDiffDraft(entry: DiffDraftEntry, snapshot: DiffEditSnapsho
 
   return {
     ...entry,
+    loadedVersion,
+    stale: false,
     externalChange: true,
     pendingSnapshot: snapshot,
     loading: false,
@@ -165,6 +192,9 @@ export function savedDiffDraft(
     ...entry,
     savedText,
     fileHash,
+    // A save answers the read that produced the draft: what the editor holds is
+    // the current disk text again, so nothing about it is stale.
+    stale: false,
     dirty: entry.draftText !== savedText,
     saving: false,
     error: null,
@@ -241,6 +271,30 @@ export function taskHasDirtyDraft(state: DiffDraftsMap, taskId: string): boolean
   return Object.entries(state).some(([key, entry]) => key.startsWith(prefix) && entry.dirty);
 }
 
+/**
+ * The entry was read at `version` and nothing marked it stale since: its text is
+ * the worktree as of that git version, so opening it needs no read. Whether the
+ * draft is dirty is a separate decision the editor makes, because a dirty draft
+ * is the user's text even when the entry is no longer current.
+ */
+export function diffDraftIsCurrent(entry: DiffDraftEntry, version: number): boolean {
+  return entry.fileHash !== null && !entry.stale && entry.loadedVersion === version;
+}
+
+export function invalidateTaskDrafts(state: DiffDraftsMap, taskId: string): DiffDraftsMap {
+  const prefix = taskPrefix(taskId);
+  let next: Record<string, DiffDraftEntry> | null = null;
+  for (const [key, entry] of Object.entries(state)) {
+    if (!key.startsWith(prefix)) continue;
+    // An unsaved draft is what the user typed, not what a commit replaced: it
+    // stays exactly as it is so the editor can keep showing it.
+    if (entry.dirty || entry.fileHash === null || entry.stale) continue;
+    next ??= { ...state };
+    next[key] = { ...entry, stale: true };
+  }
+  return next ?? state;
+}
+
 export function unavailableDiffDrafts(
   state: DiffDraftsMap,
   taskId: string,
@@ -286,8 +340,23 @@ export interface DiffDraftsStore {
   /** The entry of one file, or the shared default when it was never read. */
   getEntry(taskId: string, path: string, mode: DiffEditMode): DiffDraftEntry;
   beginLoad(taskId: string, path: string, mode: DiffEditMode): void;
-  /** A read nobody asked for: silent while clean, a banner while dirty. */
-  applyLoaded(taskId: string, path: string, mode: DiffEditMode, snapshot: DiffEditSnapshot): void;
+  /**
+   * A read nobody asked for: silent while clean, a banner while dirty. The
+   * optional `version` is the `refreshKey` the read was made at, recorded so a
+   * switch back to the file can tell fresh text from committed history.
+   */
+  applyLoaded(
+    taskId: string,
+    path: string,
+    mode: DiffEditMode,
+    snapshot: DiffEditSnapshot,
+    version?: number,
+  ): void;
+  /**
+   * A commit or a baseline move: clean entries of the task are marked stale and
+   * will be re-read before they are shown again. Dirty entries are untouched.
+   */
+  invalidateTask(taskId: string): void;
   applyLoadError(taskId: string, path: string, mode: DiffEditMode, message: string): void;
   setDraftText(taskId: string, path: string, mode: DiffEditMode, text: string): void;
   beginSave(taskId: string, path: string, mode: DiffEditMode): void;
@@ -363,8 +432,14 @@ export function createDiffDraftsStore(): DiffDraftsStore {
     beginLoad(taskId, path, mode) {
       apply(taskId, path, mode, beginLoadDraft);
     },
-    applyLoaded(taskId, path, mode, snapshot) {
-      apply(taskId, path, mode, (current) => loadedDiffDraft(current, snapshot));
+    applyLoaded(taskId, path, mode, snapshot, version) {
+      apply(taskId, path, mode, (current) => loadedDiffDraft(current, snapshot, version));
+    },
+    invalidateTask(taskId) {
+      const next = invalidateTaskDrafts(state, taskId);
+      if (next === state) return;
+      state = next;
+      emit();
     },
     applyLoadError(taskId, path, mode, message) {
       apply(taskId, path, mode, (current) => failedDiffDraft(current, message));

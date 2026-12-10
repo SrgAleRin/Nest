@@ -16,7 +16,7 @@ import { closeSearchPanel, search, searchKeymap, searchPanelOpen } from '@codemi
 import { getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView } from '@codemirror/merge';
 import type { CommentView, DiffEditMode, NestClient } from '@nest/shared';
 import { Button } from '@nest/ui';
-import { diffDrafts } from '../state/diffDrafts';
+import { diffDrafts, diffDraftIsCurrent } from '../state/diffDrafts';
 import { buildChunkOverviewMarks, chunkNavigationState } from '../diffEditor/chunks';
 import type { DiffOverviewMark } from '../diffEditor/chunks';
 import { createDiffCommentsExtension } from '../diffEditor/commentsExtension';
@@ -24,7 +24,7 @@ import type {
   DiffCommentComposerState,
   DiffCommentsCallbacks,
 } from '../diffEditor/commentsExtension';
-import { loadDiffLanguage } from '../diffEditor/languages';
+import { getLoadedDiffLanguage, loadDiffLanguage } from '../diffEditor/languages';
 import { diffEditorTheme, diffHighlightStyle } from '../diffEditor/theme';
 import { errorCode, errorMessage, shortPath } from '../utils';
 
@@ -239,7 +239,37 @@ export function CodeMirrorDiffEditor({
   const entry = useSyncExternalStore(diffDrafts.subscribe, () =>
     diffDrafts.getEntry(taskId, path, mode),
   );
-  const mounted = entry.fileHash !== null;
+  /**
+   * The entry holds the worktree as of the current git version: no re-read is
+   * needed and its text is safe to show. A dirty draft is not covered here; the
+   * mount rule below lets it through on its own.
+   */
+  const upToDate = diffDraftIsCurrent(entry, refreshKey);
+  /** A dirty draft is the user's own text, whatever git did in the meantime. */
+  const ready = entry.fileHash !== null && (entry.dirty || upToDate);
+  /**
+   * Whether an `EditorView` may exist for this file. It goes up once and never
+   * back down while this mount lives: a watcher tick marks the clean entry
+   * `stale` in place, and throwing the open view away for a `Loading file...`
+   * flash on every tick is exactly the flicker this keeps out. A *new* mount of
+   * an entry that is already stale is the one case that has to wait for the
+   * fresh read before it draws anything.
+   */
+  const [hydrated, setHydrated] = useState(ready);
+  /** Another task, path or mode is another entry: hydration starts over. */
+  const identityRef = useRef({ taskId, path, mode });
+  if (
+    identityRef.current.taskId !== taskId ||
+    identityRef.current.path !== path ||
+    identityRef.current.mode !== mode
+  ) {
+    identityRef.current = { taskId, path, mode };
+    setHydrated(ready);
+  }
+  // Latched during render, not in an effect: a read that lands makes `mounted`
+  // true on that very render instead of one commit later.
+  if (!hydrated && ready) setHydrated(true);
+  const mounted = hydrated || ready;
 
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -390,12 +420,12 @@ export function CodeMirrorDiffEditor({
         void client
           .invoke('git.readDiffEdit', { taskId, path, mode, ...(oldPath ? { oldPath } : {}) })
           .then(
-            (snapshot) => diffDrafts.applyLoaded(taskId, path, mode, snapshot),
+            (snapshot) => diffDrafts.applyLoaded(taskId, path, mode, snapshot, refreshKey),
             () => undefined,
           );
       }
     },
-    [client, taskId, path, oldPath, mode],
+    [client, taskId, path, oldPath, mode, refreshKey],
   );
 
   useEffect(() => {
@@ -447,23 +477,32 @@ export function CodeMirrorDiffEditor({
   /**
    * The read. A clean entry is re-read silently on every watcher tick; a dirty
    * one is re-read too, and `loadedDiffDraft` decides whether that only
-   * refreshes the baseline or raises the conflict banner.
+   * refreshes the baseline or raises the conflict banner. An entry already
+   * loaded at the current version is up to date, so coming back to a file that
+   * git has not touched costs no IPC at all.
    */
   useEffect(() => {
     let active = true;
-    if (diffDrafts.getEntry(taskId, path, mode).fileHash === null) {
+    const current = diffDrafts.getEntry(taskId, path, mode);
+    // The entry is already the worktree at this version: switching back to a
+    // file git has not touched costs no IPC and no render.
+    if (diffDraftIsCurrent(current, refreshKey)) return;
+    if (current.fileHash === null) {
       diffDrafts.beginLoad(taskId, path, mode);
     }
     void client
       .invoke('git.readDiffEdit', { taskId, path, mode, ...(oldPath ? { oldPath } : {}) })
       .then(
         (snapshot) => {
-          if (active) diffDrafts.applyLoaded(taskId, path, mode, snapshot);
+          if (active) diffDrafts.applyLoaded(taskId, path, mode, snapshot, refreshKey);
         },
         (error: unknown) => {
           if (!active) return;
           const message = errorMessage(error);
-          if (diffDrafts.getEntry(taskId, path, mode).fileHash === null) {
+          const failed = diffDrafts.getEntry(taskId, path, mode);
+          // A file that was editable a commit ago can become binary, too large
+          // or unavailable: that fallback matters even when a hash is known.
+          if (failed.fileHash === null || (failed.stale && !failed.dirty)) {
             const code = errorCode(error);
             if (UNSUPPORTED_CODES.has(code)) {
               const handler = unsupportedRef.current;
@@ -493,6 +532,9 @@ export function CodeMirrorDiffEditor({
     originalRef.current = initial.originalText;
     mergeOptionsRef.current = { collapseUnchanged, readOnly };
     appliedRef.current = { readOnly, wordWrap, showWhitespace, extra };
+    // A grammar that a previous editor already imported is put in the state
+    // itself: mounting with highlighting beats a reconfigure one frame later.
+    const initialLang = getLoadedDiffLanguage(path);
 
     const state = EditorState.create({
       doc: initial.draftText,
@@ -515,7 +557,7 @@ export function CodeMirrorDiffEditor({
         search({ top: true }),
         diffEditorTheme,
         diffHighlightStyle,
-        langCompartment.of([]),
+        langCompartment.of(initialLang ?? []),
         mergeCompartment.of(buildMergeExtension(initial.originalText, collapseUnchanged, readOnly)),
         readOnlyCompartment.of(readOnlyExtension(readOnly)),
         wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
@@ -579,10 +621,12 @@ export function CodeMirrorDiffEditor({
     host.addEventListener('keydown', onHostKeyDown);
 
     let active = true;
-    void loadDiffLanguage(path).then((language) => {
-      if (!active || language === null) return;
-      view.dispatch({ effects: langCompartment.reconfigure(language) });
-    });
+    if (initialLang === null) {
+      void loadDiffLanguage(path).then((language) => {
+        if (!active || language === null) return;
+        view.dispatch({ effects: langCompartment.reconfigure(language) });
+      });
+    }
 
     publishChunks(view);
 

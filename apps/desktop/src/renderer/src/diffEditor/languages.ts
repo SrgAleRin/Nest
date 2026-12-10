@@ -117,6 +117,21 @@ export function diffLanguageKey(filePath: string): LanguageKey | null {
 /** One promise per language, so a second editor never re-runs the import. */
 const cache = new Map<LanguageKey, Promise<LanguageSupport | null>>();
 
+/** The grammars whose import already settled, so a mount can use them at once. */
+const resolvedCache = new Map<LanguageKey, LanguageSupport | null>();
+
+/**
+ * The grammar of a file if its import already settled, `null` while it is still
+ * loading or when no grammar covers the path. A mounted editor takes this
+ * synchronously, so switching back to a file keeps its highlighting from the
+ * first frame instead of dispatching a reconfiguration right after the mount.
+ */
+export function getLoadedDiffLanguage(filePath: string): LanguageSupport | null {
+  const key = diffLanguageKey(filePath);
+  if (key === null) return null;
+  return resolvedCache.get(key) ?? null;
+}
+
 /**
  * The grammar of a file, loaded on demand. A path that no grammar covers, or a
  * grammar whose import failed, resolves to `null`: the editor then keeps the
@@ -129,7 +144,15 @@ export function loadDiffLanguage(filePath: string): Promise<LanguageSupport | nu
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
 
-  const pending = LOADERS[key]().catch((): null => null);
+  const pending = LOADERS[key]()
+    .then((language) => {
+      resolvedCache.set(key, language);
+      return language;
+    })
+    .catch((): null => {
+      resolvedCache.set(key, null);
+      return null;
+    });
   cache.set(key, pending);
   return pending;
 }

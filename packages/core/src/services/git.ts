@@ -275,11 +275,12 @@ export class GitService {
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
     const mode = request.mode ?? DEFAULT_DIFF_MODE;
-    const pathspec = request.path ? ['--', request.path] : [];
-    if (request.path !== undefined) {
-      assertInsideWorkspace(cwd, request.path);
+    const requestPath = request.path;
+    const pathspec = requestPath ? ['--', requestPath] : [];
+    if (requestPath !== undefined) {
+      assertInsideWorkspace(cwd, requestPath);
     }
-    const args = ['diff', ...DIFF_ARGS, `--unified=${request.path ? FILE_DIFF_CONTEXT : 3}`];
+    const args = ['diff', ...DIFF_ARGS, `--unified=${requestPath ? FILE_DIFF_CONTEXT : 3}`];
     // `base` compares against a ref, resolved once for the size guard and for
     // the patch itself.
     const baseRef = mode === 'base' ? await this.resolveDiffBase(cwd, task) : null;
@@ -289,10 +290,20 @@ export class GitService {
     let statusRead: Promise<StatusRead> | null = null;
     const loadStatus = (): Promise<StatusRead> => (statusRead ??= readStatusResult(cwd));
 
+    // Untracked files are missing from `git diff`. A whole-tree view builds them
+    // from the status it already read; a single-file view lists that one path
+    // from git, because a whole-repository status has nothing more to say about
+    // it and costs the spawn that switching files must not pay. Returns the
+    // paths built from disk, so their line count is not read a second time.
+    const untrackedEntries = async (files: DiffFile[]): Promise<string[]> =>
+      requestPath === undefined
+        ? appendUntracked(cwd, files, (await loadStatus()).status)
+        : appendUntrackedAt(cwd, files, requestPath);
+
     // A whole-tree diff over a huge change set is not a page anybody reads: it
     // blows the output buffer and takes tens of seconds. The panel shows the
     // count instead, and one file at a time still works (`request.path`).
-    if (request.path === undefined) {
+    if (requestPath === undefined) {
       const totalFiles = await countWholeTreeDiff(cwd, mode, baseRef, loadStatus);
       if (totalFiles > MAX_WHOLE_DIFF_FILES) {
         return {
@@ -304,20 +315,30 @@ export class GitService {
       }
     }
 
-    async function workingResult(files: DiffFile[], baseRef: string | null): Promise<GitDiff> {
+    async function workingResult(
+      files: DiffFile[],
+      baseRef: string | null,
+      synthetic: readonly string[],
+    ): Promise<GitDiff> {
       const file = files.find(
         (entry) =>
-          entry.path === request.path &&
+          entry.path === requestPath &&
           !entry.staged &&
           !entry.binary &&
           entry.status !== 'deleted',
       );
       if (file) {
-        const snapshot = await readDiffEditFile(cwd, file.path).catch(() => null);
-        if (snapshot) {
-          const { text } = snapshot;
-          file.worktreeLineCount =
-            text === '' ? 0 : text.split('\n').length - Number(text.endsWith('\n'));
+        if (synthetic.includes(file.path)) {
+          // An untracked file was read once to build its patch, and that patch
+          // already counts its lines.
+          file.worktreeLineCount = file.additions;
+        } else {
+          const snapshot = await readDiffEditFile(cwd, file.path).catch(() => null);
+          if (snapshot) {
+            const { text } = snapshot;
+            file.worktreeLineCount =
+              text === '' ? 0 : text.split('\n').length - Number(text.endsWith('\n'));
+          }
         }
       }
       return { descriptor: descriptorFor(mode, baseRef), files: sortDiffFiles(files) };
@@ -333,16 +354,12 @@ export class GitService {
       case 'base': {
         const ref = baseRef ?? 'HEAD';
         const files = await this.readDiff(cwd, [...args, ref, ...pathspec], false);
-        const { status } = await loadStatus();
-        await appendUntracked(cwd, files, status, request.path);
-        return workingResult(files, ref);
+        return workingResult(files, ref, await untrackedEntries(files));
       }
 
       case 'unstaged': {
         const files = await this.readDiff(cwd, [...args, ...pathspec], false);
-        const { status } = await loadStatus();
-        await appendUntracked(cwd, files, status, request.path);
-        return workingResult(files, null);
+        return workingResult(files, null, await untrackedEntries(files));
       }
 
       case 'both': {
@@ -351,9 +368,7 @@ export class GitService {
           this.readDiff(cwd, [...args, '--cached', ...pathspec], true),
         ]);
         const files = [...unstaged, ...staged];
-        const { status } = await loadStatus();
-        await appendUntracked(cwd, files, status, request.path);
-        return workingResult(files, null);
+        return workingResult(files, null, await untrackedEntries(files));
       }
     }
   }
@@ -1632,16 +1647,21 @@ export class GitService {
     const relative = assertRevisionPath(filePath);
     const normalizedOldPath = oldPath ? assertRevisionPath(oldPath) : null;
     if (normalizedOldPath) assertInsideWorkspace(cwd, normalizedOldPath);
-    await this.assertDiffEditable(taskId, cwd, relative, mode);
-    const baseRef = mode === 'base' ? await this.resolveDiffBase(cwd, task) : null;
+    // The editability check resolves the base ref of `base` mode itself, once,
+    // and hands it back so the snapshot compares against the same one.
+    const baseRef = await this.assertDiffEditable(task, cwd, relative, mode);
     // Editable modes compare the worktree against the index or a base ref,
     // never against itself.
     const old = sidesFor({ mode, baseRef, staged: false }).old;
     if (old.kind === 'worktree') {
       throw new NestError('diff_edit_unavailable', 'The worktree is not a diff baseline.');
     }
-    const { text, fileHash } = await readDiffEditFile(cwd, relative);
-    const originalText = await readOriginalDiffEditText(cwd, relative, old, normalizedOldPath);
+    // The working file and its baseline are independent reads, so they run
+    // together instead of one after the other.
+    const [{ text, fileHash }, originalText] = await Promise.all([
+      readDiffEditFile(cwd, relative),
+      readOriginalDiffEditText(cwd, relative, old, normalizedOldPath),
+    ]);
     return { text, originalText, fileHash };
   }
 
@@ -1650,45 +1670,59 @@ export class GitService {
     edit: { path: string; mode: DiffEditMode; expectedHash: string; text: string },
   ): Promise<{ fileHash: string }> {
     this.assertNotRemoving(taskId);
-    const cwd = this.tasks.get(taskId).workspacePath;
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
     const relative = assertRevisionPath(edit.path);
     return this.mutations.run(cwd, async () => {
-      await this.assertDiffEditable(taskId, cwd, relative, edit.mode);
+      await this.assertDiffEditable(task, cwd, relative, edit.mode);
       const saved = await saveDiffEditFile(cwd, relative, edit.expectedHash, edit.text);
       this.emit({ type: 'git:changed', taskId });
       return saved;
     });
   }
 
+  /**
+   * Refuses a file the diff editor cannot open, without the whole single-file
+   * diff this used to read: an unmerged path has no editable side, and the
+   * mode's own `git diff` answers whether a non-deleted working-tree side
+   * exists at all. Returns the ref `base` mode compares against.
+   *
+   * `baseRef` is that ref when the caller already has it; a caller that does
+   * not (a save) gets it resolved here.
+   */
   private async assertDiffEditable(
-    taskId: string,
+    task: Task,
     cwd: string,
     filePath: string,
     mode: DiffEditMode,
-  ): Promise<void> {
-    const unmerged = await gitRead(cwd, [
-      '--literal-pathspecs',
-      'ls-files',
-      '-u',
-      '-z',
-      '--',
-      filePath,
-    ]);
-    if (unmerged.stdout) {
+    baseRef: string | null = null,
+  ): Promise<string | null> {
+    // The conflict answer and the resolved ref are independent reads, so they
+    // run together, and the side check follows the ref it needs. A broken base
+    // ref is reported only after the conflict one, exactly as it was before,
+    // because a conflicted path is what the user has to act on.
+    const side = (
+      mode === 'base' && baseRef === null
+        ? this.resolveDiffBase(cwd, task)
+        : Promise.resolve(baseRef)
+    )
+      .then(async (ref) => ({ ref, editable: await editableSide(cwd, filePath, mode, ref) }))
+      .then(
+        (checked) => ({ ...checked, error: undefined as unknown }),
+        (error: unknown) => ({ ref: null, editable: false, error }),
+      );
+    const [unmerged, checked] = await Promise.all([hasUnmergedEntry(cwd, filePath), side]);
+    if (unmerged) {
       throw new NestError('diff_edit_conflict', 'Resolve this file in the conflict editor.');
     }
-    const diff = await this.diff(taskId, { path: filePath, mode });
-    if (
-      !diff.files.some(
-        (file) =>
-          file.path === filePath && !file.staged && file.status !== 'deleted' && !file.binary,
-      )
-    ) {
+    if (checked.error) throw checked.error;
+    if (!checked.editable) {
       throw new NestError(
         'diff_edit_unavailable',
         'This file is not editable in the current diff.',
       );
     }
+    return checked.ref;
   }
 
   /** Default ref for the compare panel: the upstream, then the remote default branch. */
@@ -1797,47 +1831,85 @@ function sortDiffFiles(files: DiffFile[]): DiffFile[] {
 /**
  * Untracked files are missing from `git diff`, so they are built from disk. The
  * caller passes the status it already read for the size guard, so one diff does
- * not run `git status` twice.
+ * not run `git status` twice. Returns the paths it built.
  */
 async function appendUntracked(
   cwd: string,
   files: DiffFile[],
   status: GitStatus,
-  filePath?: string,
-): Promise<void> {
+): Promise<string[]> {
   const targets: string[] = [];
-
-  const addListed = async (prefix: string): Promise<void> => {
-    const room = MAX_UNTRACKED_FILES - targets.length;
-    if (room <= 0) return;
-    for (const entry of await listUntrackedFiles(cwd, prefix)) {
-      if (targets.length >= MAX_UNTRACKED_FILES) return;
-      targets.push(entry);
-    }
-  };
 
   for (const file of status.files) {
     if (!file.untracked || targets.length >= MAX_UNTRACKED_FILES) continue;
     if (isUntrackedDir(file)) {
       // A new directory arrives as one `dir/` entry; its files are what the
       // diff shows, so they are listed from git rather than from the status.
-      if (!filePath) await addListed(file.path);
-      else if (filePath.startsWith(file.path)) await addListed(filePath);
+      await addListed(cwd, file.path, targets);
       continue;
     }
-    if (filePath && file.path !== filePath) continue;
     targets.push(file.path);
   }
 
-  // A path inside an untracked directory is not a status entry of its own.
-  if (filePath && targets.length === 0 && !status.files.some((file) => file.path === filePath)) {
-    await addListed(filePath);
-  }
+  return buildUntrackedEntries(cwd, files, targets);
+}
 
+/**
+ * Untracked entries of a single-file diff, listed from git for that one path.
+ *
+ * A file the diff already reports on a live unstaged side is tracked, and
+ * nothing untracked can share its path, so the listing is skipped. A deleted
+ * entry is not a live side — a path removed from the index but still on disk
+ * (`git rm --cached`) is untracked as well — and a directory pathspec
+ * (`dir with space/`) is never a file entry of its own, so its untracked
+ * children are always listed.
+ */
+async function appendUntrackedAt(
+  cwd: string,
+  files: DiffFile[],
+  filePath: string,
+): Promise<string[]> {
+  const live = files.some(
+    (entry) => entry.path === filePath && !entry.staged && entry.status !== 'deleted',
+  );
+  if (live && !filePath.endsWith('/')) return [];
+  const targets: string[] = [];
+  await addListed(cwd, filePath, targets);
+  // A directory pathspec already carries the tracked entries inside it, so a
+  // listed path the diff reports on a live unstaged side is never added twice.
+  const present = new Set(
+    files.filter((entry) => !entry.staged && entry.status !== 'deleted').map((entry) => entry.path),
+  );
+  return buildUntrackedEntries(
+    cwd,
+    files,
+    targets.filter((target) => !present.has(target)),
+  );
+}
+
+/** Appends `git ls-files --others` results for `prefix`, up to the shared cap. */
+async function addListed(cwd: string, prefix: string, targets: string[]): Promise<void> {
+  if (targets.length >= MAX_UNTRACKED_FILES) return;
+  for (const entry of await listUntrackedFiles(cwd, prefix)) {
+    if (targets.length >= MAX_UNTRACKED_FILES) return;
+    targets.push(entry);
+  }
+}
+
+/** Builds the synthetic entries of `targets`, skipping files the diff cannot show. */
+async function buildUntrackedEntries(
+  cwd: string,
+  files: DiffFile[],
+  targets: readonly string[],
+): Promise<string[]> {
+  const built: string[] = [];
   for (const target of targets) {
     const synthetic = await buildUntrackedFile(cwd, target);
-    if (synthetic) files.push(synthetic);
+    if (!synthetic) continue;
+    files.push(synthetic);
+    built.push(target);
   }
+  return built;
 }
 
 /** `normal` untracked-files mode reports a whole new tree as one `dir/` entry. */
@@ -2516,6 +2588,17 @@ async function countLines(
   }
 }
 
+/**
+ * Whether an untracked file reaches the diff at all: a regular file within the
+ * size cap, without the NUL byte that makes git call it binary. The same rule
+ * `buildUntrackedFile` applies, stated without building the patch.
+ */
+async function isDiffableFile(cwd: string, filePath: string): Promise<boolean> {
+  const buffer = await readFile(path.join(cwd, filePath)).catch(() => null);
+  if (buffer === null || buffer.byteLength > MAX_UNTRACKED_BYTES) return false;
+  return !buffer.subarray(0, BINARY_CHECK_BYTES).includes(0);
+}
+
 async function buildUntrackedFile(repoPath: string, filePath: string): Promise<DiffFile | null> {
   const absolute = path.join(repoPath, filePath);
   try {
@@ -2526,4 +2609,55 @@ async function buildUntrackedFile(repoPath: string, filePath: string): Promise<D
   } catch {
     return null;
   }
+}
+
+/** True when the index holds an unmerged entry for this path. */
+async function hasUnmergedEntry(cwd: string, filePath: string): Promise<boolean> {
+  const { stdout } = await gitRead(cwd, [
+    '--literal-pathspecs',
+    'ls-files',
+    '-u',
+    '-z',
+    '--',
+    filePath,
+  ]);
+  return stdout.length > 0;
+}
+
+/**
+ * Whether the diff of `mode` has an editable working-tree side for one path,
+ * read with a single `git diff --numstat`.
+ *
+ * A record for the path means git diffed it: a binary one carries `-` instead
+ * of a count, so it has no editable text side. A deleted file keeps its record
+ * too (`0` added), but it has no file to edit on disk, which `lstat` answers
+ * without a second diff. A path without a record is not in the index: it may
+ * still be an untracked file left on disk (`git rm --cached`), and it is then
+ * edited against an empty baseline, as long as the diff would show it.
+ */
+async function editableSide(
+  cwd: string,
+  filePath: string,
+  mode: DiffEditMode,
+  baseRef: string | null,
+): Promise<boolean> {
+  const range = mode === 'base' ? [baseRef ?? 'HEAD'] : [];
+  const { stdout } = await gitRead(cwd, [
+    'diff',
+    '--no-color',
+    '-M',
+    '--numstat',
+    '-z',
+    ...range,
+    '--',
+    filePath,
+  ]);
+  const stat = parseNumstat(stdout).get(filePath);
+  if (stat) {
+    // Binary files report dashes instead of counters and have no text side.
+    if (stat.additions === null || stat.deletions === null) return false;
+    return (await lstat(path.join(cwd, filePath)).catch(() => null)) !== null;
+  }
+  const untracked = await listUntrackedFiles(cwd, filePath);
+  return untracked.includes(filePath) && (await isDiffableFile(cwd, filePath));
 }

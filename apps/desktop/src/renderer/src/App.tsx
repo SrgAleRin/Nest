@@ -33,6 +33,8 @@ import {
   type GraphFocus,
   type HistoryDiffTarget,
 } from './state/centerTabs';
+import { diffCache } from './state/diffCache';
+import { diffDrafts } from './state/diffDrafts';
 import { filesViewActions } from './state/filesView';
 import { graphMemory } from './state/graphMemory';
 import { harnessHistoryCache } from './state/harnessHistoryCache';
@@ -316,6 +318,10 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       ...prev,
       [selectedTaskId]: (prev[selectedTaskId] ?? 0) + 1,
     }));
+    // The diff drafts and the diff cache belong to the previous git state: the
+    // drafts go stale and the versioned diff entries miss on the next read.
+    diffDrafts.invalidateTask(selectedTaskId);
+    diffCache.invalidateTask(selectedTaskId);
     // A local operation re-reads the same snapshot the header and the panel
     // show; invalidate coalesces it with a watcher event for the same tick.
     gitStore.invalidate(selectedTaskId);
@@ -631,6 +637,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
                 files: filesViewActions,
                 graph: graphMemory,
                 history: harnessHistoryCache,
+                drafts: diffDrafts,
+                diffCache,
               },
               taskId,
             );
@@ -641,6 +649,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           // refetch the panels of the task the user is looking at. The store
           // marks the task stale and coalesces the reload; the version keeps the
           // panel's own refresh working unchanged.
+          diffDrafts.invalidateTask(event.taskId);
+          diffCache.invalidateTask(event.taskId);
           gitStore.invalidate(event.taskId);
           setGitVersions((prev) => ({
             ...prev,
