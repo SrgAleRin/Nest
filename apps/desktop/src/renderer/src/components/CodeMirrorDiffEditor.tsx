@@ -236,9 +236,15 @@ export function CodeMirrorDiffEditor({
   onUnsupported,
   onChunksChange,
 }: CodeMirrorDiffEditorProps) {
-  const entry = useSyncExternalStore(diffDrafts.subscribe, () =>
-    diffDrafts.getEntry(taskId, path, mode),
+  /**
+   * One entry only: in `All files` mode every open file mounts its own editor,
+   * and a keystroke in one of them must not re-render the rest.
+   */
+  const subscribeEntry = useMemo(
+    () => (listener: () => void) => diffDrafts.subscribeEntry(taskId, path, mode, listener),
+    [taskId, path, mode],
   );
+  const entry = useSyncExternalStore(subscribeEntry, () => diffDrafts.getEntry(taskId, path, mode));
   /**
    * The entry holds the worktree as of the current git version: no re-read is
    * needed and its text is safe to show. A dirty draft is not covered here; the

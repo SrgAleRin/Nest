@@ -336,6 +336,17 @@ export function resetTaskDrafts(state: DiffDraftsMap, taskId: string): DiffDraft
 export interface DiffDraftsStore {
   /** For `useSyncExternalStore`; the map is replaced on every change. */
   subscribe(listener: () => void): () => void;
+  /**
+   * One entry only, for the editors mounted side by side in `All files` mode:
+   * a keystroke in one of them must not re-render the others. Fires only when
+   * the entry of this exact `(taskId, path, mode)` changed or was dropped.
+   */
+  subscribeEntry(
+    taskId: string,
+    path: string,
+    mode: DiffEditMode,
+    listener: () => void,
+  ): () => void;
   getSnapshot(): DiffDraftsMap;
   /** The entry of one file, or the shared default when it was never read. */
   getEntry(taskId: string, path: string, mode: DiffEditMode): DiffDraftEntry;
@@ -396,9 +407,32 @@ export interface DiffDraftsStore {
 export function createDiffDraftsStore(): DiffDraftsStore {
   let state: DiffDraftsMap = {};
   const listeners = new Set<() => void>();
+  const entryListeners = new Map<string, Set<() => void>>();
 
   function emit(): void {
     for (const listener of listeners) listener();
+  }
+
+  /** The listeners of one entry, if any editor is subscribed to it. */
+  function emitEntry(key: string): void {
+    const keyed = entryListeners.get(key);
+    if (keyed === undefined) return;
+    for (const listener of keyed) listener();
+  }
+
+  /**
+   * The per-entry emits of a task-wide transition: only the keys whose entry
+   * reference actually changed (a mutated entry or a dropped one) are told.
+   * Nothing else may re-render, that is the whole point of the subscription.
+   */
+  function emitChangedEntries(previous: DiffDraftsMap, next: DiffDraftsMap): void {
+    if (entryListeners.size === 0) return;
+    for (const key of Object.keys(next)) {
+      if (previous[key] !== next[key]) emitEntry(key);
+    }
+    for (const key of Object.keys(previous)) {
+      if (next[key] === undefined) emitEntry(key);
+    }
   }
 
   /** Runs a pure transition; an unchanged result neither writes nor emits. */
@@ -414,6 +448,7 @@ export function createDiffDraftsStore(): DiffDraftsStore {
     if (next === current) return;
     state = { ...state, [key]: next };
     emit();
+    emitEntry(key);
   }
 
   return {
@@ -421,6 +456,18 @@ export function createDiffDraftsStore(): DiffDraftsStore {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
+      };
+    },
+    subscribeEntry(taskId, path, mode, listener) {
+      const key = diffDraftKey(taskId, path, mode);
+      const keyed = entryListeners.get(key);
+      if (keyed === undefined) entryListeners.set(key, new Set([listener]));
+      else keyed.add(listener);
+      return () => {
+        const current = entryListeners.get(key);
+        if (current === undefined) return;
+        current.delete(listener);
+        if (current.size === 0) entryListeners.delete(key);
       };
     },
     getSnapshot() {
@@ -436,10 +483,12 @@ export function createDiffDraftsStore(): DiffDraftsStore {
       apply(taskId, path, mode, (current) => loadedDiffDraft(current, snapshot, version));
     },
     invalidateTask(taskId) {
-      const next = invalidateTaskDrafts(state, taskId);
-      if (next === state) return;
+      const previous = state;
+      const next = invalidateTaskDrafts(previous, taskId);
+      if (next === previous) return;
       state = next;
       emit();
+      emitChangedEntries(previous, next);
     },
     applyLoadError(taskId, path, mode, message) {
       apply(taskId, path, mode, (current) => failedDiffDraft(current, message));
@@ -469,24 +518,29 @@ export function createDiffDraftsStore(): DiffDraftsStore {
       delete next[key];
       state = next;
       emit();
+      emitEntry(key);
     },
     hasDirtyForTask(taskId) {
       return taskHasDirtyDraft(state, taskId);
     },
     discardDirtyForTask(taskId) {
-      const next = resetTaskDrafts(state, taskId);
-      if (next === state) return;
+      const previous = state;
+      const next = resetTaskDrafts(previous, taskId);
+      if (next === previous) return;
       state = next;
       emit();
+      emitChangedEntries(previous, next);
     },
     clearTask(taskId) {
       const prefix = taskPrefix(taskId);
       const keys = Object.keys(state).filter((key) => key.startsWith(prefix));
       if (keys.length === 0) return;
+      const previous = state;
       const next: Record<string, DiffDraftEntry> = { ...state };
       for (const key of keys) delete next[key];
       state = next;
       emit();
+      emitChangedEntries(previous, next);
     },
   };
 }

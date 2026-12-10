@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { HarnessDiscovery, cleanConversationTitle, samePath } from '../src/harness/discovery.js';
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'nest-discovery-'));
@@ -28,6 +29,31 @@ function since(): Date {
 function encodeQwen(cwd: string): string {
   const normalized = process.platform === 'win32' ? cwd.toLowerCase() : cwd;
   return normalized.replace(/[^a-zA-Z0-9]/g, '-');
+}
+
+/** Size of the fast metadata sniff a transcript scan starts with. */
+const META_BYTES = 16 * 1024;
+
+/** Size of the widened head a scan reads only for an undecided header. */
+const HEAD_BYTES = 1024 * 1024;
+
+/**
+ * Read sizes a scan asks a file handle for, in order.
+ *
+ * A widened head shows up as a `HEAD_BYTES` read, which is exactly what a
+ * foreign file must never cost and what a second title pass must never repeat.
+ */
+async function recordReads(samplePath: string, run: () => Promise<void>): Promise<number[]> {
+  const sample = await open(samplePath, 'r');
+  const prototype = Object.getPrototypeOf(sample) as { read: (...args: unknown[]) => unknown };
+  await sample.close();
+  const spy = vi.spyOn(prototype, 'read');
+  try {
+    await run();
+    return spy.mock.calls.map((call) => Number(call[2]));
+  } finally {
+    spy.mockRestore();
+  }
 }
 
 describe('harness session discovery', () => {
@@ -811,6 +837,218 @@ describe('harness session discovery', () => {
     await expect(discovery.titleFor('copilot', repo, 'copilot-prompt')).resolves.toBe(
       'This drops the last line of the file.',
     );
+  });
+
+  it('skips foreign transcripts and reads past a large metadata preamble', async () => {
+    const home = path.join(root, 'preamble-home');
+    const directory = path.join(home, '.pi', 'agent', 'sessions', '--preamble--');
+    const line = (value: object) => JSON.stringify(value) + '\n';
+    // A record larger than the metadata window hides the prompt from the fast
+    // 16 KB sniff, so the title has to come from the full head instead.
+    const bulk = (character: string, id: string, cwd: string) =>
+      line({ type: 'session', id, cwd }) + line({ type: 'note', text: character.repeat(20_000) });
+    writeFile(
+      path.join(directory, 'preamble.jsonl'),
+      bulk('x', 'pi-preamble', repo) +
+        line({ type: 'message', message: { role: 'user', content: 'Fix the large preamble' } }),
+    );
+    writeFile(
+      path.join(directory, 'foreign-preamble.jsonl'),
+      bulk('y', 'pi-foreign-preamble', otherRepo),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('pi', repo, since())).resolves.toMatchObject({
+      id: 'pi-preamble',
+      candidates: 1,
+      title: 'Fix the large preamble',
+    });
+    await expect(discovery.titleFor('pi', repo, 'pi-preamble')).resolves.toBe(
+      'Fix the large preamble',
+    );
+    await expect(discovery.titleFor('pi', repo, 'pi-foreign-preamble')).resolves.toBeNull();
+  });
+
+  it('returns only the newest 50 conversations', async () => {
+    const home = path.join(root, 'history-home');
+    const directory = path.join(home, '.pi', 'agent', 'sessions', '--history--');
+    const line = (value: object) => JSON.stringify(value) + '\n';
+    for (let index = 0; index < 60; index += 1) {
+      writeFile(
+        path.join(directory, `history-${String(index).padStart(2, '0')}.jsonl`),
+        line({ type: 'session', id: `pi-history-${index}`, cwd: repo }) +
+          line({ type: 'message', message: { role: 'user', content: `Prompt ${index}` } }),
+        (index + 1) * 1_000,
+      );
+    }
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    const entries = await discovery.history('pi', repo);
+    expect(entries).toHaveLength(50);
+    expect(entries[0]?.id).toBe('pi-history-0');
+    expect(entries.at(-1)?.id).toBe('pi-history-49');
+    expect(entries.some((entry) => entry.id === 'pi-history-50')).toBe(false);
+  });
+
+  it('finds a conversation id older than the newest history page', async () => {
+    const home = path.join(root, 'target-home');
+    const directory = path.join(home, '.pi', 'agent', 'sessions', '--target--');
+    const line = (value: object) => JSON.stringify(value) + '\n';
+    for (let index = 0; index < 60; index += 1) {
+      writeFile(
+        path.join(directory, `newer-${String(index).padStart(2, '0')}.jsonl`),
+        line({ type: 'session', id: `pi-newer-${index}`, cwd: repo }) +
+          line({ type: 'message', message: { role: 'user', content: `Newer ${index}` } }),
+        2_000 * (index + 1),
+      );
+    }
+    writeFile(
+      path.join(directory, 'target.jsonl'),
+      line({ type: 'session', id: 'pi-target', cwd: repo }) +
+        line({ type: 'message', message: { role: 'user', content: 'Older target prompt' } }),
+      60 * 60_000,
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.titleFor('pi', repo, 'pi-target')).resolves.toBe('Older target prompt');
+  });
+
+  it('ignores unrelated file types in a sessions directory', async () => {
+    const home = path.join(root, 'extension-home');
+    const directory = path.join(home, '.pi', 'agent', 'sessions', '--extension--');
+    const line = (value: object) => JSON.stringify(value) + '\n';
+    writeFile(
+      path.join(directory, 'session.jsonl'),
+      line({ type: 'session', id: 'pi-typed', cwd: repo }) +
+        line({ type: 'message', message: { role: 'user', content: 'Typed session' } }),
+    );
+    writeFile(path.join(directory, 'session.jsonl.lock'), 'not a transcript');
+    writeFile(path.join(directory, 'scratch.tmp'), 'not a transcript');
+    writeFile(path.join(directory, 'diagram.png'), 'not a transcript');
+    writeFile(path.join(directory, 'notes.txt'), 'not a transcript');
+    writeFile(path.join(directory, 'nested', 'rollout-nested.txt'), 'not a transcript');
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('pi', repo, since())).resolves.toMatchObject({
+      id: 'pi-typed',
+      candidates: 1,
+    });
+    await expect(discovery.history('pi', repo)).resolves.toMatchObject([
+      { id: 'pi-typed', title: 'Typed session' },
+    ]);
+  });
+  it('keeps a foreign transcript larger than the metadata window to one small read', async () => {
+    const home = path.join(root, 'foreign-read-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '06');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const prompt = (text: string) =>
+      line({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+      });
+    const foreignPath = path.join(directory, 'rollout-foreign-large.jsonl');
+    writeFile(
+      foreignPath,
+      line({ type: 'session_meta', payload: { id: 'codex-foreign-large', cwd: otherRepo } }) +
+        line({ type: 'event_msg', payload: { type: 'blob', text: 'y'.repeat(20_000) } }) +
+        prompt('Other workspace prompt'),
+    );
+    writeFile(
+      path.join(directory, 'rollout-mine.jsonl'),
+      line({ type: 'session_meta', payload: { id: 'codex-mine', cwd: repo } }) + prompt('Mine'),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    const reads = await recordReads(foreignPath, async () => {
+      await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+        id: 'codex-mine',
+        candidates: 1,
+      });
+    });
+
+    // One sniff per candidate, and never the widened head of the foreign file.
+    expect(reads).toHaveLength(2);
+    expect(reads.filter((length) => length === HEAD_BYTES)).toHaveLength(0);
+    expect(reads.every((length) => length === META_BYTES)).toBe(true);
+  });
+
+  it('widens the head when a transcript records its session behind a huge first record', async () => {
+    const home = path.join(root, 'wide-header-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '07');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    writeFile(
+      path.join(directory, 'rollout-wide-header.jsonl'),
+      line({ type: 'event_msg', payload: { type: 'blob', text: 'z'.repeat(20_000) } }) +
+        line({ type: 'session_meta', payload: { id: 'codex-wide-header', cwd: repo } }) +
+        line({
+          type: 'response_item',
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: 'Behind the blob' }],
+          },
+        }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+      id: 'codex-wide-header',
+      title: 'Behind the blob',
+    });
+  });
+
+  it('reads the whole head at most once when the first prompt never appears', async () => {
+    const home = path.join(root, 'wide-once-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '08');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const filePath = path.join(directory, 'rollout-no-prompt.jsonl');
+    writeFile(
+      filePath,
+      line({ type: 'event_msg', payload: { type: 'blob', text: 'w'.repeat(20_000) } }) +
+        line({ type: 'session_meta', payload: { id: 'codex-no-prompt', cwd: repo } }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    const reads = await recordReads(filePath, async () => {
+      await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+        id: 'codex-no-prompt',
+        title: null,
+      });
+    });
+
+    // The widened read is the same buffer the title pass uses; it must not read it again.
+    expect(reads).toEqual([META_BYTES, HEAD_BYTES]);
+  });
+
+  it('rejects a Claude transcript whose cwd is written after its session id', async () => {
+    const home = path.join(root, 'claude-split-home');
+    const encoded = repo.replace(/[^a-z0-9]/gi, '-');
+    const projectDir = path.join(home, '.claude', 'projects', encoded);
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const noise = Array.from({ length: 23 }, (_value, index) => line({ type: 'summary', index }));
+    const foreignPath = path.join(projectDir, 'claude-split.jsonl');
+    // The session id comes first and the cwd only on line 25, so the metadata
+    // window has to look past its first lines before it may call the file foreign.
+    writeFile(
+      foreignPath,
+      line({ sessionId: 'claude-split' }) +
+        noise.join('') +
+        line({ type: 'assistant', cwd: otherRepo }) +
+        line({ type: 'bulk', text: 'v'.repeat(20_000) }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    const reads = await recordReads(foreignPath, async () => {
+      // The encoded directory would adopt the file if its cwd were missed, so a
+      // missing candidate proves the widened read found and rejected it.
+      await expect(discovery.find('claude', repo, since())).resolves.toMatchObject({
+        id: null,
+        reason: 'no_candidates',
+      });
+    });
+
+    // One metadata sniff, one widened read, and nothing after the verdict.
+    expect(reads).toEqual([META_BYTES, HEAD_BYTES]);
   });
 });
 

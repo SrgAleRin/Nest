@@ -204,23 +204,33 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
     setLoading(true);
     setLoadError(null);
     try {
-      const [nextInfo, nextHarnesses, nextSettings, nextExtensions, nextPlugins] =
-        await Promise.all([
-          client.invoke('app.info', {}),
-          client.invoke('harness.list', { includeDisabled: true }),
-          client.invoke('settings.get', {}),
-          // Older preloads and the browser mock may not answer: no extension is
-          // not an error, the built-in themes keep working.
-          client.invoke('extensions.list', {}).catch(() => [] as ExtensionRecord[]),
-          // The plugin host may be absent (Safe Mode, an older preload): no
-          // plugin UI is not an error either.
-          client.invoke('plugins.snapshot', {}).catch(() => EMPTY_PLUGIN_SNAPSHOT),
-        ]);
+      // One round trip, not two: the four rows and the five startup answers do
+      // not depend on each other, and the baseline is read before both.
       const baseline = snapshotBaseline(sessionStateRef.current);
-      const [nextProjects, nextTasks, nextSessions, nextRoots] = await Promise.all([
+      const [
+        nextInfo,
+        nextHarnesses,
+        nextSettings,
+        nextExtensions,
+        nextPlugins,
+        nextProjects,
+        nextTasks,
+        nextSessions,
+        nextRoots,
+      ] = await Promise.all([
+        client.invoke('app.info', {}),
+        client.invoke('harness.list', { includeDisabled: true }),
+        client.invoke('settings.get', {}),
+        // Older preloads and the browser mock may not answer: no extension is
+        // not an error, the built-in themes keep working.
+        client.invoke('extensions.list', {}).catch(() => [] as ExtensionRecord[]),
+        // The plugin host may be absent (Safe Mode, an older preload): no
+        // plugin UI is not an error either.
+        client.invoke('plugins.snapshot', {}).catch(() => EMPTY_PLUGIN_SNAPSHOT),
         client.invoke('projects.list', {}),
         client.invoke('tasks.list', {}),
         client.invoke('sessions.list', {}),
+        // An older preload may not answer: no saved root is not an error.
         client.invoke('projects.listRoots', {}).catch(() => [] as ProjectRoot[]),
       ]);
       setInfo(nextInfo);

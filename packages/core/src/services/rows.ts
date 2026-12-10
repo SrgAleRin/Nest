@@ -56,7 +56,11 @@ export interface SessionRow {
   status: SessionStatus;
   cwd: string;
   exit_code: number | null;
-  scrollback: string;
+  /**
+   * Stored output. Optional because metadata reads never select it: the column
+   * is megabytes wide, so `list()`, `get()` and `emitSession()` leave it out.
+   */
+  scrollback?: string;
   stream_position: number;
   resume_on_start: number;
   stop_requested: number;
@@ -144,7 +148,10 @@ export function toTask(row: TaskRow): Task {
   };
 }
 
-export function toSession(row: SessionRow): Session {
+/** Session metadata without the scrollback blob, the shape every hot read uses. */
+export type SessionMetaRow = Omit<SessionRow, 'scrollback'>;
+
+export function toSession(row: SessionMetaRow): Session {
   return {
     id: row.id,
     taskId: row.task_id,

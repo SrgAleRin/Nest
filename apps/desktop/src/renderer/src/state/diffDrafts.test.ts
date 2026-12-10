@@ -577,3 +577,150 @@ describe('isolation and cleanup', () => {
     expect(emits).toBe(2);
   });
 });
+
+describe('per-entry subscriptions', () => {
+  /** Counts the emits of one entry while the case runs. */
+  function counter(): { count: number; listener: () => void } {
+    const box = { count: 0, listener: () => (box.count += 1) };
+    return box;
+  }
+
+  it('fires for its own entry on load, typing, save and clear', () => {
+    const store = createDiffDraftsStore();
+    const own = counter();
+    store.subscribeEntry(TASK, PATH, MODE, own.listener);
+
+    store.applyLoaded(TASK, PATH, MODE, snapshot());
+    expect(own.count).toBe(1);
+
+    store.setDraftText(TASK, PATH, MODE, 'my draft\n');
+    expect(own.count).toBe(2);
+
+    store.beginSave(TASK, PATH, MODE);
+    store.applySaved(TASK, PATH, MODE, 'my draft\n', HASH_2);
+    expect(own.count).toBe(4);
+
+    store.clear(TASK, PATH, MODE);
+    expect(own.count).toBe(5);
+  });
+
+  it('stays silent for another path, mode or task', () => {
+    const store = loaded();
+    const own = counter();
+    store.subscribeEntry(TASK, PATH, MODE, own.listener);
+
+    store.applyLoaded(TASK, OTHER_PATH, MODE, snapshot({ fileHash: HASH_2 }));
+    store.setDraftText(TASK, OTHER_PATH, MODE, 'other path draft\n');
+    store.applyLoaded(TASK, PATH, 'both', snapshot({ fileHash: HASH_2 }));
+    store.setDraftText(TASK, PATH, 'both', 'other mode draft\n');
+    store.applyLoaded(OTHER_TASK, PATH, MODE, snapshot({ fileHash: HASH_2 }));
+    store.setDraftText(OTHER_TASK, PATH, MODE, 'other task draft\n');
+    store.clear(TASK, OTHER_PATH, MODE);
+    store.clearTask(OTHER_TASK);
+
+    expect(own.count).toBe(0);
+    // The other entries did change, so the store still emitted globally.
+    expect(store.getEntry(TASK, PATH, 'both').dirty).toBe(true);
+  });
+
+  it('still emits globally on every change, as it always did', () => {
+    const store = createDiffDraftsStore();
+    const global = counter();
+    const own = counter();
+    store.subscribe(global.listener);
+    store.subscribeEntry(TASK, PATH, MODE, own.listener);
+
+    store.applyLoaded(TASK, OTHER_PATH, MODE, snapshot());
+    expect(global.count).toBe(1);
+    expect(own.count).toBe(0);
+  });
+
+  it('invalidateTask reaches a clean entry and leaves a dirty one alone', () => {
+    const store = loaded();
+    store.applyLoaded(TASK, OTHER_PATH, MODE, snapshot({ fileHash: HASH_2 }));
+    store.setDraftText(TASK, OTHER_PATH, MODE, 'dirty draft\n');
+
+    const clean = counter();
+    const dirty = counter();
+    store.subscribeEntry(TASK, PATH, MODE, clean.listener);
+    store.subscribeEntry(TASK, OTHER_PATH, MODE, dirty.listener);
+
+    store.invalidateTask(TASK);
+
+    expect(clean.count).toBe(1);
+    expect(entryOf(store).stale).toBe(true);
+    // A dirty draft is the user's text, not history: nothing changed for it.
+    expect(dirty.count).toBe(0);
+    expect(entryOf(store, TASK, OTHER_PATH).dirty).toBe(true);
+  });
+
+  it('discardDirtyForTask reaches the entries it reset and nothing of another task', () => {
+    const store = loaded();
+    store.setDraftText(TASK, PATH, MODE, 'my draft\n');
+    store.applyLoaded(TASK, OTHER_PATH, MODE, snapshot({ fileHash: HASH_2 }));
+    store.setDraftText(TASK, OTHER_PATH, MODE, 'other draft\n');
+    store.applyLoaded(OTHER_TASK, PATH, MODE, snapshot({ fileHash: HASH_2 }));
+    store.setDraftText(OTHER_TASK, PATH, MODE, 'other task draft\n');
+
+    const reset = counter();
+    const alsoReset = counter();
+    const foreign = counter();
+    store.subscribeEntry(TASK, PATH, MODE, reset.listener);
+    store.subscribeEntry(TASK, OTHER_PATH, MODE, alsoReset.listener);
+    store.subscribeEntry(OTHER_TASK, PATH, MODE, foreign.listener);
+
+    store.discardDirtyForTask(TASK);
+
+    expect(reset.count).toBe(1);
+    expect(alsoReset.count).toBe(1);
+    expect(foreign.count).toBe(0);
+    expect(entryOf(store, OTHER_TASK).dirty).toBe(true);
+  });
+
+  it('clearTask reaches every entry of the task and nothing of another task', () => {
+    const store = loaded();
+    store.applyLoaded(TASK, PATH, 'both', snapshot({ fileHash: HASH_2 }));
+    store.applyLoaded(OTHER_TASK, PATH, MODE, snapshot({ fileHash: HASH_2 }));
+
+    const unstaged = counter();
+    const both = counter();
+    const foreign = counter();
+    store.subscribeEntry(TASK, PATH, MODE, unstaged.listener);
+    store.subscribeEntry(TASK, PATH, 'both', both.listener);
+    store.subscribeEntry(OTHER_TASK, PATH, MODE, foreign.listener);
+
+    store.clearTask(TASK);
+
+    expect(unstaged.count).toBe(1);
+    expect(both.count).toBe(1);
+    expect(foreign.count).toBe(0);
+    expect(entryOf(store, OTHER_TASK).fileHash).toBe(HASH_2);
+  });
+
+  it('an unsubscribed entry listener stops hearing about the entry', () => {
+    const store = loaded();
+    const own = counter();
+    const stop = store.subscribeEntry(TASK, PATH, MODE, own.listener);
+
+    store.setDraftText(TASK, PATH, MODE, 'my draft\n');
+    expect(own.count).toBe(1);
+
+    stop();
+    store.setDraftText(TASK, PATH, MODE, 'my second draft\n');
+    store.clear(TASK, PATH, MODE);
+    expect(own.count).toBe(1);
+  });
+
+  it('two editors on the same entry both hear about it', () => {
+    const store = loaded();
+    const first = counter();
+    const second = counter();
+    store.subscribeEntry(TASK, PATH, MODE, first.listener);
+    store.subscribeEntry(TASK, PATH, MODE, second.listener);
+
+    store.setDraftText(TASK, PATH, MODE, 'my draft\n');
+
+    expect(first.count).toBe(1);
+    expect(second.count).toBe(1);
+  });
+});

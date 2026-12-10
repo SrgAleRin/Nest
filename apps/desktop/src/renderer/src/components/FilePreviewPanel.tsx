@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
 import type { FileBlameRange, FileContent, NestClient, Session } from '@nest/shared';
 import { ErrorState } from '@nest/ui';
@@ -41,7 +42,6 @@ export function previewFileLines(content: FileContent): { lines: string[]; trunc
 
 /** A prompt never carries more than this many lines of a file. */
 export const MAX_ASK_EXCERPT_LINES = 200;
-
 /**
  * The excerpt of one line range: the lines themselves, capped so a selection of
  * a whole large file cannot turn into a megabyte of prompt. The cap is stated in
@@ -62,9 +62,55 @@ export function previewLineExcerpt(
 
 const MAX_HIGHLIGHT_LINES = 4000;
 
+/**
+ * Files up to this many lines render as one block. A preview is usually a
+ * handful of lines, and the virtualizer costs more than it saves there; past
+ * the threshold only the visible window reaches the DOM.
+ */
+export const VIRTUALIZE_THRESHOLD = 120;
+
+/** First-frame line height; the real one is measured and fed back in. */
+const ESTIMATED_LINE_HEIGHT = 17;
+
+/** Rows drawn beyond the viewport so a fast scroll does not show a blank edge. */
+const VIRTUAL_OVERSCAN = 20;
+
+/** `true` in the Node render the SSR tests use: there is no `document` to lay out. */
+const isServerRender = typeof document === 'undefined';
+
+/**
+ * A plausible first-frame viewport. On the client the scroll element is still
+ * `null` until commit, and without a rect the virtualizer reports no items, so
+ * the first frame would paint every line before the second frame windowed it.
+ * The real rect replaces this as soon as the scroll element is observed.
+ */
+const INITIAL_CLIENT_RECT = { width: 800, height: 600 };
+
+/** `useLayoutEffect` on the client, `useEffect` where there is nothing to lay out. */
+const useIsoLayoutEffect = isServerRender ? useEffect : useLayoutEffect;
+
+/** Shared empty list so a line without tokens keeps a stable `tokens` prop. */
+const EMPTY_TOKENS: readonly ThemedToken[] = [];
+
+/**
+ * The spacers that keep the visible virtual rows in normal flow: the first
+ * rendered row starts at `paddingTop` and the last one leaves `paddingBottom`
+ * below it, so the scroll height is the whole file while every `.code-line`
+ * stays a plain flex row. That keeps `.code-lines { min-width: max-content }`
+ * working, so long lines still scroll horizontally with no extra CSS.
+ */
+export function computeVirtualPadding(
+  items: ReadonlyArray<{ start: number; end: number }>,
+  totalSize: number,
+): { paddingTop: number; paddingBottom: number } {
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (first === undefined || last === undefined) return { paddingTop: 0, paddingBottom: 0 };
+  return { paddingTop: first.start, paddingBottom: Math.max(0, totalSize - last.end) };
+}
+
 type BlameResult = { content: FileContent } & (
-  | { ranges: FileBlameRange[]; error?: never }
-  | { ranges?: never; error: string }
+  { ranges: FileBlameRange[]; error?: never } | { ranges?: never; error: string }
 );
 
 export function FilePreviewPanel({
@@ -164,7 +210,14 @@ export function FilePreviewPanel({
   /** The line the last `+` clicked, so `Shift+click` asks about a range. */
   const lineAnchor = useRef<number | null>(null);
   const [askRange, setAskRange] = useState<{ start: number; end: number } | null>(null);
-  const lines = useMemo(() => (content === null ? [] : previewFileLines(content).lines), [content]);
+  // Split the file once and hand the result to `FilePreview`; both the excerpt
+  // and the rows must read the same lines, and a second split could drift.
+  const parsed = useMemo(
+    () =>
+      content === null ? { lines: [] as string[], truncated: false } : previewFileLines(content),
+    [content],
+  );
+  const lines = parsed.lines;
 
   // Another file starts a new selection: the anchor of the old one means nothing
   // here, even though the panel is normally remounted per target.
@@ -263,6 +316,7 @@ export function FilePreviewPanel({
           content={content}
           path={path}
           blame={blame?.ranges}
+          parsedLines={parsed}
           targetLine={targetLine}
           lineNonce={lineNonce}
           onAskLine={askAgent === null ? undefined : openLine}
@@ -282,6 +336,7 @@ export function FilePreview({
   content,
   path,
   blame,
+  parsedLines,
   targetLine = null,
   lineNonce = 0,
   onAskLine,
@@ -290,6 +345,12 @@ export function FilePreview({
   content: FileContent;
   path: string;
   blame: FileBlameRange[] | undefined;
+  /**
+   * The already-split lines, when `FilePreviewPanel` split them for the `Ask
+   * Agent` excerpt: reusing them avoids splitting the file twice. `FilePreview`
+   * still works standalone and splits `content` itself when absent.
+   */
+  parsedLines?: { lines: string[]; truncated: boolean };
   targetLine?: number | null;
   lineNonce?: number;
   /**
@@ -301,16 +362,56 @@ export function FilePreview({
   selectedRange?: { start: number; end: number } | null;
 }) {
   const previewRef = useRef<HTMLDivElement | null>(null);
-  const { lines, truncated } = useMemo(() => previewFileLines(content), [content]);
+  const { lines, truncated } = useMemo(
+    () => parsedLines ?? previewFileLines(content),
+    [parsedLines, content],
+  );
   const activeLine = clampPreviewLine(targetLine, lines.length);
+  const virtualEnable = lines.length > VIRTUALIZE_THRESHOLD;
 
-  useEffect(() => {
+  // The line height scales with `--text-scale`, so the estimate starts at the
+  // default and the calibration effect below replaces it with the measured one.
+  const lineHeightRef = useRef(ESTIMATED_LINE_HEIGHT);
+  const virtualizer = useVirtualizer({
+    count: virtualEnable ? lines.length : 0,
+    getScrollElement: () => previewRef.current,
+    estimateSize: () => lineHeightRef.current,
+    overscan: VIRTUAL_OVERSCAN,
+    // On the client this gives `getVirtualItems()` a bounded window on frame 1,
+    // before the scroll element exists, so a 4000-line file never paints 4000
+    // rows. In the Node render the SSR tests use there is no `document`, so the
+    // default zero rect keeps the list empty and every line still renders.
+    ...(isServerRender ? {} : { initialRect: INITIAL_CLIENT_RECT }),
+  });
+
+  // Measure one rendered row before the jump below so padding and
+  // `scrollToIndex` use the real line height at every font size and density,
+  // not just the estimate. Declared (and layout-timed) first so it runs before
+  // the scroll effect in the same commit.
+  useIsoLayoutEffect(() => {
+    if (!virtualEnable) return;
+    const row = previewRef.current?.querySelector<HTMLElement>('.code-line');
+    const height = row?.getBoundingClientRect().height ?? 0;
+    if (height > 0 && Math.abs(height - lineHeightRef.current) > 0.5) {
+      lineHeightRef.current = height;
+      virtualizer.measure();
+    }
+  });
+
+  useIsoLayoutEffect(() => {
     if (activeLine === null) return;
+    // A virtualized row may not be in the DOM yet, so ask the virtualizer to
+    // jump: it also fixes targets far past the initial window.
+    if (virtualEnable) {
+      virtualizer.scrollToIndex(activeLine - 1, { align: 'center' });
+      return;
+    }
     const container = previewRef.current;
     if (!container) return;
     const row = container.querySelector<HTMLElement>(`.code-line[data-line="${activeLine}"]`);
     row?.scrollIntoView({ block: 'center' });
-  }, [activeLine, lineNonce]);
+  }, [activeLine, lineNonce, virtualEnable, virtualizer]);
+
   const attribution = useMemo(() => {
     if (!blame?.length) return null;
     const rows: (FileBlameRange | undefined)[] = Array(lines.length);
@@ -355,51 +456,43 @@ export function FilePreview({
   const tokens = highlighted?.lines === lines ? highlighted.tokens : null;
   const tokenLines = tokens && tokens.length === lines.length ? tokens : null;
 
+  const renderLine = (index: number) => {
+    const lineNumber = index + 1;
+    return (
+      <CodeLineRow
+        key={index}
+        lineNumber={lineNumber}
+        text={lines[index] ?? ''}
+        tokens={tokenLines ? (tokenLines[index] ?? EMPTY_TOKENS) : null}
+        highlighted={activeLine === lineNumber}
+        inRange={
+          selectedRange !== null &&
+          lineNumber >= Math.min(selectedRange.start, selectedRange.end) &&
+          lineNumber <= Math.max(selectedRange.start, selectedRange.end)
+        }
+        showBlame={attribution !== null}
+        blameRange={attribution ? attribution[index] : undefined}
+        onAskLine={onAskLine}
+      />
+    );
+  };
+
+  // Virtualize only on the client once the scroll element exists; in SSR (no
+  // DOM) or for a small file every line is drawn, so the markup is unchanged.
+  const virtualItems = virtualEnable ? virtualizer.getVirtualItems() : [];
+  const windowed = virtualItems.length > 0;
+  const { paddingTop, paddingBottom } = windowed
+    ? computeVirtualPadding(virtualItems, virtualizer.getTotalSize())
+    : { paddingTop: 0, paddingBottom: 0 };
+
   return (
     <div className="files-preview" ref={previewRef}>
       <div className="code-lines">
-        {lines.map((line, index) => {
-          const lineNumber = index + 1;
-          const highlightedLine = activeLine === lineNumber;
-          const inRange =
-            selectedRange !== null &&
-            lineNumber >= Math.min(selectedRange.start, selectedRange.end) &&
-            lineNumber <= Math.max(selectedRange.start, selectedRange.end);
-          return (
-            <div
-              className={`code-line${highlightedLine ? ' code-line-target' : ''}${
-                inRange ? ' code-line-ask-range' : ''
-              }`}
-              data-line={lineNumber}
-              key={index}
-            >
-              {onAskLine ? (
-                <button
-                  type="button"
-                  className="code-ask-btn"
-                  data-testid="file-line-ask"
-                  data-line={lineNumber}
-                  aria-label={`Ask agent about line ${lineNumber}`}
-                  title="Ask agent about this line (Shift+click to select a range)"
-                  onClick={(event) => onAskLine(lineNumber, event.shiftKey)}
-                >
-                  <PlusIcon size={12} />
-                </button>
-              ) : null}
-              {attribution ? <BlameLabel range={attribution[index]} /> : null}
-              <span className="code-num">{lineNumber}</span>
-              <span className="code-text">
-                {tokenLines
-                  ? (tokenLines[index] ?? []).map((token, tokenIndex) => (
-                      <span key={tokenIndex} style={tokenStyle(token)}>
-                        {token.content}
-                      </span>
-                    ))
-                  : line || ' '}
-              </span>
-            </div>
-          );
-        })}
+        {windowed ? <div style={{ height: paddingTop }} aria-hidden /> : null}
+        {windowed
+          ? virtualItems.map((item) => renderLine(item.index))
+          : lines.map((_line, index) => renderLine(index))}
+        {windowed ? <div style={{ height: paddingBottom }} aria-hidden /> : null}
       </div>
       {content.truncated ? <div className="files-note">Preview truncated.</div> : null}
       {truncated ? (
@@ -408,6 +501,64 @@ export function FilePreview({
     </div>
   );
 }
+
+/**
+ * One preview line. Memoized so a new selection (the `Ask Agent` range) only
+ * repaints the rows whose own props changed instead of every visible line.
+ */
+const CodeLineRow = memo(function CodeLineRow({
+  lineNumber,
+  text,
+  tokens,
+  highlighted,
+  inRange,
+  showBlame,
+  blameRange,
+  onAskLine,
+}: {
+  lineNumber: number;
+  text: string;
+  tokens: readonly ThemedToken[] | null;
+  highlighted: boolean;
+  inRange: boolean;
+  showBlame: boolean;
+  blameRange: FileBlameRange | undefined;
+  onAskLine?: ((lineNumber: number, extend: boolean) => void) | undefined;
+}) {
+  return (
+    <div
+      className={`code-line${highlighted ? ' code-line-target' : ''}${
+        inRange ? ' code-line-ask-range' : ''
+      }`}
+      data-line={lineNumber}
+    >
+      {onAskLine ? (
+        <button
+          type="button"
+          className="code-ask-btn"
+          data-testid="file-line-ask"
+          data-line={lineNumber}
+          aria-label={`Ask agent about line ${lineNumber}`}
+          title="Ask agent about this line (Shift+click to select a range)"
+          onClick={(event) => onAskLine(lineNumber, event.shiftKey)}
+        >
+          <PlusIcon size={12} />
+        </button>
+      ) : null}
+      {showBlame ? <BlameLabel range={blameRange} /> : null}
+      <span className="code-num">{lineNumber}</span>
+      <span className="code-text">
+        {tokens
+          ? tokens.map((token, tokenIndex) => (
+              <span key={tokenIndex} style={tokenStyle(token)}>
+                {token.content}
+              </span>
+            ))
+          : text || ' '}
+      </span>
+    </div>
+  );
+});
 
 function BlameLabel({ range }: { range: FileBlameRange | undefined }) {
   const commit = range?.commit;

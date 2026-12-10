@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { lstat, readFile, realpath } from 'node:fs/promises';
+import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_DIFF_MODE, isProtectedBranch } from '@nest/shared';
 import type {
@@ -2573,42 +2573,125 @@ async function countUntracked(files: GitFile[], cwd: string): Promise<void> {
   );
 }
 
+/** An untracked file that passed the size cap and the binary sniff. */
+interface UntrackedText {
+  handle: FileHandle;
+  /** Size from `stat`, never above `MAX_UNTRACKED_BYTES`. */
+  size: number;
+  /** The checked head of the file: its first bytes, NUL-free. */
+  head: Buffer;
+}
+
+/**
+ * Reads up to `length` bytes at `position`, because one `read` may return fewer
+ * than asked for (a short read is not an end of file). The returned buffer holds
+ * only the bytes that actually arrived.
+ */
+async function readFully(handle: FileHandle, length: number, position: number): Promise<Buffer> {
+  const buffer = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    const { bytesRead } = await handle.read(buffer, offset, length - offset, position + offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  return buffer.subarray(0, offset);
+}
+
+/**
+ * Opens an untracked file and decides whether the diff may carry it as text.
+ *
+ * The size comes from `stat` and the NUL sniff from one bounded read, so a
+ * 500 MB build artifact or a database dump is never loaded only to be thrown
+ * away. The caller owns the returned handle and closes it; a refusal leaves
+ * nothing open, and any error is a refusal.
+ */
+async function openUntrackedText(absolutePath: string): Promise<UntrackedText | null> {
+  const handle = await open(absolutePath, 'r').catch(() => null);
+  if (handle === null) return null;
+  let taken = false;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > MAX_UNTRACKED_BYTES) return null;
+    const head = await readFully(handle, Math.min(info.size, BINARY_CHECK_BYTES), 0);
+    // A NUL byte in this window is what makes git call the file binary, and the
+    // rest of the file is then not read at all.
+    if (head.includes(0)) return null;
+    taken = true;
+    return { handle, size: info.size, head };
+  } catch {
+    return null;
+  } finally {
+    if (!taken) await handle.close().catch(() => {});
+  }
+}
+
+/** Bytes of an untracked text file, or null when git would not diff it. */
+async function readUntrackedTextBuffer(absolutePath: string): Promise<Buffer | null> {
+  const opened = await openUntrackedText(absolutePath);
+  if (opened === null) return null;
+  try {
+    if (opened.size <= opened.head.length) return opened.head;
+    const rest = await readFully(
+      opened.handle,
+      opened.size - opened.head.length,
+      opened.head.length,
+    );
+    return Buffer.concat([opened.head, rest]);
+  } catch {
+    return null;
+  } finally {
+    await opened.handle.close().catch(() => {});
+  }
+}
+
+/**
+ * Lines of a file the way the diff counts them: a line ends at `\n`, a CRLF
+ * ending counts once, a trailing newline adds no empty line, and a file that is
+ * nothing but one line ending has none. Counting the bytes directly gives the
+ * same numbers without the two strings the text normalization allocated.
+ */
+function countBufferLines(buffer: Buffer): number {
+  let newlines = 0;
+  let crlfPairs = 0;
+  for (let index = 0; index < buffer.length; index += 1) {
+    if (buffer[index] !== 0x0a) continue;
+    newlines += 1;
+    if (index > 0 && buffer[index - 1] === 0x0d) crlfPairs += 1;
+  }
+  const finalNewline = buffer.length > 0 && buffer[buffer.length - 1] === 0x0a;
+  // A lone `\r` stays a character, so the body is the file less one byte per
+  // CRLF pair and less the final newline the count drops.
+  const bodyLength = buffer.length - crlfPairs - (finalNewline ? 1 : 0);
+  const lines = newlines - (finalNewline ? 1 : 0);
+  return lines + (bodyLength > 0 ? 1 : 0);
+}
+
 async function countLines(
   absolutePath: string,
 ): Promise<{ additions: number; deletions: number } | null> {
-  try {
-    const buffer = await readFile(absolutePath);
-    if (buffer.byteLength > MAX_UNTRACKED_BYTES) return null;
-    if (buffer.subarray(0, BINARY_CHECK_BYTES).includes(0)) return null;
-    const normalized = buffer.toString('utf8').replace(/\r\n/g, '\n');
-    const body = normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized;
-    return { additions: body.length === 0 ? 0 : body.split('\n').length, deletions: 0 };
-  } catch {
-    return null;
-  }
+  const buffer = await readUntrackedTextBuffer(absolutePath);
+  if (buffer === null) return null;
+  return { additions: countBufferLines(buffer), deletions: 0 };
 }
 
 /**
  * Whether an untracked file reaches the diff at all: a regular file within the
  * size cap, without the NUL byte that makes git call it binary. The same rule
- * `buildUntrackedFile` applies, stated without building the patch.
+ * `buildUntrackedFile` applies, stated without building the patch: the size and
+ * the sniff settle it, so the rest of the file is not read at all.
  */
 async function isDiffableFile(cwd: string, filePath: string): Promise<boolean> {
-  const buffer = await readFile(path.join(cwd, filePath)).catch(() => null);
-  if (buffer === null || buffer.byteLength > MAX_UNTRACKED_BYTES) return false;
-  return !buffer.subarray(0, BINARY_CHECK_BYTES).includes(0);
+  const opened = await openUntrackedText(path.join(cwd, filePath));
+  if (opened === null) return false;
+  await opened.handle.close().catch(() => {});
+  return true;
 }
 
 async function buildUntrackedFile(repoPath: string, filePath: string): Promise<DiffFile | null> {
-  const absolute = path.join(repoPath, filePath);
-  try {
-    const buffer = await readFile(absolute);
-    if (buffer.byteLength > MAX_UNTRACKED_BYTES) return null;
-    if (buffer.subarray(0, BINARY_CHECK_BYTES).includes(0)) return null;
-    return buildUntrackedDiff(filePath, buffer.toString('utf8'));
-  } catch {
-    return null;
-  }
+  const buffer = await readUntrackedTextBuffer(path.join(repoPath, filePath));
+  if (buffer === null) return null;
+  return buildUntrackedDiff(filePath, buffer.toString('utf8'));
 }
 
 /** True when the index holds an unmerged entry for this path. */

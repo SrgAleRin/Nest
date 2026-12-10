@@ -306,6 +306,79 @@ describe('settings service', () => {
     db.close();
   });
 
+  it('caches the row and hands out a clone a caller may mutate', () => {
+    const { db, settings } = openSettings('cache.db');
+
+    const first = settings.get();
+    expect(settings.get()).toEqual(first);
+
+    // Mutating a returned row must not reach the cache or the next caller.
+    first.customCommand = 'tampered';
+    first.disabledHarnesses.push('claude');
+    first.harnessArgs.claude = '--model opus';
+    first.terminal.fontSize = 30;
+    first.terminal.colorOverrides = { background: '#000000' };
+    first.diffAppearance.fontSize = 30;
+
+    const second = settings.get();
+    expect(second.customCommand).toBe('');
+    expect(second.disabledHarnesses).toEqual([]);
+    expect(second.harnessArgs).toEqual({});
+    expect(second.terminal.fontSize).toBe(DEFAULT_SETTINGS.terminal.fontSize);
+    expect(second.terminal).not.toHaveProperty('colorOverrides');
+    expect(second.diffAppearance).toEqual(DEFAULT_SETTINGS.diffAppearance);
+    // A cached read is still the same value, not the same object.
+    expect(settings.get()).not.toBe(settings.get());
+    db.close();
+  });
+
+  it('returns a clone from update and re-reads after a direct row write', () => {
+    const { db, settings } = openSettings('cache-update.db');
+    const updated = settings.update({
+      customCommand: 'agent',
+      disabledHarnesses: ['fake'],
+      harnessArgs: { claude: '--model opus' },
+    });
+    expect(settings.get()).toMatchObject({ customCommand: 'agent', disabledHarnesses: ['fake'] });
+
+    // The row `update()` returned is a copy: it cannot corrupt the cache.
+    updated.disabledHarnesses.push('codex');
+    updated.harnessArgs.codex = '--fast';
+    expect(settings.get().disabledHarnesses).toEqual(['fake']);
+    expect(settings.get().harnessArgs).toEqual({ claude: '--model opus' });
+
+    // A write that bypasses the service is still seen: the row changed, so
+    // the cached copy is dropped instead of answered from memory.
+    db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(
+      JSON.stringify({ disabledHarnesses: ['claude'], customCommand: 'other' }),
+      'app',
+    );
+    expect(settings.get()).toMatchObject({ customCommand: 'other', disabledHarnesses: ['claude'] });
+
+    // The same holds for a row removed behind the service's back.
+    db.prepare('DELETE FROM settings WHERE key = ?').run('app');
+    expect(settings.get()).toEqual(DEFAULT_SETTINGS);
+    db.close();
+  });
+
+  it('invalidates on demand and keeps serving the row', () => {
+    const { db, settings } = openSettings('cache-invalidate.db');
+    settings.update({ customCommand: 'agent' });
+    settings.invalidate();
+    expect(settings.get().customCommand).toBe('agent');
+    expect(settings.update({ customCommand: '' }).customCommand).toBe('');
+    db.close();
+  });
+
+  it('does not hand the default settings object to a caller', () => {
+    const { db, settings } = openSettings('cache-defaults.db');
+    const loaded = settings.get();
+    expect(loaded).toEqual(DEFAULT_SETTINGS);
+    loaded.terminal.cursorBlink = !DEFAULT_SETTINGS.terminal.cursorBlink;
+    expect(settings.get().terminal.cursorBlink).toBe(DEFAULT_SETTINGS.terminal.cursorBlink);
+    db.close();
+  });
+
   it('rejects unknown harness ids', () => {
     const { db, settings } = openSettings('invalid.db');
     expect(() => settings.update({ disabledHarnesses: ['nope' as 'claude'] })).toThrow();

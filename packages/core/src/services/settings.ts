@@ -90,9 +90,61 @@ export function resolveWorktreeParent(options: {
  * rows written by an older build.
  */
 export class SettingsService {
-  constructor(private readonly db: Db) {}
+  /**
+   * The normalized row, kept so `get()` does not parse and validate the stored
+   * JSON on every call: the startup path and the update service ask for the
+   * settings many times a second. Callers only ever see a clone.
+   */
+  private cached: AppSettings | null = null;
+  /**
+   * `total_changes()` of this connection when `cached` was filled. Any write,
+   * ours or one made directly through the `Db` (a hand-edited row, a test),
+   * moves the counter on, so a stale entry is never handed out.
+   */
+  private cachedAt = -1;
+  private readonly changeCount: () => number;
+
+  constructor(private readonly db: Db) {
+    // Prepared once: `SELECT total_changes()` is far cheaper than the row read,
+    // the JSON parse and the schema pass it saves.
+    const statement = db.prepare('SELECT total_changes() AS total');
+    this.changeCount = () => Number((statement.get() as { total: number }).total ?? 0);
+  }
 
   get(): AppSettings {
+    const marker = this.changeCount();
+    if (this.cached && marker === this.cachedAt) return cloneSettings(this.cached);
+
+    const loaded = this.load();
+    this.cached = loaded;
+    this.cachedAt = marker;
+    return cloneSettings(loaded);
+  }
+
+  /** Drops the cached row, for a row changed behind the service's back. */
+  invalidate(): void {
+    this.cached = null;
+    this.cachedAt = -1;
+  }
+
+  update(patch: AppSettingsPatch): AppSettings {
+    const defined = Object.fromEntries(
+      Object.entries(patch).filter(([, value]) => value !== undefined),
+    );
+    const next = normalize(AppSettingsSchema.parse({ ...this.get(), ...defined }));
+    this.db
+      .prepare(
+        `INSERT INTO settings (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(SETTINGS_KEY, JSON.stringify(next));
+    this.cached = next;
+    this.cachedAt = this.changeCount();
+    return cloneSettings(next);
+  }
+
+  /** Reads and normalizes the stored row; the cache lives in `get()`. */
+  private load(): AppSettings {
     const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(SETTINGS_KEY) as
       { value: string } | undefined;
     if (!row) return cloneDefaults();
@@ -111,20 +163,24 @@ export class SettingsService {
     const result = AppSettingsSchema.safeParse(upgradeLegacyRow(parsed));
     return result.success ? normalize(result.data) : cloneDefaults();
   }
+}
 
-  update(patch: AppSettingsPatch): AppSettings {
-    const defined = Object.fromEntries(
-      Object.entries(patch).filter(([, value]) => value !== undefined),
-    );
-    const next = normalize(AppSettingsSchema.parse({ ...this.get(), ...defined }));
-    this.db
-      .prepare(
-        `INSERT INTO settings (key, value) VALUES (?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-      )
-      .run(SETTINGS_KEY, JSON.stringify(next));
-    return next;
-  }
+/**
+ * A copy safe to hand to a caller: the nested objects a patch may replace are
+ * duplicated too, so mutating a returned `terminal` cannot corrupt the cache.
+ */
+function cloneSettings(settings: AppSettings): AppSettings {
+  const { colorOverrides } = settings.terminal;
+  return {
+    ...settings,
+    disabledHarnesses: [...settings.disabledHarnesses],
+    harnessArgs: { ...settings.harnessArgs },
+    terminal: {
+      ...settings.terminal,
+      ...(colorOverrides ? { colorOverrides: { ...colorOverrides } } : {}),
+    },
+    diffAppearance: { ...settings.diffAppearance },
+  };
 }
 
 function cloneDefaults(): AppSettings {

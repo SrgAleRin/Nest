@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   HarnessConversation,
   HarnessProfile,
@@ -252,62 +252,76 @@ export function CenterPane(props: CenterPaneProps) {
    * the user reviews the block, adds a note, or presses Enter themselves. A
    * send to another tab also switches to it, so the pasted text is in view.
    */
-  const quickSendSelection = (
-    selection: AskTerminalSelectionContext,
-    target: Session,
-    options: { sameSession: boolean },
-  ): Promise<boolean> => {
-    if (taskId === null) return Promise.resolve(false);
-    const prompt = formatQuickTerminalExcerpt(
-      { sourceLabel: selection.sourceLabel, excerpt: selection.excerpt },
-      { sameSession: options.sameSession },
-    );
-    // A whitespace-only selection has nothing worth quoting.
-    if (prompt.trim().length === 0) return Promise.resolve(false);
-    const targetName = labels.displayNames[target.id] ?? target.title;
-    return props.client
-      .invoke('sessions.askAgent', {
-        taskId,
-        sessionId: target.id,
-        prompt,
-        // Paste only: the agent input shows the block, nothing is submitted.
-        submit: false,
-      })
-      .then(() => {
-        if (!options.sameSession) {
-          props.onSelectSession(target.id);
-          props.onActivateSurface('terminal');
-        } else {
-          setSelectionClearNonce((value) => value + 1);
-        }
-        props.onNotify?.(
-          'info',
-          options.sameSession ? 'Inserted selection into input' : `Pasted into ${targetName}`,
-        );
-        return true;
-      })
-      .catch((error) => {
-        props.onError(errorMessage(error));
-        return false;
-      });
-  };
+  const quickSendSelection = useCallback(
+    (
+      selection: AskTerminalSelectionContext,
+      target: Session,
+      options: { sameSession: boolean },
+    ): Promise<boolean> => {
+      if (taskId === null) return Promise.resolve(false);
+      const prompt = formatQuickTerminalExcerpt(
+        { sourceLabel: selection.sourceLabel, excerpt: selection.excerpt },
+        { sameSession: options.sameSession },
+      );
+      // A whitespace-only selection has nothing worth quoting.
+      if (prompt.trim().length === 0) return Promise.resolve(false);
+      const targetName = labels.displayNames[target.id] ?? target.title;
+      return props.client
+        .invoke('sessions.askAgent', {
+          taskId,
+          sessionId: target.id,
+          prompt,
+          // Paste only: the agent input shows the block, nothing is submitted.
+          submit: false,
+        })
+        .then(() => {
+          if (!options.sameSession) {
+            props.onSelectSession(target.id);
+            props.onActivateSurface('terminal');
+          } else {
+            setSelectionClearNonce((value) => value + 1);
+          }
+          props.onNotify?.(
+            'info',
+            options.sameSession ? 'Inserted selection into input' : `Pasted into ${targetName}`,
+          );
+          return true;
+        })
+        .catch((error) => {
+          props.onError(errorMessage(error));
+          return false;
+        });
+    },
+    [
+      labels.displayNames,
+      props.client,
+      props.onActivateSurface,
+      props.onError,
+      props.onNotify,
+      props.onSelectSession,
+      taskId,
+    ],
+  );
 
   /**
    * A view reports its selection; only the active one does. A stale `null` from
    * a view that is not the source of the current text never clears it.
    */
-  const handleSelectionChange = (sessionId: string, text: string | null): void => {
+  const handleSelectionChange = useCallback((sessionId: string, text: string | null): void => {
     setActiveSelection((previous) => {
       if (text === null || text.trim().length === 0) {
         return previous !== null && previous.sessionId === sessionId ? null : previous;
       }
       return { sessionId, text };
     });
-  };
+  }, []);
 
-  const openTerminalSelection = (selection: AskTerminalSelectionContext): void => {
-    askAgent.open({ kind: 'terminal-selection', selection });
-  };
+  const openTerminalSelection = useCallback(
+    (selection: AskTerminalSelectionContext): void => {
+      askAgent.open({ kind: 'terminal-selection', selection });
+    },
+    [askAgent.open],
+  );
 
   const closeTab = (tab: CenterTabId): void => {
     if (tab === 'conflict' && conflictDraft.dirty) {

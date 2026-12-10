@@ -10,6 +10,10 @@ export function openDatabase(dbPath: string): Db {
   mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
+  // WAL plus NORMAL keeps a commit durable across an app crash (only an OS
+  // crash may lose the last transactions) and skips the per-commit fsync of
+  // FULL, which the per-session status writes would pay for constantly.
+  db.exec('PRAGMA synchronous = NORMAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
   return db;

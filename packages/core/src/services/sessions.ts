@@ -30,7 +30,7 @@ import {
 import { HarnessRegistry } from '../harness/registry.js';
 import { TerminalAttention } from '../harness/terminalAttention.js';
 import { stopSessionsAndWait, type SessionStopper, type StopSessionsOptions } from './lifecycle.js';
-import { toSession, type SessionRow } from './rows.js';
+import { toSession, type SessionMetaRow } from './rows.js';
 import type { TaskService } from './tasks.js';
 
 /**
@@ -53,6 +53,22 @@ export interface AskAgentInput {
 
 const MAX_SCROLLBACK = 4 * 1024 * 1024;
 const MAX_PROCESS_OUTPUT = 64 * 1024;
+
+/**
+ * Columns `toSession()` reads. `scrollback` is deliberately absent: it holds up
+ * to `MAX_SCROLLBACK` characters, and a tab strip that asks for it on every
+ * list would move megabytes per keystroke. `snapshot()` is the only reader.
+ */
+const SESSION_META_COLUMNS = `id, task_id, harness_id, title, title_source, status, cwd,
+  exit_code, stream_position, resume_on_start, stop_requested, harness_session_id,
+  resume_mode, sort_order, created_at, updated_at`;
+
+/** Hot statements, prepared once per service: `DatabaseSync` stays open for its life. */
+const SQL_SESSION_META_BY_ID = `SELECT ${SESSION_META_COLUMNS} FROM sessions WHERE id = ?`;
+const SQL_SESSION_STATUS_BY_ID = 'UPDATE sessions SET status = ? WHERE id = ?';
+const SQL_SCROLLBACK_BY_ID =
+  'UPDATE sessions SET scrollback = ?, stream_position = ?, updated_at = ? WHERE id = ?';
+
 const IDLE_AFTER_MS = 2000;
 const DISCOVERY_DELAYS = [1000, 2500, 5000, 10_000];
 const DISCOVERY_NUDGE_MS = 1500;
@@ -165,10 +181,18 @@ interface DiscoveryState {
 interface Runtime {
   pty: PtyProcess;
   taskId: string;
-  buffer: string;
+  /**
+   * Bounded history of the session stream as the chunks the PTY delivered.
+   * Chunks below `bufferHead` are already dropped; `bufferHead` exists so the
+   * trim is an O(1) index bump instead of an `Array.shift()` per chunk.
+   */
+  bufferChunks: string[];
+  /** UTF-16 units held by `bufferChunks[bufferHead..]`. */
+  bufferBytes: number;
+  bufferHead: number;
   /**
    * End of the output stream: UTF-16 units appended over the whole life of the
-   * session, including parts already dropped from `buffer` or from the
+   * session, including parts already dropped from the buffer or from the
    * snapshot. Monotonic, and the only clock that orders chunks against the
    * scrollback snapshot.
    */
@@ -234,6 +258,12 @@ export interface StartSessionInput {
 
 export class SessionService {
   private readonly runtimes = new Map<string, Runtime>();
+  /**
+   * Prepared statements by SQL text. Safe because the database object lives as
+   * long as the service; a test that closes it under a cached statement fails
+   * exactly where `db.prepare` would, with the same error.
+   */
+  private readonly statements = new Map<string, ReturnType<Db['prepare']>>();
   private readonly spawnPty: SpawnPty;
   private readonly snapshotIntervalMs: number;
   private readonly snapshotBytes: number;
@@ -269,10 +299,12 @@ export class SessionService {
     // before it existed all share 0 and keep their creation order.
     const order = 'ORDER BY sort_order ASC, created_at ASC, id ASC';
     const rows = taskId
-      ? (this.db
-          .prepare(`SELECT * FROM sessions WHERE task_id = ? ${order}`)
-          .all(taskId) as unknown as SessionRow[])
-      : (this.db.prepare(`SELECT * FROM sessions ${order}`).all() as unknown as SessionRow[]);
+      ? (this.stmt(`SELECT ${SESSION_META_COLUMNS} FROM sessions WHERE task_id = ? ${order}`).all(
+          taskId,
+        ) as unknown as SessionMetaRow[])
+      : (this.stmt(
+          `SELECT ${SESSION_META_COLUMNS} FROM sessions ${order}`,
+        ).all() as unknown as SessionMetaRow[]);
     return rows.map(toSession);
   }
 
@@ -332,8 +364,7 @@ export class SessionService {
   }
 
   get(sessionId: string): Session {
-    const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId) as
-      SessionRow | undefined;
+    const row = this.stmt(SQL_SESSION_META_BY_ID).get(sessionId) as SessionMetaRow | undefined;
     if (!row) throw new NestError('session_not_found', `Session ${sessionId} was not found`);
     return toSession(row);
   }
@@ -817,7 +848,9 @@ export class SessionService {
     const runtime: Runtime = {
       pty: child,
       taskId: input.taskId,
-      buffer: input.initialBuffer,
+      bufferChunks: input.initialBuffer.length > 0 ? [input.initialBuffer] : [],
+      bufferBytes: input.initialBuffer.length,
+      bufferHead: 0,
       position: input.initialPosition,
       pending: [],
       pendingBytes: 0,
@@ -855,7 +888,11 @@ export class SessionService {
       if (!active.stopping && attention?.push(data)) {
         this.emit({ type: 'session:attention', sessionId });
       }
-      active.processOutput = (active.processOutput + data).slice(0, MAX_PROCESS_OUTPUT);
+      // The evidence buffer is bounded: once full, later output cannot add
+      // anything to it, so the concatenation is skipped entirely.
+      if (active.processOutput.length < MAX_PROCESS_OUTPUT) {
+        active.processOutput = (active.processOutput + data).slice(0, MAX_PROCESS_OUTPUT);
+      }
       if (active.status === 'starting' || active.status === 'idle') {
         this.setPtyActivity(sessionId, 'running');
         active.status = 'running';
@@ -903,7 +940,8 @@ export class SessionService {
       // the full scrollback regardless of the periodic snapshot cap.
       this.clearOutputTimers(active);
       this.flushOutput(sessionId, active);
-      this.persistScrollback(sessionId, active.buffer, active.position);
+      const buffer = this.readBuffer(active);
+      this.persistScrollback(sessionId, buffer, active.position);
       this.runtimes.delete(sessionId);
       this.setStatus(sessionId, status, exitCode);
     });
@@ -1190,10 +1228,10 @@ export class SessionService {
   /** Output snapshot plus the stream position it covers. */
   snapshot(sessionId: string): SessionSnapshot {
     const runtime = this.runtimes.get(sessionId);
-    if (runtime) return { data: runtime.buffer, position: runtime.position };
-    const row = this.db
-      .prepare('SELECT scrollback, stream_position FROM sessions WHERE id = ?')
-      .get(sessionId) as { scrollback: string; stream_position: number } | undefined;
+    if (runtime) return { data: this.readBuffer(runtime), position: runtime.position };
+    const row = this.stmt('SELECT scrollback, stream_position FROM sessions WHERE id = ?').get(
+      sessionId,
+    ) as { scrollback: string; stream_position: number } | undefined;
     return { data: row?.scrollback ?? '', position: Number(row?.stream_position ?? 0) };
   }
 
@@ -1249,7 +1287,7 @@ export class SessionService {
       if (runtime.idleTimer) clearTimeout(runtime.idleTimer);
       this.clearOutputTimers(runtime);
       this.stopDiscovery(runtime);
-      this.persistScrollback(id, runtime.buffer, runtime.position);
+      this.persistScrollback(id, this.readBuffer(runtime), runtime.position);
       if (runtime.stopping) {
         // The user stopped this session before Quit. It stays finished: no
         // resume flag, and the status is settled here because onExit may not
@@ -1580,11 +1618,12 @@ export class SessionService {
   }
 
   private persistScrollback(sessionId: string, buffer: string, position: number): void {
-    this.db
-      .prepare(
-        `UPDATE sessions SET scrollback = ?, stream_position = ?, updated_at = ? WHERE id = ?`,
-      )
-      .run(buffer.slice(-MAX_SCROLLBACK), position, nowIso(), sessionId);
+    this.stmt(SQL_SCROLLBACK_BY_ID).run(
+      buffer.slice(-MAX_SCROLLBACK),
+      position,
+      nowIso(),
+      sessionId,
+    );
   }
 
   /**
@@ -1593,9 +1632,11 @@ export class SessionService {
    * only in memory.
    */
   private persistSnapshot(sessionId: string, runtime: Runtime): void {
-    const limit = this.snapshotBytes;
-    const tail = runtime.buffer.length > limit ? runtime.buffer.slice(-limit) : runtime.buffer;
-    this.persistScrollback(sessionId, tail, runtime.position);
+    this.persistScrollback(
+      sessionId,
+      this.readBuffer(runtime, this.snapshotBytes),
+      runtime.position,
+    );
     runtime.dirty = false;
   }
 
@@ -1618,7 +1659,7 @@ export class SessionService {
    */
   private appendOutput(sessionId: string, runtime: Runtime, data: string): void {
     if (data.length === 0) return;
-    runtime.buffer = (runtime.buffer + data).slice(-MAX_SCROLLBACK);
+    this.appendBuffer(runtime, data);
     runtime.position += data.length;
     runtime.dirty = true;
     runtime.pending.push(data);
@@ -1635,6 +1676,76 @@ export class SessionService {
     }, DATA_BATCH_INTERVAL_MS);
     timer.unref();
     runtime.flushTimer = timer;
+  }
+
+  /**
+   * Adds one chunk to the bounded buffer, dropping whole or partial head chunks
+   * so the joined text stays exactly the last `MAX_SCROLLBACK` units, the same
+   * window a string concatenation and `slice(-MAX_SCROLLBACK)` would produce.
+   */
+  private appendBuffer(runtime: Runtime, data: string): void {
+    if (data.length >= MAX_SCROLLBACK) {
+      // One chunk already covers the whole window; older chunks are dead.
+      runtime.bufferChunks = [data.slice(-MAX_SCROLLBACK)];
+      runtime.bufferHead = 0;
+      runtime.bufferBytes = MAX_SCROLLBACK;
+      return;
+    }
+    runtime.bufferChunks.push(data);
+    runtime.bufferBytes += data.length;
+    while (runtime.bufferBytes > MAX_SCROLLBACK) {
+      const head = runtime.bufferChunks[runtime.bufferHead];
+      if (head === undefined) break;
+      const excess = runtime.bufferBytes - MAX_SCROLLBACK;
+      if (head.length <= excess) {
+        runtime.bufferHead += 1;
+        runtime.bufferBytes -= head.length;
+      } else {
+        runtime.bufferChunks[runtime.bufferHead] = head.slice(excess);
+        runtime.bufferBytes -= excess;
+      }
+    }
+    this.compactBuffer(runtime);
+  }
+
+  /** Releases the dropped head of the queue once it is worth a copy. */
+  private compactBuffer(runtime: Runtime): void {
+    if (runtime.bufferHead > 64 && runtime.bufferHead * 2 >= runtime.bufferChunks.length) {
+      runtime.bufferChunks = runtime.bufferChunks.slice(runtime.bufferHead);
+      runtime.bufferHead = 0;
+    }
+  }
+
+  /**
+   * The last `maxBytes` UTF-16 units of the buffer, or the whole buffer when
+   * omitted. A bounded read only walks the chunks it needs, so a snapshot never
+   * concatenates four megabytes to keep 256 KB.
+   */
+  private readBuffer(runtime: Runtime, maxBytes?: number): string {
+    const limit =
+      maxBytes === undefined ? runtime.bufferBytes : Math.min(maxBytes, runtime.bufferBytes);
+    if (limit <= 0) return '';
+    const parts: string[] = [];
+    let collected = 0;
+    for (let index = runtime.bufferChunks.length - 1; index >= runtime.bufferHead; index -= 1) {
+      const chunk = runtime.bufferChunks[index];
+      if (chunk === undefined) continue;
+      parts.push(chunk);
+      collected += chunk.length;
+      if (collected >= limit) break;
+    }
+    const joined = parts.reverse().join('');
+    return joined.length > limit ? joined.slice(joined.length - limit) : joined;
+  }
+
+  /** Cached prepared statement for a hot path; see `statements`. */
+  private stmt(sql: string): ReturnType<Db['prepare']> {
+    let cached = this.statements.get(sql);
+    if (!cached) {
+      cached = this.db.prepare(sql);
+      this.statements.set(sql, cached);
+    }
+    return cached;
   }
 
   /** Emits the pending chunks as one `session:data` event with its range. */
@@ -1679,7 +1790,7 @@ export class SessionService {
 
   private setPtyActivity(sessionId: string, status: 'running' | 'idle'): void {
     // PTY chatter must not move the workspace in the sidebar's recent sort.
-    this.db.prepare('UPDATE sessions SET status = ? WHERE id = ?').run(status, sessionId);
+    this.stmt(SQL_SESSION_STATUS_BY_ID).run(status, sessionId);
     this.emitSession(sessionId);
   }
 
@@ -1698,8 +1809,7 @@ export class SessionService {
   }
 
   private emitSession(sessionId: string): void {
-    const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId) as
-      SessionRow | undefined;
+    const row = this.stmt(SQL_SESSION_META_BY_ID).get(sessionId) as SessionMetaRow | undefined;
     if (row) this.emit({ type: 'session:status', session: toSession(row) });
   }
 }
