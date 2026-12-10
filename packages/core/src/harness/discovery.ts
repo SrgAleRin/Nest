@@ -15,7 +15,7 @@ import { conversationContext, openCodeContext, transcriptTurn } from './transcri
  */
 const CONTINUE_SLACK_MS = 15_000;
 
-const HEAD_BYTES = 256 * 1024;
+const HEAD_BYTES = 1024 * 1024;
 
 /** Longest tab title a discovered conversation may produce. */
 const TITLE_MAX = 60;
@@ -603,11 +603,97 @@ function capConversationTitle(value: string | undefined): string | undefined {
   return value?.slice(0, MAX_CONVERSATION_TITLE);
 }
 
+const CODEX_USER_MESSAGE_BEGIN = '## My request for Codex:';
+
+function stripCodexUserMessagePrefix(text: string): string {
+  const index = text.indexOf(CODEX_USER_MESSAGE_BEGIN);
+  if (index < 0) return text.trim();
+  return text.slice(index + CODEX_USER_MESSAGE_BEGIN.length).trim();
+}
+
 function isSyntheticInstructionText(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return true;
+  if (trimmed.startsWith('<')) return true;
+  if (/^#\s*AGENTS\.md instructions\b/i.test(trimmed)) return true;
   return (
-    text.startsWith('<') ||
-    (text.startsWith('# AGENTS.md instructions for ') && text.includes('<INSTRUCTIONS>'))
+    trimmed.startsWith(
+      'Warning: The maximum number of unified exec processes you can keep open is',
+    ) ||
+    (trimmed.startsWith('Warning: apply_patch was requested via ') &&
+      trimmed.endsWith('Use the apply_patch tool instead of exec_command.')) ||
+    trimmed.startsWith('Warning: Your account was flagged for potentially high-risk cyber activity')
   );
+}
+
+/**
+ * Codex records the human's actual prompt structurally as an `event_msg`
+ * (`payload.type = "user_message"` in older releases, or `payload.type =
+ * "item_completed"` with `item.type = "UserMessage"` in 0.153+), separate from
+ * injected `response_item` user context (AGENTS.md, environment_context, skills,
+ * hooks, warnings). Prefer those events when present so synthetic context can
+ * never masquerade as a tab title.
+ */
+function codexEventUserText(lines: string[]): string | undefined {
+  for (const line of lines) {
+    const record = parseJsonObject(line);
+    if (!record || record.type !== 'event_msg') continue;
+    const payload = asRecord(record.payload);
+    if (!payload) continue;
+
+    let raw: string | null = null;
+    if (payload.type === 'user_message' && typeof payload.message === 'string') {
+      raw = payload.message;
+    } else if (payload.type === 'item_completed') {
+      const item = asRecord(payload.item);
+      if (item?.type === 'UserMessage' && Array.isArray(item.content)) {
+        raw = item.content
+          .map(asRecord)
+          .filter(
+            (part): part is Record<string, unknown> =>
+              part !== null && ['text', 'input_text'].includes(String(part.type)),
+          )
+          .map((part) => (typeof part.text === 'string' ? part.text : ''))
+          .join('\n');
+      }
+    }
+    if (raw === null) continue;
+    const text = stripCodexUserMessagePrefix(sanitizeTerminalText(raw));
+    if (text.length > 0 && !isSyntheticInstructionText(text)) return text;
+  }
+  return undefined;
+}
+
+/**
+ * Codex may pack injected context (`# AGENTS.md instructions...`,
+ * `<environment_context>...`) and the real user text into separate `content`
+ * parts of one `response_item`, or emit synthetic user `response_item` messages
+ * before the first prompt. Filter out synthetic parts before falling back to
+ * `response_item` messages.
+ */
+function codexResponseUserText(lines: string[]): string | undefined {
+  for (const line of lines) {
+    const record = parseJsonObject(line);
+    if (!record || record.type !== 'response_item') continue;
+    const payload = asRecord(record.payload);
+    if (!payload || payload.type !== 'message' || payload.role !== 'user') continue;
+    const content = payload.content;
+    const parts: string[] = [];
+    if (typeof content === 'string') {
+      parts.push(content);
+    } else if (Array.isArray(content)) {
+      for (const item of content) {
+        const part = asRecord(item);
+        if (!part || !['text', 'input_text', 'output_text'].includes(String(part.type))) continue;
+        if (typeof part.text === 'string') parts.push(part.text);
+      }
+    }
+    const kept = parts
+      .map((part) => stripCodexUserMessagePrefix(sanitizeTerminalText(part)))
+      .filter((part) => part.length > 0 && !isSyntheticInstructionText(part));
+    if (kept.length > 0) return kept.join('\n');
+  }
+  return undefined;
 }
 
 /**
@@ -617,7 +703,11 @@ function isSyntheticInstructionText(text: string): boolean {
  * prompt and tool setup as their own events before the prompt the user typed.
  */
 function firstUserText(harnessId: HarnessId, head: string): string | undefined {
-  return firstLines(head, 100)
+  const lines = firstLines(head, 200);
+  if (harnessId === 'codex') {
+    return codexEventUserText(lines) ?? codexResponseUserText(lines);
+  }
+  return lines
     .map((line) => transcriptTurn(harnessId, line))
     .find((turn) => turn?.role === 'user' && !isSyntheticInstructionText(turn.text))?.text;
 }
@@ -634,6 +724,7 @@ function firstUserText(harnessId: HarnessId, head: string): string | undefined {
  */
 export function cleanConversationTitle(raw: string | undefined | null): string | null {
   if (!raw) return null;
+  if (isSyntheticInstructionText(raw)) return null;
   const text = collapseWhitespace(sanitizeTerminalText(raw));
   if (text.length === 0) return null;
   const title = nestPromptTitle(text) ?? text;

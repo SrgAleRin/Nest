@@ -339,4 +339,24 @@ export const migrations: Migration[] = [
       ALTER TABLE review_comments ADD COLUMN sent_session_title TEXT;
     `,
   },
+  {
+    id: 21,
+    name: 'reset_synthetic_codex_titles',
+    sql: `
+      -- Earlier builds could auto-title a Codex tab from the injected
+      -- AGENTS.md wrapper before the real user prompt was extracted. Reset
+      -- those auto titles back to the default harness label so discovery can
+      -- pick up the actual conversation title on the next resume.
+
+      UPDATE sessions
+         SET title = 'Codex', title_source = 'default'
+       WHERE harness_id = 'codex'
+         AND title_source = 'auto'
+         AND (
+           title LIKE '# AGENTS.md instructions%'
+           OR title LIKE '<environment_context>%'
+           OR title LIKE '<user_instructions>%'
+         );
+    `,
+  },
 ];

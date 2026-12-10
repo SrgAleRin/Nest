@@ -195,6 +195,56 @@ describe('baseline migration', () => {
     db.close();
   });
 
+  it('resets synthetic Codex auto titles during migration 21 without touching user titles', () => {
+    const db = openDatabase(':memory:');
+    db.exec(`
+      CREATE TABLE schema_migrations (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+    `);
+    for (const migration of migrations.filter((candidate) => candidate.id <= 20)) {
+      db.exec(migration.sql);
+      db.prepare('INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, ?, ?)').run(
+        migration.id,
+        migration.name,
+        '2026-01-01T00:00:00.000Z',
+      );
+    }
+    db.prepare('INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)').run(
+      'p1',
+      'repo',
+      'C:/repo',
+      '2026-01-01T00:00:00.000Z',
+    );
+    db.prepare(
+      `INSERT INTO tasks (id, project_id, kind, slug, title, branch, workspace_path, status, created_at, updated_at)
+       VALUES ('t1', 'p1', 'checkout', '@main', 'main', 'main', 'C:/repo', 'active', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    ).run();
+    const insert = db.prepare(
+      `INSERT INTO sessions (id, task_id, harness_id, title, title_source, status, cwd, created_at, updated_at)
+       VALUES (?, 't1', 'codex', ?, ?, 'exited', 'C:/repo', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    );
+    insert.run('s-agents', '# AGENTS.md instructions for D:\\repo <INSTRUCTIONS>…', 'auto');
+    insert.run('s-env', '<environment_context> <cwd>D:\\repo</cwd>', 'auto');
+    insert.run('s-real', 'Fix the parser crash', 'auto');
+    insert.run('s-user', '# AGENTS.md instructions custom', 'user');
+
+    migrate(db);
+
+    const rows = db
+      .prepare('SELECT id, title, title_source FROM sessions ORDER BY id')
+      .all() as Array<{ id: string; title: string; title_source: string }>;
+    expect(rows).toEqual([
+      { id: 's-agents', title: 'Codex', title_source: 'default' },
+      { id: 's-env', title: 'Codex', title_source: 'default' },
+      { id: 's-real', title: 'Fix the parser crash', title_source: 'auto' },
+      { id: 's-user', title: '# AGENTS.md instructions custom', title_source: 'user' },
+    ]);
+    db.close();
+  });
+
   it('enforces a single checkout and cascades deletes', () => {
     const db = openDatabase(':memory:');
     migrate(db);
