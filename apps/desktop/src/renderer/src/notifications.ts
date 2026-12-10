@@ -38,6 +38,37 @@ export function sessionEndEffect(input: SessionEndInput): SessionEndEffect {
   };
 }
 
+export interface SessionAttentionInput {
+  session: Pick<Session, 'id' | 'taskId' | 'title' | 'status'>;
+  task: Pick<Task, 'title' | 'branch' | 'kind'> | null;
+  /** Window is focused and visible: the user already sees the tab, so no toast. */
+  focused: boolean;
+}
+
+export interface SessionAttentionNotification {
+  title: string;
+  body: string;
+  urgent: boolean;
+}
+
+/**
+ * Policy for a session that just moved into `needs_input`: a background window
+ * raises a system toast so the user knows an agent is waiting for an answer.
+ * Focused windows stay quiet; the card and the tab already show `needs_input`.
+ */
+export function sessionAttentionEffect(
+  input: SessionAttentionInput,
+): SessionAttentionNotification | null {
+  if (input.focused) return null;
+  const { session, task } = input;
+  const where = task ? (task.kind === 'checkout' ? 'main checkout' : task.title) : session.taskId;
+  return {
+    title: `${session.title} needs input`,
+    body: task ? `${where} · ${task.branch}` : where,
+    urgent: false,
+  };
+}
+
 export function unreadTotal(unread: Record<string, number>): number {
   return Object.values(unread).reduce((sum, count) => sum + count, 0);
 }

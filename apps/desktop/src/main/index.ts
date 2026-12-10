@@ -1,7 +1,13 @@
 import { app, BrowserWindow, Menu, nativeImage, shell, Tray } from 'electron';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
-import { createCore, resolveWorktreesRoot, type Core } from '@nest/core';
+import {
+  createCore,
+  resolveWorktreesRoot,
+  startHookServer,
+  type Core,
+  type HookServer,
+} from '@nest/core';
 import {
   computeAppearanceStylePlan,
   type AppInfo,
@@ -53,6 +59,7 @@ const bundledExtensionsRoot = app.isPackaged
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let core: Core | null = null;
+let hookServer: HookServer | null = null;
 let watcher: WorkspaceWatcher | null = null;
 let updates: UpdateService | null = null;
 let plugins: PluginRuntimeManager | null = null;
@@ -129,9 +136,11 @@ function releaseResources(): Promise<void> {
   plugins = null;
   const watchesClosed = watcher?.close().catch(() => {}) ?? Promise.resolve();
   watcher = null;
+  const hooksClosed = hookServer?.close().catch(() => {}) ?? Promise.resolve();
+  hookServer = null;
   core?.close();
   core = null;
-  return watchesClosed;
+  return Promise.all([watchesClosed, hooksClosed]).then(() => undefined);
 }
 
 /** Resolves with `work` or when `ms` runs out, whichever comes first. */
@@ -303,8 +312,22 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
     showWindow();
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
+
+    // Started before the core so an auto-resumed Copilot session already has a
+    // loopback endpoint to report to. A bind failure only costs attention
+    // hooks; Nest itself still starts.
+    if (process.env.NEST_DISABLE_HOOK_SERVER !== '1') {
+      try {
+        hookServer = await startHookServer({
+          onHook: (dispatch) => core?.sessions.handleHookEvent(dispatch),
+        });
+      } catch (error) {
+        hookServer = null;
+        console.warn(`Nest: could not start the harness hook server: ${(error as Error).message}`);
+      }
+    }
 
     core = createCore({
       dbPath,
@@ -314,6 +337,16 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       bundledExtensionsRoot,
       appVersion: app.getVersion(),
       customCommand: process.env.NEST_CUSTOM_COMMAND,
+      sessions: {
+        getCopilotHookContext: () =>
+          hookServer
+            ? {
+                pluginDir: path.join(userData, 'hooks', 'copilot'),
+                endpoint: hookServer.endpoint,
+                token: hookServer.token,
+              }
+            : null,
+      },
       // A plugin that appears, changes or goes away changes what may run, so
       // the runtime is resynchronized on the same event the renderer reloads on.
       onEvent: (event) => {

@@ -1,6 +1,7 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
 import {
   formatConflictDelegationPrompt,
+  isLiveSessionStatus,
   rpcMethods,
   type AppInfo,
   type ConflictDelegateFailureReason,
@@ -309,7 +310,7 @@ export function registerIpc(context: IpcContext): void {
       if (target.taskId !== task.id) return refuse('session_belongs_to_another_task');
       // A session that is still starting already has its PTY, and `askAgent`
       // writes to it the same way: only a stopped or failed one has nothing left.
-      if (target.status !== 'starting' && target.status !== 'running' && target.status !== 'idle') {
+      if (!isLiveSessionStatus(target.status)) {
         return refuse('session_not_running');
       }
       // A plain shell cannot act on the prompt the way an agent does.

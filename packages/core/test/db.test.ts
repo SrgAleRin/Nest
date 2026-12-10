@@ -293,4 +293,141 @@ describe('baseline migration', () => {
     expect(Number(remaining.count)).toBe(0);
     db.close();
   });
+
+  it('accepts the needs_input session status on a fresh database', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    db.prepare('INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)').run(
+      'p1',
+      'repo',
+      'C:/repo',
+      '2026-01-01T00:00:00.000Z',
+    );
+    db.prepare(
+      `INSERT INTO tasks (id, project_id, kind, slug, title, branch, workspace_path, status, created_at, updated_at)
+       VALUES ('t1', 'p1', 'checkout', '@main', 'main', 'main', 'C:/repo', 'active', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    ).run();
+
+    const insertSession = db.prepare(
+      `INSERT INTO sessions (id, task_id, harness_id, title, status, cwd, created_at, updated_at)
+       VALUES (?, 't1', 'pi', 'pi', ?, 'C:/repo', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    );
+    insertSession.run('s1', 'needs_input');
+
+    const row = db.prepare('SELECT status FROM sessions WHERE id = ?').get('s1') as {
+      status: string;
+    };
+    expect(row.status).toBe('needs_input');
+
+    // Every other status still works, and anything else is rejected.
+    for (const status of ['starting', 'running', 'idle', 'exited', 'failed']) {
+      db.prepare("UPDATE sessions SET status = ? WHERE id = 's1'").run(status);
+    }
+    expect(() =>
+      db.prepare("UPDATE sessions SET status = 'waiting' WHERE id = 's1'").run(),
+    ).toThrow();
+    db.close();
+  });
+
+  it('keeps every session column and constraint when adding needs_input', () => {
+    const db = openDatabase(':memory:');
+    db.exec(`
+      CREATE TABLE schema_migrations (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      );
+    `);
+    // Build a database exactly as it stood before the needs_input migration.
+    for (const migration of migrations.filter((candidate) => candidate.id <= 21)) {
+      db.exec(migration.sql);
+      db.prepare('INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, ?, ?)').run(
+        migration.id,
+        migration.name,
+        '2026-01-01T00:00:00.000Z',
+      );
+    }
+
+    db.prepare('INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)').run(
+      'p1',
+      'repo',
+      'C:/repo',
+      '2026-01-01T00:00:00.000Z',
+    );
+    db.prepare(
+      `INSERT INTO tasks (id, project_id, kind, slug, title, branch, workspace_path, status, created_at, updated_at)
+       VALUES ('t1', 'p1', 'worktree', 'feature', 'feature', 'nest/feature', 'C:/worktrees/feature', 'active', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO sessions (id, task_id, harness_id, title, status, cwd, exit_code, scrollback,
+         created_at, updated_at, resume_on_start, harness_session_id, resume_mode,
+         stream_position, stop_requested, sort_order, title_source)
+       VALUES ('s1', 't1', 'pi', 'Parser work', 'idle', 'C:/worktrees/feature', 3, 'scroll text',
+         '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', 1, 'conv-1', 'heuristic',
+         42, 1, 2.5, 'user')`,
+    ).run();
+
+    migrate(db);
+
+    const row = db
+      .prepare(
+        `SELECT id, task_id, harness_id, title, status, cwd, exit_code, scrollback,
+           created_at, updated_at, resume_on_start, harness_session_id, resume_mode,
+           stream_position, stop_requested, sort_order, title_source
+         FROM sessions WHERE id = 's1'`,
+      )
+      .get() as Record<string, unknown>;
+    expect(row).toEqual({
+      id: 's1',
+      task_id: 't1',
+      harness_id: 'pi',
+      title: 'Parser work',
+      status: 'idle',
+      cwd: 'C:/worktrees/feature',
+      exit_code: 3,
+      scrollback: 'scroll text',
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-02T00:00:00.000Z',
+      resume_on_start: 1,
+      harness_session_id: 'conv-1',
+      resume_mode: 'heuristic',
+      stream_position: 42,
+      stop_requested: 1,
+      sort_order: 2.5,
+      title_source: 'user',
+    });
+
+    // Both indexes survive the table rebuild.
+    const indexes = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'sessions'")
+        .all() as Array<{ name: string }>
+    ).map((index) => index.name);
+    expect(indexes).toEqual(expect.arrayContaining(['sessions_task', 'sessions_task_status']));
+
+    // The widened CHECK accepts needs_input and still rejects unknown values.
+    db.prepare("UPDATE sessions SET status = 'needs_input' WHERE id = 's1'").run();
+    expect(() =>
+      db.prepare("UPDATE sessions SET status = 'waiting' WHERE id = 's1'").run(),
+    ).toThrow();
+    // The title_source CHECK and the cascade from tasks survive too.
+    expect(() =>
+      db.prepare("UPDATE sessions SET title_source = 'guessed' WHERE id = 's1'").run(),
+    ).toThrow();
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO sessions (id, task_id, harness_id, title, status, cwd, created_at, updated_at)
+           VALUES ('s2', 'missing', 'pi', 'pi', 'idle', 'C:/repo', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+        )
+        .run(),
+    ).toThrow();
+
+    db.prepare("DELETE FROM tasks WHERE id = 't1'").run();
+    const remaining = db.prepare('SELECT COUNT(*) AS count FROM sessions').get() as {
+      count: number | bigint;
+    };
+    expect(Number(remaining.count)).toBe(0);
+    db.close();
+  });
 });

@@ -164,7 +164,7 @@ export function AskAgentDialog({
         {sessions.length === 0 ? (
           <div className="conflict-dialog-empty" data-testid="ask-agent-no-session">
             <p>
-              No agent session of this task is starting, running or idle, so there is nobody to ask.
+              No agent session of this task is starting, running, waiting for input or idle, so there is nobody to ask.
               A plain shell cannot answer; start an agent session first.
             </p>
             <div className="ask-agent-empty-actions">

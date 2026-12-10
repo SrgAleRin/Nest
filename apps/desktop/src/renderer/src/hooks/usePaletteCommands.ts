@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
+import { isLiveSessionStatus } from '@nest/shared';
 import type {
   HarnessProfile,
   NestClient,
@@ -159,10 +160,7 @@ export function usePaletteCommands({
           run: () => void startSession(harness.id),
         });
       }
-      const live =
-        selectedSession?.status === 'starting' ||
-        selectedSession?.status === 'running' ||
-        selectedSession?.status === 'idle';
+      const live = selectedSession !== null && isLiveSessionStatus(selectedSession.status);
       if (selectedSession && live) {
         paletteCommands.push({
           id: 'session:stop',

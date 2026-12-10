@@ -11,24 +11,38 @@ becomes unread when its CLI sends a live terminal bell (`BEL`) or a terminal not
 (`OSC 9` or `OSC 777;notify`). The exact events depend on the harness and its notification
 settings. A CLI that does not emit these signals may still be waiting for input without a badge.
 
+A harness with a hook protocol reports the wait exactly instead, as the `needs_input` status. Nest
+runs a loopback HTTP hook server (`startHookServer` in `packages/core/src/harness/hookServer.ts`):
+it binds `127.0.0.1` on a random port, requires the per-process `x-nest-hook-token` header and takes
+the session from the `x-nest-session-id` header. A harness is wired by pointing its hooks at
+`/hook/<harnessId>/<event>`. Today that is the GitHub Copilot CLI only: Nest writes a `--plugin-dir`
+plugin (`ensureCopilotHookPlugin`, `plugin.json` + `hooks/hooks.json`), launches it with
+`--plugin-dir <dir>` and `COPILOT_HOOK_ALLOW_LOCALHOST=1`, and maps `permissionRequest` plus
+`notification` types `permission_prompt` / `elicitation_dialog` to `needs_input` — a permission or
+question dialog is as much a wait as a bell. `userPromptSubmitted` marks the session busy,
+`agentStop` and `sessionEnd` release it to `idle`, `sessionStart` clears a stale wait. Every other
+harness still relies on `BEL` / `OSC` or the 45-second idle timer. The hook path is covered by unit
+and integration tests (`packages/core/test/hook-server.test.ts`, `copilot-hooks.test.ts`,
+`session-hooks.test.ts`) and verified end-to-end against GitHub Copilot CLI 1.0.124.
+
 - **tested** — the author ran it manually and the scenario works.
 - **supported** — the profile exists and a basic PTY launch should work; no manual test has been done.
 - **generic** — launched as an arbitrary command, without an adapter.
 
 ## Compatibility matrix
 
-| Harness | id | Command | Launch | Resume | Hooks / status | Test |
-|---|---|---|---|---|---|---|
-| Claude Code | `claude` | `claude` | PTY | `claude --resume <id>` / `claude --continue` | best effort | supported |
-| Codex | `codex` | `codex` | PTY | `codex resume <id>` / `codex resume --last` | `notify` | tested |
-| DeepSeek Harness | `dsh` | `dsh --profile <tui>` | PTY | `dsh --profile <tui> --continue`; no automatic ID discovery | generic | tested |
-| OpenCode | `opencode` | `opencode` | PTY | `opencode --session <id>` / `opencode --continue` | generic | tested: exact resume verified manually |
-| pi | `pi` | `pi` | PTY | `pi --session <id>` / `pi --continue` | generic | supported |
-| GitHub Copilot CLI | `copilot` | `copilot` | PTY | `copilot --resume <id>` / `copilot --continue` | generic | supported |
-| ZCode | `zcode` | `zcode` | PTY | `zcode --resume <id>` / `zcode --continue` | generic | supported |
-| Qwen Code | `qwen` | `qwen` | PTY | `qwen --resume <id>` / `qwen --continue` | generic | supported |
-| Terminal | `shell` | Shell command in Settings, or auto-detected | PTY | — | — | tested |
-| Custom | `custom` | any | PTY | — | — | generic |
+| Harness            | id         | Command                                     | Launch | Resume                                                      | Hooks / status                                                                                                                     | Test                                   |
+| ------------------ | ---------- | ------------------------------------------- | ------ | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Claude Code        | `claude`   | `claude`                                    | PTY    | `claude --resume <id>` / `claude --continue`                | best effort                                                                                                                        | supported                              |
+| Codex              | `codex`    | `codex`                                     | PTY    | `codex resume <id>` / `codex resume --last`                 | `notify`                                                                                                                           | tested                                 |
+| DeepSeek Harness   | `dsh`      | `dsh --profile <tui>`                       | PTY    | `dsh --profile <tui> --continue`; no automatic ID discovery | generic                                                                                                                            | tested                                 |
+| OpenCode           | `opencode` | `opencode`                                  | PTY    | `opencode --session <id>` / `opencode --continue`           | generic                                                                                                                            | tested: exact resume verified manually |
+| pi                 | `pi`       | `pi`                                        | PTY    | `pi --session <id>` / `pi --continue`                       | generic                                                                                                                            | supported                              |
+| GitHub Copilot CLI | `copilot`  | `copilot`                                   | PTY    | `copilot --resume <id>` / `copilot --continue`              | HTTP hooks (`--plugin-dir`): `permissionRequest`, `notification`, `userPromptSubmitted`, `agentStop`, `sessionStart`, `sessionEnd` | supported                              |
+| ZCode              | `zcode`    | `zcode`                                     | PTY    | `zcode --resume <id>` / `zcode --continue`                  | generic                                                                                                                            | supported                              |
+| Qwen Code          | `qwen`     | `qwen`                                      | PTY    | `qwen --resume <id>` / `qwen --continue`                    | generic                                                                                                                            | supported                              |
+| Terminal           | `shell`    | Shell command in Settings, or auto-detected | PTY    | —                                                           | —                                                                                                                                  | tested                                 |
+| Custom             | `custom`   | any                                         | PTY    | —                                                           | —                                                                                                                                  | generic                                |
 
 `fake` is a service profile for e2e and development; it is hidden from the regular lists and appears
 only when `NEST_FAKE_SESSION_DIR` or `NEST_ENABLE_FAKE_HARNESS=1` is set. Through `get()` it stays
@@ -50,10 +64,10 @@ If **Shell command** is empty, `shell` uses `NEST_SHELL` if set; on Windows `pws
 Nest writes a multi-line block into the PTY itself; it never passes free text to a shell. The mode lives
 in the registry (`HarnessRegistry.inputMode`, `packages/core/src/harness/paste.ts`):
 
-| Mode | Profiles | What is written |
-|---|---|---|
+| Mode              | Profiles                                                                       | What is written                                                                         |
+| ----------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
 | `bracketed-paste` | `claude`, `codex`, `dsh`, `opencode`, `pi`, `copilot`, `zcode`, `qwen`, `fake` | `ESC[200~` + text (line breaks as `\n`) + `ESC[201~`, then one `\r` as a separate write |
-| `line` | `shell`, `custom` | no escape sequences: every non-empty line + `\r`, so each is sent separately |
+| `line`            | `shell`, `custom`                                                              | no escape sequences: every non-empty line + `\r`, so each is sent separately            |
 
 Why: agent TUIs enable bracketed paste and treat the whole block as one input — a single `Enter` sends
 the note as a whole. `shell` (especially `cmd.exe`) and an arbitrary `custom` command do not confirm

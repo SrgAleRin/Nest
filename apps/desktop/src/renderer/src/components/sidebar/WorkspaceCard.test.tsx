@@ -541,4 +541,39 @@ describe('WorkspaceCard running state', () => {
     );
     expect(unknown).toContain('title="Live session"');
   });
+
+  it('shows the waiting slot for a live session that asked for input', () => {
+    const slot = renderToStaticMarkup(
+      <WorkspaceStatusSlot status="live" agentState="waiting" taskKind="worktree" unreadCount={0} />,
+    );
+    expect(slot).toContain('ws-dot-live ws-dot-waiting');
+    expect(slot).toContain('title="Waiting for input"');
+
+    const card = renderCard({
+      item: item(task(), [session({ id: 's1', title: 'Claude', status: 'needs_input' })]),
+    });
+    const root = cardOpenTag(card);
+    // The unread badge is gone, so the card is live and waits on its runtime state.
+    expect(root).toContain('data-status="live"');
+    expect(root).toContain('data-agent-state="waiting"');
+    expect(card).toContain('ws-dot-live ws-dot-waiting');
+    expect(card).toContain('title="Waiting for input"');
+    expect(card).toContain('title="claude · waiting"');
+  });
+
+  it('tags a needs_input session row as waiting and spells the status out', () => {
+    const html = renderCard({
+      item: item(task(), [
+        session({ id: 's1', title: 'Claude', status: 'running' }),
+        session({ id: 's2', title: 'Codex', harnessId: 'codex', status: 'needs_input' }),
+      ]),
+      sessionsExpanded: true,
+    });
+
+    const list = divByClass(html, 'ws-live-sessions') ?? '';
+    expect(countClass(list, 'ws-live-session is-waiting')).toBe(1);
+    expect(list).toContain('ws-live-session is-waiting" data-session-status="waiting"');
+    expect(list).toContain('ws-live-session-status" data-session-status="needs_input"');
+    expect(list).toContain('>needs input<');
+  });
 });

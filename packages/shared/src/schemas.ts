@@ -475,8 +475,22 @@ export const UpdateStatusSchema = z.object({
 });
 export type UpdateStatus = z.infer<typeof UpdateStatusSchema>;
 
-export const SessionStatusSchema = z.enum(['starting', 'running', 'idle', 'exited', 'failed']);
+export const SessionStatusSchema = z.enum([
+  'starting',
+  'running',
+  'idle',
+  'needs_input',
+  'exited',
+  'failed',
+]);
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
+
+/** True while the session still owns a live PTY process. */
+export function isLiveSessionStatus(status: SessionStatus): boolean {
+  return (
+    status === 'starting' || status === 'running' || status === 'idle' || status === 'needs_input'
+  );
+}
 
 /**
  * `exact` — the conversation provably belongs to this session (the launched

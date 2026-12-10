@@ -1,5 +1,6 @@
 import * as pty from 'node-pty';
 import {
+  isLiveSessionStatus,
   newId,
   nowIso,
   type HarnessConversation,
@@ -27,6 +28,8 @@ import {
   pasteEchoWaitMs,
   pasteSubmitDelayMs,
 } from '../harness/paste.js';
+import { copilotHookSpawnConfig, ensureCopilotHookPlugin } from '../harness/copilotHooks.js';
+import type { HarnessHookDispatch } from '../harness/hookServer.js';
 import { HarnessRegistry } from '../harness/registry.js';
 import { TerminalAttention } from '../harness/terminalAttention.js';
 import { stopSessionsAndWait, type SessionStopper, type StopSessionsOptions } from './lifecycle.js';
@@ -135,6 +138,17 @@ export interface SpawnPtyInput {
   env: Record<string, string>;
 }
 
+/**
+ * Where the Copilot hook plugin should point: a writable directory for the
+ * generated plugin and the loopback endpoint/token it talks back to. `null`
+ * from the getter means the hook server is disabled or not running.
+ */
+export interface CopilotHookContext {
+  pluginDir: string;
+  endpoint: string;
+  token: string;
+}
+
 export type SpawnPty = (
   command: string,
   args: string[],
@@ -164,6 +178,11 @@ export interface SessionServiceOptions {
   pasteEchoWaitMs?: number;
   /** Quiet window on the output after the echo before the Enter, in ms. */
   pasteQuietMs?: number;
+  /**
+   * Copilot CLI hook wiring. Returns `null` when the hook server is not started
+   * or disabled, in which case Copilot launches without the hook plugin.
+   */
+  getCopilotHookContext?: () => CopilotHookContext | null;
 }
 
 interface DiscoveryState {
@@ -270,6 +289,7 @@ export class SessionService {
   private readonly pasteSubmitDelayMs: number;
   private readonly pasteEchoWaitMs: number;
   private readonly pasteQuietMs: number;
+  private readonly getCopilotHookContext?: () => CopilotHookContext | null;
 
   constructor(
     private readonly db: Db,
@@ -292,6 +312,7 @@ export class SessionService {
         ? DEFAULT_PASTE_ECHO_MAX_WAIT_MS
         : Math.min(DEFAULT_PASTE_ECHO_MAX_WAIT_MS, Math.max(this.pasteSubmitDelayMs * 4, 120)));
     this.pasteQuietMs = options.pasteQuietMs ?? DEFAULT_PASTE_QUIET_MS;
+    this.getCopilotHookContext = options.getCopilotHookContext;
   }
 
   list(taskId?: string): Session[] {
@@ -403,7 +424,9 @@ export class SessionService {
     for (const [id, runtime] of this.runtimes) {
       if (
         runtime.taskId === taskId &&
-        (runtime.status === 'running' || runtime.status === 'idle')
+        (runtime.status === 'running' ||
+          runtime.status === 'idle' ||
+          runtime.status === 'needs_input')
       ) {
         const session = this.get(id);
         if (!options.agentOnly || session.harnessId !== 'shell') return session;
@@ -568,12 +591,7 @@ export class SessionService {
     options: { auto?: boolean; exactOnly?: boolean } = {},
   ): Promise<Session> {
     const session = this.get(sessionId);
-    if (
-      this.runtimes.has(sessionId) ||
-      session.status === 'starting' ||
-      session.status === 'running' ||
-      session.status === 'idle'
-    ) {
+    if (this.runtimes.has(sessionId) || isLiveSessionStatus(session.status)) {
       throw new NestError('session_running', 'Session is already running');
     }
 
@@ -710,12 +728,7 @@ export class SessionService {
    */
   async restart(sessionId: string, options: { clearScrollback?: boolean } = {}): Promise<Session> {
     const session = this.get(sessionId);
-    if (
-      this.runtimes.has(sessionId) ||
-      session.status === 'starting' ||
-      session.status === 'running' ||
-      session.status === 'idle'
-    ) {
+    if (this.runtimes.has(sessionId) || isLiveSessionStatus(session.status)) {
       throw new NestError('session_running', 'Session is already running');
     }
 
@@ -826,12 +839,36 @@ export class SessionService {
     env.NEST_HARNESS = input.harness.id;
     delete env.ELECTRON_RUN_AS_NODE;
 
+    // Copilot attention hooks are best effort: a plugin directory that cannot
+    // be written must never stop the CLI from launching.
+    let hookArgs: string[] = [];
+    if (input.harness.id === 'copilot') {
+      const hookContext = this.getCopilotHookContext?.() ?? null;
+      if (hookContext) {
+        try {
+          ensureCopilotHookPlugin({
+            pluginDir: hookContext.pluginDir,
+            hookEndpoint: hookContext.endpoint,
+          });
+          const hookConfig = copilotHookSpawnConfig(hookContext.pluginDir, hookContext.token);
+          for (const [key, value] of Object.entries(hookConfig.env)) {
+            if (env[key] === undefined) env[key] = value;
+          }
+          hookArgs = hookConfig.args;
+        } catch (error) {
+          console.warn(
+            `Nest: could not prepare the Copilot hook plugin, launching without it: ${(error as Error).message}`,
+          );
+        }
+      }
+    }
+
     const { sessionId } = input;
     let child: PtyProcess;
     try {
       child = this.spawnPty(
         input.harness.command,
-        [...input.harness.args, ...input.extraArgs],
+        [...input.harness.args, ...hookArgs, ...input.extraArgs],
         input.cwd,
         { cols: input.cols, rows: input.rows, env },
       );
@@ -897,13 +934,18 @@ export class SessionService {
         this.setPtyActivity(sessionId, 'running');
         active.status = 'running';
       }
-      if (active.idleTimer) clearTimeout(active.idleTimer);
-      active.idleTimer = setTimeout(() => {
-        const current = this.runtimes.get(sessionId);
-        if (!current || current.status !== 'running') return;
-        this.setPtyActivity(sessionId, 'idle');
-        current.status = 'idle';
-      }, IDLE_AFTER_MS);
+      // `needs_input` is authoritative: a permission prompt is rendered in the
+      // PTY as well, and a frame arriving right after the HTTP hook must not
+      // wipe it or let the idle timer turn it into `idle`.
+      if (active.status !== 'needs_input') {
+        if (active.idleTimer) clearTimeout(active.idleTimer);
+        active.idleTimer = setTimeout(() => {
+          const current = this.runtimes.get(sessionId);
+          if (!current || current.status !== 'running') return;
+          this.setPtyActivity(sessionId, 'idle');
+          current.status = 'idle';
+        }, IDLE_AFTER_MS);
+      }
     });
 
     child.onExit(({ exitCode }) => {
@@ -960,7 +1002,14 @@ export class SessionService {
   }
 
   write(sessionId: string, data: string): void {
-    this.runtime(sessionId).pty.write(data);
+    const runtime = this.runtime(sessionId);
+    // Focus events and terminal capability replies (e.g. `\x1b[I` from xterm's
+    // focus reporting when a tab is clicked) travel through `write` but are not
+    // the user answering a prompt, so they must not clear `needs_input`.
+    if (data.length > 0 && !isTerminalProtocolReply(data)) {
+      this.clearNeedsInput(sessionId, runtime);
+    }
+    runtime.pty.write(data);
     this.nudgeDiscovery(sessionId);
   }
 
@@ -1000,6 +1049,7 @@ export class SessionService {
     options: { singleSubmission?: boolean; submit?: boolean } = {},
   ): Promise<boolean> {
     const runtime = this.runtime(sessionId);
+    this.clearNeedsInput(sessionId, runtime);
     const mode = this.harnesses.inputMode(this.get(sessionId).harnessId);
     const chunks = buildPasteChunks(text, mode, options);
     if (options.submit === false) {
@@ -1103,11 +1153,7 @@ export class SessionService {
         `Session ${session.id} belongs to another task, so the prompt did not leave`,
       );
     }
-    if (
-      session.status !== 'starting' &&
-      session.status !== 'running' &&
-      session.status !== 'idle'
-    ) {
+    if (!isLiveSessionStatus(session.status)) {
       throw new NestError(
         'session_not_alive',
         `Session ${session.id} is ${session.status}, so there is no agent to ask`,
@@ -1258,13 +1304,13 @@ export class SessionService {
     this.db
       .prepare(
         `UPDATE sessions SET resume_on_start = CASE WHEN stop_requested = 1 THEN 0 ELSE 1 END
-         WHERE status IN ('starting', 'running', 'idle')`,
+         WHERE status IN ('starting', 'running', 'idle', 'needs_input')`,
       )
       .run();
     this.db
       .prepare(
         `UPDATE sessions SET status = 'exited', exit_code = NULL, updated_at = ?
-         WHERE status IN ('starting', 'running', 'idle')`,
+         WHERE status IN ('starting', 'running', 'idle', 'needs_input')`,
       )
       .run(nowIso());
   }
@@ -1788,10 +1834,82 @@ export class SessionService {
     }
   }
 
-  private setPtyActivity(sessionId: string, status: 'running' | 'idle'): void {
+  private setPtyActivity(sessionId: string, status: 'running' | 'idle' | 'needs_input'): void {
     // PTY chatter must not move the workspace in the sidebar's recent sort.
     this.stmt(SQL_SESSION_STATUS_BY_ID).run(status, sessionId);
     this.emitSession(sessionId);
+  }
+
+  /**
+   * Publishes one normalized harness hook dispatch as a session status change.
+   * A missing or already-stopping runtime is ignored: a hook can arrive after
+   * the tab was closed or while it is being stopped.
+   */
+  handleHookEvent(dispatch: HarnessHookDispatch): void {
+    const runtime = this.runtimes.get(dispatch.sessionId);
+    if (!runtime || runtime.stopping) return;
+
+    switch (dispatch.kind) {
+      case 'attention': {
+        if (runtime.idleTimer) {
+          clearTimeout(runtime.idleTimer);
+          runtime.idleTimer = null;
+        }
+        if (runtime.status !== 'needs_input') {
+          this.setPtyActivity(dispatch.sessionId, 'needs_input');
+          runtime.status = 'needs_input';
+        }
+        this.emit({ type: 'session:attention', sessionId: dispatch.sessionId });
+        return;
+      }
+      case 'busy': {
+        if (runtime.idleTimer) {
+          clearTimeout(runtime.idleTimer);
+          runtime.idleTimer = null;
+        }
+        if (runtime.status !== 'running') {
+          this.setPtyActivity(dispatch.sessionId, 'running');
+          runtime.status = 'running';
+        }
+        return;
+      }
+      case 'idle': {
+        if (runtime.idleTimer) {
+          clearTimeout(runtime.idleTimer);
+          runtime.idleTimer = null;
+        }
+        if (runtime.status !== 'idle') {
+          this.setPtyActivity(dispatch.sessionId, 'idle');
+          runtime.status = 'idle';
+        }
+        return;
+      }
+      case 'clear_attention': {
+        if (runtime.status === 'needs_input') {
+          this.setPtyActivity(dispatch.sessionId, 'running');
+          runtime.status = 'running';
+        }
+        return;
+      }
+    }
+  }
+
+  /**
+   * Clears `needs_input` when the user actually sends input. Passive PTY output
+   * deliberately leaves the status alone, so the user's own write is the signal
+   * that the prompt was answered.
+   */
+  private clearNeedsInput(sessionId: string, runtime: Runtime): void {
+    if (runtime.status !== 'needs_input') return;
+    this.setPtyActivity(sessionId, 'running');
+    runtime.status = 'running';
+    if (runtime.idleTimer) clearTimeout(runtime.idleTimer);
+    runtime.idleTimer = setTimeout(() => {
+      const current = this.runtimes.get(sessionId);
+      if (!current || current.status !== 'running') return;
+      this.setPtyActivity(sessionId, 'idle');
+      current.status = 'idle';
+    }, IDLE_AFTER_MS);
   }
 
   private setStatus(sessionId: string, status: SessionStatus, exitCode?: number): void {
@@ -1872,4 +1990,132 @@ function spawnHarness(
     cwd,
     env: input.env,
   });
+}
+
+/**
+ * True when `data` is a non-empty burst of terminal protocol replies and focus
+ * events (the answers xterm sends by itself), and therefore carries no user
+ * keystroke. Clicking a background tab focuses xterm, which — with focus
+ * reporting on — writes `ESC [ I` focus-in, DA/DSR, kitty/OSC colour and DECRPM
+ * replies straight to the PTY; those must not be mistaken for the user
+ * answering a `needs_input` prompt.
+ *
+ * A hand-rolled parser keyed on the ESC dispatch byte keeps control characters
+ * out of a regex literal (`no-control-regex`) and, unlike `startsWith` checks,
+ * proves the whole string is replies with no stray user input in between.
+ */
+export function isTerminalProtocolReply(data: string): boolean {
+  if (data.length === 0) return false;
+  let i = 0;
+  while (i < data.length) {
+    const end = matchProtocolReply(data, i);
+    if (end < 0) return false;
+    i = end;
+  }
+  return true;
+}
+
+function matchProtocolReply(data: string, start: number): number {
+  if (data[start] !== '\x1b') return -1;
+  switch (data[start + 1]) {
+    case '[':
+      return matchCsi(data, start + 2);
+    case ']':
+      return matchOsc(data, start + 2);
+    case 'P':
+      return matchDcs(data, start + 2);
+    default:
+      return -1;
+  }
+}
+
+/** Focus in/out, DA, cursor-position/DSR, DECRPM and kitty keyboard replies. */
+function matchCsi(data: string, i: number): number {
+  const first = data[i];
+  if (first === 'I' || first === 'O') return i + 1;
+
+  let j = i;
+  let priv = '';
+  if (data[j] === '?' || data[j] === '>') {
+    priv = data[j]!;
+    j++;
+  }
+  const paramsStart = j;
+  while (j < data.length && isParamChar(data[j]!)) j++;
+  const params = data.slice(paramsStart, j);
+  const final = data[j];
+
+  if (final === '$') {
+    return (priv === '' || priv === '?') && data[j + 1] === 'y' && isDigitParts(params)
+      ? j + 2
+      : -1;
+  }
+  switch (final) {
+    case 'c':
+      return (priv === '?' || priv === '>') &&
+        (params.length === 0 || isDigitsOrSemicolons(params))
+        ? j + 1
+        : -1;
+    case 'R':
+      return priv === '' && isTwoDigitParts(params) ? j + 1 : -1;
+    case 'n':
+      return priv === '' && isDigits(params) ? j + 1 : -1;
+    case 'u':
+      return priv === '?' && isDigits(params) ? j + 1 : -1;
+    default:
+      return -1;
+  }
+}
+
+/** OSC colour/palette query reply: `ESC ] digits ; ... (BEL | ESC \)`. */
+function matchOsc(data: string, i: number): number {
+  let j = i;
+  while (j < data.length && isDigit(data[j]!)) j++;
+  if (j === i || data[j] !== ';') return -1;
+  j++;
+  while (j < data.length) {
+    const ch = data[j];
+    if (ch === '\x07') return j + 1;
+    if (ch === '\x1b') return data[j + 1] === '\\' ? j + 2 : -1;
+    j++;
+  }
+  return -1;
+}
+
+/** DCS reply: `ESC P ... ESC \`. */
+function matchDcs(data: string, i: number): number {
+  let j = i;
+  while (j < data.length && data[j] !== '\x1b') j++;
+  return data[j] === '\x1b' && data[j + 1] === '\\' ? j + 2 : -1;
+}
+
+function isParamChar(ch: string): boolean {
+  return isDigit(ch) || ch === ';';
+}
+
+function isDigit(ch: string): boolean {
+  return ch >= '0' && ch <= '9';
+}
+
+function isDigits(value: string): boolean {
+  if (value.length === 0) return false;
+  for (const ch of value) if (!isDigit(ch)) return false;
+  return true;
+}
+
+function isDigitsOrSemicolons(value: string): boolean {
+  if (value.length === 0) return false;
+  for (const ch of value) if (!isParamChar(ch)) return false;
+  return true;
+}
+
+/** `\d+;\d+` — the two coordinates of a cursor-position report. */
+function isTwoDigitParts(value: string): boolean {
+  const parts = value.split(';');
+  return parts.length === 2 && isDigits(parts[0]!) && isDigits(parts[1]!);
+}
+
+/** One or more `\d+` groups separated by `;`. */
+function isDigitParts(value: string): boolean {
+  return value.split(';').every(isDigits);
 }

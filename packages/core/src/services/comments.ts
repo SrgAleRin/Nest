@@ -1,5 +1,6 @@
 import {
   DEFAULT_DIFF_MODE,
+  isLiveSessionStatus,
   newId,
   nowIso,
   sanitizeTerminalText,
@@ -277,7 +278,7 @@ export class CommentsService {
     if (target.harnessId === 'shell') {
       return { sent: false, reason: 'no_active_session', text };
     }
-    if (target.status !== 'starting' && target.status !== 'running' && target.status !== 'idle') {
+    if (!isLiveSessionStatus(target.status)) {
       return { sent: false, reason: 'session_not_running', text };
     }
 
@@ -386,7 +387,7 @@ export class CommentsService {
     if (target.harnessId === 'shell') {
       return { count, sent: false, reason: 'no_active_session', text };
     }
-    if (target.status !== 'starting' && target.status !== 'running' && target.status !== 'idle') {
+    if (!isLiveSessionStatus(target.status)) {
       return { count, sent: false, reason: 'session_not_running', text };
     }
     try {

@@ -231,7 +231,13 @@ const tree = (patch: Partial<StatusBarViewProps> = {}) => expand(StatusBarView(v
 
 describe('summarizeSessions', () => {
   it('counts nothing for an empty workspace', () => {
-    expect(summarizeSessions([])).toEqual({ total: 0, running: 0, idle: 0, failed: 0 });
+    expect(summarizeSessions([])).toEqual({
+      total: 0,
+      running: 0,
+      idle: 0,
+      waiting: 0,
+      failed: 0,
+    });
   });
 
   it('treats a starting session as running and keeps exited in the total only', () => {
@@ -242,7 +248,16 @@ describe('summarizeSessions', () => {
       session('d', 'failed'),
       session('e', 'exited'),
     ]);
-    expect(counts).toEqual({ total: 5, running: 2, idle: 1, failed: 1 });
+    expect(counts).toEqual({ total: 5, running: 2, idle: 1, waiting: 0, failed: 1 });
+  });
+
+  it('counts a session that waits for input as waiting', () => {
+    const counts = summarizeSessions([
+      session('a', 'needs_input'),
+      session('b', 'running'),
+      session('c', 'failed'),
+    ]);
+    expect(counts).toEqual({ total: 3, running: 1, idle: 0, waiting: 1, failed: 1 });
   });
 });
 
@@ -480,6 +495,13 @@ describe('StatusBarView workspace side', () => {
     );
     click(button.props)!();
     expect(onOpenSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a session that waits for input with the warn tone', () => {
+    const html = markup({ sessions: [session('a', 'needs_input')] });
+    expect(html).toContain('1 session');
+    expect(html).toContain('1 waiting');
+    expect(html).toContain('status-session-dot tone-warn');
   });
 });
 

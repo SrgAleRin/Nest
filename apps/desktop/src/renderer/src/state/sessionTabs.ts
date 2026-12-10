@@ -28,7 +28,11 @@ export function forgetSession(
 }
 
 function isLive(session: Session): boolean {
-  return session.status === 'running' || session.status === 'idle';
+  return (
+    session.status === 'running' ||
+    session.status === 'idle' ||
+    session.status === 'needs_input'
+  );
 }
 
 /**

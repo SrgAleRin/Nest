@@ -7,6 +7,7 @@ import {
   DEFAULT_UPDATE_FEED_URL,
   DROP_LIMITATION_NOTICE,
   isProtectedBranch,
+  isLiveSessionStatus,
   formatConflictDelegationPrompt,
   hasConflictMarkers,
   parseConflictBlocks,
@@ -1977,11 +1978,7 @@ export function createMockClient(): NestClient {
         if (session.harnessId === 'shell') {
           throw new Error('A plain shell cannot answer the prompt: pick an agent session');
         }
-        if (
-          session.status !== 'starting' &&
-          session.status !== 'running' &&
-          session.status !== 'idle'
-        ) {
+        if (!isLiveSessionStatus(session.status)) {
           throw new Error(`The session is ${session.status}, so there is no agent to ask`);
         }
         emitData(sessionId, params.submit === false ? prompt : `${prompt}\r\n`);
@@ -2559,11 +2556,7 @@ export function createMockClient(): NestClient {
         if (session.taskId !== taskId) {
           return refuse('session_belongs_to_another_task', 'The session belongs to another task.');
         }
-        if (
-          session.status !== 'starting' &&
-          session.status !== 'running' &&
-          session.status !== 'idle'
-        ) {
+        if (!isLiveSessionStatus(session.status)) {
           return refuse(
             'session_not_running',
             'The session is not running; resume it and try again.',
@@ -2689,9 +2682,7 @@ ${comment?.body ?? ''}
           (candidate) =>
             (params.sessionId === undefined || candidate.id === params.sessionId) &&
             candidate.harnessId !== 'shell' &&
-            (candidate.status === 'starting' ||
-              candidate.status === 'running' ||
-              candidate.status === 'idle'),
+            isLiveSessionStatus(candidate.status),
         );
         if (!session) return { sent: false, reason: 'no_active_session' as const, text };
         if (comment) {
@@ -2768,9 +2759,7 @@ ${comment?.body ?? ''}
             (params.sessionId === undefined || candidate.id === params.sessionId) &&
             candidate.taskId === params.taskId &&
             candidate.harnessId !== 'shell' &&
-            (candidate.status === 'starting' ||
-              candidate.status === 'running' ||
-              candidate.status === 'idle'),
+            isLiveSessionStatus(candidate.status),
         );
         if (!session)
           return { count: open.length, sent: false, reason: 'no_active_session' as const, text };

@@ -14,6 +14,7 @@ import {
   orderMainCheckoutFirst,
   planSidebarRows,
   sortWorkspaceItems,
+  summaryAttentionRank,
   type SidebarPlanInput,
   type SidebarPlanResult,
   type SidebarRootInput,
@@ -436,6 +437,28 @@ describe('buildTaskActivitySummary', () => {
     ).toBe('waiting');
   });
 
+  it('reports waiting for an agent that asked for input without unread output', () => {
+    const summary = summaryFor({
+      sessions: [session({ id: 'a', taskId: 't1', status: 'needs_input' })],
+    });
+    expect(summary.agentState).toBe('waiting');
+    // The card is still alive, and the waiting state does not pretend it works.
+    expect(summary.status).toBe('live');
+    expect(summary.liveSessions).toHaveLength(1);
+    expect(summary.runningSessionCount).toBe(0);
+  });
+
+  it('keeps waiting when another live session is still working', () => {
+    expect(
+      summaryFor({
+        sessions: [
+          session({ id: 'a', taskId: 't1', status: 'needs_input' }),
+          session({ id: 'b', taskId: 't1', status: 'running' }),
+        ],
+      }).agentState,
+    ).toBe('waiting');
+  });
+
   it('has no agent state without a live session', () => {
     expect(summaryFor({}).agentState).toBeNull();
     expect(
@@ -532,6 +555,32 @@ describe('sortWorkspaceItems', () => {
     const ids = sorted.map((item) => item.task.id);
     expect(ids.slice(0, 2).sort()).toEqual(['failed', 'unread']);
     expect(ids.slice(2)).toEqual(['idle', 'working', 'inactive']);
+  });
+
+  it('keeps a card whose agent asked for input with the live ones', () => {
+    const sorted = sortWorkspaceItems(
+      [makeItem({ id: 'inactive' }), makeItem({ id: 'waiting' }, [{ status: 'needs_input' }])],
+      'smart',
+    );
+    expect(sorted.map((item) => item.task.id)).toEqual(['waiting', 'inactive']);
+  });
+
+  it('ranks a needs_input card with failed and unread in Agent Activity', () => {
+    expect(summaryAttentionRank(makeItem({ id: 'q' }, [{ status: 'needs_input' }]).summary)).toBe(0);
+    expect(summaryAttentionRank(makeItem({ id: 'live' }, [{ status: 'running' }]).summary)).toBe(1);
+
+    const sorted = sortWorkspaceItems(
+      [
+        makeItem({ id: 'idle' }, [{ status: 'idle' }]),
+        makeItem({ id: 'waiting' }, [{ status: 'needs_input' }]),
+        makeItem({ id: 'unread', unread: true }),
+      ],
+      'smart',
+    );
+    const ids = sorted.map((item) => item.task.id);
+    // `waiting` and `unread` share the top tier; a plainly live card falls below.
+    expect(ids.slice(0, 2).sort()).toEqual(['unread', 'waiting']);
+    expect(ids[2]).toBe('idle');
   });
 
   it('breaks Agent Activity ties by newest activity, then title', () => {

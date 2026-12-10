@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sessionEndEffect, unreadTotal } from './notifications';
+import { sessionAttentionEffect, sessionEndEffect, unreadTotal } from './notifications';
 
 const base = {
   session: {
@@ -73,5 +73,41 @@ describe('session end policy', () => {
   it('sums unread counts', () => {
     expect(unreadTotal({})).toBe(0);
     expect(unreadTotal({ a: 1, b: 2 })).toBe(3);
+  });
+});
+
+describe('session attention policy', () => {
+  const attention = {
+    session: {
+      id: 'session-1',
+      taskId: 'task-1',
+      title: 'Fake harness 1',
+      status: 'needs_input' as const,
+    },
+    task: { title: 'Fix terminal', branch: 'nest/fix-terminal', kind: 'worktree' as const },
+  };
+
+  it('stays quiet while the window is focused', () => {
+    expect(sessionAttentionEffect({ ...attention, focused: true })).toBeNull();
+  });
+
+  it('raises a toast when an agent asks for input in the background', () => {
+    expect(sessionAttentionEffect({ ...attention, focused: false })).toEqual({
+      title: 'Fake harness 1 needs input',
+      body: 'Fix terminal · nest/fix-terminal',
+      urgent: false,
+    });
+  });
+
+  it('falls back to the workspace id and main checkout wording', () => {
+    const checkout = sessionAttentionEffect({
+      ...attention,
+      task: { title: 'main checkout', branch: 'main', kind: 'checkout' },
+      focused: false,
+    });
+    expect(checkout?.body).toBe('main checkout · main');
+
+    const noTask = sessionAttentionEffect({ ...attention, task: null, focused: false });
+    expect(noTask?.body).toBe('task-1');
   });
 });

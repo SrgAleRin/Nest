@@ -1,4 +1,5 @@
 import {
+  isLiveSessionStatus,
   sanitizeTerminalText,
   type CommentSide,
   type DiffFileStatus,
@@ -212,7 +213,7 @@ export function askAgentSessions(sessions: readonly Session[], taskId: string): 
     (session) =>
       session.taskId === taskId &&
       session.harnessId !== 'shell' &&
-      (session.status === 'starting' || session.status === 'running' || session.status === 'idle'),
+      isLiveSessionStatus(session.status),
   );
 }
 

@@ -1,5 +1,6 @@
 import {
   formatConflictDelegationPrompt,
+  isLiveSessionStatus,
   parseConflictBlocks,
   type ConflictBlock,
   type ConflictDelegateBlock,
@@ -42,7 +43,7 @@ export function eligibleDelegationSessions(
     (session) =>
       session.taskId === taskId &&
       session.harnessId !== 'shell' &&
-      (session.status === 'starting' || session.status === 'running' || session.status === 'idle'),
+      isLiveSessionStatus(session.status),
   );
 }
 

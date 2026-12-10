@@ -463,6 +463,7 @@ Main → renderer events:
 export type NestEvent =
   | { type: 'session:data'; sessionId: string; data: string }
   | { type: 'session:status'; sessionId: string; status: SessionStatus; exitCode?: number }
+  | { type: 'session:attention'; sessionId: string }
   | { type: 'task:updated'; task: Task }
   | { type: 'task:progress'; taskId: string; step: string; message?: string }
   | { type: 'git:changed'; taskId: string }
@@ -635,8 +636,9 @@ separate improvement: today a snapshot is a raw ANSI tail, not a screen.
   agents). What `+` itself does is set by `newSessionDefault`: `ask` (the picker) or a specific profile.
 - The sidebar (ADR-012, see §6.5.1) aggregates session status at the task card level and ranks tasks by
   attention (`Agent Activity`) without duplicating finished tabs under every task. `Idle` still means
-  "the agent went quiet, the process is alive", not "waiting for an answer": without hooks Nest does
-  not distinguish `needs_input`.
+  "the agent went quiet, the process is alive"; a harness that reports a hook event while it waits for
+  a permission or a question moves the session to `needs_input` (migration 22), and the card, the tab
+  and the status bar then say "waiting" instead of guessing from silence.
 
 ### 6.5.1 The left workspace panel (ADR-012)
 
@@ -746,8 +748,11 @@ focus. Main owns the system notifications and the click routing.
   opens the matching session;
 - `NEST_DISABLE_NOTIFICATIONS=1` disables only the system toasts (e2e and silent mode), unread badges
   keep working;
-- notifications are best effort: `Notification.isSupported()` is checked, errors do not break a session.
-  `needs_input` is not notified — without hooks we do not know it.
+- notifications are best effort: `Notification.isSupported()` is checked, errors do not break a session;
+- a session that moves to `needs_input` gets its own toast (`sessionAttentionEffect`): only while the
+  window is not focused, never `urgent`. `session:attention` also increments the unread counter when
+  the session is not the open one or the window is not focused, so the badge survives the user reading
+  the card while the card keeps showing the wait.
 
 On Windows toasts require an AppUserModelID; main sets `dev.nest.desktop` (it matches `appId` in
 `electron-builder.yml`).
@@ -1353,39 +1358,57 @@ conversation.
 
 ```
 spawn ──► starting
-           │ first output
-           ▼
-        running ──► idle (45s without output)
-           │             │
-           │             └──► needs_input (hook)
-           │
-           └──► exited (code 0) / failed (code != 0)
+starting | idle | needs_input ──(PTY output)──► running
+running ──(45 s without output)──► idle
+any live status ──(hook: permissionRequest or question dialog)──► needs_input
+needs_input ──(user input, or hook sessionStart)──► running
+running | needs_input ──(hook: agentStop / sessionEnd)──► idle
+any live status ──(process exit)──► exited (code 0) / failed (code != 0)
 ```
 
-- **running** — the process is alive and output flows;
-- **idle** — the process is alive, no output for 45 seconds; that does not necessarily mean "waiting for
-  input";
-- **needs_input** — only from a hook event of the harness ([CC] hooks, Codex notify) or an explicit
-  profile pattern;
+- **running** — the process is alive and output flows; a hook can confirm it as well
+  (`userPromptSubmitted`);
+- **idle** — the process is alive, no output for 45 seconds, or the harness reported `agentStop` /
+  `sessionEnd`; that does not necessarily mean "waiting for input";
+- **needs_input** — a hook said the harness waits for a human: Copilot's `permissionRequest` or a
+  `notification` of type `permission_prompt` / `elicitation_dialog` (migration 22 adds the value to
+  the `sessions` status check);
 - **exited/failed** — the process ended.
 
-Honesty beats beauty: without hooks we do not show "needs input", only `idle`.
+`needs_input` is authoritative. The prompt is drawn in the PTY as well, so frames keep arriving after
+it is set: PTY output neither clears it nor lets the idle timer turn it into `idle`. Only real user
+input (`clearNeedsInput`, called on `write` and `writeTextAndSettle`) or a `userPromptSubmitted` /
+`sessionStart` hook releases it back to `running`.
+
+Honesty beats beauty: a harness without hooks still shows `idle` for a pending question, because
+nothing told Nest it is one.
 
 ### 8.3 Hooks
 
-A small CLI, `nest hook`:
+Nest runs its own loopback HTTP hook server (`startHookServer`,
+`packages/core/src/harness/hookServer.ts`). It binds `127.0.0.1` on an ephemeral port before the core is
+created, so a session auto-resumed at start already has an endpoint; a bind failure only costs
+attention hooks and `NEST_DISABLE_HOOK_SERVER=1` skips the server. Every request carries the
+per-process token in `x-nest-hook-token` (constant-time compare) and the session in
+`x-nest-session-id`; the body is JSON, capped at 64 KiB, and the event name comes from the path
+`/hook/<harnessId>/<event>`, the query string or the body. An unknown harness, event, token or an
+oversized body is a 4xx the harness ignores. A normalized dispatch (`attention`, `busy`, `idle`,
+`clear_attention`) goes to `sessions.handleHookEvent`, which writes the status; `attention` also emits
+`session:attention` so the renderer can raise a toast and an unread badge.
 
-```bash
-nest hook --event stop --session $NEST_SESSION_ID
-```
+GitHub Copilot CLI is the harness wired to it. Copilot reads hooks from a plugin directory, so Nest
+materializes one in `<userData>/hooks/copilot` (`ensureCopilotHookPlugin`): `plugin.json` plus
+`hooks/hooks.json` with one `type: http` hook per event — `sessionStart`, `userPromptSubmitted`,
+`permissionRequest`, `notification`, `agentStop`, `sessionEnd` — a 2 s timeout and the two header values
+passed as `$NEST_HOOK_TOKEN` / `$NEST_SESSION_ID` through `allowedEnvVars`. The CLI is spawned with
+`--plugin-dir <dir>` (before the user's extra arguments) and `COPILOT_HOOK_ALLOW_LOCALHOST=1`;
+`NEST_SESSION_ID` already comes with the session env. The plugin files are replaced atomically only when
+their content changes, and a write failure logs a warning and launches the CLI without hooks instead of
+blocking the tab.
 
-It writes JSON into a local named pipe / HTTP endpoint of the main process. The session env carries
-`NEST_SESSION_ID` and `NEST_HOOK_ENDPOINT`.
-
-For [CC] hooks can be wired through `--settings` or a project `.claude/settings.local.json` (without
-modifying the user's repository without consent). The author has no access to Claude for a manual test,
-so hooks/resume there are best effort by the documentation; the basic PTY launch does not depend on them.
-For Codex — `notify`. For the rest — generic idle.
+The other harnesses are not wired: they rely on `BEL` / `OSC 9` / `OSC 777;notify` for attention and
+on the 45-second idle timer for the rest. A profile can therefore stay `supported` without ever
+reporting `needs_input`, and the hook path does not change how a harness launches otherwise.
 
 ## 9. Persistence
 

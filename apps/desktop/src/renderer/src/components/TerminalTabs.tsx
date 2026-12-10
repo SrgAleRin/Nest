@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
+import { isLiveSessionStatus } from '@nest/shared';
 import type { HarnessProfile, Session } from '@nest/shared';
 import { ChevronDownIcon, CloseIcon, HarnessIcon, PlusIcon } from './Icons';
 import { hasOverflow, revealTab, scrollTabsBy } from '../tabScroll';
@@ -27,8 +28,9 @@ export function sessionTabLabels(sessions: readonly Session[]): string[] {
  * priority over plain `running`/`idle`, so every indicator shares one palette.
  */
 export function sessionDotClass(status: Session['status'], unreadCount = 0): string {
-  const live = status === 'starting' || status === 'running' || status === 'idle';
-  if (live && unreadCount > 0) return 'dot dot-waiting';
+  if (status === 'needs_input' || (isLiveSessionStatus(status) && unreadCount > 0)) {
+    return 'dot dot-waiting';
+  }
   return `dot dot-${status}`;
 }
 
@@ -46,7 +48,8 @@ function splitTabLabel(label: string): [string, string] {
 function sessionTabTitle(session: Session, index: number, canRename: boolean): string {
   const shortcut = index < 9 ? ` · Ctrl+${index + 1}` : '';
   const rename = canRename ? ' · Double-click to rename' : '';
-  return `${session.harnessId} · ${session.status}${shortcut}${rename}`;
+  const status = session.status.replace(/_/g, ' ');
+  return `${session.harnessId} · ${status}${shortcut}${rename}`;
 }
 
 /**

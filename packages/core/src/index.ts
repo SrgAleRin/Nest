@@ -138,6 +138,20 @@ export type { Db } from './db/database.js';
 export { migrate, openDatabase } from './db/database.js';
 export { migrations } from './db/migrations.js';
 export {
+  normalizeCopilotHookEvent,
+  startHookServer,
+  type HarnessHookDispatch,
+  type HarnessHookEventKind,
+  type HookServer,
+  type HookServerOptions,
+} from './harness/hookServer.js';
+export {
+  copilotHookSpawnConfig,
+  ensureCopilotHookPlugin,
+  type CopilotHookPluginConfig,
+} from './harness/copilotHooks.js';
+export type { CopilotHookContext } from './services/sessions.js';
+export {
   DEFAULT_SETTINGS,
   SettingsService,
   resolveWorktreeParent,

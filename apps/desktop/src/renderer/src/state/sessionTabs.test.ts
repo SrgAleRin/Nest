@@ -52,6 +52,16 @@ describe('selected tab per task', () => {
     ).toBe('y');
   });
 
+  it('treats a session that asked for input as the live default', () => {
+    expect(
+      resolveSelectedSession(
+        {},
+        [session('x', 'A', 'needs_input'), session('y', 'A', 'exited')],
+        'A',
+      ),
+    ).toBe('x');
+  });
+
   it('has no tab without a task or without sessions', () => {
     expect(resolveSelectedSession({ A: 'a1' }, sessions, null)).toBeNull();
     expect(resolveSelectedSession({}, sessions, 'missing')).toBeNull();

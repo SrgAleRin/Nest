@@ -706,6 +706,13 @@ code,
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 18%, transparent);
 }
 
+/* The `needs_input` status shares the waiting cue: `sessionDotClass` already
+   maps it to `dot-waiting`, and this alias keeps a raw `dot-${status}` honest. */
+.dot-needs_input {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 18%, transparent);
+}
+
 /* Hollow ring: a live process that is not working right now. The empty centre
    tells it apart from the solid animated spinner by shape, not just by hue. */
 .dot-idle {
@@ -9124,6 +9131,28 @@ code,
   font-weight: 500;
 }
 
+/* An agent that asked for input outranks a running row: an amber wash and rail,
+   the same accent as `.ws-dot-waiting` on the card slot. */
+.ws-live-session.is-waiting {
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+  box-shadow: inset 2px 0 0 var(--amber);
+  color: var(--text);
+}
+
+.ws-live-session.is-waiting:hover {
+  background: color-mix(in srgb, var(--amber) 15%, transparent);
+}
+
+.ws-live-session.is-waiting.selected {
+  background: color-mix(in srgb, var(--blue) 14%, color-mix(in srgb, var(--amber) 8%, transparent));
+  box-shadow: inset 2px 0 0 var(--amber);
+  color: var(--text);
+}
+
+.ws-live-session.is-waiting .ws-live-session-title {
+  font-weight: 500;
+}
+
 /* Idle rows stay calm and only brighten on hover. `:not(.selected)` keeps the
    accent `color: var(--text)` of `.selected` intact on a selected idle row. */
 .ws-live-session.is-idle:not(.selected) {
@@ -9163,6 +9192,16 @@ code,
 .ws-live-session-status[data-session-status='idle'] {
   color: var(--dim);
   opacity: 0.85;
+}
+
+/* A session that asks for input keeps the amber accent of its dot. */
+.ws-live-session-status[data-session-status='needs_input'] {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--amber) 15%, transparent);
+  color: var(--amber);
+  font-weight: 500;
+  line-height: 16px;
 }
 
 .ws-live-session-unread {
@@ -10947,6 +10986,13 @@ button.status-plugin-item:hover {
 
 .ws-dot-live {
   background: var(--green);
+}
+
+/* A live card whose agent waits for the user: amber wins over the green base,
+   matching `.ws-dot-waiting` on an unread card. */
+.ws-dot-live.ws-dot-waiting {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 20%, transparent);
 }
 
 /* The status-slot twin of `.dot-running`: a 10px spinner ring that fits the

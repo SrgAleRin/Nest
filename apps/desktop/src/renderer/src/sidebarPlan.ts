@@ -1,3 +1,4 @@
+import { isLiveSessionStatus } from '@nest/shared';
 import type { Project, Session, Task, TaskWorkflowStatus } from '@nest/shared';
 import type { StartFailure } from './newTask';
 import type { TaskOperation, TaskOperations } from './state/taskOperations';
@@ -63,7 +64,7 @@ export const TASK_CARD_STATUS_RANK: Record<TaskCardStatus, number> = {
  */
 export interface TaskActivitySummary {
   status: TaskCardStatus;
-  /** Sessions that still own a process: `starting`, `running` or `idle`. */
+  /** Sessions that still own a process: `starting`, `running`, `idle` or `needs_input`. */
   liveSessions: Session[];
   /** Live sessions whose status is `running` or `starting`, so the agent works now. */
   runningSessionCount: number;
@@ -86,8 +87,9 @@ export interface TaskActivitySummary {
   agentLabel: string | null;
   /**
    * Whether the agent is working, waiting for the user or merely alive; `null`
-   * without a live session. A card says `waiting` as soon as output is unread,
-   * because that is the thing the user has to act on.
+   * without a live session. A card says `waiting` as soon as output is unread
+   * or a session reported `needs_input`, because that is what the user has to
+   * act on.
    */
   agentState: TaskAgentState | null;
   /** `lastActivityAt` as a short label (`now`, `5m`, `3h`, `2d`, `1w`). */
@@ -114,7 +116,7 @@ function timeOf(value: string): number {
 }
 
 function isLiveStatus(status: Session['status']): boolean {
-  return status === 'starting' || status === 'running' || status === 'idle';
+  return isLiveSessionStatus(status);
 }
 
 /** One source of truth for "the agent is working right now". */
@@ -200,7 +202,11 @@ export function buildTaskActivitySummary(input: {
 
 function agentStateOf(liveSessions: Session[], hasUnread: boolean): TaskAgentState | null {
   if (liveSessions.length === 0) return null;
-  if (hasUnread) return 'waiting';
+  // `needs_input` is the agent asking a question, so it waits even when the
+  // user already read the output and the unread badge is gone.
+  if (hasUnread || liveSessions.some((session) => session.status === 'needs_input')) {
+    return 'waiting';
+  }
   const busy = liveSessions.some((session) => isRunningStatus(session.status));
   return busy ? 'running' : 'idle';
 }
@@ -240,6 +246,17 @@ export function attentionRank(status: TaskCardStatus): number {
   }
 }
 
+/**
+ * Attention rank of a whole summary. A live agent that waits for the user ranks
+ * with failed and unread cards, even after the unread badge was cleared and the
+ * card status fell back to `live`; otherwise the card status decides. This
+ * keeps `smart` sorting consistent with `isAttentionCandidate`.
+ */
+export function summaryAttentionRank(summary: TaskActivitySummary): number {
+  if (summary.agentState === 'waiting') return 0;
+  return attentionRank(summary.status);
+}
+
 function compareTitle(left: WorkspaceItem, right: WorkspaceItem): number {
   return collator.compare(left.task.title, right.task.title);
 }
@@ -255,7 +272,7 @@ export function sortWorkspaceItems(items: WorkspaceItem[], sortBy: SidebarSortBy
     case 'smart':
       sorted.sort(
         (left, right) =>
-          attentionRank(left.summary.status) - attentionRank(right.summary.status) ||
+          summaryAttentionRank(left.summary) - summaryAttentionRank(right.summary) ||
           compareRecent(left, right) ||
           compareTitle(left, right),
       );
@@ -1057,9 +1074,16 @@ function isActiveCandidate(item: WorkspaceItem): boolean {
   return !item.summary.isInactive || item.summary.status === 'failed';
 }
 
-/** `attention` means the user owes the card an answer: unread or failed. */
+/**
+ * `attention` means the user owes the card an answer: unread, failed, or a live
+ * agent that explicitly asked for input while its unread badge is already gone.
+ */
 function isAttentionCandidate(item: WorkspaceItem): boolean {
-  return item.summary.status === 'unread' || item.summary.status === 'failed';
+  return (
+    item.summary.status === 'unread' ||
+    item.summary.status === 'failed' ||
+    item.summary.agentState === 'waiting'
+  );
 }
 
 /**

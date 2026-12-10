@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
+import { isLiveSessionStatus } from '@nest/shared';
 import type { HarnessConversation, NestClient, Session, SessionStatus, Task } from '@nest/shared';
 import { unreadTotal } from '../notifications';
 import { harnessHistoryCache } from '../state/harnessHistoryCache';
@@ -374,11 +375,7 @@ export function useSessionLifecycle({
   const stopTaskSessions = useCallback(
     async (task: Task) => {
       const live = sessions.filter(
-        (session) =>
-          session.taskId === task.id &&
-          (session.status === 'starting' ||
-            session.status === 'running' ||
-            session.status === 'idle'),
+        (session) => session.taskId === task.id && isLiveSessionStatus(session.status),
       );
       for (const session of live) {
         try {

@@ -155,4 +155,11 @@ describe('session labels', () => {
       }),
     ).toBe(`Codex #2 · ${SESSION_STATUS_LABEL.starting}`);
   });
+
+  it('names a session that waits for input instead of printing its raw status', () => {
+    expect(SESSION_STATUS_LABEL.needs_input).toBe('needs input');
+    expect(fallbackSessionOptionLabel(session({ id: 'a', status: 'needs_input' }), null)).toBe(
+      'a · needs input',
+    );
+  });
 });

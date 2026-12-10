@@ -17,11 +17,12 @@ export interface ActivityGroups {
  * Sessions that deserve attention in the sidebar.
  *
  * - `working`: the PTY is producing output right now.
- * - `idle`: an agent went quiet while still alive. We cannot tell a pending
- *   question from a finished turn without harness hooks, so the group is
- *   labelled "Idle" rather than claiming the user is waited on. The open tab
- *   and plain shells are skipped, since the user is already looking at the
- *   former and the latter never asks anything.
+ * - `idle`: an agent went quiet while still alive, including one that reported
+ *   `needs_input` (it waits on the user, which reads as idle in this list).
+ *   Without harness hooks we cannot always tell a pending question from a
+ *   finished turn, so the group is labelled "Idle" rather than claiming the
+ *   user is waited on. The open tab and plain shells are skipped, since the
+ *   user is already looking at the former and the latter never asks anything.
  * - `finished`: the process ended while the user was elsewhere.
  */
 export function collectActivity(input: {
@@ -40,7 +41,7 @@ export function collectActivity(input: {
     }
 
     if (
-      session.status === 'idle' &&
+      (session.status === 'idle' || session.status === 'needs_input') &&
       session.id !== input.selectedSessionId &&
       session.harnessId !== 'shell'
     ) {

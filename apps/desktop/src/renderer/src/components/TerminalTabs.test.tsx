@@ -65,6 +65,11 @@ describe('sessionDotClass', () => {
     expect(sessionDotClass('exited', 1)).toBe('dot dot-exited');
     expect(sessionDotClass('failed', 1)).toBe('dot dot-failed');
   });
+
+  it('keeps an agent that asked for input on the waiting dot without unread output', () => {
+    expect(sessionDotClass('needs_input', 0)).toBe('dot dot-waiting');
+    expect(sessionDotClass('needs_input', 3)).toBe('dot dot-waiting');
+  });
 });
 
 describe('sessionTabLabels', () => {
@@ -137,6 +142,16 @@ describe('SessionTabStrip', () => {
     expect(html).toContain('#2');
     // The first tab keeps its plain title, so the base text stays matchable.
     expect(html).toContain('>Terminal<');
+  });
+
+  it('spells the needs_input status out in the tooltip', () => {
+    const html = renderStrip(
+      [session({ id: 'session-a', title: 'Claude', status: 'needs_input' })],
+      null,
+      true,
+    );
+    expect(html).toContain('title="fake · needs input · Ctrl+1"');
+    expect(html).toContain('dot dot-waiting');
   });
 
   it('offers the shortcut of a tab in its tooltip', () => {

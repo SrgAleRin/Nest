@@ -56,6 +56,13 @@ describe('collectActivity', () => {
     expect(result.idle).toEqual([]);
   });
 
+  it('groups a session that asked for input with the idle ones', () => {
+    const sessions = [session({ id: 'ask', status: 'needs_input' })];
+    const result = collectActivity({ sessions, unread: {}, selectedSessionId: null });
+    expect(result.idle.map((item) => item.session.id)).toEqual(['ask']);
+    expect(result.working).toEqual([]);
+  });
+
   it('sorts each group newest first', () => {
     const sessions = [
       session({ id: 'older', status: 'running', updatedAt: '2026-01-01T00:00:01.000Z' }),

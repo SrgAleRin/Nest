@@ -72,6 +72,15 @@ export function WorkspaceStatusSlot({
   }
 
   if (status === 'live') {
+    // A live agent that asked a question outranks its runtime state: the amber
+    // dot is the same cue an unread card shows.
+    if (agentState === 'waiting') {
+      return (
+        <span className="ws-status-slot">
+          <span className="ws-status-dot ws-dot-live ws-dot-waiting" title="Waiting for input" />
+        </span>
+      );
+    }
     const modifier =
       agentState === 'running' ? ' ws-dot-running' : agentState === 'idle' ? ' ws-dot-idle' : '';
     const title =

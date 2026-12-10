@@ -2,6 +2,7 @@ import type { GitStatus, HarnessProfile, Session, Task, TaskWorkflowStatus } fro
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent as ReactDragEvent } from 'react';
 import type { StartFailure } from '../../newTask';
+import { SESSION_STATUS_LABEL } from '../../sessionLabels';
 import { WORKFLOW_STATUS_LABELS, type TaskAgentState, type WorkspaceItem } from '../../sidebarPlan';
 import type { SidebarShownProperties } from '../../sidebarView';
 import { statusChangedCount } from '../../sourceControl';
@@ -803,10 +804,11 @@ const WorkspaceCardRow = ({
         <div className="ws-live-sessions">
           {summary.liveSessions.map((session, index) => {
             const unreadCount = unread[session.id] ?? 0;
-            /* Unread output is attention, so it outranks the running state. */
+            /* Unread output and an explicit question are attention, so they
+               outrank the running state of the same session. */
+            const isSessionWaiting = unreadCount > 0 || session.status === 'needs_input';
             const isSessionRunning =
-              (session.status === 'running' || session.status === 'starting') && unreadCount === 0;
-            const isSessionWaiting = unreadCount > 0;
+              (session.status === 'running' || session.status === 'starting') && !isSessionWaiting;
             const sessionClass = [
               'ws-live-session',
               isSessionRunning ? 'is-running' : '',
@@ -837,7 +839,7 @@ const WorkspaceCardRow = ({
                   <span className="unread-badge ws-live-session-unread">{unreadCount}</span>
                 ) : (
                   <span className="ws-live-session-status" data-session-status={session.status}>
-                    {session.status}
+                    {SESSION_STATUS_LABEL[session.status]}
                   </span>
                 )}
               </button>

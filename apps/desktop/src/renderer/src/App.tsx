@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { NestClient, PluginCommandArgs, Session } from '@nest/shared';
-import { DEFAULT_TERMINAL_PREFERENCES, resolveTerminalPalette } from '@nest/shared';
+import {
+  DEFAULT_TERMINAL_PREFERENCES,
+  isLiveSessionStatus,
+  resolveTerminalPalette,
+} from '@nest/shared';
 import { Badge, IconButton } from '@nest/ui';
 import { BootSkeleton, FatalScreen } from './components/Boot';
 import { CenterPane } from './components/CenterPane';
@@ -45,7 +49,7 @@ import { applyOperationProgress, settleOperation } from './state/taskOperations'
 import { createTaskVersionStore } from './state/gitVersions';
 import { upsertSession } from './state/sessions';
 import { emitSessionReset, eventSessionData } from './state/terminalBus';
-import { sessionEndEffect } from './notifications';
+import { sessionAttentionEffect, sessionEndEffect } from './notifications';
 import {
   RIGHT_PANEL_RAIL_WIDTH,
   revealCenterForTool,
@@ -616,7 +620,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           setSessionState((prev) => upsertSession(prev, session));
 
           const ended = session.status === 'exited' || session.status === 'failed';
-          const wasLive = previous === 'starting' || previous === 'running' || previous === 'idle';
+          const wasLive = previous !== undefined && isLiveSessionStatus(previous);
           // A session that just appeared or just finished changes what the saved
           // conversations list of its task shows, so the cached list is stale.
           if ((ended && wasLive) || previous === undefined) {
@@ -639,6 +643,27 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
               void client
                 .invoke('notifications.show', {
                   ...effect.notification,
+                  sessionId: session.id,
+                })
+                .catch(() => {});
+            }
+          }
+          // An agent that starts waiting for an answer raises a toast while the
+          // window is in the background. The unread badge comes from the
+          // `session:attention` event, so the card keeps saying `needs_input`
+          // even after the user reads it.
+          if (session.status === 'needs_input' && previous !== 'needs_input') {
+            // Same policy as `sessionEndEffect`: a focused window never raises
+            // an OS toast, because the card and the tab already say it.
+            const attention = sessionAttentionEffect({
+              session,
+              task: tasksRef.current.find((task) => task.id === session.taskId) ?? null,
+              focused: document.hasFocus() && !document.hidden,
+            });
+            if (attention) {
+              void client
+                .invoke('notifications.show', {
+                  ...attention,
                   sessionId: session.id,
                 })
                 .catch(() => {});
