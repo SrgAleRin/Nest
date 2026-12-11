@@ -480,6 +480,19 @@ describe('closing the diff tab', () => {
     expect(resetTaskDrafts(before, TASK)).toBe(before);
   });
 
+  it('countDirtyForTask counts the dirty drafts of the task and no other', () => {
+    const store = twoDirtyDrafts();
+    store.applyLoaded(OTHER_TASK, PATH, MODE, snapshot({ fileHash: HASH_2 }));
+    store.setDraftText(OTHER_TASK, PATH, MODE, 'other task draft\n');
+
+    expect(store.countDirtyForTask(TASK)).toBe(2);
+    expect(store.countDirtyForTask(OTHER_TASK)).toBe(1);
+
+    store.discardDraft(TASK, OTHER_PATH, 'both');
+    expect(store.countDirtyForTask(TASK)).toBe(1);
+    expect(store.countDirtyForTask('task')).toBe(0);
+  });
+
   it('discardDirtyForTask drops every dirty draft of the task and nothing else', () => {
     const store = twoDirtyDrafts();
     store.applyLoaded(OTHER_TASK, PATH, MODE, snapshot({ fileHash: HASH_2 }));

@@ -575,6 +575,155 @@ describe('diff toolbar notes toggle', () => {
   });
 });
 
+describe('DiffFileHeader undo action', () => {
+  const file: DiffFile = {
+    path: 'src/app.ts',
+    oldPath: null,
+    status: 'modified',
+    staged: false,
+    hunks: [],
+    additions: 2,
+    deletions: 1,
+    raw: '',
+    binary: false,
+    modeChanged: false,
+  };
+
+  /** The opening tag of the per-file undo button. */
+  function undoTag(html: string): string {
+    return /<button[^>]*data-testid="diff-file-undo"[^>]*>/.exec(html)?.[0] ?? '';
+  }
+
+  it('renders the undo button only when onUndoFile is provided', () => {
+    const without = renderToStaticMarkup(createElement(DiffFileHeader, { file, mode: 'both' }));
+    expect(without).not.toContain('data-testid="diff-file-undo"');
+
+    const withUndo = renderToStaticMarkup(
+      createElement(DiffFileHeader, { file, mode: 'both', onUndoFile: () => undefined }),
+    );
+    expect(withUndo).toContain('data-testid="diff-file-undo"');
+    expect(withUndo).toContain('data-path="src/app.ts"');
+    expect(withUndo).toContain('Undo changes in src/app.ts');
+    expect(withUndo).toContain('Undo every change of this file');
+    expect(undoTag(withUndo)).not.toContain('disabled=""');
+  });
+
+  it('disables the undo button and prints the reason as its title', () => {
+    const reason = 'Unstage the file first; there is no HEAD commit to restore from';
+    const html = renderToStaticMarkup(
+      createElement(DiffFileHeader, {
+        file,
+        mode: 'both',
+        onUndoFile: () => undefined,
+        undoPermission: { allowed: false, reason },
+      }),
+    );
+    expect(html).toContain('data-testid="diff-file-undo"');
+    expect(undoTag(html)).toContain('disabled=""');
+    expect(undoTag(html)).toContain(`title="${reason}"`);
+  });
+
+  it('keeps the button enabled when the permission allows it', () => {
+    const html = renderToStaticMarkup(
+      createElement(DiffFileHeader, {
+        file,
+        mode: 'unstaged',
+        onUndoFile: () => undefined,
+        undoPermission: { allowed: true, reason: null },
+      }),
+    );
+    expect(html).not.toContain('disabled=""');
+    expect(html).toContain('Undo every change of this file');
+  });
+});
+
+describe('diff toolbar undo all', () => {
+  function head(patch: Record<string, unknown> = {}) {
+    return renderToStaticMarkup(
+      createElement(DiffHead, {
+        descriptor: null,
+        count: 1,
+        mode: 'both',
+        counts: { staged: 0, unstaged: 1 },
+        loading: false,
+        showWhitespace: false,
+        onToggleWhitespace: () => undefined,
+        onMode: () => undefined,
+        onRefresh: () => undefined,
+        ...patch,
+      }),
+    );
+  }
+
+  /** The opening tag of the undo-all button; other toolbar buttons may be disabled. */
+  function undoAllTag(html: string): string {
+    return /<button[^>]*data-testid="diff-undo-all"[^>]*>/.exec(html)?.[0] ?? '';
+  }
+
+  it('draws the button only when the panel hands it the action', () => {
+    expect(head()).not.toContain('data-testid="diff-undo-all"');
+    expect(
+      head({ undoAll: { count: 2, disabled: false, busy: false, onRun: () => undefined } }),
+    ).toContain('data-testid="diff-undo-all"');
+  });
+
+  it('carries the count in the label when there is one', () => {
+    const html = head({
+      undoAll: { count: 3, disabled: false, busy: false, onRun: () => undefined },
+    });
+    expect(html).toContain('Undo all (3)');
+
+    const empty = head({
+      undoAll: { count: 0, disabled: true, busy: false, onRun: () => undefined },
+    });
+    expect(empty).toContain('Undo all<');
+    expect(empty).not.toContain('Undo all (');
+  });
+
+  it('disables the button when the comparison has nothing to drop or the action may not run', () => {
+    const empty = head({
+      undoAll: { count: 0, disabled: true, busy: false, onRun: () => undefined },
+    });
+    expect(undoAllTag(empty)).toContain('disabled=""');
+
+    const forbidden = head({
+      undoAll: { count: 2, disabled: true, busy: false, onRun: () => undefined },
+    });
+    expect(undoAllTag(forbidden)).toContain('disabled=""');
+
+    const busy = head({ undoAll: { count: 2, disabled: false, busy: true, onRun: () => undefined } });
+    expect(undoAllTag(busy)).toContain('disabled=""');
+
+    const ready = head({
+      undoAll: { count: 2, disabled: false, busy: false, onRun: () => undefined },
+    });
+    expect(undoAllTag(ready)).not.toContain('disabled=""');
+  });
+});
+
+describe('filtered diff read-only views', () => {
+  it('keeps history and compare headers free of the undo actions', () => {
+    const file: DiffFile = {
+      path: 'src/app.ts',
+      oldPath: null,
+      status: 'modified',
+      staged: false,
+      hunks: [],
+      additions: 1,
+      deletions: 1,
+      raw: '',
+    };
+    const row: DiffRow = {
+      kind: 'file',
+      key: 'file:0',
+      file,
+    };
+    const html = renderToStaticMarkup(renderCompareRow(row, new Map(), false, null));
+    expect(html).toContain('src/app.ts');
+    expect(html).not.toContain('data-testid="diff-file-undo"');
+  });
+});
+
 describe('inline comment thread sent state', () => {
   function comment(patch: Partial<ReviewComment> = {}): ReviewComment {
     return {
