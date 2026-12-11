@@ -40,7 +40,10 @@ export interface FilesViewStore {
    * paint the tree at once and refresh it in the background.
    */
   getCachedListing(taskId: string | null, ref: string | null): WorkspaceFiles | null;
-  /** Remembers a listing for a task at a revision, evicting the oldest ones. */
+  /**
+   * Remembers a listing for a task at a revision, evicting the least recently
+   * used ones while the cache is over its count or path budget.
+   */
   setCachedListing(taskId: string, ref: string | null, data: WorkspaceFiles): void;
   /** Forgets a task, e.g. when it is removed. */
   clear(taskId: string): void;
@@ -50,10 +53,18 @@ export interface FilesViewStore {
  * Listings kept in memory. The right panel unmounts the `Files` tab when the
  * user switches away from it, so without a cache every return trip would show
  * the skeleton and wait for `files.list` again. A handful of tasks at a couple
- * of revisions each is enough for that back-and-forth and stays small: a
- * listing is at most `MAX_FILES` short paths.
+ * of revisions each is enough for that back-and-forth.
  */
 const MAX_CACHED_LISTINGS = 24;
+
+/**
+ * Paths the cache may hold in total, across every cached listing. `files.list`
+ * no longer caps a workspace listing, so a single entry can hold 100k+ paths
+ * and the count bound alone would pin gigabytes of them. The bound is a budget
+ * for the whole cache, not per listing: one huge listing is still worth
+ * keeping, which is why eviction never drops the last entry.
+ */
+const MAX_CACHED_PATHS = 200_000;
 
 /** One key per `(taskId, ref)` pair; `\0` cannot appear in either part. */
 function listingKey(taskId: string, ref: string | null): string {
@@ -67,6 +78,8 @@ export function createFilesViewStore(): FilesViewStore {
   let reveals: ReadonlyMap<string, FileRevealRequest> = new Map();
   /** Insertion order is the recency order: the first key is the oldest one. */
   const listings = new Map<string, WorkspaceFiles>();
+  /** Paths held by every entry of `listings`, kept in step with it. */
+  let cachedPaths = 0;
   let nextRevealNonce = 0;
 
   function emit(): void {
@@ -129,12 +142,22 @@ export function createFilesViewStore(): FilesViewStore {
     },
     setCachedListing(taskId, ref, data) {
       const key = listingKey(taskId, ref);
+      const replaced = listings.get(key);
+      if (replaced !== undefined) cachedPaths -= replaced.files.length;
       listings.delete(key);
       listings.set(key, data);
-      while (listings.size > MAX_CACHED_LISTINGS) {
+      cachedPaths += data.files.length;
+      // The newest listing is the youngest entry, so it is the one left when
+      // the budget cannot cover even two entries.
+      while (
+        listings.size > 1 &&
+        (listings.size > MAX_CACHED_LISTINGS || cachedPaths > MAX_CACHED_PATHS)
+      ) {
         const oldest = listings.keys().next().value;
         if (oldest === undefined) break;
+        const evicted = listings.get(oldest);
         listings.delete(oldest);
+        if (evicted !== undefined) cachedPaths -= evicted.files.length;
       }
     },
     clear(taskId) {
@@ -155,7 +178,10 @@ export function createFilesViewStore(): FilesViewStore {
       // synchronously by a mounting panel, not subscribed to.
       const prefix = `${taskId}\0`;
       for (const key of [...listings.keys()]) {
-        if (key.startsWith(prefix)) listings.delete(key);
+        if (!key.startsWith(prefix)) continue;
+        const dropped = listings.get(key);
+        listings.delete(key);
+        if (dropped !== undefined) cachedPaths -= dropped.files.length;
       }
       if (changed) emit();
     },

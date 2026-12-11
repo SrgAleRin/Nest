@@ -24,6 +24,7 @@ import {
   type FileGitBadge,
   type FileGitDecorations,
 } from '../fileTree';
+import { createLoadCoalescer } from '../loadCoalescer';
 import { panelPhase } from '../panelState';
 import type { FilePreviewTarget } from '../state/centerTabs';
 import {
@@ -181,43 +182,42 @@ export function FilesPanel({
   const list = listingMatches ? listing.data : cachedList;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const loadVersion = useRef(0);
+  // One `files.list` at a time: a git change storm asks for a refresh on every
+  // event, and each of those would otherwise start its own listing call.
+  const coalescer = useMemo(() => createLoadCoalescer({ onBusyChange: setLoading }), []);
   const [filter, setFilter] = useState('');
   const [collapseAllNonce, setCollapseAllNonce] = useState(0);
   // Owned here because `FilesPanelView` is also called as a plain function.
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async () => {
-    const version = ++loadVersion.current;
     if (!taskId) {
       setListing(null);
       setError(null);
       return;
     }
-    setLoading(true);
     setError(null);
     try {
       const next = await client.invoke('files.list', {
         taskId,
         ...(inspectedRef ? { ref: inspectedRef } : {}),
       });
-      if (version === loadVersion.current) {
-        setListing({ taskId, ref: inspectedRef, data: next });
-        filesViewStore.setCachedListing(taskId, inspectedRef, next);
-      }
+      // Steps run one after another, so the newest result is always the last
+      // one to land; the previous listing stays on screen until then.
+      setListing({ taskId, ref: inspectedRef, data: next });
+      filesViewStore.setCachedListing(taskId, inspectedRef, next);
     } catch (loadError) {
-      if (version === loadVersion.current) setError(errorMessage(loadError));
-    } finally {
-      if (version === loadVersion.current) setLoading(false);
+      setError(errorMessage(loadError));
     }
   }, [client, inspectedRef, taskId]);
 
   useEffect(() => {
-    void load();
-    return () => {
-      loadVersion.current++;
-    };
-  }, [load, refreshKey]);
+    coalescer.request(load);
+  }, [coalescer, load, refreshKey]);
+
+  // A panel that goes away takes its queue with it: the in-flight listing may
+  // still land in the cache, but no further call starts for it.
+  useEffect(() => () => coalescer.cancel(), [coalescer]);
 
   const phase = panelPhase({ loading, error, hasData: list !== null });
 
@@ -241,7 +241,9 @@ export function FilesPanel({
     [filter, list],
   );
 
-  const onRefresh = useCallback(() => void load(), [load]);
+  // A manual refresh reloads at once when idle, and queues one behind a load
+  // that is already running instead of starting a second one.
+  const onRefresh = useCallback(() => coalescer.request(load), [coalescer, load]);
   const onCollapseAll = useCallback(() => setCollapseAllNonce((nonce) => nonce + 1), []);
 
   // A reveal request targets a specific file: clear any active filter that
