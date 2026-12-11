@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DiffFile, DiffHunk, DiffLine, GitFile, ReviewComment } from '@nest/shared';
+import type {
+  CommentView,
+  DiffFile,
+  DiffHunk,
+  DiffLine,
+  GitDiff,
+  GitFile,
+  ReviewComment,
+} from '@nest/shared';
 import {
+  buildRows,
   clearDiffSelection,
   CommentThread,
   DiffFileHeader,
@@ -196,6 +205,152 @@ describe('DiffFileHeader open file action', () => {
     expect(withAction).toContain('data-testid="diff-open-file"');
     expect(withAction).toContain('data-path="src/app.ts"');
     expect(withAction).toContain('Open file');
+  });
+});
+
+describe('DiffFileHeader file note action', () => {
+  const file: DiffFile = {
+    path: 'src/app.ts',
+    oldPath: null,
+    status: 'modified',
+    staged: false,
+    hunks: [],
+    additions: 2,
+    deletions: 1,
+    raw: '',
+    binary: false,
+    modeChanged: false,
+  };
+
+  it('renders the Note button only when onAddNote is provided', () => {
+    const without = renderToStaticMarkup(createElement(DiffFileHeader, { file, mode: 'both' }));
+    expect(without).not.toContain('data-testid="diff-file-note"');
+
+    const withNote = renderToStaticMarkup(
+      createElement(DiffFileHeader, { file, mode: 'both', onAddNote: () => undefined }),
+    );
+    expect(withNote).toContain('data-testid="diff-file-note"');
+    expect(withNote).toContain('data-path="src/app.ts"');
+    expect(withNote).toContain('Add a note on src/app.ts');
+    expect(withNote).toContain('Note');
+  });
+});
+
+describe('buildRows file-scoped notes', () => {
+  const hunk: DiffHunk = {
+    header: '@@ -1,1 +1,2 @@',
+    section: '',
+    lines: [
+      { type: 'context', oldLine: 1, newLine: 1, text: 'kept' },
+      { type: 'add', oldLine: null, newLine: 2, text: 'added' },
+    ],
+  };
+
+  function file(path: string, staged = false): DiffFile {
+    return {
+      path,
+      oldPath: null,
+      status: 'modified',
+      staged,
+      hunks: [hunk],
+      additions: 1,
+      deletions: 0,
+      raw: '',
+    };
+  }
+
+  function note(patch: Partial<CommentView> = {}): CommentView {
+    return {
+      id: 'file-1',
+      taskId: 'task-1',
+      filePath: 'src/a.ts',
+      line: 1,
+      endLine: 1,
+      side: 'new',
+      scope: 'file',
+      body: 'The whole file needs work',
+      status: 'open',
+      stale: false,
+      excerpt: null,
+      anchorMode: null,
+      sentAt: null,
+      sentSessionId: null,
+      sentSessionTitle: null,
+      createdAt: '2026-11-20T10:00:00.000Z',
+      updatedAt: '2026-11-20T10:00:00.000Z',
+      placement: { kind: 'file' },
+      ...patch,
+    };
+  }
+
+  function diff(files: DiffFile[]): GitDiff {
+    return {
+      descriptor: {
+        mode: 'both',
+        baseRef: null,
+        workspaceIncludesIndex: false,
+        anchorSide: 'worktree',
+      },
+      files,
+    };
+  }
+
+  const rowDiff = diff([file('src/a.ts'), file('src/b.ts')]);
+
+  it('draws a note of a path right under the header of that file', () => {
+    const rows = buildRows(rowDiff, [], null, false, undefined, [
+      note(),
+      note({ id: 'file-2', filePath: 'src/b.ts' }),
+    ]);
+
+    const headerA = rows.findIndex((row) => row.kind === 'file' && row.file.path === 'src/a.ts');
+    expect(rows[headerA + 1]).toMatchObject({ kind: 'comment', comment: { id: 'file-1' } });
+
+    const headerB = rows.findIndex((row) => row.kind === 'file' && row.file.path === 'src/b.ts');
+    expect(rows[headerB + 1]).toMatchObject({ kind: 'comment', comment: { id: 'file-2' } });
+  });
+
+  it('leaves a note of a path that is not in the patch out', () => {
+    const rows = buildRows(rowDiff, [], null, false, undefined, [
+      note({ filePath: 'src/missing.ts' }),
+    ]);
+    expect(rows.some((row) => row.kind === 'comment')).toBe(false);
+  });
+
+  it('draws the file composer once, under the first row of a path', () => {
+    const both = diff([file('src/a.ts', true), file('src/a.ts', false)]);
+    const composer = {
+      filePath: 'src/a.ts',
+      id: 1,
+      line: 1,
+      endLine: 1,
+      side: 'new' as const,
+      staged: true,
+      scope: 'file' as const,
+    };
+
+    const rows = buildRows(both, [], composer);
+    const composers = rows.filter((row) => row.kind === 'composer');
+    expect(composers).toHaveLength(1);
+    expect(rows.indexOf(composers[0]!)).toBe(1);
+    expect(composers[0]?.key).toBe('file-composer:0');
+  });
+
+  it('keeps a line composer on its own line and off the header row', () => {
+    const composer = {
+      filePath: 'src/a.ts',
+      id: 2,
+      line: 2,
+      endLine: 2,
+      side: 'new' as const,
+      staged: false,
+      scope: 'line' as const,
+    };
+
+    const rows = buildRows(rowDiff, [], composer);
+    const composers = rows.filter((row) => row.kind === 'composer');
+    expect(composers).toHaveLength(1);
+    expect(composers[0]?.key).toBe('composer:0:0:1');
   });
 });
 
@@ -494,6 +649,12 @@ describe('inline comment thread sent state', () => {
     const html = thread({ status: 'resolved', sentAt: '2026-11-20T11:00:00.000Z' });
     expect(html).not.toContain('comment-sent-badge');
     expect(html).toContain('Send to agent…');
+  });
+
+  it('prints a file note as its path and no line range', () => {
+    const html = thread({ scope: 'file', line: 1, endLine: 1 });
+    expect(html).toContain('src/a.ts (file)');
+    expect(html).not.toContain('src/a.ts:1');
   });
 });
 
