@@ -22,6 +22,7 @@ import { diffDrafts } from '../state/diffDrafts';
 import { filesViewActions } from '../state/filesView';
 import { graphMemory } from '../state/graphMemory';
 import { harnessHistoryCache } from '../state/harnessHistoryCache';
+import { rightPanelActions } from '../state/rightPanelState';
 import type { GitSnapshotStore } from '../state/gitSnapshot';
 import { rememberSession, type SessionTabs } from '../state/sessionTabs';
 import { upsertSession, type SessionsState } from '../state/sessions';
@@ -493,6 +494,7 @@ export function useTaskLifecycle({
             history: harnessHistoryCache,
             drafts: diffDrafts,
             diffCache,
+            rightPanel: rightPanelActions,
           },
           task.id,
         );
@@ -800,6 +802,7 @@ export function useTaskLifecycle({
             history: harnessHistoryCache,
             drafts: diffDrafts,
             diffCache,
+            rightPanel: rightPanelActions,
           },
           task.id,
         );
@@ -1024,6 +1027,7 @@ export function useTaskLifecycle({
               history: harnessHistoryCache,
               drafts: diffDrafts,
               diffCache,
+              rightPanel: rightPanelActions,
             },
             task.id,
           );
@@ -1084,6 +1088,7 @@ export function useTaskLifecycle({
               history: harnessHistoryCache,
               drafts: diffDrafts,
               diffCache,
+              rightPanel: rightPanelActions,
             },
             task.id,
           );

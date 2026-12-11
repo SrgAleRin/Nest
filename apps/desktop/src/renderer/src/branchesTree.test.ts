@@ -3,6 +3,8 @@ import type { GitBranch, GitFile, GitStatus } from '@nest/shared';
 import {
   branchActions,
   buildBranchTree,
+  collapsedArrayToSet,
+  collapsedSetToArray,
   collectFolderPaths,
   deleteBranchConfirmation,
   filterBranches,
@@ -276,6 +278,29 @@ describe('collectFolderPaths', () => {
 
     expect(collectFolderPaths(tree)).toEqual(['a/b', 'feat/ui']);
     expect(collectFolderPaths([])).toEqual([]);
+  });
+});
+
+describe('collapsed folder helpers', () => {
+  it('builds a set from the stored array', () => {
+    const set = collapsedArrayToSet(['local:a', 'remote:b']);
+    expect(set.has('local:a')).toBe(true);
+    expect(set.has('missing')).toBe(false);
+    expect(set.size).toBe(2);
+  });
+
+  it('returns an empty set for an empty array', () => {
+    expect(collapsedArrayToSet([]).size).toBe(0);
+  });
+
+  it('writes back a sorted, unique array', () => {
+    expect(collapsedSetToArray(new Set(['b', 'a', 'b', 'c']))).toEqual(['a', 'b', 'c']);
+    expect(collapsedSetToArray(new Set<string>())).toEqual([]);
+  });
+
+  it('round-trips an array through a set', () => {
+    const keys = ['local:feat/a', 'remote:origin'];
+    expect(collapsedSetToArray(collapsedArrayToSet(keys))).toEqual([...keys].sort());
   });
 });
 

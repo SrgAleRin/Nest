@@ -4,8 +4,14 @@ import { EmptyState, ErrorState } from '@nest/ui';
 import { CommitRow } from './CommitList';
 import { FileTree } from './FileTree';
 import { TreeFileIcon } from './Icons';
-import { applyCompareSeed, type CompareSelection } from '../comparePanel';
+import {
+  applyCompareSeed,
+  nextCompare,
+  type CompareSelection,
+  type CompareTrigger,
+} from '../comparePanel';
 import { panelPhase } from '../panelState';
+import { rightPanelActions, useTaskRightPanel } from '../state/rightPanelState';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import {
   diffStatusLetter,
@@ -33,20 +39,17 @@ interface ComparePanelProps {
    * `Diff`. Omitted when the panel runs on its own: the rows then stay inert.
    */
   onOpenDiff?: (target: CompareDiffTarget) => void;
-  /**
-   * A pair another panel asked for — `Compare with current` in `Branches`.
-   * `nonce` makes the same pair apply again after the user changed it by hand.
-   */
-  initialSelection?: { base: string; head: string; nonce: number } | null;
 }
 
 type Selection = CompareSelection;
 
 /**
- * Branch-to-branch comparison. The branch list is the snapshot the rest of the
- * panel reads, the comparison itself is one `git.compare`. A file row opens
- * its cross-branch patch in the center without checking anything out, and a
- * commit row opens that commit in the center graph.
+ * Branch-to-branch comparison. The pair lives in the per-task right panel store,
+ * so a task remembers what it was comparing and another task never inherits it.
+ * The branch list is the snapshot the rest of the panel reads, the comparison
+ * itself is one `git.compare`. A file row opens its cross-branch patch in the
+ * center without checking anything out, and a commit row opens that commit in
+ * the center graph.
  */
 export function ComparePanel({
   client,
@@ -55,7 +58,6 @@ export function ComparePanel({
   onOpenCommit,
   onNotify,
   onOpenDiff,
-  initialSelection = null,
 }: ComparePanelProps) {
   const taskId = task?.id ?? null;
   const store = useGitSnapshotStore();
@@ -64,17 +66,19 @@ export function ComparePanel({
   const branchesLoading = snapshot?.branches.loading ?? false;
   const branchesError = snapshot?.branches.error ?? null;
 
-  const [selection, setSelection] = useState<Selection>({ base: '', head: '' });
+  const panel = useTaskRightPanel(taskId);
+  const selection: Selection = { base: panel.compare.base, head: panel.compare.head };
+
   const [compare, setCompare] = useState<GitCompare | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // The effects below must not restart when the pickers change, so they read
-  // the current pair from a ref and only refresh the data.
-  const current = useRef<Selection>({ base: '', head: '' });
-  /** The user chose a side by hand: a later seed must not touch the pair. */
-  const touched = useRef(false);
+  // `git.compare` runs exactly when this trigger changes: the pair, the parent
+  // refresh, the Refresh button or an external request's nonce. A reloaded
+  // branch list or a re-render changes none of them.
+  const [reloadKey, setReloadKey] = useState(0);
+  const applied = useRef<CompareTrigger | null>(null);
   /** Only the newest comparison may write its answer into the panel. */
   const compareRequest = useRef(0);
 
@@ -119,60 +123,53 @@ export function ComparePanel({
   // the current branch as the head. A pair the user picked by hand is never
   // overwritten, and a seed that arrives late does not restart the comparison.
   useEffect(() => {
-    if (!branches) return;
+    if (!taskId || !branches) return;
     const next = applyCompareSeed(
-      current.current,
+      { base: panel.compare.base, head: panel.compare.head },
       {
         base: branches.baseRef || branches.local[0]?.name || '',
         head: branches.current || 'HEAD',
       },
-      touched.current,
+      panel.compare.touched,
     );
     if (!next) return;
-    current.current = next;
-    setSelection(next);
-    void runCompare(next);
-  }, [branches, runCompare]);
+    rightPanelActions.setCompare(taskId, next);
+  }, [branches, panel.compare.base, panel.compare.head, panel.compare.touched, taskId]);
 
-  /**
-   * A seed from another panel wins over the branch-derived pair and over a pair
-   * the user picked by hand: they asked for this exact comparison. The nonce is
-   * what re-applies a pair whose two sides did not change.
-   */
-  const seedNonce = useRef(0);
+  // Read the trigger on every render so the comparison effect reacts to it.
+  const trigger: CompareTrigger = {
+    base: selection.base,
+    head: selection.head,
+    nonce: panel.compare.nonce,
+    refreshKey,
+    reloadKey,
+  };
+
   useEffect(() => {
-    if (!initialSelection || initialSelection.nonce === seedNonce.current) return;
-    seedNonce.current = initialSelection.nonce;
-    touched.current = true;
-    const next: Selection = { base: initialSelection.base, head: initialSelection.head };
-    current.current = next;
-    setSelection(next);
+    const next = nextCompare(applied.current, trigger);
+    if (!next) return;
+    applied.current = trigger;
     void runCompare(next);
-  }, [initialSelection, runCompare]);
+    // The trigger fields are the dependency; `runCompare` is stable per task.
+  }, [
+    trigger.base,
+    trigger.head,
+    trigger.nonce,
+    trigger.refreshKey,
+    trigger.reloadKey,
+    runCompare,
+  ]);
 
-  /** Re-reads the comparison; the branch list refreshes with the snapshot. */
-  const refresh = useCallback(() => {
-    if (!taskId) return;
-    if (current.current.base) void runCompare(current.current);
-  }, [runCompare, taskId]);
-
-  /** A manual refresh or a fetch also re-reads the branch list. */
+  /** Re-reads the comparison and the branch list; the trigger forces the run. */
   const reload = useCallback(() => {
     if (!taskId) return;
     void store.requestBranches(taskId);
-    refresh();
-  }, [refresh, store, taskId]);
-
-  useEffect(() => {
-    refresh();
-  }, [refresh, refreshKey]);
+    setReloadKey((value) => value + 1);
+  }, [store, taskId]);
 
   function pick(next: Partial<Selection>): void {
-    touched.current = true;
-    const merged: Selection = { ...current.current, ...next };
-    current.current = merged;
-    setSelection(merged);
-    void runCompare(merged);
+    if (!taskId) return;
+    rightPanelActions.setCompare(taskId, { ...next, touched: true });
   }
 
   async function fetch(): Promise<void> {
@@ -197,7 +194,7 @@ export function ComparePanel({
       (name) => name && name !== 'HEAD' && !local.includes(name) && !remote.includes(name),
     );
     return { local, remote, extra: [...new Set(extra)] };
-  }, [branches, selection]);
+  }, [branches, selection.base, selection.head]);
 
   if (!task) {
     return (

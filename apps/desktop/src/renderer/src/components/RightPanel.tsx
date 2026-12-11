@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useRef,
-  useState,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -37,17 +36,11 @@ import {
   rightPanelWidthFromPointer,
 } from '../rightPanelLayout';
 
-/**
- * Everything the right column can show. Patches and history left this panel:
- * the center workbench owns them now, so the column keeps the change list next
- * to the patch instead of replacing it.
- */
-export type BuiltInRightTab = 'files' | 'source-control' | 'sessions' | 'compare' | 'branches';
+import { rightPanelActions } from '../state/rightPanelState';
+import type { PluginRightTab, RightTab } from '../state/rightPanelState';
 
-/** A tab that shows one plugin panel: `plugin:<extensionId>/<panelId>`. */
-export type PluginRightTab = `plugin:${string}`;
-
-export type RightTab = BuiltInRightTab | PluginRightTab;
+// Tab types moved to the per-task state store; re-exported so existing imports keep working.
+export type { BuiltInRightTab, PluginRightTab, RightTab } from '../state/rightPanelState';
 
 export type RightSectionId = 'files' | 'source-control' | 'sessions';
 
@@ -159,15 +152,6 @@ export function RightPanel(props: RightPanelProps) {
   const setTab = props.onTabChange;
   const taskId = props.task?.id ?? null;
   const subview = tab === 'compare' || tab === 'branches' ? tab : null;
-  /**
-   * The pair `Compare with current` in `Branches` asked for. The nonce makes the
-   * same pair apply again once the user changed the pickers by hand.
-   */
-  const [compareSeed, setCompareSeed] = useState<{
-    base: string;
-    head: string;
-    nonce: number;
-  } | null>(null);
   const railButtonRef = useRef<HTMLButtonElement | null>(null);
   const wasOpen = useRef(props.open);
 
@@ -430,7 +414,6 @@ export function RightPanel(props: RightPanelProps) {
             onOpenCommit={(hash) => props.onOpenGraph({ commitHash: hash })}
             onOpenDiff={props.onOpenCompareDiff}
             onNotify={props.onNotify}
-            initialSelection={compareSeed}
           />
         ) : null}
 
@@ -451,11 +434,7 @@ export function RightPanel(props: RightPanelProps) {
             onActivateSurface={props.onActivateSurface}
             onOpenGraph={props.onOpenGraph}
             onOpenCompare={(base, head) => {
-              setCompareSeed((previous) => ({
-                base,
-                head,
-                nonce: (previous?.nonce ?? 0) + 1,
-              }));
+              if (taskId) rightPanelActions.requestCompare(taskId, base, head);
               setTab('compare');
             }}
             {...(props.onOpenConflict ? { onOpenConflict: props.onOpenConflict } : {})}

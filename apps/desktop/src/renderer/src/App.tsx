@@ -55,6 +55,7 @@ import {
   revealCenterForTool,
   useRightPanelLayout,
 } from './rightPanelLayout';
+import { rightPanelActions, useTaskRightTab } from './state/rightPanelState';
 import { statusChangedCount } from './sourceControl';
 import { resolveShortcut } from './shortcuts';
 import { errorMessage, upsert } from './utils';
@@ -91,9 +92,6 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   const [toast, setToast] = useState<Toast | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  // The right column has three top-level sections; `compare` is a view inside
-  // `Source Control`. Patches and history live in the center workbench.
-  const [rightTab, setRightTab] = useState<RightTab>('source-control');
   const rightLayout = useRightPanelLayout();
   // The left column is a preference, not project data: width, collapsed rail and
   // the narrow-window drawer all live in this layout hook.
@@ -153,6 +151,20 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     refreshAll,
     refreshHarnesses,
   } = useAppBootstrap(client, notify);
+
+  // The right column has three top-level sections; `compare` is a view inside
+  // `Source Control`. Patches and history live in the center workbench.
+  // The section belongs to the task, not to the shell: switching workspace must
+  // not carry `compare` over and start a branch comparison nobody asked for.
+  const rightTab = useTaskRightTab(selectedTaskId);
+  const setRightTab = useCallback(
+    (tab: RightTab) => {
+      // With no workspace there is nothing to remember; the default stands.
+      if (!selectedTaskId) return;
+      rightPanelActions.setTab(selectedTaskId, tab);
+    },
+    [selectedTaskId],
+  );
 
   // Provider quotas are decoration on the bottom bar: read them once the shell
   // is usable, never as part of the first paint.
@@ -398,7 +410,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     if (!rightTab.startsWith('plugin:')) return;
     if (pluginSnapshot.panels.some((panel) => pluginTabOf(panel) === rightTab)) return;
     setRightTab('source-control');
-  }, [pluginSnapshot.panels, rightTab]);
+  }, [pluginSnapshot.panels, rightTab, setRightTab]);
 
   /**
    * Opens a center tool. A wide column keeps its width and its tab; in a narrow
@@ -493,7 +505,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       centerTabs.openFilePreview(selectedTaskId, nextTarget);
       showCenterTool();
     },
-    [centerTabs, rightLayout, selectedTaskId, showCenterTool],
+    [centerTabs, rightLayout, selectedTaskId, setRightTab, showCenterTool],
   );
 
   /**
@@ -562,6 +574,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       rightLayout,
       selectedTask,
       selectedTaskId,
+      setRightTab,
       showCenterTool,
     ],
   );
@@ -710,6 +723,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
                 history: harnessHistoryCache,
                 drafts: diffDrafts,
                 diffCache,
+                rightPanel: rightPanelActions,
               },
               taskId,
             );

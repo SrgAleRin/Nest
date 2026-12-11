@@ -30,6 +30,8 @@ import {
 import {
   branchActions,
   buildBranchTree,
+  collapsedArrayToSet,
+  collapsedSetToArray,
   collectFolderPaths,
   deleteBranchConfirmation,
   filterBranches,
@@ -46,6 +48,11 @@ import type { ConfirmRequest } from '../confirm';
 import type { Notify } from '../hooks/useAppBootstrap';
 import type { CenterSurface, GraphFocus } from '../state/centerTabs';
 import { useGitSnapshot, useGitSnapshotStore } from '../state/GitSnapshotProvider';
+import {
+  rightPanelActions,
+  useTaskRightPanel,
+  type BranchesViewState,
+} from '../state/rightPanelState';
 import { errorCode, errorMessage, formatCommitMessage, relativeTime, shortHash } from '../utils';
 
 /** How many commits of the selected branch the panel lists under the tree. */
@@ -882,12 +889,21 @@ export function BranchesPanel({
   const branchesLoading = snapshot?.branches.loading ?? false;
   const branchesError = snapshot?.branches.error ?? null;
 
-  const [filter, setFilter] = useState('');
-  const [view, setView] = useState<BranchViewMode>('tree');
-  const [sortMode, setSortMode] = useState<BranchSortMode>('recent');
-  const [remoteOpen, setRemoteOpen] = useState(false);
-  const [localOpen, setLocalOpen] = useState(true);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set<string>());
+  // View settings live in the per-task store so a task switch restores them.
+  const rightPanel = useTaskRightPanel(taskId);
+  const branchesView = rightPanel.branches;
+  const { filter, view, sortMode, remoteOpen, localOpen } = branchesView;
+  const collapsed = useMemo(
+    () => collapsedArrayToSet(branchesView.collapsed),
+    [branchesView.collapsed],
+  );
+  const patchBranches = useCallback(
+    (patch: Partial<BranchesViewState>) => {
+      if (!taskId) return;
+      rightPanelActions.setBranches(taskId, patch);
+    },
+    [taskId],
+  );
   const [selectedBranchName, setSelectedBranchName] = useState<string | null>(null);
   const [commits, setCommits] = useState<BranchCommitsState>(EMPTY_BRANCH_COMMITS);
   /** Bumped by every mutation that may have moved a branch tip. */
@@ -973,12 +989,14 @@ export function BranchesPanel({
     [branches, sortMode],
   );
   useEffect(() => {
-    setCollapsed((previous) => {
-      if (previous.size === 0) return previous;
-      const kept = [...previous].filter((path) => folderPaths.includes(path));
-      return kept.length === previous.size ? previous : new Set(kept);
-    });
-  }, [folderPaths]);
+    // Branches are still loading for this task: the empty tree says nothing
+    // about which folders still exist, so keep the stored keys until they load.
+    if (branches === null) return;
+    if (branchesView.collapsed.length === 0) return;
+    const kept = branchesView.collapsed.filter((path) => folderPaths.includes(path));
+    if (kept.length === branchesView.collapsed.length) return;
+    patchBranches({ collapsed: collapsedSetToArray(new Set(kept)) });
+  }, [branches, branchesView.collapsed, folderPaths, patchBranches]);
 
   /** Every read the panel needs after git moved HEAD or a ref. */
   const refreshAll = useCallback(() => {
@@ -1303,9 +1321,9 @@ export function BranchesPanel({
 
   const actions: BranchesPanelActions = useMemo(
     () => ({
-      onFilter: setFilter,
-      onToggleView: () => setView((current) => (current === 'tree' ? 'list' : 'tree')),
-      onToggleSort: () => setSortMode((current) => (current === 'recent' ? 'name' : 'recent')),
+      onFilter: (value: string) => patchBranches({ filter: value }),
+      onToggleView: () => patchBranches({ view: view === 'tree' ? 'list' : 'tree' }),
+      onToggleSort: () => patchBranches({ sortMode: sortMode === 'recent' ? 'name' : 'recent' }),
       onRefresh: () => {
         if (!taskId) return;
         void store.requestStatus(taskId);
@@ -1314,15 +1332,14 @@ export function BranchesPanel({
       },
       onContinueSequence: sequencer.continueSequence,
       onAbortSequence: sequencer.abortSequence,
-      onToggleLocal: () => setLocalOpen((open) => !open),
-      onToggleRemote: () => setRemoteOpen((open) => !open),
-      onToggleFolder: (key: string) =>
-        setCollapsed((previous) => {
-          const next = new Set(previous);
-          if (next.has(key)) next.delete(key);
-          else next.add(key);
-          return next;
-        }),
+      onToggleLocal: () => patchBranches({ localOpen: !localOpen }),
+      onToggleRemote: () => patchBranches({ remoteOpen: !remoteOpen }),
+      onToggleFolder: (key: string) => {
+        const next = new Set(collapsed);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        patchBranches({ collapsed: collapsedSetToArray(next) });
+      },
       onSelectBranch: (branch: GitBranch) =>
         // The filter that hid the branch is kept: a selection is not a search.
         setSelectedBranchName((selected) => (selected === branch.name ? null : branch.name)),
@@ -1359,15 +1376,21 @@ export function BranchesPanel({
     }),
     [
       askCherryPick,
+      collapsed,
       copy,
       createBranch,
+      localOpen,
       onOpenGraph,
+      patchBranches,
+      remoteOpen,
       runBranchAction,
       selectedBranchName,
       sequencer.abortSequence,
       sequencer.continueSequence,
+      sortMode,
       store,
       taskId,
+      view,
     ],
   );
 

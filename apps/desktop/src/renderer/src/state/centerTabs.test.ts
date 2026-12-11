@@ -521,6 +521,26 @@ describe('center tabs', () => {
       expect(diffCache.clearTask).toHaveBeenCalledWith('task-a');
     });
 
+    it('drops the right panel state of the removed task', () => {
+      const center = createCenterTabsStore();
+      const git = { forgetTask: () => undefined };
+      const files = { clear: () => undefined };
+      const rightPanel = { forgetTask: vi.fn() };
+
+      forgetTaskViews({ git, center, files, rightPanel }, 'task-a');
+
+      expect(rightPanel.forgetTask).toHaveBeenCalledTimes(1);
+      expect(rightPanel.forgetTask).toHaveBeenCalledWith('task-a');
+    });
+
+    it('works without a right panel target, so older callers keep their shape', () => {
+      const center = createCenterTabsStore();
+      const git = { forgetTask: () => undefined };
+      const files = { clear: () => undefined };
+
+      expect(() => forgetTaskViews({ git, center, files }, 'task-a')).not.toThrow();
+    });
+
     it('works without a history cache, so older callers keep their shape', () => {
       const center = createCenterTabsStore();
       const git = { forgetTask: () => undefined };

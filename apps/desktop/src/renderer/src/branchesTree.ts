@@ -193,6 +193,22 @@ export function collectFolderPaths(nodes: readonly BranchTreeNode[]): string[] {
   return paths;
 }
 
+/**
+ * The right-panel store keeps collapsed folders as a sorted, unique array
+ * because a `Set` is not a stable `useSyncExternalStore` snapshot. These two
+ * helpers are the only place the panel crosses between that array and the
+ * `ReadonlySet` the tree walks: read with `collapsedArrayToSet`, write back with
+ * `collapsedSetToArray`.
+ */
+export function collapsedArrayToSet(keys: readonly string[]): ReadonlySet<string> {
+  return new Set(keys);
+}
+
+/** A sorted, unique copy of the folder keys; safe as a store snapshot value. */
+export function collapsedSetToArray(keys: ReadonlySet<string>): string[] {
+  return [...new Set(keys)].sort();
+}
+
 export type BranchActionId =
   'checkout' | 'rebase' | 'merge' | 'compare' | 'inspect-graph' | 'copy-name' | 'delete';
 

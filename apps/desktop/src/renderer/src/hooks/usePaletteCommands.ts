@@ -38,7 +38,7 @@ export interface PaletteCommandDeps {
   updateStatus: UpdateStatus | null;
   leftLayout: LeftPanelLayout;
   rightLayout: RightPanelLayout;
-  setRightTab: Dispatch<SetStateAction<RightTab>>;
+  setRightTab: (tab: RightTab) => void;
   setArchiveOpen: Dispatch<SetStateAction<boolean>>;
   setSettingsOpen: Dispatch<SetStateAction<boolean>>;
   setPaletteOpen: Dispatch<SetStateAction<boolean>>;
