@@ -471,7 +471,7 @@ export function noteRelevanceBadge(comment: CommentView): NoteBadge | null {
       title: 'The anchored code was modified or removed; check if already addressed.',
     };
   }
-  if (comment.placement.kind === 'inline') return null;
+  if (comment.placement.kind === 'inline' || comment.placement.kind === 'file') return null;
 
   const reason = comment.placement.reason;
   switch (reason) {

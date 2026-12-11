@@ -82,6 +82,8 @@ export interface CommentRow {
   end_line: number | null;
   anchor_text: string | null;
   side: CommentSide;
+  /** `line` or `file`; says what the note is attached to, the line is a sentinel for `file`. */
+  scope: string;
   body: string;
   status: CommentStatus;
   /** Comparison the note was written against; null on rows from before it was stored. */
@@ -176,6 +178,7 @@ export function toComment(row: CommentRow): ReviewComment {
     line,
     endLine: row.end_line === null ? line : Number(row.end_line),
     side: row.side,
+    scope: row.scope === 'file' ? 'file' : 'line',
     body: row.body,
     status: row.status,
     stale: false,

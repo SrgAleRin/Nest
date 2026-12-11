@@ -34,6 +34,7 @@ function comment(id: string): CommentView {
     line: 1,
     endLine: 1,
     side: 'new',
+    scope: 'line',
     body: id,
     status: 'open',
     stale: false,

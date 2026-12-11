@@ -340,7 +340,30 @@ export function registerIpc(context: IpcContext): void {
 
     'comments.list': ({ taskId, mode, path }) => core.comments.list(taskId, { mode, path }),
 
-    'comments.create': (input) => core.comments.create(input),
+    'comments.create': (input) => {
+      if (input.scope === 'file') {
+        return core.comments.create({
+          taskId: input.taskId,
+          filePath: input.filePath,
+          scope: 'file',
+          body: input.body,
+        });
+      }
+      // A line note carries the row it sits on; the params refinement already
+      // refused a request without a line and a side.
+      if (input.line === undefined || input.side === undefined) {
+        throw new NestError('invalid_params', 'A line note needs a line and a side');
+      }
+      return core.comments.create({
+        taskId: input.taskId,
+        filePath: input.filePath,
+        line: input.line,
+        endLine: input.endLine,
+        side: input.side,
+        body: input.body,
+        anchor: input.anchor,
+      });
+    },
 
     'comments.update': ({ commentId, body, status }) =>
       core.comments.update(commentId, { body, status }),
