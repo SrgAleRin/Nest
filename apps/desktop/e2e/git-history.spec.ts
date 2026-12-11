@@ -225,14 +225,14 @@ test('reads the graph, a commit and another branch without leaving main', async 
   await expect(page.locator('.right-subhead-title')).toHaveText('Compare');
   const pickers = page.locator('.compare-picker .compare-ref-input');
   await expect(pickers).toHaveCount(2);
-  // The closed field shows the committed ref: the base seeds to the default
-  // branch, the head to HEAD.
+  // The closed field shows the committed ref: both sides seed to the branch
+  // the workspace is on, which is `main` here.
   await expect(pickers.nth(0)).toHaveValue('main');
-  await expect(pickers.nth(1)).toHaveValue('HEAD');
-  // The panel seeds itself with base = the default branch and head = HEAD, so
-  // the first comparison is the branch against itself. Waiting for it keeps the
-  // spec off the panel's request ordering: a late first answer must not be read
-  // as the answer to the next pick.
+  await expect(pickers.nth(1)).toHaveValue('main');
+  // The panel seeds itself with base = the default branch and head = the
+  // current branch, so the first comparison is the branch against itself.
+  // Waiting for it keeps the spec off the panel's request ordering: a late
+  // first answer must not be read as the answer to the next pick.
   await expect(page.locator('.compare-summary')).toContainText('↑ 0');
   await expect(page.locator('.compare-commits')).toContainText('No commits ahead of main');
   // Typing only filters the searchable picker; Enter commits the highlighted
