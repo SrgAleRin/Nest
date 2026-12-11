@@ -449,6 +449,22 @@ export const rpcMethods = {
     }),
     result: GitStatusSchema,
   },
+  /**
+   * Every pending change of one side, read from an uncapped status by core.
+   * Conflicted paths are never touched; the answer says how many were skipped.
+   */
+  'git.discardAll': {
+    params: z.object({
+      taskId: id,
+      /** Which side to drop; `both` when omitted. */
+      side: z.enum(['staged', 'unstaged', 'both']).optional(),
+    }),
+    result: z.object({
+      status: GitStatusSchema,
+      discarded: z.number().int().nonnegative(),
+      skippedConflicts: z.number().int().nonnegative(),
+    }),
+  },
   'git.discardChange': {
     params: z.object({
       taskId: id,

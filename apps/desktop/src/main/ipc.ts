@@ -246,6 +246,7 @@ export function registerIpc(context: IpcContext): void {
       core.git.deleteBranch(taskId, branch, { force }),
 
     'git.discard': async ({ taskId, paths, side }) => core.git.discard(taskId, paths, side),
+    'git.discardAll': ({ taskId, side }) => core.git.discardAll(taskId, side),
     'git.discardChange': ({ taskId, ...change }) => core.git.discardChange(taskId, change),
     'git.readDiffEdit': ({ taskId, path, mode, oldPath }) =>
       core.git.readDiffEdit(taskId, path, mode, oldPath),
