@@ -19,6 +19,7 @@ function comment(patch: Partial<CommentView> = {}): CommentView {
     line: 12,
     endLine: 12,
     side: 'new',
+    scope: 'line',
     body: 'Body',
     status: 'open',
     stale: false,

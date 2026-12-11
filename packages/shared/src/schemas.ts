@@ -542,6 +542,14 @@ export const CommentStatusSchema = z.enum(['open', 'resolved']);
 export type CommentStatus = z.infer<typeof CommentStatusSchema>;
 
 /**
+ * What a note is attached to: one row of the patch, or the whole file. A file
+ * note keeps `line: 1`, `endLine: 1` and `side: 'new'` as sentinels, so the
+ * scope — never the line numbers — says what the note is about.
+ */
+export const CommentScopeSchema = z.enum(['line', 'file']);
+export type CommentScope = z.infer<typeof CommentScopeSchema>;
+
+/**
  * Bulk cleanup of a task's notes: resolve or delete the ones whose hunk left
  * the current view, or drop every note of the task.
  */
@@ -561,6 +569,7 @@ export const ReviewCommentSchema = z.object({
   /** Last line of a multi-line comment; equals `line` for single-line notes. */
   endLine: z.number().int().positive(),
   side: CommentSideSchema,
+  scope: CommentScopeSchema,
   body: z.string(),
   status: CommentStatusSchema,
   /** The anchored text was removed or replaced; stored line numbers are a hint. */

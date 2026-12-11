@@ -32,6 +32,7 @@ function comment(
     taskId: 'task-1',
     filePath: 'src/app.ts',
     endLine: overrides.line,
+    scope: 'line',
     body: 'This line looks wrong.',
     status: 'open',
     stale: false,

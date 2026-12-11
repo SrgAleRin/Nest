@@ -47,6 +47,7 @@ function comment(
     line: 12,
     endLine: 12,
     side: 'new',
+    scope: 'line',
     body: 'Body',
     status: 'open',
     stale: false,

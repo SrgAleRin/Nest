@@ -5,6 +5,7 @@ import {
   AppSettingsPatchSchema,
   AppSettingsSchema,
   CommentBulkActionSchema,
+  CommentScopeSchema,
   HarnessProfileSchema,
   ProjectDiscoveryResultSchema,
   ProjectImportResultSchema,
@@ -674,28 +675,61 @@ export const rpcMethods = {
     result: z.array(CommentViewSchema),
   },
   'comments.create': {
-    params: z.object({
-      taskId: id,
-      filePath: z.string().min(1),
-      line: z.number().int().positive(),
-      endLine: z.number().int().positive().optional(),
-      side: z.enum(['old', 'new']),
-      body: z.string().trim().min(1).max(10000),
-      /**
-       * The comparison the line numbers came from. Its sides decide which
-       * content the anchor text is read from (index for the unstaged old side,
-       * HEAD for staged, the task base for `base`).
-       */
-      anchor: z
-        .object({
-          mode: DiffModeSchema,
-          /** Base ref of the diff that was on screen; required for `base`. */
-          baseRef: z.string().min(1).max(250).nullable().optional(),
-          /** The row was the staged side of a `both` view. */
-          staged: z.boolean().optional(),
-        })
-        .optional(),
-    }),
+    params: z
+      .object({
+        taskId: id,
+        filePath: z.string().min(1),
+        /** `line` when omitted. */
+        scope: CommentScopeSchema.optional(),
+        line: z.number().int().positive().optional(),
+        endLine: z.number().int().positive().optional(),
+        side: z.enum(['old', 'new']).optional(),
+        body: z.string().trim().min(1).max(10000),
+        /**
+         * The comparison the line numbers came from. Its sides decide which
+         * content the anchor text is read from (index for the unstaged old side,
+         * HEAD for staged, the task base for `base`).
+         */
+        anchor: z
+          .object({
+            mode: DiffModeSchema,
+            /** Base ref of the diff that was on screen; required for `base`. */
+            baseRef: z.string().min(1).max(250).nullable().optional(),
+            /** The row was the staged side of a `both` view. */
+            staged: z.boolean().optional(),
+          })
+          .optional(),
+      })
+      .superRefine((value, ctx) => {
+        if (value.scope !== 'file') {
+          // A line note needs the row it sits on; `scope` omitted means `line`.
+          if (value.line === undefined) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['line'],
+              message: 'A line note needs a line',
+            });
+          }
+          if (value.side === undefined) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['side'],
+              message: 'A line note needs a side',
+            });
+          }
+          return;
+        }
+        // A file note carries no anchor at all: its line fields are sentinels
+        // filled in by core, and no side text is ever read for it.
+        for (const field of ['line', 'endLine', 'side', 'anchor'] as const) {
+          if (value[field] === undefined) continue;
+          ctx.addIssue({
+            code: 'custom',
+            path: [field],
+            message: `A file note carries no ${field}`,
+          });
+        }
+      }),
     result: ReviewCommentSchema,
   },
   'comments.update': {

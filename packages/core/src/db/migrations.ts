@@ -410,4 +410,18 @@ export const migrations: Migration[] = [
       CREATE INDEX sessions_task_status ON sessions (task_id, status);
     `,
   },
+  {
+    id: 23,
+    name: 'comment_scope',
+    sql: `
+      -- A note can be about a whole file instead of one row of the patch.
+      -- Such a row stores the sentinels line = 1, end_line = 1, side = 'new',
+      -- anchor_text = NULL, anchor_mode = NULL, anchor_base = NULL and
+      -- anchor_staged = 0, so no table rebuild is needed: the column alone says
+      -- what the note is attached to, and the null anchor keeps it out of the
+      -- re-anchoring loop.
+      ALTER TABLE review_comments
+        ADD COLUMN scope TEXT NOT NULL DEFAULT 'line' CHECK (scope IN ('line', 'file'));
+    `,
+  },
 ];

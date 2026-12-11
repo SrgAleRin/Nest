@@ -1,5 +1,6 @@
 import {
   DEFAULT_DIFF_MODE,
+  commentAnchorLabel,
   isLiveSessionStatus,
   newId,
   nowIso,
@@ -19,7 +20,13 @@ import {
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
-import { readSideLines, sidesFor, type AnchorDescriptor, type SideSource } from '../git/sides.js';
+import {
+  readSideLines,
+  sidesFor,
+  workspaceRelative,
+  type AnchorDescriptor,
+  type SideSource,
+} from '../git/sides.js';
 import { anchorBlockText, findAnchorLine } from './anchor.js';
 import { toComment, type CommentRow } from './rows.js';
 import type { GitService } from './git.js';
@@ -47,15 +54,23 @@ export interface CommentAnchorInput {
   staged?: boolean;
 }
 
-export interface CreateCommentInput {
-  taskId: string;
-  filePath: string;
-  line: number;
-  endLine?: number;
-  side: CommentSide;
-  body: string;
-  anchor?: CommentAnchorInput;
-}
+export type CreateCommentInput =
+  | {
+      taskId: string;
+      filePath: string;
+      /** `line` when omitted. */
+      scope?: 'line';
+      line: number;
+      endLine?: number;
+      side: CommentSide;
+      body: string;
+      anchor?: CommentAnchorInput;
+    }
+  /**
+   * A note about the whole file: it stores no anchor and is never re-anchored,
+   * so it carries none of the line fields.
+   */
+  | { taskId: string; filePath: string; scope: 'file'; body: string };
 
 export type CommentSendFailure =
   'no_active_session' | 'session_not_running' | 'session_belongs_to_another_task';
@@ -165,6 +180,8 @@ export class CommentsService {
     comments.sort(
       (a, b) =>
         a.filePath.localeCompare(b.filePath) ||
+        // The note about the whole file is drawn on its header, above the rows.
+        scopeWeight(a) - scopeWeight(b) ||
         a.line - b.line ||
         a.createdAt.localeCompare(b.createdAt),
     );
@@ -181,6 +198,26 @@ export class CommentsService {
 
   async create(input: CreateCommentInput): Promise<ReviewComment> {
     const task = this.tasks.get(input.taskId);
+
+    if (input.scope === 'file') {
+      // A file note has nothing to read: no side, no anchor text. The path is
+      // still checked, because the note is stored against the workspace.
+      if (workspaceRelative(input.filePath) === null) {
+        throw new NestError('invalid_path', 'A file note must stay inside the workspace');
+      }
+      return this.insertComment({
+        taskId: input.taskId,
+        filePath: input.filePath,
+        line: 1,
+        endLine: 1,
+        side: 'new',
+        body: input.body,
+        anchorText: null,
+        descriptor: null,
+        scope: 'file',
+      });
+    }
+
     const endLine = Math.max(input.line, input.endLine ?? input.line);
     const descriptor = this.descriptorFor(task.baseRef, input.anchor);
     const sides = sidesFor(descriptor);
@@ -191,29 +228,56 @@ export class CommentsService {
     const lines = await readSideLines(task.workspacePath, input.filePath, sides[input.side]);
     const anchorText = lines ? anchorBlockText(lines, input.line, endLine) : null;
 
+    return this.insertComment({
+      taskId: input.taskId,
+      filePath: input.filePath,
+      line: input.line,
+      endLine,
+      side: input.side,
+      body: input.body,
+      anchorText,
+      descriptor,
+      scope: 'line',
+    });
+  }
+
+  /** One insert for both scopes: only the anchor columns differ. */
+  private insertComment(input: {
+    taskId: string;
+    filePath: string;
+    line: number;
+    endLine: number;
+    side: CommentSide;
+    body: string;
+    anchorText: string | null;
+    /** Null for a file note: it is anchored to nothing. */
+    descriptor: AnchorDescriptor | null;
+    scope: 'line' | 'file';
+  }): ReviewComment {
     const id = newId();
     const timestamp = nowIso();
     this.db
       .prepare(
         `INSERT INTO review_comments
            (id, task_id, file_path, line, end_line, anchor_text, side, body, status,
-            anchor_mode, anchor_base, anchor_staged, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`,
+            anchor_mode, anchor_base, anchor_staged, created_at, updated_at, scope)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         input.taskId,
         input.filePath,
         input.line,
-        endLine,
-        anchorText,
+        input.endLine,
+        input.anchorText,
         input.side,
         input.body,
-        descriptor.mode,
-        descriptor.baseRef,
-        descriptor.staged ? 1 : 0,
+        input.descriptor?.mode ?? null,
+        input.descriptor?.baseRef ?? null,
+        input.descriptor?.staged ? 1 : 0,
         timestamp,
         timestamp,
+        input.scope,
       );
     return this.get(id);
   }
@@ -492,6 +556,8 @@ export class CommentsService {
     // whose notes all went stale must not spawn one.
     const livePaths = new Set<string>();
     for (const comment of comments) {
+      // A file note has no anchored text to lose, so it never turns stale and
+      // always keeps its file in this set.
       if (!comment.stale) livePaths.add(comment.filePath);
     }
     if (livePaths.size === 0) {
@@ -567,18 +633,30 @@ export class CommentsService {
     // one side read per file.
     return Promise.all(
       comments.map(async (comment): Promise<CommentPlacement> => {
+        if (comment.scope === 'file') {
+          // A file note belongs to the file header: it is on the patch as soon
+          // as the file is, and it has no hunk to lose, so it is never stale
+          // and never `not_in_patch`.
+          if (onPatch.has(comment.filePath)) return { kind: 'file' };
+          const local = await this.localChangeOf(
+            comment.filePath,
+            taskId,
+            knownChanges,
+            localChanges,
+          );
+          return { kind: 'outside', reason: fileNoteOutsideReason(local) };
+        }
         if (comment.stale) return { kind: 'stale' };
         if (anchors.has(anchorKey(comment.filePath, comment.side, comment.line))) {
           return { kind: 'inline' };
         }
 
-        let changes = localChanges.get(comment.filePath);
-        if (!changes) {
-          const known = knownChanges?.get(comment.filePath);
-          changes = known ? Promise.resolve(known) : this.localChange(taskId, comment.filePath);
-          localChanges.set(comment.filePath, changes);
-        }
-        const local = await changes;
+        const local = await this.localChangeOf(
+          comment.filePath,
+          taskId,
+          knownChanges,
+          localChanges,
+        );
 
         const reason = await this.outsideReason({
           comment,
@@ -638,6 +716,21 @@ export class CommentsService {
     return content !== null && findAnchorLine(content, comment.excerpt, comment.line) !== null;
   }
 
+  /** Which of the two local diffs still touch this file, cached per file. */
+  private localChangeOf(
+    filePath: string,
+    taskId: string,
+    knownChanges: Map<string, LocalChange> | null,
+    localChanges: Map<string, Promise<LocalChange>>,
+  ): Promise<LocalChange> {
+    const cached = localChanges.get(filePath);
+    if (cached) return cached;
+    const known = knownChanges?.get(filePath);
+    const changes = known ? Promise.resolve(known) : this.localChange(taskId, filePath);
+    localChanges.set(filePath, changes);
+    return changes;
+  }
+
   /** Which of the two local diffs still touch this file. */
   private async localChange(taskId: string, filePath: string): Promise<LocalChange> {
     try {
@@ -655,6 +748,18 @@ export class CommentsService {
 interface LocalChange {
   staged: boolean;
   unstaged: boolean;
+}
+
+/**
+ * Why a file note is off the viewed patch. It has no hunk and no comparison of
+ * its own, so the answer comes from the local change of the file alone.
+ */
+function fileNoteOutsideReason(local: LocalChange): CommentOutsideReason {
+  // The whole change sits in the index, so only a `staged` view still shows it.
+  if (local.staged && !local.unstaged) return 'staged';
+  // Nothing is left locally: the change is in history.
+  if (!local.staged && !local.unstaged) return 'committed';
+  return 'file_not_in_diff';
 }
 
 /**
@@ -745,13 +850,16 @@ function sourceKey(source: SideSource): string {
   return source.kind === 'ref' ? `ref:${source.ref}` : source.kind;
 }
 
+/** File notes sort before the line notes of the same file. */
+function scopeWeight(comment: ReviewComment): number {
+  return comment.scope === 'file' ? 0 : 1;
+}
+
 export function formatSendText(comment: ReviewComment): string {
-  return [
-    `Review comment — ${comment.filePath}:${formatRange(comment)} (${comment.side})`,
-    '',
-    comment.body,
-    '',
-  ].join('\n');
+  const anchor = commentAnchorLabel(comment);
+  // A file note has no side: the label already says the whole file is meant.
+  const header = comment.scope === 'file' ? anchor : `${anchor} (${comment.side})`;
+  return [`Review comment — ${header}`, '', comment.body, ''].join('\n');
 }
 
 export function formatRange(comment: Pick<ReviewComment, 'line' | 'endLine'>): string {
