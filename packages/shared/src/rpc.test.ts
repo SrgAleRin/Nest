@@ -139,3 +139,85 @@ describe('dialog.pickDirectory params', () => {
     expect(() => rpcMethods['dialog.pickDirectory'].params.parse({ defaultPath: '' })).toThrow();
   });
 });
+
+const gitFile = {
+  path: 'src/App.tsx',
+  oldPath: null,
+  copied: false,
+  indexStatus: ' ',
+  worktreeStatus: 'M',
+  conflict: false,
+  staged: false,
+  unstaged: true,
+  untracked: false,
+  additions: 12,
+  deletions: 4,
+  stagedAdditions: null,
+  stagedDeletions: null,
+  unstagedAdditions: 12,
+  unstagedDeletions: 4,
+};
+
+const gitStatus = {
+  branch: 'main',
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  unborn: false,
+  files: [gitFile],
+};
+
+describe('git.discardAll params', () => {
+  const taskId = 'task-1';
+
+  it('accepts a bare taskId, leaving the side absent', () => {
+    const parsed = rpcMethods['git.discardAll'].params.parse({ taskId });
+    expect(parsed).toEqual({ taskId });
+    expect(parsed.side).toBeUndefined();
+  });
+
+  it('accepts each side', () => {
+    for (const side of ['staged', 'unstaged', 'both'] as const) {
+      expect(rpcMethods['git.discardAll'].params.parse({ taskId, side }).side).toBe(side);
+    }
+  });
+
+  it('rejects an unknown side', () => {
+    expect(() => rpcMethods['git.discardAll'].params.parse({ taskId, side: 'index' })).toThrow();
+  });
+
+  it('accepts a result with a status and both counters', () => {
+    const parsed = rpcMethods['git.discardAll'].result.parse({
+      status: gitStatus,
+      discarded: 3,
+      skippedConflicts: 0,
+    });
+    expect(parsed.discarded).toBe(3);
+    expect(parsed.skippedConflicts).toBe(0);
+    expect(parsed.status.files).toHaveLength(1);
+  });
+
+  it('rejects a negative count', () => {
+    expect(() =>
+      rpcMethods['git.discardAll'].result.parse({
+        status: gitStatus,
+        discarded: -1,
+        skippedConflicts: 0,
+      }),
+    ).toThrow();
+    expect(() =>
+      rpcMethods['git.discardAll'].result.parse({
+        status: gitStatus,
+        discarded: 0,
+        skippedConflicts: -2,
+      }),
+    ).toThrow();
+  });
+
+  it('rejects a missing field', () => {
+    expect(() =>
+      rpcMethods['git.discardAll'].result.parse({ status: gitStatus, discarded: 0 }),
+    ).toThrow();
+    expect(() => rpcMethods['git.discardAll'].result.parse({ skippedConflicts: 0 })).toThrow();
+  });
+});

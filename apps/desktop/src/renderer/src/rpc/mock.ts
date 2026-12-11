@@ -2316,6 +2316,45 @@ export function createMockClient(): NestClient {
         emit({ type: 'git:changed', taskId: String(params.taskId) });
         return status;
       }
+      case 'git.discardAll': {
+        const side = (params.side as 'staged' | 'unstaged' | 'both' | undefined) ?? 'both';
+        let discarded = 0;
+        let skippedConflicts = 0;
+        status.files = status.files.flatMap((file) => {
+          // A conflict is its own state: it stays in the list and is reported
+          // instead of being dropped.
+          if (file.conflict) {
+            skippedConflicts += 1;
+            return [file];
+          }
+          const selected =
+            side === 'unstaged'
+              ? file.unstaged
+              : side === 'staged'
+                ? file.staged
+                : file.staged || file.unstaged;
+          if (!selected) return [file];
+          discarded += 1;
+          // `unstaged` restores the worktree from the index, so a staged part of
+          // the same file stays in the list with its worktree counters cleared.
+          if (side === 'unstaged' && file.staged) {
+            return [
+              {
+                ...file,
+                worktreeStatus: ' ',
+                unstaged: false,
+                additions: file.stagedAdditions,
+                deletions: file.stagedDeletions,
+                unstagedAdditions: null,
+                unstagedDeletions: null,
+              },
+            ];
+          }
+          return [];
+        });
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return { status, discarded, skippedConflicts };
+      }
       case 'git.readDiffEdit': {
         const path = String(params.path ?? '');
         const text = mockFileContent[path] ?? `// ${path}\n`;
