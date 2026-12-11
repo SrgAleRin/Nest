@@ -197,12 +197,16 @@ conversations from supported CLIs separately from that scrollback.
    Side-by-side comes later.
 4. A file or a group can be staged/unstaged explicitly; `Discard` names its scope, and on an `Unstaged`
    row of a partially staged file it reverts only the working tree and keeps the staged part. A
-   comparison against the base ref is a separate mode.
-5. A click on a line number opens a comment on that line.
-6. The comment is stored locally and shown inline in the diff; it can be edited, resolved or deleted. A
-   note whose hunk left the current comparison (staged, committed, another mode, file not in this diff)
-   stays available in a separate "Outside this patch" area with the reason — it is not considered stale
-   and does not disappear.
+   comparison against the base ref is a separate mode. `Undo` in a file header drops every change of
+   that file, and `Undo all` in the toolbar drops every change of the current comparison; both sit
+   behind a destructive confirmation that names what is dropped (the working tree only, back to `HEAD`,
+   or both), and an unmerged path is refused with `Resolve the conflict before undoing this file`.
+5. A click on a line number opens a comment on that line; a `Note` button in the file header writes a
+   note on the whole file instead.
+6. The comment is stored locally and shown inline in the diff — a line note under its lines, a file note
+   under the file header; it can be edited, resolved or deleted. A note whose hunk left the current
+   comparison (staged, committed, another mode, file not in this diff) stays available in a separate
+   "Outside this patch" area with the reason — it is not considered stale and does not disappear.
 7. One or several comments can be sent to the active session: Nest formats `file:line` + the text and
    writes it into the PTY. A batch send takes every open note of the selected area and reports how many
    went out.
