@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { GitBranches, GitFile, WorkspaceFile } from '@nest/shared';
+import type { GitBranches, GitFile, WorkspaceFile, WorkspaceFiles } from '@nest/shared';
 import {
   FilesPanelView,
   filesBadgeLabel,
@@ -10,6 +10,8 @@ import {
   type FilesPanelViewProps,
 } from './FilesPanel';
 import { buildFileGitDecorations } from '../fileTree';
+import { createLoadCoalescer } from '../loadCoalescer';
+import { createFilesViewStore } from '../state/filesView';
 
 /**
  * The renderer tests run in a node environment (no `document`), so the panel is
@@ -58,6 +60,32 @@ function handler(
 
 function file(path: string): WorkspaceFile {
   return { path };
+}
+
+function listing(paths: number): WorkspaceFiles {
+  return {
+    files: Array.from({ length: paths }, (_, index) => file(`src/file-${index}.ts`)),
+    truncated: false,
+  };
+}
+
+interface Deferred {
+  promise: Promise<void>;
+  resolve: () => void;
+}
+
+/** A step whose completion the test controls, so the queue can be observed. */
+function deferred(): Deferred {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve: () => resolve() };
+}
+
+/** Lets every microtask of the queue settle before the assertions run. */
+function flush(): Promise<void> {
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
 function changed(path: string, overrides: Partial<GitFile> = {}): GitFile {
@@ -409,5 +437,192 @@ describe('files expanded storage key', () => {
     // collapsed folder as an expanded one.
     expect(filesExpandedStorageKey('task-1', null).startsWith('nest.files.collapsed:')).toBe(false);
     expect(filesExpandedStorageKey('task-1', null).startsWith('nest.files.expanded:')).toBe(true);
+  });
+});
+
+/**
+ * `files.list` no longer caps a listing, so one listing can hold 100k+ paths.
+ * The count is read from the listing itself, never from the rows the tree
+ * happens to draw.
+ */
+describe('files panel with a full listing', () => {
+  it('counts a listing of a hundred thousand files in full', () => {
+    const files = Array.from({ length: 120_000 }, (_, index) =>
+      file(`src/pkg-${index % 500}/file-${index}.ts`),
+    );
+
+    const html = renderToStaticMarkup(
+      <FilesPanelView
+        {...viewProps({ files, count: files.length, scrollRef: { current: null } })}
+      />,
+    );
+    expect(html).toContain('data-testid="files-count"');
+    expect(html).toContain('>120000 files</span>');
+    expect(html).toContain('placeholder="Filter files… (120000)"');
+
+    // The truncation note stays while the contract still reports it, and it
+    // names the same real total.
+    const truncated = renderToStaticMarkup(
+      <FilesPanelView
+        {...viewProps({
+          files,
+          count: files.length,
+          truncated: true,
+          scrollRef: { current: null },
+        })}
+      />,
+    );
+    expect(truncated).toContain('Only the first 120000 files are listed.');
+
+    // A filter narrows the rows but never the total.
+    const filtered = renderToStaticMarkup(
+      <FilesPanelView
+        {...viewProps({
+          files: files.slice(0, 37),
+          count: files.length,
+          filter: 'file-',
+          scrollRef: { current: null },
+        })}
+      />,
+    );
+    expect(filtered).toContain('>37 / 120000</span>');
+  });
+});
+
+/**
+ * The parent bumps `refreshKey` on every git change, so a busy workspace asks
+ * for a reload far more often than a listing can load. The queue behind the
+ * panel keeps one `files.list` in flight and at most one waiting.
+ */
+describe('files listing reload coalescing', () => {
+  it('runs exactly one extra load for refreshes that arrive during a load', async () => {
+    const started: Deferred[] = [];
+    const busy: boolean[] = [];
+    const coalescer = createLoadCoalescer({ onBusyChange: (value) => busy.push(value) });
+    const load = () => {
+      const step = deferred();
+      started.push(step);
+      return step.promise;
+    };
+
+    coalescer.request(load);
+    expect(started.length).toBe(1);
+    expect(coalescer.busy()).toBe(true);
+
+    // Two refreshes land while the first load is still in flight: they share
+    // the one follow-up load.
+    coalescer.request(load);
+    coalescer.request(load);
+    expect(started.length).toBe(1);
+
+    started[0]?.resolve();
+    await flush();
+    expect(started.length).toBe(2);
+
+    started[1]?.resolve();
+    await flush();
+    expect(started.length).toBe(2);
+    expect(coalescer.busy()).toBe(false);
+    // The panel stays in its loading state across the hand-off, so the tree
+    // never flickers back to a skeleton between the two loads.
+    expect(busy).toEqual([true, false]);
+  });
+
+  it('starts at once when idle, so a manual refresh is immediate', async () => {
+    const started: Deferred[] = [];
+    const coalescer = createLoadCoalescer();
+    const load = () => {
+      const step = deferred();
+      started.push(step);
+      return step.promise;
+    };
+
+    coalescer.request(load);
+    started[0]?.resolve();
+    await flush();
+
+    coalescer.request(load);
+    expect(started.length).toBe(2);
+    started[1]?.resolve();
+    await flush();
+    expect(coalescer.busy()).toBe(false);
+  });
+
+  it('keeps draining after a failed load and drops queued work when cancelled', async () => {
+    const calls: string[] = [];
+    const coalescer = createLoadCoalescer();
+    let fail: () => void = () => undefined;
+    const failing = () =>
+      new Promise<void>((_, reject) => {
+        fail = () => reject(new Error('files.list failed'));
+      });
+
+    coalescer.request(failing);
+    coalescer.request(async () => {
+      calls.push('queued');
+    });
+    fail();
+    await flush();
+    // A failed load reports itself to the panel but must not wedge the queue.
+    expect(calls).toEqual(['queued']);
+
+    const long: Deferred = deferred();
+    coalescer.request(() => long.promise);
+    coalescer.request(async () => {
+      calls.push('dropped');
+    });
+    coalescer.cancel();
+    long.resolve();
+    await flush();
+    expect(calls).toEqual(['queued']);
+    expect(coalescer.busy()).toBe(false);
+  });
+});
+
+/**
+ * One listing can now hold 100k+ paths, so the cache bounds the paths it keeps
+ * as well as the number of listings.
+ */
+describe('files listing cache budget', () => {
+  it('evicts by total path count while keeping at least one listing', () => {
+    const store = createFilesViewStore();
+    const older = listing(120_000);
+    const newer = listing(120_000);
+
+    store.setCachedListing('task-a', null, older);
+    store.setCachedListing('task-a', 'origin/main', newer);
+    // 240k paths together is over the whole-cache budget, so the older entry
+    // goes and the newer one stays.
+    expect(store.getCachedListing('task-a', null)).toBeNull();
+    expect(store.getCachedListing('task-a', 'origin/main')).toBe(newer);
+
+    // One listing larger than the whole budget is still worth keeping: the
+    // newest entry always survives its own insertion.
+    const giant = listing(250_000);
+    store.setCachedListing('task-b', null, giant);
+    expect(store.getCachedListing('task-b', null)).toBe(giant);
+    expect(store.getCachedListing('task-a', 'origin/main')).toBeNull();
+  });
+
+  it('still keeps a handful of small listings below the path budget', () => {
+    const store = createFilesViewStore();
+    const small = listing(30);
+    for (let index = 0; index < 20; index += 1) {
+      store.setCachedListing('task-a', `ref-${index}`, small);
+    }
+    expect(store.getCachedListing('task-a', 'ref-0')).toBe(small);
+    expect(store.getCachedListing('task-a', 'ref-19')).toBe(small);
+  });
+
+  it('counts a replaced listing once, not twice', () => {
+    const store = createFilesViewStore();
+    const big = listing(120_000);
+    store.setCachedListing('task-a', null, big);
+    // The same key twice must not spend the budget twice and evict a
+    // neighbour that still fits.
+    store.setCachedListing('task-b', null, listing(10));
+    store.setCachedListing('task-a', null, big);
+    expect(store.getCachedListing('task-b', null)).not.toBeNull();
+    expect(store.getCachedListing('task-a', null)).toBe(big);
   });
 });
