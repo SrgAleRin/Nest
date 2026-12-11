@@ -1,4 +1,5 @@
 import {
+  commentAnchorLabel,
   isLiveSessionStatus,
   sanitizeTerminalText,
   type CommentSide,
@@ -110,7 +111,7 @@ export interface AskWorkspaceFileContext {
 /** One saved review comment of the working diff, as the prompt names it. */
 export type AskReviewCommentContext = Pick<
   ReviewComment,
-  'id' | 'filePath' | 'line' | 'endLine' | 'side' | 'body'
+  'id' | 'filePath' | 'scope' | 'line' | 'endLine' | 'side' | 'body'
 >;
 
 /** Maximum characters of terminal selection included verbatim before truncation. */
@@ -481,14 +482,12 @@ function workspaceFilePrompt(
  * so the preview and the prompt delivered to the agent match byte for byte.
  */
 export function formatReviewCommentNote(comment: AskReviewCommentContext): string {
-  const range =
-    comment.endLine > comment.line ? `${comment.line}-${comment.endLine}` : `${comment.line}`;
-  return [
-    `Review comment — ${sanitizeTerminalText(comment.filePath)}:${range} (${comment.side})`,
-    '',
-    sanitizeTerminalText(comment.body),
-    '',
-  ].join('\n');
+  const anchor = sanitizeTerminalText(commentAnchorLabel(comment));
+  const header =
+    comment.scope === 'file'
+      ? `Review comment — ${anchor}`
+      : `Review comment — ${anchor} (${comment.side})`;
+  return [header, '', sanitizeTerminalText(comment.body), ''].join('\n');
 }
 
 /**

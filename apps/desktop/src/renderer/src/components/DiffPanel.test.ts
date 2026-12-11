@@ -1,10 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DiffFile, DiffHunk, DiffLine, GitFile, ReviewComment } from '@nest/shared';
+import type {
+  CommentView,
+  DiffFile,
+  DiffHunk,
+  DiffLine,
+  GitDiff,
+  GitFile,
+  ReviewComment,
+} from '@nest/shared';
 import {
+  buildRows,
   clearDiffSelection,
   CommentThread,
+  countedNoun,
   DiffFileHeader,
   DiffHead,
   DiffLineContent,
@@ -17,6 +27,7 @@ import {
   type HistoryAskTargets,
 } from './DiffPanel';
 import type { NotesCounts } from '../commentPlacement';
+import { fileUndoPermission } from '../diffUndo';
 import type { DiffRequest } from '../diffTarget';
 import {
   clampPreviewLine,
@@ -196,6 +207,152 @@ describe('DiffFileHeader open file action', () => {
     expect(withAction).toContain('data-testid="diff-open-file"');
     expect(withAction).toContain('data-path="src/app.ts"');
     expect(withAction).toContain('Open file');
+  });
+});
+
+describe('DiffFileHeader file note action', () => {
+  const file: DiffFile = {
+    path: 'src/app.ts',
+    oldPath: null,
+    status: 'modified',
+    staged: false,
+    hunks: [],
+    additions: 2,
+    deletions: 1,
+    raw: '',
+    binary: false,
+    modeChanged: false,
+  };
+
+  it('renders the Note button only when onAddNote is provided', () => {
+    const without = renderToStaticMarkup(createElement(DiffFileHeader, { file, mode: 'both' }));
+    expect(without).not.toContain('data-testid="diff-file-note"');
+
+    const withNote = renderToStaticMarkup(
+      createElement(DiffFileHeader, { file, mode: 'both', onAddNote: () => undefined }),
+    );
+    expect(withNote).toContain('data-testid="diff-file-note"');
+    expect(withNote).toContain('data-path="src/app.ts"');
+    expect(withNote).toContain('Add a note on src/app.ts');
+    expect(withNote).toContain('Note');
+  });
+});
+
+describe('buildRows file-scoped notes', () => {
+  const hunk: DiffHunk = {
+    header: '@@ -1,1 +1,2 @@',
+    section: '',
+    lines: [
+      { type: 'context', oldLine: 1, newLine: 1, text: 'kept' },
+      { type: 'add', oldLine: null, newLine: 2, text: 'added' },
+    ],
+  };
+
+  function file(path: string, staged = false): DiffFile {
+    return {
+      path,
+      oldPath: null,
+      status: 'modified',
+      staged,
+      hunks: [hunk],
+      additions: 1,
+      deletions: 0,
+      raw: '',
+    };
+  }
+
+  function note(patch: Partial<CommentView> = {}): CommentView {
+    return {
+      id: 'file-1',
+      taskId: 'task-1',
+      filePath: 'src/a.ts',
+      line: 1,
+      endLine: 1,
+      side: 'new',
+      scope: 'file',
+      body: 'The whole file needs work',
+      status: 'open',
+      stale: false,
+      excerpt: null,
+      anchorMode: null,
+      sentAt: null,
+      sentSessionId: null,
+      sentSessionTitle: null,
+      createdAt: '2026-11-20T10:00:00.000Z',
+      updatedAt: '2026-11-20T10:00:00.000Z',
+      placement: { kind: 'file' },
+      ...patch,
+    };
+  }
+
+  function diff(files: DiffFile[]): GitDiff {
+    return {
+      descriptor: {
+        mode: 'both',
+        baseRef: null,
+        workspaceIncludesIndex: false,
+        anchorSide: 'worktree',
+      },
+      files,
+    };
+  }
+
+  const rowDiff = diff([file('src/a.ts'), file('src/b.ts')]);
+
+  it('draws a note of a path right under the header of that file', () => {
+    const rows = buildRows(rowDiff, [], null, false, undefined, [
+      note(),
+      note({ id: 'file-2', filePath: 'src/b.ts' }),
+    ]);
+
+    const headerA = rows.findIndex((row) => row.kind === 'file' && row.file.path === 'src/a.ts');
+    expect(rows[headerA + 1]).toMatchObject({ kind: 'comment', comment: { id: 'file-1' } });
+
+    const headerB = rows.findIndex((row) => row.kind === 'file' && row.file.path === 'src/b.ts');
+    expect(rows[headerB + 1]).toMatchObject({ kind: 'comment', comment: { id: 'file-2' } });
+  });
+
+  it('leaves a note of a path that is not in the patch out', () => {
+    const rows = buildRows(rowDiff, [], null, false, undefined, [
+      note({ filePath: 'src/missing.ts' }),
+    ]);
+    expect(rows.some((row) => row.kind === 'comment')).toBe(false);
+  });
+
+  it('draws the file composer once, under the first row of a path', () => {
+    const both = diff([file('src/a.ts', true), file('src/a.ts', false)]);
+    const composer = {
+      filePath: 'src/a.ts',
+      id: 1,
+      line: 1,
+      endLine: 1,
+      side: 'new' as const,
+      staged: true,
+      scope: 'file' as const,
+    };
+
+    const rows = buildRows(both, [], composer);
+    const composers = rows.filter((row) => row.kind === 'composer');
+    expect(composers).toHaveLength(1);
+    expect(rows.indexOf(composers[0]!)).toBe(1);
+    expect(composers[0]?.key).toBe('file-composer:0');
+  });
+
+  it('keeps a line composer on its own line and off the header row', () => {
+    const composer = {
+      filePath: 'src/a.ts',
+      id: 2,
+      line: 2,
+      endLine: 2,
+      side: 'new' as const,
+      staged: false,
+      scope: 'line' as const,
+    };
+
+    const rows = buildRows(rowDiff, [], composer);
+    const composers = rows.filter((row) => row.kind === 'composer');
+    expect(composers).toHaveLength(1);
+    expect(composers[0]?.key).toBe('composer:0:0:1');
   });
 });
 
@@ -420,6 +577,183 @@ describe('diff toolbar notes toggle', () => {
   });
 });
 
+describe('DiffFileHeader undo action', () => {
+  const file: DiffFile = {
+    path: 'src/app.ts',
+    oldPath: null,
+    status: 'modified',
+    staged: false,
+    hunks: [],
+    additions: 2,
+    deletions: 1,
+    raw: '',
+    binary: false,
+    modeChanged: false,
+  };
+
+  /** The opening tag of the per-file undo button. */
+  function undoTag(html: string): string {
+    return /<button[^>]*data-testid="diff-file-undo"[^>]*>/.exec(html)?.[0] ?? '';
+  }
+
+  it('renders the undo button only when onUndoFile is provided', () => {
+    const without = renderToStaticMarkup(createElement(DiffFileHeader, { file, mode: 'both' }));
+    expect(without).not.toContain('data-testid="diff-file-undo"');
+
+    const withUndo = renderToStaticMarkup(
+      createElement(DiffFileHeader, { file, mode: 'both', onUndoFile: () => undefined }),
+    );
+    expect(withUndo).toContain('data-testid="diff-file-undo"');
+    expect(withUndo).toContain('data-path="src/app.ts"');
+    expect(withUndo).toContain('Undo changes in src/app.ts');
+    expect(withUndo).toContain('Undo every change of this file');
+    expect(undoTag(withUndo)).not.toContain('disabled=""');
+  });
+
+  it('disables the undo button and prints the reason as its title', () => {
+    const reason = 'Unstage the file first; there is no HEAD commit to restore from';
+    const html = renderToStaticMarkup(
+      createElement(DiffFileHeader, {
+        file,
+        mode: 'both',
+        onUndoFile: () => undefined,
+        undoPermission: { allowed: false, reason },
+      }),
+    );
+    expect(html).toContain('data-testid="diff-file-undo"');
+    expect(undoTag(html)).toContain('disabled=""');
+    expect(undoTag(html)).toContain(`title="${reason}"`);
+  });
+
+  it('keeps the button enabled when the permission allows it', () => {
+    const html = renderToStaticMarkup(
+      createElement(DiffFileHeader, {
+        file,
+        mode: 'unstaged',
+        onUndoFile: () => undefined,
+        undoPermission: { allowed: true, reason: null },
+      }),
+    );
+    expect(html).not.toContain('disabled=""');
+    expect(html).toContain('Undo every change of this file');
+  });
+
+  it('disables the button of a conflicted path with the conflict reason', () => {
+    const html = renderToStaticMarkup(
+      createElement(DiffFileHeader, {
+        file,
+        mode: 'both',
+        onUndoFile: () => undefined,
+        undoPermission: fileUndoPermission({
+          conflict: true,
+          untracked: false,
+          hasHead: true,
+        }),
+      }),
+    );
+    expect(undoTag(html)).toContain('disabled=""');
+    expect(undoTag(html)).toContain('title="Resolve the conflict before undoing this file"');
+  });
+});
+
+describe('undo notices', () => {
+  it('speaks of one and of many files without a plural marker', () => {
+    expect(countedNoun(0, 'file')).toBe('0 files');
+    expect(countedNoun(1, 'file')).toBe('1 file');
+    expect(countedNoun(3, 'file')).toBe('3 files');
+    expect(countedNoun(1, 'conflicted file')).toBe('1 conflicted file');
+    expect(countedNoun(2, 'conflicted file')).toBe('2 conflicted files');
+    expect(countedNoun(2, 'file')).not.toContain('(s)');
+  });
+});
+
+describe('diff toolbar undo all', () => {
+  function head(patch: Record<string, unknown> = {}) {
+    return renderToStaticMarkup(
+      createElement(DiffHead, {
+        descriptor: null,
+        count: 1,
+        mode: 'both',
+        counts: { staged: 0, unstaged: 1 },
+        loading: false,
+        showWhitespace: false,
+        onToggleWhitespace: () => undefined,
+        onMode: () => undefined,
+        onRefresh: () => undefined,
+        ...patch,
+      }),
+    );
+  }
+
+  /** The opening tag of the undo-all button; other toolbar buttons may be disabled. */
+  function undoAllTag(html: string): string {
+    return /<button[^>]*data-testid="diff-undo-all"[^>]*>/.exec(html)?.[0] ?? '';
+  }
+
+  it('draws the button only when the panel hands it the action', () => {
+    expect(head()).not.toContain('data-testid="diff-undo-all"');
+    expect(
+      head({ undoAll: { count: 2, disabled: false, busy: false, onRun: () => undefined } }),
+    ).toContain('data-testid="diff-undo-all"');
+  });
+
+  it('carries the count in the label when there is one', () => {
+    const html = head({
+      undoAll: { count: 3, disabled: false, busy: false, onRun: () => undefined },
+    });
+    expect(html).toContain('Undo all (3)');
+
+    const empty = head({
+      undoAll: { count: 0, disabled: true, busy: false, onRun: () => undefined },
+    });
+    expect(empty).toContain('Undo all<');
+    expect(empty).not.toContain('Undo all (');
+  });
+
+  it('disables the button when the comparison has nothing to drop or the action may not run', () => {
+    const empty = head({
+      undoAll: { count: 0, disabled: true, busy: false, onRun: () => undefined },
+    });
+    expect(undoAllTag(empty)).toContain('disabled=""');
+
+    const forbidden = head({
+      undoAll: { count: 2, disabled: true, busy: false, onRun: () => undefined },
+    });
+    expect(undoAllTag(forbidden)).toContain('disabled=""');
+
+    const busy = head({ undoAll: { count: 2, disabled: false, busy: true, onRun: () => undefined } });
+    expect(undoAllTag(busy)).toContain('disabled=""');
+
+    const ready = head({
+      undoAll: { count: 2, disabled: false, busy: false, onRun: () => undefined },
+    });
+    expect(undoAllTag(ready)).not.toContain('disabled=""');
+  });
+});
+
+describe('filtered diff read-only views', () => {
+  it('keeps history and compare headers free of the undo actions', () => {
+    const file: DiffFile = {
+      path: 'src/app.ts',
+      oldPath: null,
+      status: 'modified',
+      staged: false,
+      hunks: [],
+      additions: 1,
+      deletions: 1,
+      raw: '',
+    };
+    const row: DiffRow = {
+      kind: 'file',
+      key: 'file:0',
+      file,
+    };
+    const html = renderToStaticMarkup(renderCompareRow(row, new Map(), false, null));
+    expect(html).toContain('src/app.ts');
+    expect(html).not.toContain('data-testid="diff-file-undo"');
+  });
+});
+
 describe('inline comment thread sent state', () => {
   function comment(patch: Partial<ReviewComment> = {}): ReviewComment {
     return {
@@ -429,6 +763,7 @@ describe('inline comment thread sent state', () => {
       line: 12,
       endLine: 12,
       side: 'new',
+      scope: 'line',
       body: 'Body',
       status: 'open',
       stale: false,
@@ -493,6 +828,12 @@ describe('inline comment thread sent state', () => {
     const html = thread({ status: 'resolved', sentAt: '2026-11-20T11:00:00.000Z' });
     expect(html).not.toContain('comment-sent-badge');
     expect(html).toContain('Send to agent…');
+  });
+
+  it('prints a file note as its path and no line range', () => {
+    const html = thread({ scope: 'file', line: 1, endLine: 1 });
+    expect(html).toContain('src/a.ts (file)');
+    expect(html).not.toContain('src/a.ts:1');
   });
 });
 

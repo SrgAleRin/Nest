@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ReviewCommentSchema } from './schemas.js';
+import { ReviewCommentSchema, type ReviewComment } from './schemas.js';
 
 /**
  * Why a saved note is not drawn on the patch the Diff panel is showing. A note
@@ -28,8 +28,20 @@ export const CommentPlacementSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('inline') }),
   z.object({ kind: z.literal('stale') }),
   z.object({ kind: z.literal('outside'), reason: CommentOutsideReasonSchema }),
+  /** A note about the whole file, drawn once for its header rather than a row. */
+  z.object({ kind: z.literal('file') }),
 ]);
 export type CommentPlacement = z.infer<typeof CommentPlacementSchema>;
 
 export const CommentViewSchema = ReviewCommentSchema.extend({ placement: CommentPlacementSchema });
 export type CommentView = z.infer<typeof CommentViewSchema>;
+
+/** `src/a.ts:12` / `src/a.ts:12-15` for a line note, `src/a.ts (file)` for a file note. */
+export function commentAnchorLabel(
+  comment: Pick<ReviewComment, 'filePath' | 'scope' | 'line' | 'endLine'>,
+): string {
+  if (comment.scope === 'file') return `${comment.filePath} (file)`;
+  const range =
+    comment.endLine > comment.line ? `${comment.line}-${comment.endLine}` : `${comment.line}`;
+  return `${comment.filePath}:${range}`;
+}

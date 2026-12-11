@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { CommentBulkAction, CommentView, Session } from '@nest/shared';
+import {
+  commentAnchorLabel,
+  type CommentBulkAction,
+  type CommentView,
+  type Session,
+} from '@nest/shared';
 import {
   countNotes,
   filterNotesByTab,
@@ -40,11 +45,6 @@ export interface NotesDrawerProps {
   onSaveEdit: (comment: CommentView, body: string) => void;
   onDelete: (comment: CommentView) => void;
   onBulkAction: (action: CommentBulkAction) => void;
-}
-
-/** Last line of a multi-line note, or the single line, for the compact anchor. */
-function formatRange(comment: { line: number; endLine: number }): string {
-  return comment.endLine > comment.line ? `${comment.line}-${comment.endLine}` : `${comment.line}`;
 }
 
 const EMPTY_MESSAGE: Record<NotesFilterTab, string> = {
@@ -312,7 +312,10 @@ function DrawerNoteCard({
   const workflow = noteWorkflowBadge(comment);
   const relevance = noteRelevanceBadge(comment);
   const stray = isStrayNote(comment);
-  const range = formatRange(comment);
+  const anchorTitle = commentAnchorLabel(comment);
+  const range =
+    comment.endLine > comment.line ? `${comment.line}-${comment.endLine}` : `${comment.line}`;
+  const anchorText = comment.scope === 'file' ? 'Whole file' : `L${range}`;
 
   const modifiers = [
     comment.status === 'resolved' ? ' resolved' : '',
@@ -345,9 +348,9 @@ function DrawerNoteCard({
           type="button"
           className="notes-card-anchor"
           onClick={onOpen}
-          title={`Jump to ${comment.filePath}:${range}`}
+          title={`Jump to ${anchorTitle}`}
         >
-          L{range}
+          {anchorText}
           {comment.side === 'old' ? ' (old)' : ''}
         </button>
       </div>

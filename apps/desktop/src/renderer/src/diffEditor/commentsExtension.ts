@@ -5,6 +5,7 @@ import { Facet, StateField, Text } from '@codemirror/state';
 import type { EditorState, Extension, Range } from '@codemirror/state';
 import { Decoration, EditorView, GutterMarker, WidgetType, gutter } from '@codemirror/view';
 import type { DecorationSet } from '@codemirror/view';
+import { commentAnchorLabel } from '@nest/shared';
 import type { CommentSide, CommentView, ReviewComment } from '@nest/shared';
 
 /**
@@ -92,11 +93,6 @@ function mergeOriginalDoc(state: EditorState): Text {
   } catch {
     return Text.empty;
   }
-}
-
-/** `12` for one line, `12-15` for a range, exactly like the patch rows. */
-function formatRange(value: { line: number; endLine: number }): string {
-  return value.endLine > value.line ? `${value.line}-${value.endLine}` : `${value.line}`;
 }
 
 /* ---------- public contract ---------- */
@@ -263,6 +259,7 @@ class CommentThreadWidget extends WidgetType {
       this.comment.body === other.comment.body &&
       this.comment.status === other.comment.status &&
       this.comment.stale === other.comment.stale &&
+      this.comment.scope === other.comment.scope &&
       this.comment.line === other.comment.line &&
       this.comment.endLine === other.comment.endLine &&
       this.comment.sentAt === other.comment.sentAt &&
@@ -293,7 +290,7 @@ class CommentThreadWidget extends WidgetType {
     const status = element('span', `comment-status ${comment.status}`);
     status.textContent = comment.status;
     const anchor = element('span', 'comment-anchor');
-    anchor.textContent = `${comment.filePath}:${formatRange(comment)}`;
+    anchor.textContent = commentAnchorLabel(comment);
     head.append(status, anchor);
     // An open note that was already delivered shows where it went, so the user
     // can tell a fresh draft from one they sent and forgot about.
@@ -512,7 +509,8 @@ class CommentComposerWidget extends WidgetType {
     const root = element('div', 'comment-composer');
 
     const head = element('div', 'comment-composer-head');
-    head.append(document.createTextNode(`${composer.filePath}:${formatRange(composer)} `));
+    // The composer only ever writes a line note, so its anchor is line-scoped.
+    head.append(document.createTextNode(`${commentAnchorLabel({ ...composer, scope: 'line' })} `));
     const side = element('span', 'muted');
     side.textContent = `(${composer.side} line)`;
     head.append(side);
@@ -696,6 +694,9 @@ function buildDecorations(state: EditorState): DecorationSet {
     const originalDoc = mergeOriginalDoc(state);
     const chunks = getChunks(state)?.chunks ?? [];
     for (const comment of comments) {
+      // A file note is drawn by the panel under the file header, never pinned
+      // to a line: skip it even if a future caller passes one in.
+      if (comment.scope === 'file') continue;
       const position = resolveInlineCommentPosition(doc, originalDoc, chunks, comment);
       ranges.push(
         Decoration.widget({

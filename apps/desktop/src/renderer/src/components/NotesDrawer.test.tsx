@@ -19,6 +19,7 @@ function comment(patch: Partial<CommentView> = {}): CommentView {
     line: 12,
     endLine: 12,
     side: 'new',
+    scope: 'line',
     body: 'Body',
     status: 'open',
     stale: false,
@@ -143,6 +144,32 @@ describe('notes drawer badges', () => {
     expect(card(html, 'committed')).toContain('Committed');
     expect(card(html, 'staged')).toContain('Staged');
     expect(card(html, 'other')).toContain('Other file');
+  });
+});
+
+describe('notes drawer file notes', () => {
+  it('shows a compact anchor for a line note and Whole file for a file note', () => {
+    const html = render({
+      comments: [
+        comment({
+          id: 'file',
+          scope: 'file',
+          line: 1,
+          endLine: 1,
+          placement: { kind: 'file' },
+        }),
+        comment({ id: 'line', line: 41, endLine: 41, placement: { kind: 'inline' } }),
+      ],
+    });
+
+    const fileCard = card(html, 'file');
+    expect(fileCard).toContain('Whole file');
+    expect(fileCard).not.toContain('L1');
+
+    const lineCard = card(html, 'line');
+    expect(lineCard).toContain('L41');
+    expect(lineCard).not.toContain('note-scope-badge');
+    expect(lineCard).not.toContain('Whole file');
   });
 });
 

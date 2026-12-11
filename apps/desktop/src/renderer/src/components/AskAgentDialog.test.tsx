@@ -336,6 +336,7 @@ describe('ask agent dialog wording', () => {
         {
           id: 'note-1',
           filePath: 'src/app.ts',
+          scope: 'line',
           line: 8,
           endLine: 8,
           side: 'new',

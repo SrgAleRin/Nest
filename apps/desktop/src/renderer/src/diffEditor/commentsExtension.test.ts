@@ -32,6 +32,7 @@ function comment(
     taskId: 'task-1',
     filePath: 'src/app.ts',
     endLine: overrides.line,
+    scope: 'line',
     body: 'This line looks wrong.',
     status: 'open',
     stale: false,
@@ -204,6 +205,38 @@ describe('createDiffCommentsExtension', () => {
   it('only highlights the range of a new-side composer', () => {
     const state = mergedState(['a', 'b', 'c'], ['a', 'B', 'c'], [], { ...composer, side: 'old' });
     expect(state.field(diffCommentsDecorations).size).toBe(1);
+  });
+});
+
+describe('file notes', () => {
+  /**
+   * A note about the whole file carries the sentinel `line: 1`, so the only
+   * thing that keeps it off a line is its `scope`.
+   */
+  function fileComment(overrides: Partial<CommentView> = {}): CommentView {
+    return {
+      ...comment({ line: 1, side: 'new' }),
+      scope: 'file',
+      placement: { kind: 'file' },
+      ...overrides,
+    };
+  }
+
+  it('draws no widget for a file note', () => {
+    const state = mergedState(['a', 'b', 'c'], ['a', 'B', 'c'], [fileComment()], null);
+    expect(state.field(diffCommentsDecorations).size).toBe(0);
+    expect(widgets(state)).toHaveLength(0);
+  });
+
+  it('still draws the line notes next to a file note', () => {
+    const state = mergedState(
+      ['a', 'b', 'c'],
+      ['a', 'B', 'c'],
+      [fileComment(), comment({ line: 2, side: 'new', id: 'on-a-line' })],
+      null,
+    );
+    expect(state.field(diffCommentsDecorations).size).toBe(1);
+    expect(widgets(state)).toHaveLength(1);
   });
 });
 

@@ -193,6 +193,7 @@ export function createMockClient(): NestClient {
       line: 12,
       endLine: 13,
       side: 'new',
+      scope: 'line',
       body: 'This effect subscribes twice in StrictMode. Unsubscribe on cleanup.',
       status: 'open',
       stale: false,
@@ -213,6 +214,7 @@ export function createMockClient(): NestClient {
       line: 4,
       endLine: 4,
       side: 'new',
+      scope: 'line',
       body: 'This buffer is flushed on unmount only; do we need a timer?',
       status: 'open',
       stale: false,
@@ -2316,6 +2318,45 @@ export function createMockClient(): NestClient {
         emit({ type: 'git:changed', taskId: String(params.taskId) });
         return status;
       }
+      case 'git.discardAll': {
+        const side = (params.side as 'staged' | 'unstaged' | 'both' | undefined) ?? 'both';
+        let discarded = 0;
+        let skippedConflicts = 0;
+        status.files = status.files.flatMap((file) => {
+          // A conflict is its own state: it stays in the list and is reported
+          // instead of being dropped.
+          if (file.conflict) {
+            skippedConflicts += 1;
+            return [file];
+          }
+          const selected =
+            side === 'unstaged'
+              ? file.unstaged
+              : side === 'staged'
+                ? file.staged
+                : file.staged || file.unstaged;
+          if (!selected) return [file];
+          discarded += 1;
+          // `unstaged` restores the worktree from the index, so a staged part of
+          // the same file stays in the list with its worktree counters cleared.
+          if (side === 'unstaged' && file.staged) {
+            return [
+              {
+                ...file,
+                worktreeStatus: ' ',
+                unstaged: false,
+                additions: file.stagedAdditions,
+                deletions: file.stagedDeletions,
+                unstagedAdditions: null,
+                unstagedDeletions: null,
+              },
+            ];
+          }
+          return [];
+        });
+        emit({ type: 'git:changed', taskId: String(params.taskId) });
+        return { status, discarded, skippedConflicts };
+      }
       case 'git.readDiffEdit': {
         const path = String(params.path ?? '');
         const text = mockFileContent[path] ?? `// ${path}\n`;
@@ -2629,27 +2670,37 @@ export function createMockClient(): NestClient {
       case 'comments.list':
         return comments;
       case 'comments.create': {
-        const line = Number(params.line);
+        // A file note carries no anchor: the sentinel row below is what core
+        // stores, and its `scope` is the truth about the note.
+        const fileScope = params.scope === 'file';
+        const line = fileScope ? 1 : Number(params.line);
         const comment: ReviewComment = {
           id: `comment-${comments.length + 1}`,
           taskId: String(params.taskId),
           filePath: String(params.filePath),
           line,
-          endLine: Math.max(line, Number(params.endLine ?? line)),
-          side: params.side === 'old' ? 'old' : 'new',
+          endLine: fileScope ? 1 : Math.max(line, Number(params.endLine ?? line)),
+          side: fileScope ? 'new' : params.side === 'old' ? 'old' : 'new',
+          scope: fileScope ? 'file' : 'line',
           body: String(params.body),
           status: 'open',
           stale: false,
           excerpt: null,
-          anchorMode: (params.anchor as { mode?: DiffMode } | undefined)?.mode ?? null,
+          anchorMode: fileScope
+            ? null
+            : ((params.anchor as { mode?: DiffMode } | undefined)?.mode ?? null),
           sentAt: null,
           sentSessionId: null,
           sentSessionTitle: null,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };
-        // A note is created from a row of the current view, so it starts inline.
-        comments = [...comments, { ...comment, placement: { kind: 'inline' } }];
+        // A note is created from a row of the current view: a line note starts
+        // inline, a file note under the header of its file.
+        comments = [
+          ...comments,
+          { ...comment, placement: fileScope ? { kind: 'file' } : { kind: 'inline' } },
+        ];
         return comment;
       }
       case 'comments.update': {

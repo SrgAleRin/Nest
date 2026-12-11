@@ -272,6 +272,20 @@ export function taskHasDirtyDraft(state: DiffDraftsMap, taskId: string): boolean
 }
 
 /**
+ * How many drafts of `taskId` hold text disk does not have. A whole-comparison
+ * undo says how many open editors it drops, so it needs the number, not the
+ * yes/no answer the tab close guard asks for.
+ */
+export function countTaskDirtyDrafts(state: DiffDraftsMap, taskId: string): number {
+  const prefix = taskPrefix(taskId);
+  let count = 0;
+  for (const [key, entry] of Object.entries(state)) {
+    if (key.startsWith(prefix) && entry.dirty) count += 1;
+  }
+  return count;
+}
+
+/**
  * The entry was read at `version` and nothing marked it stale since: its text is
  * the worktree as of that git version, so opening it needs no read. Whether the
  * draft is dirty is a separate decision the editor makes, because a dirty draft
@@ -393,6 +407,8 @@ export interface DiffDraftsStore {
   clear(taskId: string, path: string, mode: DiffEditMode): void;
   /** Any draft of the task that was never saved: the tab close guard asks this. */
   hasDirtyForTask(taskId: string): boolean;
+  /** How many drafts of the task hold unsaved text; a whole undo says the number. */
+  countDirtyForTask(taskId: string): number;
   /** `Discard and close`: every dirty draft of the task goes back to disk text. */
   discardDirtyForTask(taskId: string): void;
   /** Drops every draft of a task, e.g. when its worktree is removed. */
@@ -522,6 +538,9 @@ export function createDiffDraftsStore(): DiffDraftsStore {
     },
     hasDirtyForTask(taskId) {
       return taskHasDirtyDraft(state, taskId);
+    },
+    countDirtyForTask(taskId) {
+      return countTaskDirtyDrafts(state, taskId);
     },
     discardDirtyForTask(taskId) {
       const previous = state;

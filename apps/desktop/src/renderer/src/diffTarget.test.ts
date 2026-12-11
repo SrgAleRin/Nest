@@ -55,6 +55,7 @@ function comment(patch: Partial<CommentView> = {}): CommentView {
     line: 3,
     endLine: 3,
     side: 'new',
+    scope: 'line',
     body: 'note',
     status: 'open',
     stale: false,
@@ -183,6 +184,30 @@ describe('restrictComments', () => {
       kind: 'outside',
       reason: 'staged',
     });
+  });
+
+  it('moves a whole-file note of another file outside, like an inline one', () => {
+    const ownFile = comment({
+      id: 'own',
+      scope: 'file',
+      line: 1,
+      endLine: 1,
+      placement: { kind: 'file' },
+    });
+    const otherFile = comment({
+      id: 'other',
+      filePath: 'src/b.ts',
+      scope: 'file',
+      line: 1,
+      endLine: 1,
+      placement: { kind: 'file' },
+    });
+    const [first, second] = restrictComments([ownFile, otherFile], 'src/a.ts');
+    expect(first?.placement).toEqual({ kind: 'file' });
+    expect(second?.placement).toEqual({ kind: 'outside', reason: 'file_not_in_diff' });
+    // The note keeps its text and file: it stays openable and sendable.
+    expect(second?.body).toBe('note');
+    expect(second?.filePath).toBe('src/b.ts');
   });
 });
 

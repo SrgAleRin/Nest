@@ -510,6 +510,32 @@
   flex: 0 0 auto;
 }
 
+/* Undo of one file's changes: a header icon button, never squeezed by the path. */
+.diff-file-head .diff-file-undo-btn {
+  flex: 0 0 auto;
+}
+
+/*
+ * Notes about the whole open file sit between its header and the editor: the
+ * block scrolls on its own, so a long thread never pushes the code away.
+ */
+.diff-file-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 auto;
+  max-height: 40%;
+  overflow: auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-input);
+}
+
+.diff-file-notes .comment-composer,
+.diff-file-notes .comment-thread {
+  margin: 0;
+}
+
 .diff-num-btn {
   padding-top: 0;
   padding-bottom: 0;

@@ -410,8 +410,23 @@ export const rpcContract = {
     output: GitStatusSchema,
   },
   'git.discard': {
-    input: z.object({ taskId: z.string(), paths: z.array(z.string()) }),
+    input: z.object({
+      taskId: z.string(),
+      paths: z.array(z.string()),
+      side: z.enum(['staged', 'unstaged', 'both']).optional(),
+    }),
     output: GitStatusSchema,
+  },
+  'git.discardAll': {
+    input: z.object({
+      taskId: z.string(),
+      side: z.enum(['staged', 'unstaged', 'both']).optional(),
+    }),
+    output: z.object({
+      status: GitStatusSchema,
+      discarded: z.number().int().nonnegative(),
+      skippedConflicts: z.number().int().nonnegative(),
+    }),
   },
 
   'comments.list': {
@@ -422,8 +437,10 @@ export const rpcContract = {
     input: z.object({
       taskId: z.string(),
       path: z.string(),
-      side: z.enum(['old', 'new']),
-      line: z.number().int().positive(),
+      // `line` when omitted; a `file` note takes no `line`/`side`/`anchor`.
+      scope: z.enum(['line', 'file']).optional(),
+      side: z.enum(['old', 'new']).optional(),
+      line: z.number().int().positive().optional(),
       body: z.string().min(1),
     }),
     output: CommentSchema,
@@ -929,7 +946,8 @@ Rollback:
 | untracked         | read the file and show it as added; binary ones as a placeholder, Nest counts the lines itself (1 MB and the first 200 files limit)                                                                                                                                                                                                                |
 | stage             | `git add -A -- <path>`                                                                                                                                                                                                                                                                                                                             |
 | unstage           | `git restore --staged -- <path>`; for rename/copy both paths are passed (the source only for rename)                                                                                                                                                                                                                                               |
-| discard           | `git restore --source=HEAD --staged --worktree -- <path>`; with `side: unstaged` on a partially staged file — `git restore --worktree -- <path>` (the index is kept); both paths for a rename, only the new one for a copy; untracked — `git clean -f -- <path>`                                                                                   |
+| discard           | `git restore --source=HEAD --staged --worktree -- <path>`; with `side: unstaged` on a partially staged file — `git restore --worktree -- <path>` (the index is kept); both paths for a rename, only the new one for a copy; untracked — `git clean -f -- <path>`; an unmerged path is refused with `conflict_not_discardable` before any command runs, because `git restore` would silently resolve the conflict |
+| discardAll        | every change of one side, read from an uncapped status: `unstaged` — `git restore --worktree -- <paths>`; `staged`/`both` — `git restore --source=HEAD --staged --worktree -- <paths>`; untracked — `git clean -f -d -- <paths>`; conflicted paths are skipped and counted; `no_head` is refused before any mutation                               |
 | commit            | `git commit -m <message>`; with `amend` — `git commit --amend -m <message>`                                                                                                                                                                                                                                                                        |
 | push              | without an upstream — `git push -u <remote> <branch>`; with its own upstream — `git push`; force — `--force-with-lease` after a confirmation; a foreign upstream — `upstream_mismatch`, publishing only with `publish`                                                                                                                             |
 | log               | `git log --max-count=<n+1> --skip=<m> --format=<NUL fields>`; `scope` → `--topo-order --branches --remotes --tags` (`all`), without `--remotes` (`branches`), `HEAD` (`head`) or a checked `<ref>`; `search` → filtering of the parsed page (subject/body/author/email/hash prefix, a 2000-commit scan window); limit 300; no HEAD — an empty page |
@@ -1158,7 +1176,11 @@ A comment is a local entity, not git and not a PR.
 
 Fields:
 
-- `task_id`, `file_path`, `side` (`old`/`new`), `line`, `end_line` (`end_line = line` for a single line);
+- `task_id`, `file_path`, `scope` (`line`/`file`, default `line`) — a `line` note attaches to a row of
+  the patch; a `file` note attaches to the whole file and stores the sentinels `line = 1`,
+  `end_line = 1`, `side = 'new'`, `anchor_text = NULL`, `anchor_mode = NULL`, so a file note is never
+  re-anchored and never `stale`;
+- `side` (`old`/`new`), `line`, `end_line` (`end_line = line` for a single line);
 - `anchor_text` — the text of the commented block (lines with trailing spaces trimmed, joined with `\n`);
 - `anchor_mode`, `anchor_base`, `anchor_staged` — the comparison the note was written against (the same
   descriptor the Diff showed);
@@ -1168,6 +1190,8 @@ UI:
 
 - `+` on a line opens the composer; Shift+click on the `+` of another line on the same side extends the
   range, and the selected lines are highlighted;
+- a `Note` button in the file header opens the composer for the whole file; that note is drawn once
+  under the same header (its header reads `<path> (file)`), not under a line;
 - the comment is rendered inline under the last line of the range; the header reads
   `file:line-endLine`;
 - you can edit the text, resolve/reopen, delete, send to the active session, or send all open notes
@@ -1193,9 +1217,12 @@ Re-anchor:
 4. No match — the comment is returned with `stale: true`, the numbers stay as a hint; if the text comes
    back, stale clears itself.
 5. `comments.list` takes the mode the panel is looking at and returns a `placement` for every note:
-   `inline`, `stale` or `outside` with a reason (`staged`, `committed`, `other_mode`,
-   `file_not_in_diff`, `not_in_patch`). The decision is made by the core: only it reads git. A note whose
-   hunk left the current patch stays in the list and is sent like any other.
+   `inline`, `stale`, `file`, or `outside` with a reason (`staged`, `committed`, `other_mode`,
+   `file_not_in_diff`, `not_in_patch`). A `file` note is placed as soon as its file is on the viewed
+   patch; when the file is gone it falls into `outside` with only `staged`, `committed` or
+   `file_not_in_diff` — it has no hunk and no comparison of its own, so it is never `not_in_patch`, never
+   `other_mode` and never `stale`. The decision is made by the core: only it reads git. A note whose hunk
+   left the current patch stays in the list and is sent like any other.
 
 Sending:
 
@@ -1207,6 +1234,10 @@ Review comment — src/checkout/total.ts:20-23 (new)
 
 Should we also cover the negative quantity case here?
 ```
+
+A file note has no side and no line range: it is sent as `Review comment — <path> (file)`.
+`commentAnchorLabel` in `packages/shared/src/comments.ts` is the single source of the anchor text, so the
+line and file forms come from the same place.
 
 3. Write it into the PTY through `sessions.write`.
 
@@ -1500,6 +1531,8 @@ CREATE TABLE review_comments (
   id          TEXT PRIMARY KEY,
   task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   file_path   TEXT NOT NULL,
+  scope       TEXT NOT NULL DEFAULT 'line'
+              CHECK (scope IN ('line', 'file')),
   side        TEXT NOT NULL CHECK (side IN ('old', 'new')),
   line        INTEGER NOT NULL,
   end_line    INTEGER,
