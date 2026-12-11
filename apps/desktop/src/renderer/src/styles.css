@@ -3242,6 +3242,7 @@ code,
 }
 
 .compare-picker {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -3253,7 +3254,7 @@ code,
   text-transform: uppercase;
 }
 
-.compare-picker select {
+.compare-ref-input {
   width: 100%;
   padding: 3px 5px;
   border: 1px solid var(--border);
@@ -3262,10 +3263,85 @@ code,
   background: var(--surface-input);
   color: var(--text);
   font: calc(12px * var(--text-scale)) var(--mono);
+  letter-spacing: normal;
+  text-transform: none;
 }
 
-.compare-picker select:focus {
+.compare-ref-input:focus {
   border-color: var(--blue);
+}
+
+.compare-ref-input::placeholder {
+  color: var(--dim);
+}
+
+/* The list floats over the comparison instead of pushing it down. */
+.compare-ref-list {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  min-width: 100%;
+  max-width: 280px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.compare-ref-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: calc(11.5px * var(--text-scale)) var(--mono);
+  text-align: left;
+  cursor: pointer;
+}
+
+.compare-ref-option:hover,
+.compare-ref-option.active {
+  background: var(--surface-hover);
+}
+
+.compare-ref-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The manual entry reads as an action, not as a branch of the list. */
+.compare-ref-option[data-group='typed'] .compare-ref-name {
+  color: var(--blue);
+}
+
+.compare-ref-tag {
+  flex: 0 0 auto;
+  color: var(--dim);
+  font-size: calc(9.5px * var(--text-scale));
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.compare-ref-empty {
+  padding: 4px 6px;
+  color: var(--dim);
+  font: calc(10.5px * var(--text-scale)) var(--mono);
 }
 
 .compare-swap {

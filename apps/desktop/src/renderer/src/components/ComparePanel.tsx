@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GitCompare, GitCompareFile, NestClient, Task } from '@nest/shared';
 import { EmptyState, ErrorState } from '@nest/ui';
 import { CommitRow } from './CommitList';
+import { CompareRefPicker } from './CompareRefPicker';
 import { FileTree } from './FileTree';
 import { TreeFileIcon } from './Icons';
 import {
@@ -110,7 +111,8 @@ export function ComparePanel({
         setCompare(result);
       } catch (compareError) {
         if (request !== compareRequest.current) return;
-        setCompare(null);
+        // A ref the backend refused (a typo, a branch that is gone) must not
+        // blank the panel: the last comparison stays and the message says why.
         setError(errorMessage(compareError));
       } finally {
         if (request === compareRequest.current) setLoading(false);
@@ -251,18 +253,14 @@ export function ComparePanel({
       </div>
 
       <div className="compare-pickers">
-        <label className="compare-picker">
-          <span>Base</span>
-          <select value={selection.base} onChange={(event) => pick({ base: event.target.value })}>
-            {options.extra.map((name) => (
-              <option key={`extra-base:${name}`} value={name}>
-                {name}
-              </option>
-            ))}
-            <optgroup label="Local">{renderOptions(options.local)}</optgroup>
-            <optgroup label="Remote">{renderOptions(options.remote)}</optgroup>
-          </select>
-        </label>
+        <CompareRefPicker
+          label="Base"
+          value={selection.base}
+          local={options.local}
+          remote={options.remote}
+          extra={options.extra}
+          onPick={(name) => pick({ base: name })}
+        />
         <button
           className="mini-btn compare-swap"
           title="Swap base and head"
@@ -271,19 +269,15 @@ export function ComparePanel({
         >
           ⇄
         </button>
-        <label className="compare-picker">
-          <span>Head</span>
-          <select value={selection.head} onChange={(event) => pick({ head: event.target.value })}>
-            <option value="HEAD">HEAD</option>
-            {options.extra.map((name) => (
-              <option key={`extra-head:${name}`} value={name}>
-                {name}
-              </option>
-            ))}
-            <optgroup label="Local">{renderOptions(options.local)}</optgroup>
-            <optgroup label="Remote">{renderOptions(options.remote)}</optgroup>
-          </select>
-        </label>
+        <CompareRefPicker
+          label="Head"
+          value={selection.head}
+          local={options.local}
+          remote={options.remote}
+          extra={options.extra}
+          allowHead
+          onPick={(name) => pick({ head: name })}
+        />
       </div>
 
       {error ? <div className="compare-error">{error}</div> : null}
@@ -398,12 +392,4 @@ function CompareFileRow({
       )}
     </button>
   );
-}
-
-function renderOptions(names: string[]) {
-  return names.map((name) => (
-    <option key={name} value={name}>
-      {name}
-    </option>
-  ));
 }
