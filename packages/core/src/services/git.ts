@@ -1517,6 +1517,10 @@ export class GitService {
    * and `both` drop the path back to HEAD. Untracked files have no index or HEAD
    * entry at all, so every side deletes them from disk — that works on a branch
    * without commits too, where a tracked file instead fails with `no_head`.
+   *
+   * An unmerged path is refused before any git command runs: `git restore` exits
+   * 0 on a conflict and takes both sides with it, which is work the user has not
+   * resolved yet. The refusal is all-or-nothing, like `path_not_changed`.
    */
   async discard(taskId: string, paths: string[], side: DiscardSide = 'both'): Promise<GitStatus> {
     this.assertNotRemoving(taskId);
@@ -1535,6 +1539,12 @@ export class GitService {
         const file = changed.get(filePath);
         if (!file) {
           throw new NestError('path_not_changed', `${filePath} has no pending changes`);
+        }
+        if (file.conflict) {
+          throw new NestError(
+            'conflict_not_discardable',
+            'Resolve the conflict before discarding this path',
+          );
         }
         if (file.untracked) {
           untracked.push(filePath);
