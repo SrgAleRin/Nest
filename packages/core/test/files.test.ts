@@ -5,6 +5,7 @@ import path from 'node:path';
 import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createCore, type Core } from '../src/index.js';
+import { parseWorktreeListing } from '../src/services/files.js';
 import './gitEnv.js';
 
 const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'nest-files-'));
@@ -216,6 +217,34 @@ describe('revision files', () => {
     await expect(core!.files.read(taskId, '../outside.txt', 'main')).rejects.toMatchObject({
       code: 'invalid_path',
     });
+  });
+});
+
+describe('worktree listing records', () => {
+  // Windows cannot hold a tab in a filename at all (Win32 rejects control
+  // characters, and git calls such a path invalid), so the ambiguous entry is
+  // read from the stream git would produce on a filesystem that can:
+  // a cached entry is `<mode> <sha> <stage>\t<path>`, while an untracked one is
+  // a bare path that may carry a tab of its own.
+  const listing = [
+    `100644 ${'a'.repeat(40)} 0\tsrc/app.ts`,
+    `160000 ${'b'.repeat(40)} 0\tmods/sub`,
+    'nested/',
+    `100644 ${'c'.repeat(40)} 1\tconflict.txt`,
+    `100644 ${'c'.repeat(40)} 2\tconflict.txt`,
+    `100644 ${'c'.repeat(40)} 3\tconflict.txt`,
+    'untracked\ttab-name.txt',
+    '',
+  ].join('\0');
+
+  it('keeps a bare path that contains a tab as one whole path', () => {
+    // Dropped: the gitlink and the nested repository directory. Folded: the
+    // three stages of the conflict. Kept whole: the tab of the untracked name.
+    expect(parseWorktreeListing(listing)).toEqual([
+      'src/app.ts',
+      'conflict.txt',
+      'untracked\ttab-name.txt',
+    ]);
   });
 });
 

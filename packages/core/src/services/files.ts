@@ -192,30 +192,54 @@ async function assertRevision(cwd: string, ref: string): Promise<string> {
 const LIST_OPTIONS = { timeout: LIST_TIMEOUT_MS, maxBuffer: LIST_MAX_BUFFER };
 
 /**
- * Files of the working tree: tracked and untracked, one entry per path.
- *
- * `ls-files --cached` prints a conflicted path once per index stage and an
- * untracked nested repository as a directory ending with `/`, so neither the
- * raw listing nor its length can be trusted.
+ * Prefix of a cached entry in a `ls-files --stage` listing:
+ * `<mode> <sha> <stage>\t<path>`. A bare untracked path never matches it, even
+ * when the path itself contains a tab, because only a record has the exact
+ * `<mode> <sha> <stage>` prefix before its first tab.
  */
-async function listWorktreeFiles(cwd: string): Promise<string[]> {
-  const [listed, staged] = await Promise.all([
-    gitRead(cwd, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], LIST_OPTIONS),
-    // The staging records carry the mode, which is the only way to tell a
-    // submodule gitlink from a file that happens to sit at the same path.
-    gitRead(cwd, ['ls-files', '-z', '--stage', '--cached'], LIST_OPTIONS),
-  ]);
+const STAGE_RECORD = /^(\d{6}) [0-9a-f]{40,64} \d\t/;
 
-  const gitlinks = new Set<string>();
-  for (const record of staged.stdout.split('\0')) {
-    const tab = record.indexOf('\t');
-    if (tab < 0) continue;
-    // `<mode> <sha> <stage>\t<path>`.
-    if (record.slice(0, tab).split(' ')[0] !== GITLINK_MODE) continue;
-    gitlinks.add(normalizePath(record.slice(tab + 1)));
+/**
+ * Files from one `git ls-files -z --stage --cached --others --exclude-standard`
+ * stream, where `--stage` turns a cached entry into a staging record and leaves
+ * an untracked entry a bare path.
+ *
+ * One call answers both because two would scan the index and the worktree
+ * twice, which is exactly what a workspace of 100k+ files cannot afford. The
+ * records are parsed strictly: a bare path may contain a tab of its own, so
+ * "the first tab" is not the separator.
+ *
+ * A conflicted path is printed once per index stage, so it comes twice or three
+ * times; an untracked nested repository is printed as a directory ending with
+ * `/`; a submodule is a gitlink, an index entry with no blob behind it. None of
+ * them is a file, so all of them are folded or dropped here.
+ *
+ * Exported for the test: Windows cannot hold a tab in a filename, so an
+ * ambiguous bare path only ever arrives as data.
+ */
+export function parseWorktreeListing(stdout: string): string[] {
+  const paths = new Set<string>();
+  for (const entry of stdout.split('\0')) {
+    if (!entry) continue;
+    const record = STAGE_RECORD.exec(entry);
+    if (record && record[1] === GITLINK_MODE) continue;
+    // The path starts after the record prefix, which is the whole entry for a
+    // bare untracked path.
+    const filePath = normalizePath(record ? entry.slice(record[0].length) : entry);
+    if (filePath.endsWith('/')) continue;
+    paths.add(filePath);
   }
+  return [...paths];
+}
 
-  return collectPaths(listed.stdout.split('\0'), gitlinks);
+/** Files of the working tree: tracked and untracked, one entry per path. */
+async function listWorktreeFiles(cwd: string): Promise<string[]> {
+  const { stdout } = await gitRead(
+    cwd,
+    ['ls-files', '-z', '--stage', '--cached', '--others', '--exclude-standard'],
+    LIST_OPTIONS,
+  );
+  return parseWorktreeListing(stdout);
 }
 
 /**
@@ -243,22 +267,6 @@ async function listRevisionFiles(cwd: string, revision: string): Promise<string[
 /** The renderer's tree is built from `/`-separated paths. */
 function normalizePath(raw: string): string {
   return raw.replace(/\\/g, '/');
-}
-
-/**
- * One entry per path, files only: a directory of a nested repository and a
- * path repeated by the index are both dropped here, for every listing.
- */
-function collectPaths(rawPaths: readonly string[], excluded: ReadonlySet<string>): string[] {
-  const paths = new Set<string>();
-  for (const raw of rawPaths) {
-    if (!raw) continue;
-    const filePath = normalizePath(raw);
-    if (filePath.endsWith('/')) continue;
-    if (excluded.has(filePath)) continue;
-    paths.add(filePath);
-  }
-  return [...paths];
 }
 
 /**
