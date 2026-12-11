@@ -223,15 +223,28 @@ test('reads the graph, a commit and another branch without leaving main', async 
   const menu = await openPanelMenu(page);
   await menu.getByRole('menuitem', { name: 'Compare branches' }).click();
   await expect(page.locator('.right-subhead-title')).toHaveText('Compare');
-  const pickers = page.locator('.compare-picker select');
+  const pickers = page.locator('.compare-picker .compare-ref-input');
   await expect(pickers).toHaveCount(2);
+  // The closed field shows the committed ref: the base seeds to the default
+  // branch, the head to HEAD.
+  await expect(pickers.nth(0)).toHaveValue('main');
+  await expect(pickers.nth(1)).toHaveValue('HEAD');
   // The panel seeds itself with base = the default branch and head = HEAD, so
   // the first comparison is the branch against itself. Waiting for it keeps the
   // spec off the panel's request ordering: a late first answer must not be read
   // as the answer to the next pick.
   await expect(page.locator('.compare-summary')).toContainText('↑ 0');
   await expect(page.locator('.compare-commits')).toContainText('No commits ahead of main');
-  await pickers.nth(1).selectOption('feature');
+  // Typing only filters the searchable picker; Enter commits the highlighted
+  // row, which is the exact match. Nothing is compared per keystroke.
+  const head = page.getByRole('combobox', { name: 'Head' });
+  await head.click();
+  await expect(page.locator('.compare-ref-list')).toBeVisible();
+  await head.fill('feature');
+  await expect(page.locator('.compare-ref-option').first()).toContainText('feature');
+  await head.press('Enter');
+  await expect(head).toHaveValue('feature');
+  await expect(page.locator('.compare-ref-list')).toHaveCount(0);
   await expect(page.locator('.compare-summary')).toContainText('↑ 1');
   await expect(page.locator('.compare-commits')).toContainText('feature: follow-up');
   await expect(page.locator('.compare-panel .git-file')).toContainText('follow-up.ts');
