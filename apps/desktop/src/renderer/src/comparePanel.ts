@@ -161,12 +161,18 @@ export function compareRefKey(
 }
 
 /**
- * Leaving the field commits the typed text as a ref when it differs from the
- * value on screen, so a name the user knows but the list does not have is one
- * blur away. An unchanged or empty field commits nothing.
+ * Leaving the field commits the typed text as a ref only when the list knows
+ * no ref with that text: a name the user knows but git does not list is one
+ * blur away, while a search fragment such as `feat` for `feature/x` is only a
+ * filter and is dropped. An unchanged or empty field commits nothing either.
  */
-export function compareRefBlur(query: string, value: string): string | null {
+export function compareRefBlur(
+  query: string,
+  value: string,
+  options: readonly CompareRefOption[],
+): string | null {
   const text = query.trim();
   if (!text || text === value) return null;
-  return text;
+  const known = options.some((option) => compareRefRank(option.name, text) !== null);
+  return known ? null : text;
 }

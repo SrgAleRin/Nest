@@ -51,7 +51,14 @@ const options = compareRefOptions(['feature', 'main'], ['origin/main'], {
 describe('compare ref field', () => {
   it('shows the committed ref under a visible label and is an expanded-aware combobox', () => {
     const html = renderToStaticMarkup(
-      <CompareRefPicker label="Head" value="HEAD" local={['main']} remote={[]} allowHead onPick={noop} />,
+      <CompareRefPicker
+        label="Head"
+        value="HEAD"
+        local={['main']}
+        remote={[]}
+        allowHead
+        onPick={noop}
+      />,
     );
     expect(html).toContain('role="combobox"');
     expect(html).toContain('aria-expanded="false"');
@@ -64,7 +71,13 @@ describe('compare ref field', () => {
 
   it('is a labelled combobox for the base side too, without HEAD in it', () => {
     const html = renderToStaticMarkup(
-      <CompareRefPicker label="Base" value="main" local={['main', 'feature']} remote={[]} onPick={noop} />,
+      <CompareRefPicker
+        label="Base"
+        value="main"
+        local={['main', 'feature']}
+        remote={[]}
+        onPick={noop}
+      />,
     );
     expect(html).toMatch(/<label for="[^"]+">Base<\/label>/);
     expect(html).toContain('value="main"');
@@ -75,7 +88,13 @@ describe('compare ref list', () => {
   it('draws every match with its group tag, then the manual entry', () => {
     const rows = compareRefRows(options, 'feat');
     const markup = renderToStaticMarkup(
-      <CompareRefList rows={rows} active={0} listId="list" optionId={(i) => `option-${i}`} onPick={noop} />,
+      <CompareRefList
+        rows={rows}
+        active={0}
+        listId="list"
+        optionId={(i) => `option-${i}`}
+        onPick={noop}
+      />,
     );
     expect(markup).toContain('role="listbox"');
     expect(markup).toContain('data-group="local"');
@@ -135,7 +154,13 @@ describe('compare ref list', () => {
   it('says so when nothing matches and offers the typed text instead', () => {
     const rows = compareRefRows(options, 'no-such-branch');
     const markup = renderToStaticMarkup(
-      <CompareRefList rows={rows} active={0} listId="list" optionId={(i) => `option-${i}`} onPick={noop} />,
+      <CompareRefList
+        rows={rows}
+        active={0}
+        listId="list"
+        optionId={(i) => `option-${i}`}
+        onPick={noop}
+      />,
     );
     expect(markup).not.toContain('No ref matches');
     expect(markup).toContain('Use &quot;no-such-branch&quot;');
@@ -143,7 +168,13 @@ describe('compare ref list', () => {
 
   it('shows the empty note with no rows at all', () => {
     const markup = renderToStaticMarkup(
-      <CompareRefList rows={[]} active={-1} listId="list" optionId={(i) => `option-${i}`} onPick={noop} />,
+      <CompareRefList
+        rows={[]}
+        active={-1}
+        listId="list"
+        optionId={(i) => `option-${i}`}
+        onPick={noop}
+      />,
     );
     expect(markup).toContain('No ref matches');
     expect(markup).not.toContain('role="option"');

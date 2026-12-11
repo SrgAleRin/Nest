@@ -131,7 +131,8 @@ export function CompareRefPicker({
   }, [highlighted, open]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
-    // Escape inside a closed field only drops the typed filter.
+    // A closed field is only reachable through Escape, so a key press here can
+    // only reopen the list: there is no draft to drop.
     if (!openRef.current) {
       if (event.key === 'Enter' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
@@ -158,7 +159,7 @@ export function CompareRefPicker({
   }
 
   function handleBlur(): void {
-    const next = compareRefBlur(draftRef.current, value);
+    const next = compareRefBlur(draftRef.current, value, options);
     reset();
     if (next) onPick(next);
   }

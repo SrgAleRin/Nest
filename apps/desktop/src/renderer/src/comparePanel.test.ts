@@ -168,14 +168,21 @@ describe('compare ref keys', () => {
 });
 
 describe('compare ref blur', () => {
-  it('commits a changed value', () => {
-    expect(compareRefBlur('release/9.9', 'main')).toBe('release/9.9');
-    expect(compareRefBlur('  release/9.9 ', 'main')).toBe('release/9.9');
+  it('commits text the list does not know, so an unlisted ref is one blur away', () => {
+    expect(compareRefBlur('release/9.9', 'main', options)).toBe('release/9.9');
+    expect(compareRefBlur('  release/9.9 ', 'main', options)).toBe('release/9.9');
+  });
+
+  it('drops a search fragment that still matches a known ref', () => {
+    // `feat` finds `feature` and `feature/x`: it is a filter, not a ref.
+    expect(compareRefBlur('feat', 'HEAD', options)).toBeNull();
+    expect(compareRefBlur('origin', 'HEAD', options)).toBeNull();
+    expect(compareRefBlur(' Feature ', 'HEAD', options)).toBeNull();
   });
 
   it('commits nothing for the value already on screen or for an empty field', () => {
-    expect(compareRefBlur('main', 'main')).toBeNull();
-    expect(compareRefBlur('', 'main')).toBeNull();
-    expect(compareRefBlur('   ', 'main')).toBeNull();
+    expect(compareRefBlur('main', 'main', options)).toBeNull();
+    expect(compareRefBlur('', 'main', options)).toBeNull();
+    expect(compareRefBlur('   ', 'main', options)).toBeNull();
   });
 });
