@@ -1,10 +1,25 @@
 /**
  * System Monitor — a sandboxed plugin that watches the machine and the app.
  *
- * It samples CPU, memory, disk and the Nest processes through the host's
- * `nest.system.getMetrics()` and redraws two surfaces from that one snapshot:
- * a `Resources` panel with meters and history sparklines, and a status bar item
- * that reads `CPU 18% · RAM 58%`. Polling is driven by `pollIntervalSec`.
+ * It samples CPU, memory, disk and the machine's processes through the host's
+ * `nest.system.getMetrics()` and `nest.system.getProcesses()`, and redraws two
+ * surfaces from those snapshots: a `Resources` panel with meters, history
+ * sparklines and a sortable process table, and a status bar item that reads
+ * `CPU 18% · RAM 58%`.
+ *
+ * Machine-wide processes are polled on their own cadence
+ * (`processPollIntervalSec`): the host answers from one long-lived query helper,
+ * so a reading costs a few tens of milliseconds, not a process start.
+ *
+ * Nothing expensive is polled while the panel is hidden: `nest.panels.onVisibilityChange`
+ * keeps the process query for the visible tab and restarts it, with a fresh
+ * reading, as soon as the tab is back. The cheap metrics reading keeps running
+ * either way, because the status bar shows it. No loop reads faster than once a
+ * second.
+ *
+ * `nest.onWindowVisibilityChange` stops everything while Nest is minimized or in
+ * the tray: nothing drawn can be seen there, and the host releases its query
+ * helper. The first reading after the window comes back is fresh.
  *
  * The host runs this file as the body of `(function (module, exports, nest) { … })`,
  * so there is no wrapper here and no `require`: the only thing a plugin can touch
@@ -17,30 +32,47 @@
 var PANEL_ID = 'resources';
 var STATUS_ID = 'system-monitor.summary';
 var HISTORY_LEN = 30;
-var MAX_PROCESSES = 15;
-var MAX_CORES = 64;
 var NOTIFY_COOLDOWN_MS = 60000;
+var NAME_MAX = 28;
 
 var DEFAULTS = {
   pollIntervalSec: 2,
+  processPollIntervalSec: 2,
   cpuWarnPercent: 70,
   cpuDangerPercent: 90,
   ramWarnPercent: 75,
   ramDangerPercent: 90,
-  showPerCore: true,
+  maxProcesses: 15,
   showProcesses: true,
   notifyHighLoad: false,
+};
+
+var SORTS = {
+  cpu: { label: 'CPU', column: 'cpu' },
+  memory: { label: 'Memory', column: 'ram' },
+  disk: { label: 'Disk', column: 'read' },
 };
 
 var state = {
   settings: DEFAULTS,
   metrics: null,
-  error: null,
+  processes: null,
+  /** Why the process table is empty, or null when it has data. */
+  processesNote: null,
+  processSamples: 0,
+  metricsError: null,
   paused: false,
+  /** False while the panel is off screen; the process query waits for it. */
+  visible: false,
+  /** False while Nest is minimized or in the tray; nothing is read at all. */
+  windowVisible: true,
+  sortBy: 'cpu',
   cpuHistory: [],
   ramHistory: [],
+  diskReadHistory: [],
   timer: null,
   inFlight: false,
+  lastProcessAt: 0,
   lastNotifyAt: 0,
   alerted: false,
 };
@@ -88,9 +120,13 @@ function whole(value) {
   return String(Math.round(typeof value === 'number' ? value : 0));
 }
 
+function count(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 /** Sizes for meters (`18.4 GB`) and status bar (`420 MB`). */
 function bytes(value, compact) {
-  var raw = typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  var raw = count(value);
   if (raw <= 0) return compact ? '0 MB' : '0 GB';
   var kb = 1024;
   var mb = kb * 1024;
@@ -104,6 +140,18 @@ function bytes(value, compact) {
   if (raw < gb) return (raw / mb).toFixed(0) + ' MB';
   if (raw < tb) return (raw / gb).toFixed(1) + ' GB';
   return (raw / tb).toFixed(2) + ' TB';
+}
+
+/** A throughput (`12.4 MB/s`); disk rates are the point of the panel. */
+function rate(value) {
+  var raw = count(value);
+  var kb = 1024;
+  var mb = kb * 1024;
+  var gb = mb * 1024;
+  if (raw < kb) return Math.round(raw) + ' B/s';
+  if (raw < mb) return (raw / kb).toFixed(1) + ' KB/s';
+  if (raw < gb) return (raw / mb).toFixed(1) + ' MB/s';
+  return (raw / gb).toFixed(2) + ' GB/s';
 }
 
 /** `up 3h 12m` from a number of seconds. */
@@ -130,6 +178,12 @@ function clock(sampledAt) {
   );
 }
 
+/** A process name that fits a table cell. */
+function shortName(value) {
+  var name = text(value) || 'Unknown';
+  return name.length > NAME_MAX ? name.slice(0, NAME_MAX - 1) + '…' : name;
+}
+
 /* -------------------------------- settings -------------------------------- */
 
 function readSettings(raw) {
@@ -138,14 +192,24 @@ function readSettings(raw) {
   var cpuDanger = number(values.cpuDangerPercent, DEFAULTS.cpuDangerPercent, 20, 100);
   var ramWarn = number(values.ramWarnPercent, DEFAULTS.ramWarnPercent, 10, 99);
   var ramDanger = number(values.ramDangerPercent, DEFAULTS.ramDangerPercent, 20, 100);
+  var poll = number(values.pollIntervalSec, DEFAULTS.pollIntervalSec, 1, 60);
+  var processPoll = number(
+    values.processPollIntervalSec,
+    DEFAULTS.processPollIntervalSec,
+    1,
+    60,
+  );
   return {
-    pollIntervalSec: number(values.pollIntervalSec, DEFAULTS.pollIntervalSec, 1, 60),
+    pollIntervalSec: poll,
+    // A process reading costs the host a system query; never let it run faster
+    // than the metrics loop it rides on, and never faster than once a second.
+    processPollIntervalSec: Math.max(poll, processPoll),
     cpuWarnPercent: cpuWarn,
     // A danger line below its warn line would never fire; lift it to at least warn.
     cpuDangerPercent: Math.max(cpuWarn, cpuDanger),
     ramWarnPercent: ramWarn,
     ramDangerPercent: Math.max(ramWarn, ramDanger),
-    showPerCore: bool(values.showPerCore, DEFAULTS.showPerCore),
+    maxProcesses: number(values.maxProcesses, DEFAULTS.maxProcesses, 5, 50),
     showProcesses: bool(values.showProcesses, DEFAULTS.showProcesses),
     notifyHighLoad: bool(values.notifyHighLoad, DEFAULTS.notifyHighLoad),
   };
@@ -187,7 +251,7 @@ function overallTone(settings) {
 /* --------------------------------- history -------------------------------- */
 
 function pushHistory(list, value) {
-  list.push(percent(value));
+  list.push(count(value));
   while (list.length > HISTORY_LEN) list.shift();
   return list;
 }
@@ -214,6 +278,11 @@ function metricsApi(nest) {
   return nest && nest.system && typeof nest.system.getMetrics === 'function' ? nest.system : null;
 }
 
+/** The process API, or null when the host does not provide it (older Nest). */
+function processesApi(nest) {
+  return nest && nest.system && typeof nest.system.getProcesses === 'function' ? nest.system : null;
+}
+
 function clearTimer() {
   if (state.timer !== null) {
     clearTimeout(state.timer);
@@ -224,7 +293,7 @@ function clearTimer() {
 /** Schedules the next tick only when polling is on; never overlaps requests. */
 function schedule(nest) {
   clearTimer();
-  if (state.paused) return;
+  if (state.paused || !state.windowVisible) return;
   var delay = Math.max(1, state.settings.pollIntervalSec) * 1000;
   state.timer = setTimeout(function () {
     state.timer = null;
@@ -232,13 +301,65 @@ function schedule(nest) {
   }, delay);
 }
 
-/** One sample, then render, then schedule the next one. */
+/** True when the process reading is due. Processes cost a system query, so a
+ * hidden panel reads metrics only and leaves the table to the next show. */
+function processesDue() {
+  if (!state.visible || !state.windowVisible) return false;
+  return Date.now() - state.lastProcessAt >= state.settings.processPollIntervalSec * 1000;
+}
+
+function applyMetrics(metrics) {
+  if (!metrics || typeof metrics !== 'object') return;
+  state.metrics = metrics;
+  state.metricsError = null;
+  pushHistory(state.cpuHistory, metrics.cpu && metrics.cpu.usagePercent);
+  pushHistory(state.ramHistory, metrics.memory && metrics.memory.usedPercent);
+}
+
+/** One process reading; a failure only empties the table, never the panel. */
+function sampleProcesses(nest) {
+  var api = processesApi(nest);
+  state.lastProcessAt = Date.now();
+  if (!api) {
+    state.processes = null;
+    state.processesNote = 'This Nest version cannot list machine processes. Update Nest.';
+    return Promise.resolve();
+  }
+  return Promise.resolve()
+    .then(function () {
+      return api.getProcesses();
+    })
+    .then(
+      function (snapshot) {
+        if (!snapshot || typeof snapshot !== 'object' || snapshot.supported !== true) {
+          state.processes = null;
+          state.processesNote = 'Machine processes are only reported on Windows.';
+          return;
+        }
+        state.processes = snapshot;
+        state.processesNote = null;
+        state.processSamples += 1;
+        var disk = snapshot.disk && typeof snapshot.disk === 'object' ? snapshot.disk : {};
+        pushHistory(state.diskReadHistory, count(disk.readBytesPerSec) / (1024 * 1024));
+      },
+      function (error) {
+        state.processes = null;
+        state.processesNote = error instanceof Error ? error.message : String(error);
+      },
+    );
+}
+
+/**
+ * One sample, then render, then ask `schedule` for the next one. `schedule`
+ * decides whether there is a next one, so a reading taken while the panel is
+ * hidden or paused never restarts the loop.
+ */
 function tick(nest) {
   if (state.paused) return;
   if (state.inFlight) return;
   var api = metricsApi(nest);
   if (!api) {
-    state.error =
+    state.metricsError =
       'This Nest version has no system metrics API. Update Nest to use the System Monitor.';
     render(nest);
     schedule(nest);
@@ -249,26 +370,53 @@ function tick(nest) {
     .then(function () {
       return api.getMetrics();
     })
+    .then(function (metrics) {
+      applyMetrics(metrics);
+      maybeNotify(nest);
+      return processesDue() ? sampleProcesses(nest) : undefined;
+    })
     .then(
-      function (metrics) {
+      function () {
         state.inFlight = false;
-        if (metrics && typeof metrics === 'object') {
-          state.metrics = metrics;
-          state.error = null;
-          pushHistory(state.cpuHistory, metrics.cpu && metrics.cpu.usagePercent);
-          pushHistory(state.ramHistory, metrics.memory && metrics.memory.usedPercent);
-          maybeNotify(nest);
-        }
         render(nest);
         schedule(nest);
       },
       function (error) {
         state.inFlight = false;
-        state.error = error instanceof Error ? error.message : String(error);
+        state.metricsError = error instanceof Error ? error.message : String(error);
         render(nest);
         schedule(nest);
       },
     );
+}
+
+/**
+ * The window decides whether anything is read at all: minimized or in the tray
+ * means nothing on screen, so the loop stops and the host lets its helper go.
+ */
+function setWindowVisible(nest, visible) {
+  if (state.windowVisible === visible) return;
+  state.windowVisible = visible;
+  clearTimer();
+  if (!visible) return;
+  // Everything on screen is stale after a pause, so both readings restart.
+  state.lastProcessAt = 0;
+  if (!state.paused) tick(nest);
+}
+
+/**
+ * Polling follows the panel only for the expensive half: the status bar keeps
+ * its CPU and RAM readings while the panel is hidden, and the process table
+ * restarts, with a fresh reading, as soon as the tab is back.
+ */
+function setVisible(nest, visible) {
+  if (state.visible === visible) return;
+  state.visible = visible;
+  if (!visible) return;
+  // Everything on screen is stale after a pause, so both readings restart.
+  state.lastProcessAt = 0;
+  render(nest);
+  if (!state.paused && state.windowVisible) tick(nest);
 }
 
 /** For one high-load notice per entry into danger, with a cooldown. */
@@ -369,29 +517,60 @@ function memorySparkline() {
   };
 }
 
-function diskMeter(metrics) {
+function diskSpaceIndicator(metrics) {
   var disk = metrics.disk;
   if (!disk || typeof disk !== 'object') return null;
   return {
-    type: 'meter',
-    label: 'Disk (' + text(disk.mount) + ')',
+    type: 'indicator',
+    label: 'Disk ' + text(disk.mount),
     value: bytes(disk.freeBytes) + ' free / ' + bytes(disk.totalBytes),
-    percent: Math.round(percent(disk.usedPercent)),
     tone: 'accent',
   };
 }
 
+/** Disk throughput: the reading and the writing, plus a read history line. */
+function diskIoNodes() {
+  var snapshot = state.processes;
+  var disk = snapshot && snapshot.disk && typeof snapshot.disk === 'object' ? snapshot.disk : null;
+  if (!disk) return [];
+  var nodes = [
+    {
+      type: 'indicator',
+      label: 'Disk read',
+      value: rate(disk.readBytesPerSec),
+      tone: 'accent',
+    },
+    {
+      type: 'indicator',
+      label: 'Disk write',
+      value: rate(disk.writeBytesPerSec),
+      tone: 'accent',
+    },
+  ];
+  if (state.diskReadHistory.length > 1) {
+    nodes.push({
+      type: 'sparkline',
+      label: 'Disk read history',
+      value: rate(peak(state.diskReadHistory) * 1024 * 1024) + ' peak',
+      values: state.diskReadHistory,
+      min: 0,
+      tone: 'accent',
+    });
+  }
+  return nodes;
+}
+
 function appIndicator(metrics) {
   var app = metrics.app && typeof metrics.app === 'object' ? metrics.app : {};
-  var processes = Array.isArray(app.processes) ? app.processes.length : 0;
-  var count = typeof app.processCount === 'number' ? app.processCount : processes;
+  var listed = Array.isArray(app.processes) ? app.processes.length : 0;
+  var processCount = typeof app.processCount === 'number' ? app.processCount : listed;
   return {
     type: 'indicator',
     label: 'Nest App',
     value:
       bytes(app.totalWorkingSetBytes, true) +
       ' · ' +
-      whole(count) +
+      whole(processCount) +
       ' proc · ' +
       decimal(app.totalCpuPercent) +
       '% CPU',
@@ -399,82 +578,96 @@ function appIndicator(metrics) {
   };
 }
 
-function coresTable(metrics) {
-  var cores = Array.isArray(metrics.cpu.cores) ? metrics.cpu.cores.slice(0, MAX_CORES) : [];
-  // Above four cores, pair two cores per row so the table stays compact.
-  if (cores.length > 4) {
-    var half = Math.ceil(cores.length / 2);
-    var paired = [];
-    for (var index = 0; index < half; index += 1) {
-      var left = cores[index];
-      var right = cores[index + half];
-      paired.push({
-        c1: '#' + whole(left.core),
-        l1: one(left.usagePercent) + '%',
-        c2: right ? '#' + whole(right.core) : '',
-        l2: right ? one(right.usagePercent) + '%' : '',
-      });
-    }
-    return {
-      type: 'table',
-      columns: [
-        { key: 'c1', label: 'Core' },
-        { key: 'l1', label: 'Load', align: 'right' },
-        { key: 'c2', label: 'Core' },
-        { key: 'l2', label: 'Load', align: 'right' },
-      ],
-      rows: paired,
-      emptyText: 'No per-core data.',
-    };
-  }
-  var rows = cores.map(function (core) {
-    return { core: '#' + whole(core.core), load: one(core.usagePercent) + '%' };
-  });
-  return {
-    type: 'table',
-    columns: [
-      { key: 'core', label: 'Core' },
-      { key: 'load', label: 'Load', align: 'right' },
-    ],
-    rows: rows,
-    emptyText: 'No per-core data.',
-  };
+/** The value a sort key reads; disk means read plus write throughput. */
+function sortValue(item, key) {
+  if (key === 'memory') return count(item.workingSetBytes);
+  if (key === 'disk') return count(item.diskReadBytesPerSec) + count(item.diskWriteBytesPerSec);
+  return count(item.cpuPercent);
 }
 
-/** `type · name` so Utility processes are distinguishable, capped to 32 chars. */
-function processLabel(item) {
-  var type = text(item.type) || '—';
-  var name = text(item.name);
-  var label = name ? type + ' · ' + name : type;
-  return label.length > 32 ? label.slice(0, 31) + '…' : label;
-}
-
-function processesTable(metrics) {
-  var app = metrics.app && typeof metrics.app === 'object' ? metrics.app : {};
-  var list = Array.isArray(app.processes) ? app.processes.slice() : [];
+function sortedProcesses() {
+  var snapshot = state.processes;
+  var list = snapshot && Array.isArray(snapshot.processes) ? snapshot.processes.slice() : [];
+  var key = state.sortBy;
   list.sort(function (left, right) {
-    var diff = (right.workingSetBytes || 0) - (left.workingSetBytes || 0);
-    return diff !== 0 ? diff : (right.cpuPercent || 0) - (left.cpuPercent || 0);
+    var diff = sortValue(right, key) - sortValue(left, key);
+    // Memory breaks ties, so a column of zeros still has a stable, useful order.
+    return diff !== 0 ? diff : count(right.workingSetBytes) - count(left.workingSetBytes);
   });
-  var rows = list.slice(0, MAX_PROCESSES).map(function (item) {
-    return {
-      pid: whole(item.pid),
-      type: processLabel(item),
-      cpu: decimal(item.cpuPercent) + '%',
-      ram: bytes(item.workingSetBytes, true),
-    };
+  return list;
+}
+
+function processRows() {
+  return sortedProcesses()
+    .slice(0, state.settings.maxProcesses)
+    .map(function (item) {
+      return {
+        name: shortName(item.name),
+        pid: whole(item.pid),
+        cpu: one(item.cpuPercent) + '%',
+        ram: bytes(item.workingSetBytes, true),
+        read: rate(item.diskReadBytesPerSec),
+        write: rate(item.diskWriteBytesPerSec),
+      };
+    });
+}
+
+function sortButtons() {
+  var buttons = [];
+  Object.keys(SORTS).forEach(function (key) {
+    var active = state.sortBy === key;
+    buttons.push({
+      type: 'button',
+      label: SORTS[key].label,
+      command: 'system-monitor.sort',
+      args: { by: key },
+      variant: active ? 'primary' : 'ghost',
+    });
   });
-  return {
+  return buttons;
+}
+
+/** The sortable process table, or the reason there is none. */
+function processNodes() {
+  var nodes = [];
+  var rows = processRows();
+  nodes.push({
+    type: 'text',
+    text: 'Processes by ' + SORTS[state.sortBy].label,
+    variant: 'caption',
+    tone: 'muted',
+  });
+  nodes.push({ type: 'stack', direction: 'horizontal', gap: 'sm', children: sortButtons() });
+  if (state.processesNote) {
+    nodes.push({ type: 'text', text: state.processesNote, variant: 'caption', tone: 'muted' });
+    return nodes;
+  }
+  if (rows.length === 0) {
+    nodes.push({ type: 'text', text: 'Sampling processes…', variant: 'caption', tone: 'muted' });
+    return nodes;
+  }
+  if (state.processSamples < 2) {
+    nodes.push({
+      type: 'text',
+      text: 'Rates appear after the second sample.',
+      variant: 'caption',
+      tone: 'muted',
+    });
+  }
+  nodes.push({
     type: 'table',
     columns: [
-      { key: 'pid', label: 'PID' },
-      { key: 'type', label: 'Type' },
+      { key: 'name', label: 'Name' },
+      { key: 'pid', label: 'PID', align: 'right' },
       { key: 'cpu', label: 'CPU', align: 'right' },
       { key: 'ram', label: 'RAM', align: 'right' },
+      { key: 'read', label: 'Read', align: 'right' },
+      { key: 'write', label: 'Write', align: 'right' },
     ],
     rows: rows,
     emptyText: 'No process data.',
-  };
+  });
+  return nodes;
 }
 
 function headerNodes(metrics) {
@@ -518,16 +711,13 @@ function metricNodes(metrics) {
   nodes.push(cpuSparkline());
   nodes.push(memoryMeter(metrics));
   nodes.push(memorySparkline());
-  var disk = diskMeter(metrics);
+  var disk = diskSpaceIndicator(metrics);
   if (disk) nodes.push(disk);
+  nodes = nodes.concat(diskIoNodes());
   nodes.push(appIndicator(metrics));
-  if (state.settings.showPerCore) {
-    nodes.push({ type: 'divider' });
-    nodes.push(coresTable(metrics));
-  }
   if (state.settings.showProcesses) {
     nodes.push({ type: 'divider' });
-    nodes.push(processesTable(metrics));
+    nodes = nodes.concat(processNodes());
   }
   nodes.push({ type: 'divider' });
   nodes.push({
@@ -558,12 +748,16 @@ function errorNodes(message) {
 }
 
 function render(nest) {
-  if (state.metrics) {
-    nest.panels.set(PANEL_ID, metricNodes(state.metrics));
-  } else if (state.error) {
-    nest.panels.set(PANEL_ID, errorNodes(state.error));
-  } else {
-    nest.panels.set(PANEL_ID, placeholderNodes());
+  // A hidden panel keeps its last tree: the status bar still gets the numbers,
+  // but nothing is sent for a tab nobody looks at.
+  if (state.visible && state.windowVisible) {
+    if (state.metrics) {
+      nest.panels.set(PANEL_ID, metricNodes(state.metrics));
+    } else if (state.metricsError) {
+      nest.panels.set(PANEL_ID, errorNodes(state.metricsError));
+    } else {
+      nest.panels.set(PANEL_ID, placeholderNodes());
+    }
   }
   renderStatusBar(nest);
 }
@@ -589,10 +783,12 @@ function tooltip(metrics) {
   var memory = metrics.memory || {};
   var disk = metrics.disk;
   var app = metrics.app || {};
+  var io = state.processes && state.processes.disk ? state.processes.disk : null;
   var parts = [
     'CPU ' + one(metrics.cpu && metrics.cpu.usagePercent) + '%',
     'RAM ' + bytes(memory.usedBytes, true) + ' / ' + bytes(memory.totalBytes, true),
   ];
+  if (io) parts.push('Disk read ' + rate(io.readBytesPerSec));
   if (disk) parts.push('Disk ' + bytes(disk.freeBytes, true) + ' free');
   parts.push('Nest ' + bytes(app.totalWorkingSetBytes, true));
   parts.push('Click to open Resources panel');
@@ -626,6 +822,7 @@ function refresh(nest) {
   // A manual refresh while paused takes one fresh sample without resuming the loop.
   var wasPaused = state.paused;
   state.paused = false;
+  state.lastProcessAt = 0;
   tick(nest);
   if (wasPaused) {
     state.paused = true;
@@ -638,10 +835,19 @@ function togglePause(nest) {
   state.paused = !state.paused;
   clearTimer();
   if (!state.paused) {
+    state.lastProcessAt = 0;
     tick(nest);
   } else {
     render(nest);
   }
+}
+
+/** Sorting redraws from the last snapshot; it never costs a new reading. */
+function sortBy(nest, args) {
+  var key = args && typeof args.by === 'string' ? args.by : '';
+  if (!Object.prototype.hasOwnProperty.call(SORTS, key)) return;
+  state.sortBy = key;
+  render(nest);
 }
 
 /* --------------------------------- activate -------------------------------- */
@@ -654,11 +860,32 @@ module.exports = {
     nest.commands.register('system-monitor.toggle-pause', function () {
       togglePause(nest);
     });
+    nest.commands.register('system-monitor.sort', function (args) {
+      sortBy(nest, args);
+    });
+
+    // Polling follows the panel. A host without the visibility API is an older
+    // Nest: it never reports a hidden panel, so the loop runs as it always did.
+    if (nest.panels && typeof nest.panels.onVisibilityChange === 'function') {
+      nest.panels.onVisibilityChange(function (panelId, visible) {
+        if (panelId === PANEL_ID) setVisible(nest, visible === true);
+      });
+    } else {
+      state.visible = true;
+    }
+
+    // The same for the window: an older Nest never reports a hidden one, so the
+    // loop keeps running as it always did.
+    if (typeof nest.onWindowVisibilityChange === 'function') {
+      nest.onWindowVisibilityChange(function (visible) {
+        setWindowVisible(nest, visible === true);
+      });
+    }
 
     nest.onSettingsChange(function (raw) {
       state.settings = readSettings(raw);
       render(nest);
-      if (!state.paused) tick(nest);
+      if (!state.paused && state.windowVisible) tick(nest);
     });
 
     // Draw something sensible immediately so the panel and status bar never wait.
@@ -674,6 +901,9 @@ module.exports = {
       .then(function (raw) {
         state.settings = readSettings(raw);
         render(nest);
+        // The loop starts here: the status bar keeps updating even while the
+        // panel is hidden, and `processesDue` keeps the table off until it is
+        // on screen.
         return tick(nest);
       });
   },

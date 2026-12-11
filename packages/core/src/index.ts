@@ -176,6 +176,14 @@ export type {
   SystemMetricsFsStats,
   SystemMetricsSamplerOptions,
 } from './services/systemMetrics.js';
+export { SystemProcessSampler, SYSTEM_PROCESS_MAX_ROWS } from './services/systemProcesses.js';
+export type {
+  SystemProcessQuery,
+  SystemProcessRawRow,
+  SystemProcessSample,
+  SystemProcessSamplerOptions,
+  SystemProcessesSample,
+} from './services/systemProcesses.js';
 export { parseUnifiedDiff, buildUntrackedDiff } from './git/diff.js';
 export { gitDir } from './git/exec.js';
 export { detectOperation } from './git/conflicts.js';

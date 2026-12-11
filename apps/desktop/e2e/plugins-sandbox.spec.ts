@@ -508,13 +508,13 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     const offer = page.locator('.extensions-bundled-item').filter({ hasText: 'System Monitor' });
     await expect(offer).toBeVisible({ timeout: 60_000 });
     await expect(offer.locator('.extensions-badge')).toHaveText('Bundled');
-    await expect(offer).toContainText('Permissions: system metrics');
+    await expect(offer).toContainText('Permissions: system metrics, system processes');
     await closeSettings(page);
 
     // A fresh sandbox plugin is code with permissions, so it arrives paused.
     const row = await installBundled(page, 'System Monitor');
     await expect(row.locator('.extensions-badge')).toHaveText('awaiting_consent');
-    await expect(row.locator('.extensions-capabilities')).toContainText('system metrics');
+    await expect(row.locator('.extensions-capabilities')).toContainText('system processes');
     await expect(row.getByLabel('Enabled')).toBeDisabled();
     // An installed package leaves the bundled list.
     await expect(
@@ -536,11 +536,24 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     const panel = pluginPanel(page);
     await expect(panel).toBeVisible();
     await expect(panel).toContainText('System Resources');
-    await expect(panel.locator('.plugin-meter')).toHaveCount(3);
-    await expect(panel.locator('.plugin-meter-track[role="progressbar"]')).toHaveCount(3);
+    await expect(panel.locator('.plugin-meter')).toHaveCount(2);
+    await expect(panel.locator('.plugin-meter-track[role="progressbar"]')).toHaveCount(2);
     await expect(panel.locator('.plugin-sparkline-svg')).toHaveCount(2);
     await expect(indicator(page, 'Nest App')).toBeVisible();
-    await expect(panel.locator('.plugin-table')).toHaveCount(2);
+    await expect(indicator(page, 'Disk read')).toBeVisible();
+    // One process table, sorted by CPU until another sort is picked.
+    await expect(panel.locator('.plugin-table')).toHaveCount(1);
+    await expect(panel).toContainText('Processes by CPU');
+    await expect(panel.locator('.plugin-table thead')).toContainText('Read');
+    await expect(panel.locator('.plugin-table thead')).toContainText('Write');
+
+    // Sorting redraws from the last snapshot, without a restart.
+    await panel.getByRole('button', { name: 'Disk', exact: true }).click();
+    await expect(panel).toContainText('Processes by Disk');
+    await panel.getByRole('button', { name: 'Memory', exact: true }).click();
+    await expect(panel).toContainText('Processes by Memory');
+    await panel.getByRole('button', { name: 'CPU', exact: true }).click();
+    await expect(panel).toContainText('Processes by CPU');
 
     // Pause stops the loop and updates the status bar without hiding the snapshot.
     await panel.getByRole('button', { name: 'Pause', exact: true }).click();
@@ -556,18 +569,18 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await panel.getByRole('button', { name: 'Resume', exact: true }).click();
     await expect(statusItem(page, /CPU \d+% · RAM \d+%/)).toHaveCount(1, { timeout: 60_000 });
 
-    // Updating plugin settings hides the per-core table without restarting the plugin.
+    // Updating plugin settings hides the process table without restarting the plugin.
     await openSettingsTab(page, 'Extensions');
     const monitorRow = extensionRow(page, 'System Monitor');
     await monitorRow.getByRole('button', { name: 'Plugin settings' }).click();
-    await monitorRow.getByLabel('Show per-core CPU table').uncheck();
+    await monitorRow.getByLabel('Show process table').uncheck();
     await monitorRow.getByRole('button', { name: 'Save plugin settings' }).click();
     await expect(monitorRow.locator('.extensions-settings-status')).toHaveText(
       'Plugin settings saved',
     );
     await closeSettings(page);
 
-    await expect(panel.locator('.plugin-table')).toHaveCount(1);
+    await expect(panel.locator('.plugin-table')).toHaveCount(0);
 
     // Disabling tears down the panel and the status bar item at once.
     await openSettingsTab(page, 'Extensions');

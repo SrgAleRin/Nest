@@ -378,6 +378,20 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     [client, notify],
   );
 
+  /**
+   * Tells the host which plugin panel is on screen, so a plugin that samples the
+   * machine can stop while nobody looks. A failure here costs live numbers, not
+   * the panel, so it stays silent.
+   */
+  const reportPluginPanelVisibility = useCallback(
+    (extensionId: string, panelId: string, visible: boolean) => {
+      void client
+        .invoke('plugins.setPanelVisibility', { extensionId, panelId, visible })
+        .catch(() => undefined);
+    },
+    [client],
+  );
+
   // A plugin that is disabled or removed takes its tab with it: the column
   // falls back to Source Control instead of keeping a tab nothing draws.
   useEffect(() => {
@@ -1135,6 +1149,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onActivateSurface={activateCenterSurface}
           pluginPanels={pluginSnapshot.panels}
           onRunPluginCommand={runPluginCommand}
+          onPluginPanelVisibility={reportPluginPanelVisibility}
         />
       </main>
 

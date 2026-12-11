@@ -18,6 +18,7 @@ import {
   PluginStatusBarContributionSchema,
   PluginStatusBarItemStateSchema,
   PluginSystemMetricsSchema,
+  PluginSystemProcessesSchema,
   PluginUiNodeSchema,
   PluginUiTreeSchema,
   canonicalCapabilitiesJson,
@@ -796,6 +797,89 @@ describe('plugin system metrics payload', () => {
       },
     ]) {
       expect(PluginSystemMetricsSchema.safeParse(value).success).toBe(false);
+    }
+  });
+});
+
+describe('system:processes capability', () => {
+  it('accepts the capability and rejects extra fields', () => {
+    expect(PluginCapabilitySchema.safeParse({ kind: 'system:processes' }).success).toBe(true);
+    expect(PluginCapabilitySchema.safeParse({ kind: 'system:processes', hosts: [] }).success).toBe(
+      false,
+    );
+  });
+
+  it('changes the consent hash, so an old approval does not cover it', () => {
+    expect(canonicalCapabilitiesJson([{ kind: 'system:metrics' }])).not.toBe(
+      canonicalCapabilitiesJson([{ kind: 'system:metrics' }, { kind: 'system:processes' }]),
+    );
+  });
+});
+
+describe('system:processes host message', () => {
+  it('accepts a request with an id and rejects a missing or oversized one', () => {
+    expect(
+      PluginHostToMainMessageSchema.safeParse({ type: 'system:processes', requestId: 'r1' }).success,
+    ).toBe(true);
+    expect(PluginHostToMainMessageSchema.safeParse({ type: 'system:processes' }).success).toBe(
+      false,
+    );
+    expect(
+      PluginHostToMainMessageSchema.safeParse({
+        type: 'system:processes',
+        requestId: 'r'.repeat(101),
+      }).success,
+    ).toBe(false);
+    expect(
+      PluginHostToMainMessageSchema.safeParse({
+        type: 'system:processes',
+        requestId: 'r1',
+        extra: 1,
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('plugin system processes payload', () => {
+  const processes = {
+    sampledAt: '2026-01-01T00:00:00.000Z',
+    supported: true,
+    disk: { readBytesPerSec: 2_000_000, writeBytesPerSec: 500_000 },
+    processes: [
+      {
+        pid: 900,
+        name: 'node.exe',
+        cpuPercent: 12.5,
+        workingSetBytes: 512 * 1024 * 1024,
+        diskReadBytesPerSec: 2_000_000,
+        diskWriteBytesPerSec: 500_000,
+      },
+    ],
+  };
+
+  it('parses a supported snapshot and an unsupported one', () => {
+    expect(PluginSystemProcessesSchema.parse(processes).processes).toHaveLength(1);
+    expect(
+      PluginSystemProcessesSchema.safeParse({
+        sampledAt: '2026-01-01T00:00:00.000Z',
+        supported: false,
+        disk: null,
+        processes: [],
+      }).success,
+    ).toBe(true);
+  });
+
+  it('rejects out-of-range values', () => {
+    const process = processes.processes[0] as Record<string, unknown>;
+    for (const value of [
+      { ...processes, sampledAt: '' },
+      { ...processes, processes: [{ ...process, cpuPercent: 101 }] },
+      { ...processes, processes: [{ ...process, workingSetBytes: -1 }] },
+      { ...processes, processes: [{ ...process, diskReadBytesPerSec: -1 }] },
+      { ...processes, processes: [{ ...process, name: '' }] },
+      { ...processes, disk: { readBytesPerSec: -1, writeBytesPerSec: 0 } },
+    ]) {
+      expect(PluginSystemProcessesSchema.safeParse(value).success).toBe(false);
     }
   });
 });

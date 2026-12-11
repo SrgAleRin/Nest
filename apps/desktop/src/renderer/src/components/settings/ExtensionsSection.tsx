@@ -16,6 +16,7 @@ const CAPABILITY_LABELS: Record<Exclude<PluginCapability['kind'], 'net:https'>, 
   'settings:own': 'own settings',
   'notifications:show': 'notifications',
   'system:metrics': 'system metrics',
+  'system:processes': 'system processes',
 };
 
 /**

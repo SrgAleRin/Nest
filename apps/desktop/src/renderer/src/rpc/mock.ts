@@ -1404,6 +1404,9 @@ export function createMockClient(): NestClient {
         }
         return undefined;
       }
+      case 'plugins.setPanelVisibility':
+        // The mock host has no sandbox to notify; the panel simply stays live.
+        return undefined;
       case 'updates.status':
       case 'updates.check':
         return updateStatus();

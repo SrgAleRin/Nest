@@ -16,13 +16,16 @@ import {
   type PluginHostToMainMessage,
   type PluginSystemMetrics,
   type PluginSystemProcessMetric,
+  type PluginSystemProcesses,
   type SandboxExtensionManifest,
 } from '@nest/shared';
 import {
   NestError,
   SystemMetricsSampler,
+  SystemProcessSampler,
   type Core,
   type SystemMetricsBaseSample,
+  type SystemProcessesSample,
 } from '@nest/core';
 
 /**
@@ -436,8 +439,12 @@ export interface PluginRuntimeManagerOptions {
   systemMetricsSampler?: SystemMetricsSampler;
   /** Process metrics override for tests; defaults to `app.getAppMetrics`. */
   appMetrics?: () => readonly ElectronProcessMetricLike[];
+  /** Machine-wide process sampler override for tests. */
+  systemProcessSampler?: SystemProcessSampler;
   /** Coalescing window for `system:metrics`, so polls share one app reading. */
   metricsCacheMs?: number;
+  /** Coalescing window for `system:processes`; a CIM query is not cheap. */
+  processesCacheMs?: number;
 }
 
 interface PendingCall {
@@ -485,7 +492,12 @@ export interface ElectronProcessMetricLike {
 const APP_METRIC_NAME_MAX = 120;
 const APP_METRIC_TYPE_MAX = 64;
 /** Coalescing window for `app.getAppMetrics()`, whose CPU deltas reset on call. */
-const SYSTEM_METRICS_CACHE_MS = 500;
+const SYSTEM_METRICS_CACHE_MS = 1000;/**
+ * Coalescing window for the process reading. Nothing on screen needs a fresher
+ * reading than one second, and several plugins polling inside the window share
+ * one query.
+ */
+const SYSTEM_PROCESSES_CACHE_MS = 1000;
 
 /** Clamp to a non-negative one-decimal percentage, never NaN or Infinity. */
 function finitePercent(value: number): number {
@@ -585,10 +597,18 @@ export class PluginRuntimeManager {
   private readonly preloadPath: string;
   private readonly systemMetricsSampler: SystemMetricsSampler;
   private readonly appMetrics: () => readonly ElectronProcessMetricLike[];
+  private readonly systemProcessSampler: SystemProcessSampler;
   private readonly metricsCacheMs: number;
+  private readonly processesCacheMs: number;
   private readonly hosts = new Map<string, PluginHostSlot>();
+  /** Panels the window currently shows, as `extensionId/panelId`. */
+  private readonly visiblePanels = new Set<string>();
+  /** False while the app window is minimized or hidden in the tray. */
+  private hostVisible = true;
   private metricsCache: { at: number; value: PluginSystemMetrics } | null = null;
   private metricsInFlight: Promise<PluginSystemMetrics> | null = null;
+  private processesCache: { at: number; value: PluginSystemProcesses } | null = null;
+  private processesInFlight: Promise<PluginSystemProcesses> | null = null;
 
   constructor(options: PluginRuntimeManagerOptions) {
     this.core = options.core;
@@ -605,7 +625,9 @@ export class PluginRuntimeManager {
       options.systemMetricsSampler ??
       new SystemMetricsSampler({ diskPath: options.diskPath ?? safeUserDataPath() });
     this.appMetrics = options.appMetrics ?? (() => app.getAppMetrics());
+    this.systemProcessSampler = options.systemProcessSampler ?? new SystemProcessSampler();
     this.metricsCacheMs = options.metricsCacheMs ?? SYSTEM_METRICS_CACHE_MS;
+    this.processesCacheMs = options.processesCacheMs ?? SYSTEM_PROCESSES_CACHE_MS;
     ipcMain.on(PLUGIN_HOST_CHANNEL, this.handleHostMessage);
   }
 
@@ -872,6 +894,40 @@ export class PluginRuntimeManager {
   /** Stops every plugin window and aborts every transfer; used on quit. */
   stopAll(): void {
     for (const slot of [...this.hosts.values()]) this.destroyHost(slot);
+    // The process helper is a child process of ours: it must not outlive us.
+    this.systemProcessSampler.stop();
+  }
+
+  /**
+   * Tells every plugin whether the app window is on screen. A plugin that
+   * samples the machine must stop while the window is minimized or in the tray:
+   * nothing it draws can be seen, and the helper process it would keep busy is
+   * released here as well.
+   */
+  setHostVisible(visible: boolean): void {
+    if (this.hostVisible === visible) return;
+    this.hostVisible = visible;
+    if (!visible) this.systemProcessSampler.stop();
+    for (const slot of this.hosts.values()) {
+      if (slot.stopped || !slot.ready || slot.win.isDestroyed()) continue;
+      slot.win.webContents.send(PLUGIN_HOST_CHANNEL, { type: 'host:visibility', visible });
+    }
+  }
+
+  /**
+   * Tells one plugin whether its panel is on screen, so it can stop sampling
+   * while nobody looks. The state is remembered, so a plugin that starts later
+   * learns it as soon as it is ready.
+   */
+  setPanelVisible(extensionId: string, panelId: string, visible: boolean): void {
+    const key = `${extensionId}/${panelId}`;
+    if (visible === this.visiblePanels.has(key)) return;
+    if (visible) this.visiblePanels.add(key);
+    else this.visiblePanels.delete(key);
+    const slot = this.hosts.get(extensionId);
+    if (!slot || slot.stopped || !slot.ready || slot.win.isDestroyed()) return;
+    if (!(slot.manifest.contributes.panels ?? []).some((panel) => panel.id === panelId)) return;
+    slot.win.webContents.send(PLUGIN_HOST_CHANNEL, { type: 'panel:visibility', panelId, visible });
   }
 
   private readonly handleHostMessage = (event: IpcMainEvent, message: unknown): void => {
@@ -1057,6 +1113,24 @@ export class PluginRuntimeManager {
         return;
       }
 
+      case 'system:processes': {
+        if (!this.hasCapability(slot, 'system:processes')) {
+          this.respondError(
+            slot,
+            message.requestId,
+            'System processes are not allowed for this plugin',
+          );
+          return;
+        }
+        try {
+          const processes = await this.readSystemProcesses();
+          this.respond(slot, message.requestId, processes);
+        } catch (error) {
+          this.respondError(slot, message.requestId, errorMessage(error));
+        }
+        return;
+      }
+
       case 'net:https': {
         await this.handleHttpsRequest(slot, message);
         return;
@@ -1112,6 +1186,20 @@ export class PluginRuntimeManager {
       slot.startupTimer = null;
     }
     for (const panel of slot.panels.values()) panel.loading = false;
+    // A plugin that starts after the window already shows its panel must not
+    // wait for the next change to learn that it is visible.
+    slot.win.webContents.send(PLUGIN_HOST_CHANNEL, {
+      type: 'host:visibility',
+      visible: this.hostVisible,
+    });
+    for (const panel of slot.manifest.contributes.panels ?? []) {
+      const visible = this.visiblePanels.has(`${slot.extension.id}/${panel.id}`);
+      slot.win.webContents.send(PLUGIN_HOST_CHANNEL, {
+        type: 'panel:visibility',
+        panelId: panel.id,
+        visible,
+      });
+    }
     this.emitSnapshot();
   }
 
@@ -1192,7 +1280,12 @@ export class PluginRuntimeManager {
 
   private hasCapability(
     slot: PluginHostSlot,
-    kind: 'storage:own' | 'settings:own' | 'notifications:show' | 'system:metrics',
+    kind:
+      | 'storage:own'
+      | 'settings:own'
+      | 'notifications:show'
+      | 'system:metrics'
+      | 'system:processes',
   ): boolean {
     return slot.manifest.capabilities.some((capability) => capability.kind === kind);
   }
@@ -1223,6 +1316,49 @@ export class PluginRuntimeManager {
   private async sampleSystemMetrics(): Promise<PluginSystemMetrics> {
     const base = await this.systemMetricsSampler.sample();
     return buildPluginSystemMetrics(base, this.appMetrics());
+  }
+
+  /**
+   * One coalesced machine-wide process reading. Rates need two readings of the
+   * same sampler, so every plugin shares this instance and its baseline.
+   */
+  private async readSystemProcesses(): Promise<PluginSystemProcesses> {
+    const now = Date.now();
+    if (this.processesCache && now - this.processesCache.at < this.processesCacheMs) {
+      return this.processesCache.value;
+    }
+    if (this.processesInFlight) return this.processesInFlight;
+
+    const pending = this.sampleSystemProcesses();
+    this.processesInFlight = pending;
+    try {
+      const value = await pending;
+      this.processesCache = { at: Date.now(), value };
+      return value;
+    } finally {
+      this.processesInFlight = null;
+    }
+  }
+
+  private async sampleSystemProcesses(): Promise<PluginSystemProcesses> {
+    const sample: SystemProcessesSample | null = await this.systemProcessSampler.sample();
+    if (!sample) {
+      return {
+        sampledAt: new Date().toISOString(),
+        supported: false,
+        disk: null,
+        processes: [],
+      };
+    }
+    return {
+      sampledAt: sample.sampledAt,
+      supported: true,
+      disk: {
+        readBytesPerSec: sample.diskReadBytesPerSec,
+        writeBytesPerSec: sample.diskWriteBytesPerSec,
+      },
+      processes: sample.processes,
+    };
   }
 
   private declaresStatusBarItem(slot: PluginHostSlot, itemId: string): boolean {

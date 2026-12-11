@@ -877,6 +877,15 @@ export const rpcMethods = {
     }),
     result: z.void(),
   },
+  /** Tells the host whether a plugin panel is on screen right now. */
+  'plugins.setPanelVisibility': {
+    params: z.object({
+      extensionId: ExtensionIdSchema,
+      panelId: PluginScopedIdSchema,
+      visible: z.boolean(),
+    }),
+    result: z.void(),
+  },
 
   'updates.status': { params: empty, result: UpdateStatusSchema },
   'updates.check': { params: empty, result: UpdateStatusSchema },

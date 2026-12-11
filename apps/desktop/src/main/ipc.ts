@@ -497,6 +497,10 @@ export function registerIpc(context: IpcContext): void {
       await context.plugins.runCommand(extensionId, command, args);
     },
 
+    'plugins.setPanelVisibility': ({ extensionId, panelId, visible }) => {
+      context.plugins?.setPanelVisible(extensionId, panelId, visible);
+    },
+
     'updates.status': () => context.updates.getStatus(),
     'updates.check': () => context.updates.check(),
     'updates.install': () => context.updates.install(),

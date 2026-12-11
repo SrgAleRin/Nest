@@ -8,7 +8,7 @@
  * there is no `window.nest`, no `ipcRenderer` and no Node here.
  */
 
-import type { PluginSystemMetrics } from '@nest/shared';
+import type { PluginSystemMetrics, PluginSystemProcesses } from '@nest/shared';
 
 type PluginCommandArgs = Record<string, string | number | boolean>;
 type PluginSettingValues = Record<string, string | number | boolean>;
@@ -39,7 +39,15 @@ interface PluginHttpsResponse {
 interface PluginApi {
   apiVersion: 1;
   extensionId: string;
-  panels: { set(panelId: string, nodes: unknown[]): void };
+  panels: {
+    set(panelId: string, nodes: unknown[]): void;
+    /**
+     * Reports whether a panel is on screen. A plugin that polls the machine
+     * should stop while its panel is hidden; the host sends the current state
+     * once the plugin is ready and every change after that.
+     */
+    onVisibilityChange(handler: (panelId: string, visible: boolean) => void): void;
+  };
   statusBar: { set(item: PluginStatusBarItem): void; clear(itemId: string): void };
   commands: {
     register(commandId: string, handler: (args?: PluginCommandArgs) => void | Promise<void>): void;
@@ -51,9 +59,18 @@ interface PluginApi {
   };
   settings: { get(): Promise<PluginSettingValues> };
   onSettingsChange(handler: (settings: PluginSettingValues) => void): void;
+  /**
+   * Reports whether the app window is on screen. A plugin that samples the
+   * machine should stop while Nest is minimized or in the tray: the host sends
+   * the current state once the plugin is ready and every change after that.
+   */
+  onWindowVisibilityChange(handler: (visible: boolean) => void): void;
   notifications: { show(title: string, body: string): void };
   net: { httpsRequest(options: PluginHttpsRequest): Promise<PluginHttpsResponse> };
-  system: { getMetrics(): Promise<PluginSystemMetrics> };
+  system: {
+    getMetrics(): Promise<PluginSystemMetrics>;
+    getProcesses(): Promise<PluginSystemProcesses>;
+  };
 }
 
 interface PluginHostBridge {
@@ -96,6 +113,8 @@ const bridge = window.__nestPluginBridge;
 const pendingRequests = new Map<string, PendingRequest>();
 const commandHandlers = new Map<string, (args?: PluginCommandArgs) => void | Promise<void>>();
 const settingsListeners: Array<(values: PluginSettingValues) => void> = [];
+const windowVisibilityListeners: Array<(visible: boolean) => void> = [];
+const visibilityListeners: Array<(panelId: string, visible: boolean) => void> = [];
 let requestCounter = 0;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -128,6 +147,9 @@ function createApi(extensionId: string): PluginApi {
     panels: {
       set(panelId: string, nodes: unknown[]): void {
         send({ type: 'panel:set', panelId, nodes });
+      },
+      onVisibilityChange(handler: (panelId: string, visible: boolean) => void): void {
+        visibilityListeners.push(handler);
       },
     },
     statusBar: {
@@ -174,6 +196,9 @@ function createApi(extensionId: string): PluginApi {
     onSettingsChange(handler: (settings: PluginSettingValues) => void): void {
       settingsListeners.push(handler);
     },
+    onWindowVisibilityChange(handler: (visible: boolean) => void): void {
+      windowVisibilityListeners.push(handler);
+    },
     notifications: {
       show(title: string, body: string): void {
         send({ type: 'notifications:show', title, body });
@@ -192,6 +217,9 @@ function createApi(extensionId: string): PluginApi {
     system: {
       async getMetrics(): Promise<PluginSystemMetrics> {
         return (await callHost({ type: 'system:metrics' })) as PluginSystemMetrics;
+      },
+      async getProcesses(): Promise<PluginSystemProcesses> {
+        return (await callHost({ type: 'system:processes' })) as PluginSystemProcesses;
       },
     },
   };
@@ -262,6 +290,28 @@ function handleSettingsChanged(message: Record<string, unknown>): void {
   }
 }
 
+function handleWindowVisibility(message: Record<string, unknown>): void {
+  if (typeof message.visible !== 'boolean') return;
+  for (const listener of windowVisibilityListeners) {
+    try {
+      listener(message.visible);
+    } catch {
+      // One broken listener must not stop the others or the host loop.
+    }
+  }
+}
+
+function handlePanelVisibility(message: Record<string, unknown>): void {
+  if (typeof message.panelId !== 'string' || typeof message.visible !== 'boolean') return;
+  for (const listener of visibilityListeners) {
+    try {
+      listener(message.panelId, message.visible);
+    } catch {
+      // One broken listener must not stop the others or the host loop.
+    }
+  }
+}
+
 if (!bridge) {
   console.error('Nest plugin host: the bridge is missing, the plugin cannot start.');
 } else {
@@ -281,6 +331,12 @@ if (!bridge) {
         return;
       case 'settings:changed':
         handleSettingsChanged(raw);
+        return;
+      case 'panel:visibility':
+        handlePanelVisibility(raw);
+        return;
+      case 'host:visibility':
+        handleWindowVisibility(raw);
         return;
       default:
         return;

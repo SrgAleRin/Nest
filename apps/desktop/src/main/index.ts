@@ -156,6 +156,17 @@ function withTimeout(work: Promise<void>, ms: number): Promise<void> {
   });
 }
 
+/**
+ * Tells the plugin runtimes whether the window can be seen, so a plugin that
+ * samples the machine stops while Nest sits minimized or in the tray. Called
+ * on every Electron visibility event; `isVisible()` and `isMinimized()` decide,
+ * so an occluded or hidden window counts as off screen.
+ */
+function reportWindowVisibility(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  plugins?.setHostVisible(mainWindow.isVisible() && !mainWindow.isMinimized());
+}
+
 function createWindow(): void {
   const savedSettings = core?.settings.get();
   const activeThemes = core?.extensions.activeThemes() ?? [];
@@ -179,7 +190,15 @@ function createWindow(): void {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
+    reportWindowVisibility();
   });
+
+  // Minimizing or hiding the window must not leave plugins sampling a machine
+  // nobody can watch; showing it again restarts them at once.
+  mainWindow.on('show', reportWindowVisibility);
+  mainWindow.on('hide', reportWindowVisibility);
+  mainWindow.on('minimize', reportWindowVisibility);
+  mainWindow.on('restore', reportWindowVisibility);
 
   mainWindow.on('close', (event) => {
     // Closing the window keeps Nest and its PTYs alive in the tray. The tray
@@ -191,6 +210,9 @@ function createWindow(): void {
   });
 
   mainWindow.on('closed', () => {
+    // No window means nothing to watch: the tray keeps the app alive, the
+    // plugins stop sampling until a new window is shown.
+    plugins?.setHostVisible(false);
     mainWindow = null;
   });
 

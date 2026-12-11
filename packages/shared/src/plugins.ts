@@ -70,6 +70,7 @@ export const PluginCapabilitySchema = z.discriminatedUnion('kind', [
     hosts: z.array(PluginHostPatternSchema).min(1).max(16),
   }),
   z.strictObject({ kind: z.literal('system:metrics') }),
+  z.strictObject({ kind: z.literal('system:processes') }),
 ]);
 export type PluginCapability = z.infer<typeof PluginCapabilitySchema>;
 
@@ -518,6 +519,34 @@ export const PluginSystemMetricsSchema = z.object({
 });
 export type PluginSystemMetrics = z.infer<typeof PluginSystemMetricsSchema>;
 
+/** One process of the machine, with rates per second as of the sample. */
+export const PluginSystemProcessSchema = z.object({
+  pid: z.number().int().nonnegative(),
+  name: z.string().min(1).max(120),
+  cpuPercent: z.number().finite().min(0).max(100),
+  workingSetBytes: z.number().finite().nonnegative(),
+  diskReadBytesPerSec: z.number().finite().nonnegative(),
+  diskWriteBytesPerSec: z.number().finite().nonnegative(),
+});
+export type PluginSystemProcess = z.infer<typeof PluginSystemProcessSchema>;
+
+/**
+ * A host-gathered snapshot of every process for `system:processes`. `supported`
+ * is false on a platform without a sampler; the lists are then empty.
+ */
+export const PluginSystemProcessesSchema = z.object({
+  sampledAt: z.string().min(1),
+  supported: z.boolean(),
+  disk: z
+    .object({
+      readBytesPerSec: z.number().finite().nonnegative(),
+      writeBytesPerSec: z.number().finite().nonnegative(),
+    })
+    .nullable(),
+  processes: z.array(PluginSystemProcessSchema).max(1000),
+});
+export type PluginSystemProcesses = z.infer<typeof PluginSystemProcessesSchema>;
+
 /** Keys a plugin may use in its own storage namespace. */
 export const PluginStorageKeySchema = z
   .string()
@@ -547,6 +576,10 @@ export const PluginHostToMainMessageSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     type: z.literal('system:metrics'),
+    requestId: z.string().min(1).max(100),
+  }),
+  z.strictObject({
+    type: z.literal('system:processes'),
     requestId: z.string().min(1).max(100),
   }),
   z.strictObject({ type: z.literal('statusBar:clear'), itemId: PluginScopedIdSchema }),

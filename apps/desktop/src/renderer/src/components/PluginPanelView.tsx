@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type {
   PluginCommandArgs,
   PluginPanelState,
@@ -18,11 +19,24 @@ import { Button, EmptyState, Spinner } from '@nest/ui';
 export function PluginPanelView({
   panel,
   onRunCommand,
+  onVisibleChange,
 }: {
   panel: PluginPanelState;
   onRunCommand: (command: string, args?: PluginCommandArgs) => void;
+  /** Called with true while this panel is mounted and false when it leaves. */
+  onVisibleChange?: (visible: boolean) => void;
 }) {
+  const visibleChange = useRef(onVisibleChange);
+  visibleChange.current = onVisibleChange;
   const empty = panel.nodes.length === 0 && !panel.loading && !panel.error;
+
+  // Mounted means on screen: the column only renders the selected plugin panel,
+  // and it renders nothing at all while collapsed. The ref keeps one report per
+  // mount instead of one per render.
+  useEffect(() => {
+    visibleChange.current?.(true);
+    return () => visibleChange.current?.(false);
+  }, []);
 
   return (
     <div className="plugin-panel" aria-busy={panel.loading ? true : undefined}>

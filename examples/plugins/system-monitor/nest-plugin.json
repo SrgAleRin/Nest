@@ -2,17 +2,20 @@
   "manifestVersion": 2,
   "id": "system-monitor",
   "name": "System Monitor",
-  "version": "0.1.0",
-  "description": "Monitors CPU, RAM, disk and Nest processes with live meters, history sparklines and a status bar summary.",
+  "version": "0.2.0",
+  "description": "Monitors CPU, RAM, disk throughput and the machine's busiest processes with live meters, history sparklines, a sortable process table and a status bar summary.",
   "execution": "sandbox",
   "pluginApi": 1,
   "main": "main.js",
   "engines": {
-    "nest": ">=0.21.0"
+    "nest": ">=0.22.0"
   },
   "capabilities": [
     {
       "kind": "system:metrics"
+    },
+    {
+      "kind": "system:processes"
     },
     {
       "kind": "settings:own"
@@ -37,6 +40,10 @@
       {
         "id": "system-monitor.toggle-pause",
         "title": "System Monitor: Pause or resume polling"
+      },
+      {
+        "id": "system-monitor.sort",
+        "title": "System Monitor: Sort processes by CPU, memory or disk"
       }
     ],
     "statusBarItems": [
@@ -53,7 +60,16 @@
         "key": "pollIntervalSec",
         "type": "integer",
         "title": "Poll interval (seconds)",
-        "description": "How often the plugin samples CPU, memory, disk and Nest processes.",
+        "description": "How often the plugin samples CPU, memory and disk space.",
+        "default": 2,
+        "minimum": 1,
+        "maximum": 60
+      },
+      {
+        "key": "processPollIntervalSec",
+        "type": "integer",
+        "title": "Process poll interval (seconds)",
+        "description": "How often the plugin reads every machine process and its disk throughput. One second is the fastest useful reading.",
         "default": 2,
         "minimum": 1,
         "maximum": 60
@@ -95,17 +111,19 @@
         "maximum": 100
       },
       {
-        "key": "showPerCore",
-        "type": "boolean",
-        "title": "Show per-core CPU table",
-        "description": "Adds a table with the load of every logical core.",
-        "default": true
+        "key": "maxProcesses",
+        "type": "integer",
+        "title": "Processes shown",
+        "description": "How many rows the process table keeps after sorting.",
+        "default": 15,
+        "minimum": 5,
+        "maximum": 50
       },
       {
         "key": "showProcesses",
         "type": "boolean",
-        "title": "Show Nest processes table",
-        "description": "Adds a table of the app's processes sorted by RAM.",
+        "title": "Show process table",
+        "description": "Adds the sortable table of the machine's busiest processes.",
         "default": true
       },
       {

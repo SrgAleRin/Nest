@@ -3,11 +3,18 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   PluginSystemMetricsSchema,
+  PluginSystemProcessesSchema,
   type ExtensionRecord,
   type SandboxExtensionManifest,
   type PluginStatusBarItemState,
 } from '@nest/shared';
-import type { Core, SystemMetricsBaseSample, SystemMetricsSampler } from '@nest/core';
+import type {
+  Core,
+  SystemMetricsBaseSample,
+  SystemMetricsSampler,
+  SystemProcessesSample,
+  SystemProcessSampler,
+} from '@nest/core';
 import type { ElectronProcessMetricLike } from './pluginHost';
 
 // The module under test imports Electron for the runtime manager; the security
@@ -430,6 +437,22 @@ const DEFAULT_APP_METRICS: readonly ElectronProcessMetricLike[] = [
   },
 ];
 
+const PROCESS_SAMPLE: SystemProcessesSample = {
+  sampledAt: '2026-01-01T00:00:00.000Z',
+  diskReadBytesPerSec: 3_000,
+  diskWriteBytesPerSec: 1_000,
+  processes: [
+    {
+      pid: 900,
+      name: 'node.exe',
+      cpuPercent: 12.5,
+      workingSetBytes: 512 * 1024 * 1024,
+      diskReadBytesPerSec: 3_000,
+      diskWriteBytesPerSec: 1_000,
+    },
+  ],
+};
+
 function makeRecord(overrides: Partial<ExtensionRecord> = {}): ExtensionRecord {
   return {
     id: 'demo-plugin',
@@ -511,14 +534,31 @@ function createManager(config: {
   records: ExtensionRecord[];
   appMetrics?: readonly ElectronProcessMetricLike[];
   metricsCacheMs?: number;
-}): { manager: InstanceType<typeof PluginRuntimeManager>; sampleCalls: () => number } {
+  processes?: SystemProcessesSample | null;
+}): {
+  manager: InstanceType<typeof PluginRuntimeManager>;
+  sampleCalls: () => number;
+  processSampleCalls: () => number;
+  processStopCalls: () => number;
+} {
   let samples = 0;
+  let processSamples = 0;
+  let processStops = 0;
   const sampler = {
     sample: async (): Promise<SystemMetricsBaseSample> => {
       samples += 1;
       return BASE_SAMPLE;
     },
   } as unknown as SystemMetricsSampler;
+  const processSampler = {
+    sample: async (): Promise<SystemProcessesSample | null> => {
+      processSamples += 1;
+      return config.processes === undefined ? PROCESS_SAMPLE : config.processes;
+    },
+    stop: () => {
+      processStops += 1;
+    },
+  } as unknown as SystemProcessSampler;
   const manager = new PluginRuntimeManager({
     core: { extensions: { list: () => config.records } } as unknown as Core,
     safeMode: false,
@@ -526,10 +566,16 @@ function createManager(config: {
     hostUrl: new URL('file:///pluginHost.html'),
     preloadPath: '/preload.js',
     systemMetricsSampler: sampler,
+    systemProcessSampler: processSampler,
     appMetrics: () => config.appMetrics ?? DEFAULT_APP_METRICS,
     metricsCacheMs: config.metricsCacheMs ?? 500,
   });
-  return { manager, sampleCalls: () => samples };
+  return {
+    manager,
+    sampleCalls: () => samples,
+    processSampleCalls: () => processSamples,
+    processStopCalls: () => processStops,
+  };
 }
 
 function callDispatch(
@@ -662,6 +708,163 @@ describe('PluginRuntimeManager system:metrics', () => {
     ]);
 
     expect(sampleCalls()).toBe(1);
+  });
+});
+
+describe('PluginRuntimeManager system:processes', () => {
+  it('denies processes without the capability', async () => {
+    const record = makeRecord();
+    const { manager } = createManager({ records: [record] });
+    const { slot, sent } = createSlot(record, [], {
+      panels: [],
+      commands: [],
+      statusBarItems: [],
+    });
+
+    await callDispatch(manager, slot, { type: 'system:processes', requestId: 'r1' });
+
+    expect(sent).toEqual([
+      {
+        type: 'response',
+        requestId: 'r1',
+        ok: false,
+        error: 'System processes are not allowed for this plugin',
+      },
+    ]);
+  });
+
+  it('returns a valid snapshot when the capability is present', async () => {
+    const record = makeRecord({ capabilities: [{ kind: 'system:processes' }] });
+    const { manager } = createManager({ records: [record] });
+    const { slot, sent } = createSlot(record, [{ kind: 'system:processes' }], {
+      panels: [],
+      commands: [],
+      statusBarItems: [],
+    });
+
+    await callDispatch(manager, slot, { type: 'system:processes', requestId: 'r2' });
+
+    const response = sent[0] as { ok: boolean; data: unknown };
+    expect(response.ok).toBe(true);
+    expect(() => PluginSystemProcessesSchema.parse(response.data)).not.toThrow();
+    expect(response.data).toMatchObject({
+      supported: true,
+      disk: { readBytesPerSec: 3_000, writeBytesPerSec: 1_000 },
+    });
+  });
+
+  it('reports an unsupported platform instead of failing', async () => {
+    const record = makeRecord({ capabilities: [{ kind: 'system:processes' }] });
+    const { manager } = createManager({ records: [record], processes: null });
+    const { slot, sent } = createSlot(record, [{ kind: 'system:processes' }], {
+      panels: [],
+      commands: [],
+      statusBarItems: [],
+    });
+
+    await callDispatch(manager, slot, { type: 'system:processes', requestId: 'r3' });
+
+    const response = sent[0] as { ok: boolean; data: unknown };
+    expect(response.ok).toBe(true);
+    expect(response.data).toMatchObject({ supported: false, disk: null, processes: [] });
+  });
+
+  it('coalesces concurrent readings into one query', async () => {
+    const record = makeRecord({ capabilities: [{ kind: 'system:processes' }] });
+    const { manager, processSampleCalls } = createManager({ records: [record] });
+    const { slot } = createSlot(record, [{ kind: 'system:processes' }], {
+      panels: [],
+      commands: [],
+      statusBarItems: [],
+    });
+
+    await Promise.all([
+      callDispatch(manager, slot, { type: 'system:processes', requestId: 'a' }),
+      callDispatch(manager, slot, { type: 'system:processes', requestId: 'b' }),
+    ]);
+
+    expect(processSampleCalls()).toBe(1);
+  });
+});
+
+describe('PluginRuntimeManager window visibility', () => {
+  it('tells ready plugins when the window is hidden and shown again', () => {
+    const record = makeRecord();
+    const { manager, processStopCalls } = createManager({ records: [record] });
+    const { slot, sent } = createSlot(record, [], { panels: [], commands: [], statusBarItems: [] });
+    attachSlot(manager, record, slot);
+    slot.ready = false;
+    (manager as unknown as { markReady: (s: FakeSlot) => void }).markReady(slot);
+    sent.length = 0;
+
+    manager.setHostVisible(false);
+    manager.setHostVisible(false);
+    manager.setHostVisible(true);
+
+    expect(sent).toEqual([
+      { type: 'host:visibility', visible: false },
+      { type: 'host:visibility', visible: true },
+    ]);
+    // The helper process is released while nothing can be seen.
+    expect(processStopCalls()).toBe(1);
+  });
+
+  it('tells a plugin that becomes ready later that the window is hidden', () => {
+    const record = makeRecord();
+    const { manager } = createManager({ records: [record] });
+    const { slot, sent } = createSlot(record, [], { panels: [], commands: [], statusBarItems: [] });
+    attachSlot(manager, record, slot);
+    slot.ready = false;
+
+    manager.setHostVisible(false);
+    (manager as unknown as { markReady: (s: FakeSlot) => void }).markReady(slot);
+
+    expect(sent).toEqual([{ type: 'host:visibility', visible: false }]);
+  });
+});
+
+describe('PluginRuntimeManager panel visibility', () => {
+  it('tells a ready plugin when its panel comes on screen and leaves it', () => {
+    const record = makeRecord({ panels: [{ id: 'demo-panel', title: 'Demo' }] });
+    const { manager } = createManager({ records: [record] });
+    const { slot, sent } = createSlot(record, [], {
+      panels: [{ id: 'demo-panel', title: 'Demo' }],
+      commands: [],
+      statusBarItems: [],
+    });
+    attachSlot(manager, record, slot);
+    slot.ready = false;
+    (manager as unknown as { markReady: (s: FakeSlot) => void }).markReady(slot);
+
+    manager.setPanelVisible(record.id, 'demo-panel', true);
+    manager.setPanelVisible(record.id, 'demo-panel', false);
+
+    expect(sent).toEqual([
+      { type: 'host:visibility', visible: true },
+      { type: 'panel:visibility', panelId: 'demo-panel', visible: false },
+      { type: 'panel:visibility', panelId: 'demo-panel', visible: true },
+      { type: 'panel:visibility', panelId: 'demo-panel', visible: false },
+    ]);
+  });
+
+  it('ignores a panel the manifest does not declare and repeats nothing', () => {
+    const record = makeRecord({ panels: [{ id: 'demo-panel', title: 'Demo' }] });
+    const { manager } = createManager({ records: [record] });
+    const { slot, sent } = createSlot(record, [], {
+      panels: [{ id: 'demo-panel', title: 'Demo' }],
+      commands: [],
+      statusBarItems: [],
+    });
+    attachSlot(manager, record, slot);
+    slot.ready = false;
+    (manager as unknown as { markReady: (s: FakeSlot) => void }).markReady(slot);
+    sent.length = 0;
+
+    manager.setPanelVisible(record.id, 'ghost-panel', true);
+    manager.setPanelVisible(record.id, 'demo-panel', true);
+    manager.setPanelVisible(record.id, 'demo-panel', true);
+
+    expect(sent).toEqual([{ type: 'panel:visibility', panelId: 'demo-panel', visible: true }]);
   });
 });
 

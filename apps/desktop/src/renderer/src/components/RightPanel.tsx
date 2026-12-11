@@ -150,6 +150,8 @@ export interface RightPanelProps {
   pluginPanels?: readonly PluginPanelState[];
   /** Runs a command a plugin contributed, from a panel button. */
   onRunPluginCommand?: (extensionId: string, command: string, args?: PluginCommandArgs) => void;
+  /** Reports that a plugin panel came on screen or left it. */
+  onPluginPanelVisibility?: (extensionId: string, panelId: string, visible: boolean) => void;
 }
 
 export function RightPanel(props: RightPanelProps) {
@@ -466,6 +468,13 @@ export function RightPanel(props: RightPanelProps) {
             panel={activePlugin}
             onRunCommand={(command, args) =>
               props.onRunPluginCommand?.(activePlugin.extensionId, command, args)
+            }
+            onVisibleChange={(visible) =>
+              props.onPluginPanelVisibility?.(
+                activePlugin.extensionId,
+                activePlugin.panelId,
+                visible,
+              )
             }
           />
         ) : null}
