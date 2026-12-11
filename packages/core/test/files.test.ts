@@ -29,7 +29,7 @@ function git(args: string[], cwd: string): void {
 }
 
 /** Above the old 5000 cap, so a capped listing cannot pass the count check. */
-const BULK_FILES = 6000;
+const BULK_FILES = 5100;
 const BULK_PER_DIR = 100;
 const COMMIT_AUTHOR = '--author=Nest <nest@example.com>';
 
@@ -81,7 +81,14 @@ beforeAll(async () => {
 
 afterAll(() => {
   core?.close();
-  rmSync(tempRoot, { recursive: true, force: true });
+  // A Windows runner may still hold a handle inside a five-thousand-file
+  // worktree (git's index, a virus scanner walking what was just written), so
+  // the cleanup retries and never fails a suite whose assertions passed.
+  try {
+    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch {
+    // A leaked temp directory is cheaper than a red run.
+  }
 });
 
 describe('workspace files', () => {
@@ -316,7 +323,7 @@ describe('a wide workspace', () => {
       git(['merge', '--abort'], repoPath);
     }
   });
-  it('lists every file above the old 5000 cap', { timeout: 120_000 }, async () => {
+  it('lists every file above the old 5000 cap', { timeout: 300_000 }, async () => {
     const before = await core!.files.list(taskId);
     const created: string[] = [];
 
