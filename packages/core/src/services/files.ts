@@ -9,9 +9,14 @@ import { assertRef } from '../git/refs.js';
 import { resolveInsideWorkspace } from '../paths.js';
 import type { TaskService } from './tasks.js';
 
-/** A huge workspace (generated code, vendored deps) should not freeze the panel. */
-const MAX_FILES = 5000;
+/**
+ * A wide workspace is listed whole, so its paths can outgrow the default cap:
+ * 100k paths of 100 bytes are already 10 MB, and a generated tree is larger.
+ */
+const LIST_MAX_BUFFER = 512 * 1024 * 1024;
 const LIST_TIMEOUT_MS = 20_000;
+/** A submodule is a gitlink: an index entry with no blob behind it. */
+const GITLINK_MODE = '160000';
 /** The preview is read-only, so a cap keeps a stray huge file from stalling the UI. */
 const MAX_PREVIEW_BYTES = 512 * 1024;
 const BINARY_CHECK_BYTES = 8000;
@@ -33,31 +38,22 @@ export class FilesService {
    * Files of the task workspace: tracked files plus untracked files that are
    * not ignored. `git ls-files` already applies `.gitignore`, so a build
    * output directory never reaches the panel.
+   *
+   * The list is complete: a workspace is never truncated, because the panel is
+   * the only way to reach a file of a generated or vendored tree.
    */
   async list(taskId: string, ref?: string): Promise<WorkspaceFiles> {
     const task = this.tasks.get(taskId);
     // With a revision the tree comes from the object database, so a branch that
     // is checked out elsewhere (or not at all) can be browsed without a checkout.
     const revision = ref ? await assertRevision(task.workspacePath, ref) : null;
-    const { stdout } = revision
-      ? await gitRead(task.workspacePath, ['ls-tree', '-r', '-z', '--name-only', revision, '--'], {
-          timeout: LIST_TIMEOUT_MS,
-        })
-      : await gitRead(
-          task.workspacePath,
-          ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-          { timeout: LIST_TIMEOUT_MS },
-        );
+    const paths = revision
+      ? await listRevisionFiles(task.workspacePath, revision)
+      : await listWorktreeFiles(task.workspacePath);
 
-    const files: WorkspaceFile[] = [];
-    for (const raw of stdout.split('\0')) {
-      if (!raw) continue;
-      files.push({ path: raw.replace(/\\/g, '/') });
-    }
+    const files: WorkspaceFile[] = paths.map((filePath) => ({ path: filePath }));
     files.sort(comparePath);
-
-    const truncated = files.length > MAX_FILES;
-    return { files: truncated ? files.slice(0, MAX_FILES) : files, truncated };
+    return { files, truncated: false };
   }
 
   /** UTF-8 preview of one workspace file; binary files return an empty text. */
@@ -190,6 +186,87 @@ async function assertRevision(cwd: string, ref: string): Promise<string> {
     throw new NestError('ref_missing', `Unknown revision: ${revision}`);
   }
   return revision;
+}
+
+/** Both listing commands can print a whole workspace, far above the default cap. */
+const LIST_OPTIONS = { timeout: LIST_TIMEOUT_MS, maxBuffer: LIST_MAX_BUFFER };
+
+/**
+ * Prefix of a cached entry in a `ls-files --stage` listing:
+ * `<mode> <sha> <stage>\t<path>`. A bare untracked path never matches it, even
+ * when the path itself contains a tab, because only a record has the exact
+ * `<mode> <sha> <stage>` prefix before its first tab.
+ */
+const STAGE_RECORD = /^(\d{6}) [0-9a-f]{40,64} \d\t/;
+
+/**
+ * Files from one `git ls-files -z --stage --cached --others --exclude-standard`
+ * stream, where `--stage` turns a cached entry into a staging record and leaves
+ * an untracked entry a bare path.
+ *
+ * One call answers both because two would scan the index and the worktree
+ * twice, which is exactly what a workspace of 100k+ files cannot afford. The
+ * records are parsed strictly: a bare path may contain a tab of its own, so
+ * "the first tab" is not the separator.
+ *
+ * A conflicted path is printed once per index stage, so it comes twice or three
+ * times; an untracked nested repository is printed as a directory ending with
+ * `/`; a submodule is a gitlink, an index entry with no blob behind it. None of
+ * them is a file, so all of them are folded or dropped here.
+ *
+ * Exported for the test: Windows cannot hold a tab in a filename, so an
+ * ambiguous bare path only ever arrives as data.
+ */
+export function parseWorktreeListing(stdout: string): string[] {
+  const paths = new Set<string>();
+  for (const entry of stdout.split('\0')) {
+    if (!entry) continue;
+    const record = STAGE_RECORD.exec(entry);
+    if (record && record[1] === GITLINK_MODE) continue;
+    // The path starts after the record prefix, which is the whole entry for a
+    // bare untracked path.
+    const filePath = normalizePath(record ? entry.slice(record[0].length) : entry);
+    if (filePath.endsWith('/')) continue;
+    paths.add(filePath);
+  }
+  return [...paths];
+}
+
+/** Files of the working tree: tracked and untracked, one entry per path. */
+async function listWorktreeFiles(cwd: string): Promise<string[]> {
+  const { stdout } = await gitRead(
+    cwd,
+    ['ls-files', '-z', '--stage', '--cached', '--others', '--exclude-standard'],
+    LIST_OPTIONS,
+  );
+  return parseWorktreeListing(stdout);
+}
+
+/**
+ * Files of a revision, read from the object database only.
+ *
+ * Without `--name-only` a `ls-tree` record also names the object type, so a
+ * gitlink (type `commit`) is dropped exactly like the worktree listing does.
+ */
+async function listRevisionFiles(cwd: string, revision: string): Promise<string[]> {
+  const { stdout } = await gitRead(cwd, ['ls-tree', '-r', '-z', revision, '--'], LIST_OPTIONS);
+
+  const paths: string[] = [];
+  for (const record of stdout.split('\0')) {
+    const tab = record.indexOf('\t');
+    if (tab < 0) continue;
+    // `<mode> <type> <sha>\t<path>`; only a blob is a file.
+    if (record.slice(0, tab).split(' ')[1] !== 'blob') continue;
+    paths.push(normalizePath(record.slice(tab + 1)));
+  }
+  // A tree holds one entry per path and `-r` never emits a subtree, so these
+  // paths are already unique and no path can end with `/`.
+  return paths;
+}
+
+/** The renderer's tree is built from `/`-separated paths. */
+function normalizePath(raw: string): string {
+  return raw.replace(/\\/g, '/');
 }
 
 /**

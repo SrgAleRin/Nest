@@ -5,6 +5,9 @@ import { NestError } from '../errors.js';
 
 const execFileAsync = promisify(execFile);
 
+/** Default stdout cap of a git command, in bytes. */
+const DEFAULT_MAX_BUFFER = 64 * 1024 * 1024;
+
 export interface GitResult {
   stdout: string;
   stderr: string;
@@ -28,6 +31,12 @@ export interface GitOptions {
    * never set this.
    */
   noOptionalLocks?: boolean;
+  /**
+   * Cap on stdout in bytes, for a command whose output can be huge: a listing
+   * of a whole workspace is many megabytes of paths. Defaults to
+   * {@link DEFAULT_MAX_BUFFER}.
+   */
+  maxBuffer?: number;
 }
 
 /**
@@ -71,7 +80,7 @@ export async function git(
     const process = execFileAsync('git', fullArgs, {
       cwd,
       encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
+      maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
       windowsHide: true,
       ...(options.timeout ? { timeout: options.timeout } : {}),
       ...(options.env ? { env: options.env } : {}),
