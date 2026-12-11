@@ -143,6 +143,16 @@ export interface CommitDiffRequest {
 /** Which side of a change `discard` drops. */
 export type DiscardSide = 'staged' | 'unstaged' | 'both';
 
+/** What `discardAll` threw away and what it had to leave alone. */
+export interface DiscardAllResult {
+  /** Fresh, capped status after the discard. */
+  status: GitStatus;
+  /** Number of changed paths that were discarded (unique paths, not rename-expanded targets). */
+  discarded: number;
+  /** Conflicted paths that were left untouched. */
+  skippedConflicts: number;
+}
+
 /** The state a cherry-pick or revert series is refused on. */
 export interface SequenceOptions {
   /** Commit HEAD resolved to when the caller read the graph. */
@@ -1536,36 +1546,97 @@ export class GitService {
         for (const target of expandChangedPaths([file], [filePath])) tracked.push(target);
       }
 
-      if (tracked.length > 0) {
-        if (side === 'unstaged') {
-          // The index is the baseline: restoring from it needs no HEAD, keeps a
-          // staged part of the file, and works on an unborn branch.
-          for (const chunk of chunkPaths(tracked)) {
-            await git(cwd, ['restore', '--worktree', '--', ...chunk]);
-          }
-        } else {
-          if (!(await hasHead(cwd))) {
-            throw new NestError(
-              'no_head',
-              'Nothing is committed yet, so tracked changes cannot be restored',
-            );
-          }
-          for (const chunk of chunkPaths(tracked)) {
-            await git(cwd, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...chunk]);
-          }
-        }
-      }
-      if (untracked.length > 0) {
-        // `-d` also removes an untracked directory entry (`dir/`), which the
-        // `normal` untracked-files mode reports instead of its files.
-        for (const chunk of chunkPaths(untracked)) {
-          await git(cwd, ['clean', '-f', '-d', '--', ...chunk]);
-        }
-      }
+      await this.restoreChanges(cwd, tracked, untracked, side);
 
       this.emit({ type: 'git:changed', taskId });
       return readStatus(cwd);
     });
+  }
+
+  /**
+   * Throws away every pending change of one side, reading the path list itself.
+   * The status is read uncapped, so a change set beyond `MAX_STATUS_FILES` is
+   * undone completely instead of only down to the panel's cap.
+   *
+   * Conflicted paths are never restored or cleaned: an unmerged file is work in
+   * progress the user still has to resolve, so it is counted and left alone.
+   */
+  async discardAll(taskId: string, side: DiscardSide = 'both'): Promise<DiscardAllResult> {
+    this.assertNotRemoving(taskId);
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    return this.mutations.run(cwd, async () => {
+      const status = await readStatus(cwd, { maxFiles: Infinity });
+      const tracked: string[] = [];
+      const untracked: string[] = [];
+      let discarded = 0;
+      let skippedConflicts = 0;
+
+      for (const file of status.files) {
+        if (file.conflict) {
+          skippedConflicts += 1;
+          continue;
+        }
+        const selected =
+          side === 'unstaged'
+            ? file.unstaged
+            : side === 'staged'
+              ? file.staged
+              : file.staged || file.unstaged;
+        if (!selected) continue;
+        discarded += 1;
+        if (file.untracked) {
+          untracked.push(file.path);
+          continue;
+        }
+        // A rename goes back as a pair, exactly as in `discard`.
+        for (const target of expandChangedPaths([file], [file.path])) tracked.push(target);
+      }
+
+      await this.restoreChanges(cwd, tracked, untracked, side);
+      this.emit({ type: 'git:changed', taskId });
+      return { status: await readStatus(cwd), discarded, skippedConflicts };
+    });
+  }
+
+  /**
+   * The git commands that undo a classified change set: tracked paths go back to
+   * the index (`unstaged`) or to HEAD (`staged`/`both`), untracked ones are
+   * deleted from disk. The `no_head` refusal runs before the first command, so a
+   * refused call leaves the index and the working tree untouched.
+   */
+  private async restoreChanges(
+    cwd: string,
+    tracked: readonly string[],
+    untracked: readonly string[],
+    side: DiscardSide,
+  ): Promise<void> {
+    if (tracked.length > 0) {
+      if (side === 'unstaged') {
+        // The index is the baseline: restoring from it needs no HEAD, keeps a
+        // staged part of the file, and works on an unborn branch.
+        for (const chunk of chunkPaths(tracked)) {
+          await git(cwd, ['restore', '--worktree', '--', ...chunk]);
+        }
+      } else {
+        if (!(await hasHead(cwd))) {
+          throw new NestError(
+            'no_head',
+            'Nothing is committed yet, so tracked changes cannot be restored',
+          );
+        }
+        for (const chunk of chunkPaths(tracked)) {
+          await git(cwd, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...chunk]);
+        }
+      }
+    }
+    if (untracked.length > 0) {
+      // `-d` also removes an untracked directory entry (`dir/`), which the
+      // `normal` untracked-files mode reports instead of its files.
+      for (const chunk of chunkPaths(untracked)) {
+        await git(cwd, ['clean', '-f', '-d', '--', ...chunk]);
+      }
+    }
   }
 
   async discardChange(
