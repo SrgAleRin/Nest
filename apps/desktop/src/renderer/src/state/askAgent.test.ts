@@ -17,6 +17,7 @@ import {
   askHunkContext,
   askHunkRanges,
   formatQuickTerminalExcerpt,
+  formatReviewCommentNote,
   openAskAgent,
   pickAskAgentSession,
   pickQuickSendTargets,
@@ -593,6 +594,7 @@ describe('send working-diff review comments via ask agent', () => {
       {
         id: 'note-1',
         filePath: 'src/retry.ts',
+        scope: 'line',
         line: 12,
         endLine: 15,
         side: 'new',
@@ -608,6 +610,7 @@ describe('send working-diff review comments via ask agent', () => {
       {
         id: 'note-2',
         filePath: 'src/app.ts',
+        scope: 'line',
         line: 4,
         endLine: 4,
         side: 'old',
@@ -659,6 +662,32 @@ describe('send working-diff review comments via ask agent', () => {
     expect(askAgentTitle(batchNotes)).toBe('Send 2 review notes to an agent');
     expect(askAgentTargetKey(singleNote)).toBe('review-comments:note-1');
     expect(askAgentTargetKey(batchNotes)).toBe('review-comments:note-1,note-2');
+  });
+
+  it('formats a file note like core, without a side or range', () => {
+    const note = formatReviewCommentNote({
+      id: 'note-file',
+      filePath: 'src/a.ts',
+      scope: 'file',
+      line: 1,
+      endLine: 1,
+      side: 'new',
+      body: 'Move this into a helper.',
+    });
+    expect(note).toBe('Review comment — src/a.ts (file)\n\nMove this into a helper.\n');
+  });
+
+  it('keeps the existing header for a line note', () => {
+    const note = formatReviewCommentNote({
+      id: 'note-line',
+      filePath: 'src/a.ts',
+      scope: 'line',
+      line: 12,
+      endLine: 15,
+      side: 'new',
+      body: 'Body',
+    });
+    expect(note).toBe('Review comment — src/a.ts:12-15 (new)\n\nBody\n');
   });
 });
 

@@ -90,7 +90,13 @@ export function groupOutsideComments(comments: readonly CommentView[]): OutsideS
   for (const reason of OUTSIDE_REASON_ORDER) {
     const list = byReason.get(reason);
     if (!list || list.length === 0) continue;
-    list.sort((a, b) => a.filePath.localeCompare(b.filePath) || a.line - b.line);
+    list.sort(
+      (a, b) =>
+        a.filePath.localeCompare(b.filePath) ||
+        scopeRank(a) - scopeRank(b) ||
+        a.line - b.line ||
+        a.createdAt.localeCompare(b.createdAt),
+    );
     sections.push({
       reason,
       label: outsideReasonLabel(reason),
@@ -102,9 +108,23 @@ export function groupOutsideComments(comments: readonly CommentView[]): OutsideS
   return sections;
 }
 
+/** Whole-file notes come before line notes within a file group. */
+function scopeRank(comment: CommentView): number {
+  return comment.scope === 'file' ? 0 : 1;
+}
+
 /** Notes the panel draws inline, on a visible row of the current patch. */
 export function inlineComments(comments: readonly CommentView[]): CommentView[] {
-  return comments.filter((comment) => comment.placement.kind === 'inline');
+  return comments.filter(
+    (comment) => comment.placement.kind === 'inline' && comment.scope === 'line',
+  );
+}
+
+/** Open notes about a whole file, drawn once on its header rather than a row. */
+export function fileComments(comments: readonly CommentView[]): CommentView[] {
+  return comments.filter(
+    (comment) => comment.placement.kind === 'file' && comment.status === 'open',
+  );
 }
 
 /** Notes whose anchored text is gone, kept apart from the off-patch ones. */
@@ -423,7 +443,10 @@ export function groupNotesByFile(
 
   const groups: NotesFileGroup[] = [];
   for (const [filePath, list] of byFile) {
-    list.sort((a, b) => a.line - b.line || a.createdAt.localeCompare(b.createdAt));
+    list.sort(
+      (a, b) =>
+        scopeRank(a) - scopeRank(b) || a.line - b.line || a.createdAt.localeCompare(b.createdAt),
+    );
     groups.push({
       filePath,
       fileName: baseName(filePath),
@@ -510,7 +533,7 @@ export function openNoteNavigation(
 
 /** Notes the diff draws inline: resolved ones leave the rows once they are closed. */
 export function visibleInlineComments(comments: readonly CommentView[]): CommentView[] {
-  return comments.filter((comment) => comment.status === 'open');
+  return comments.filter((comment) => comment.status === 'open' && comment.scope === 'line');
 }
 
 /**

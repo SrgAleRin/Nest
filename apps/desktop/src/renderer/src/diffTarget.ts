@@ -115,11 +115,12 @@ export function restrictComments(
   path: string | null,
 ): CommentView[] {
   if (path === null) return [...comments];
-  return comments.map((comment) =>
-    comment.placement.kind === 'inline' && comment.filePath !== path
+  return comments.map((comment) => {
+    const onPatch = comment.placement.kind === 'inline' || comment.placement.kind === 'file';
+    return onPatch && comment.filePath !== path
       ? { ...comment, placement: { kind: 'outside', reason: 'file_not_in_diff' } }
-      : comment,
-  );
+      : comment;
+  });
 }
 
 /**

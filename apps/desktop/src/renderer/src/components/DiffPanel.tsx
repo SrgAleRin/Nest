@@ -1304,9 +1304,10 @@ function WorkingDiffPanel({
     if (askAgent !== null) {
       ask.open({
         kind: 'review-comments',
-        comments: targets.map(({ id, filePath, line, endLine, side, body }) => ({
+        comments: targets.map(({ id, filePath, scope, line, endLine, side, body }) => ({
           id,
           filePath,
+          scope,
           line,
           endLine,
           side,
