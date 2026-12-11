@@ -510,6 +510,11 @@
   flex: 0 0 auto;
 }
 
+/* Undo of one file's changes: a header icon button, never squeezed by the path. */
+.diff-file-head .diff-file-undo-btn {
+  flex: 0 0 auto;
+}
+
 /*
  * Notes about the whole open file sit between its header and the editor: the
  * block scrolls on its own, so a long thread never pushes the code away.

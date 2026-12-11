@@ -71,6 +71,15 @@ import {
   type DiffRequest,
 } from '../diffTarget';
 import { changeNavigation, rowKeyIndex } from '../diffChangeNavigation';
+import {
+  allUndoConfirmation,
+  allUndoSide,
+  fileUndoConfirmation,
+  fileUndoSide,
+  fileUndoPermission,
+  undoAllCounts,
+} from '../diffUndo';
+import type { UndoPermission } from '../diffUndo';
 import type { Notify } from '../hooks/useAppBootstrap';
 import {
   countSides,
@@ -408,6 +417,11 @@ function WorkingDiffPanel({
     request: DiffRequest;
     row: Extract<DiffRow, { kind: 'line' }>;
   } | null>(null);
+  /**
+   * The undo the panel is confirming: one file or the whole comparison. One
+   * field for both, so opening one confirmation drops the other for free.
+   */
+  const [undo, setUndo] = useState<{ kind: 'file'; file: DiffFile } | { kind: 'all' } | null>(null);
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [draft, setDraft] = useState('');
   /** Saved note the panel is scrolling to, after "Open" from the notes drawer. */
@@ -474,6 +488,17 @@ function WorkingDiffPanel({
    */
   const statusFilesRef = useRef<readonly GitFile[] | null>(statusFiles);
   statusFilesRef.current = statusFiles;
+
+  /**
+   * Whether the branch has a commit to restore a tracked file from. Read from
+   * the same store as the status, so the undo buttons follow a status tick that
+   * turns a fresh repository into one with HEAD.
+   */
+  const readHasHead = useCallback(
+    () => !(task ? (snapshotStore.getTask(task.id)?.status.data?.unborn ?? false) : false),
+    [snapshotStore, task],
+  );
+  const hasHead = useSyncExternalStore(snapshotStore.subscribe, readHasHead);
 
   /**
    * A switch to a file the panel already has cached is applied during render:
@@ -551,6 +576,25 @@ function WorkingDiffPanel({
     () => (statusFiles ? countSides(statusFiles) : diffSideCounts(diff)),
     [statusFiles, diff],
   );
+  /** What `Undo all` would drop in this comparison, and whether it may run. */
+  const undoAllSide = allUndoSide(mode);
+  const undoAll = useMemo(
+    () => undoAllCounts(statusFiles ?? [], undoAllSide),
+    [statusFiles, undoAllSide],
+  );
+  const undoAllCount = undoAll.files + undoAll.untracked;
+  /** Untracked paths of the status, what a per-file undo would delete from disk. */
+  const untrackedPaths = useMemo(
+    () =>
+      new Set(
+        (statusFiles ?? []).filter((file) => file.untracked).map((file) => file.path),
+      ),
+    [statusFiles],
+  );
+  // Core refuses a HEAD-less undo of tracked files with `no_head`, so the
+  // button says it first instead of letting the request fail.
+  const undoAllDisabled =
+    undoAllCount === 0 || (undoAllSide !== 'unstaged' && undoAll.files > 0 && !hasHead);
   /**
    * The comparison the in-place editors write with. `staged` compares HEAD to
    * the index, so nothing in it is a file on disk to edit.
@@ -1524,6 +1568,75 @@ function WorkingDiffPanel({
     }
   }
 
+  /** The in-place editor of this file holds text disk does not have. */
+  function hasDirtyDraft(file: DiffFile): boolean {
+    if (task === null || editableMode === null) return false;
+    return diffDrafts.getEntry(task.id, file.path, editableMode).dirty;
+  }
+
+  /** Whether an undo of this row may run, and the reason when it may not. */
+  function undoPermissionOf(file: DiffFile): UndoPermission {
+    return fileUndoPermission({ untracked: untrackedPaths.has(file.path), hasHead });
+  }
+
+  /** Confirms an undo of one file row; the block confirmation closes. */
+  function openFileUndo(file: DiffFile): void {
+    if (busy) return;
+    setDiscard(null);
+    setUndo({ kind: 'file', file });
+  }
+
+  /** Confirms an undo of the whole comparison; the block confirmation closes. */
+  function openAllUndo(): void {
+    if (busy) return;
+    setDiscard(null);
+    setUndo({ kind: 'all' });
+  }
+
+  /**
+   * Runs the confirmed undo. A dirty draft of the file (or of the whole task)
+   * is dropped first: the editor must not keep text for a file that was just
+   * restored.
+   */
+  async function runUndo(): Promise<void> {
+    if (!task || !undo || busy) return;
+    const wanted = undo;
+    const taskId = task.id;
+    setBusy(true);
+    setUndo(null);
+    try {
+      if (wanted.kind === 'file') {
+        const { file } = wanted;
+        if (hasDirtyDraft(file) && editableMode !== null) {
+          diffDrafts.discardDraft(taskId, file.path, editableMode);
+        }
+        await client.invoke('git.discard', {
+          taskId,
+          paths: [file.path],
+          side: fileUndoSide(mode, file),
+        });
+        invalidateDiff(taskId);
+        onNotify('info', `Undid changes in ${file.path}`);
+        return;
+      }
+      diffDrafts.discardDirtyForTask(taskId);
+      const result = await client.invoke('git.discardAll', {
+        taskId,
+        side: allUndoSide(mode),
+      });
+      invalidateDiff(taskId);
+      const skipped =
+        result.skippedConflicts > 0
+          ? `; ${result.skippedConflicts} conflicted file(s) left untouched`
+          : '';
+      onNotify('info', `Undid changes in ${result.discarded} file(s)${skipped}`);
+    } catch (error) {
+      onNotify('error', errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   /** Back to every file of the comparison, without leaving the tab. */
   function showAllFiles(): void {
     if (!task) return;
@@ -1595,6 +1708,8 @@ function WorkingDiffPanel({
               onStage={(action) => void changeStage(row.file, action)}
               onOpenFile={openDiffFile(row.file, firstDiffLine(row.file))}
               onAddNote={() => openComposerForFile(row.file)}
+              onUndoFile={() => openFileUndo(row.file)}
+              undoPermission={undoPermissionOf(row.file)}
               editToggle={
                 hasEditToggle(row.file)
                   ? {
@@ -1734,7 +1849,10 @@ function WorkingDiffPanel({
                 title="Undo this change"
                 aria-label={`Undo change in ${row.file.path} at line ${row.anchor}`}
                 disabled={busy || loading}
-                onClick={() => setDiscard({ request, row })}
+                onClick={() => {
+                  setUndo(null);
+                  setDiscard({ request, row });
+                }}
               >
                 <RestoreIcon size={13} />
               </button>
@@ -1825,6 +1943,12 @@ function WorkingDiffPanel({
         onMode={setMode}
         onRefresh={() => request && void load(request, refreshKey, { force: true })}
         onShowAll={target ? showAllFiles : undefined}
+        undoAll={{
+          count: undoAllCount,
+          disabled: undoAllDisabled,
+          busy,
+          onRun: openAllUndo,
+        }}
         sendNotes={{
           count: sendBatch.targets.length,
           label: sendBatch.label,
@@ -1884,6 +2008,8 @@ function WorkingDiffPanel({
           onStage={(action) => void changeStage(inPlace.file, action)}
           onOpenFile={openInPlaceFile(inPlace.file)}
           onAddNote={() => openComposerForFile(inPlace.file)}
+          onUndoFile={() => openFileUndo(inPlace.file)}
+          undoPermission={undoPermissionOf(inPlace.file)}
         />
       ) : unsupportedNotice !== null && unsupportedNotice.key === targetFileKey ? (
         <div className="diff-unsupported-note" role="status">
@@ -2112,6 +2238,29 @@ function WorkingDiffPanel({
           onCancel={() => setDiscard(null)}
         />
       ) : null}
+      {undo === null ? null : (
+        <ConfirmAction
+          request={
+            undo.kind === 'file'
+              ? fileUndoConfirmation({
+                  path: undo.file.path,
+                  oldPath: undo.file.oldPath,
+                  side: fileUndoSide(mode, undo.file),
+                  untracked: untrackedPaths.has(undo.file.path),
+                  dirtyDraft: hasDirtyDraft(undo.file),
+                  baseMode: mode === 'base',
+                })
+              : allUndoConfirmation({
+                  side: undoAllSide,
+                  counts: undoAll,
+                  dirtyDrafts: task ? diffDrafts.countDirtyForTask(task.id) : 0,
+                  baseMode: mode === 'base',
+                })
+          }
+          onAccept={() => void runUndo()}
+          onCancel={() => setUndo(null)}
+        />
+      )}
       {ask.dialog !== null ? <AskAgentDialog {...ask.dialog} /> : null}
     </div>
   );
@@ -2139,6 +2288,7 @@ export function DiffHead({
   onMode,
   onRefresh,
   onShowAll,
+  undoAll,
   sendNotes,
   notesDrawer,
   onPrevious,
@@ -2156,6 +2306,12 @@ export function DiffHead({
   onRefresh: () => void;
   /** Drops the single-file filter; absent while the whole patch is shown. */
   onShowAll?: (() => void) | undefined;
+  /**
+   * Undo of every change of this comparison: the count it would drop, whether
+   * the action may run and the confirmation it opens. Only the working panel
+   * passes it; history and compare stay read-only.
+   */
+  undoAll?: { count: number; disabled: boolean; busy: boolean; onRun: () => void } | undefined;
   /**
    * The panel's `Send` action: what the batch covers (unsent only, or every
    * open note when all were sent already) and the wording that says which.
@@ -2236,6 +2392,18 @@ export function DiffHead({
             onClick={sendNotes.run}
           >
             <SendIcon /> {sendNotes.label}
+          </button>
+        ) : null}
+        {undoAll ? (
+          <button
+            type="button"
+            className="mini-btn diff-undo-all"
+            data-testid="diff-undo-all"
+            title="Undo every change of this comparison"
+            disabled={undoAll.disabled || undoAll.busy || undoAll.count === 0}
+            onClick={undoAll.onRun}
+          >
+            <RestoreIcon size={13} /> Undo all{undoAll.count > 0 ? ` (${undoAll.count})` : ''}
           </button>
         ) : null}
         <button
@@ -2396,6 +2564,8 @@ export function DiffFileHeader({
   onAskAgent,
   onOpenFile,
   onAddNote,
+  onUndoFile,
+  undoPermission,
   editToggle,
 }: {
   file: DiffFile;
@@ -2409,6 +2579,10 @@ export function DiffFileHeader({
   onOpenFile?: (() => void) | undefined;
   /** Starts a draft note about the whole file rather than one of its lines. */
   onAddNote?: (() => void) | undefined;
+  /** Undo of every change of this file; absent in the read-only views. */
+  onUndoFile?: (() => void) | undefined;
+  /** Whether the undo may run and the tooltip that says why not. */
+  undoPermission?: { allowed: boolean; reason: string | null } | undefined;
   /**
    * A large editable file of the `All files` list: the header is the only place
    * that says whether its in-place editor or the plain diff is drawn.
@@ -2490,6 +2664,20 @@ export function DiffFileHeader({
           onClick={onAskAgent}
         >
           Ask Agent
+        </button>
+      ) : null}
+      {onUndoFile ? (
+        <button
+          type="button"
+          className="icon-btn tiny diff-file-undo-btn"
+          data-testid="diff-file-undo"
+          data-path={file.path}
+          aria-label={`Undo changes in ${file.path}`}
+          title={undoPermission?.reason ?? 'Undo every change of this file'}
+          disabled={busy || undoPermission?.allowed === false}
+          onClick={onUndoFile}
+        >
+          <RestoreIcon size={13} />
         </button>
       ) : null}
       {editToggle ? (
