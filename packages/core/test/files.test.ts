@@ -27,6 +27,23 @@ function git(args: string[], cwd: string): void {
   execFileSync('git', args, { cwd, stdio: 'ignore', windowsHide: true });
 }
 
+/** Above the old 5000 cap, so a capped listing cannot pass the count check. */
+const BULK_FILES = 6000;
+const BULK_PER_DIR = 100;
+const COMMIT_AUTHOR = '--author=Nest <nest@example.com>';
+
+async function listPaths(ref?: string): Promise<string[]> {
+  const result = await core!.files.list(taskId, ref);
+  return result.files.map((file) => file.path);
+}
+
+function commit(message: string, ...paths: string[]): void {
+  git(
+    ['commit', COMMIT_AUTHOR, '-m', message, ...(paths.length ? ['--', ...paths] : [])],
+    repoPath,
+  );
+}
+
 beforeAll(async () => {
   mkdirSync(path.join(repoPath, 'src'), { recursive: true });
   git(['init', '-b', 'main'], repoPath);
@@ -199,5 +216,104 @@ describe('revision files', () => {
     await expect(core!.files.read(taskId, '../outside.txt', 'main')).rejects.toMatchObject({
       code: 'invalid_path',
     });
+  });
+});
+
+// The listing defects and the cap share one workspace, so these tests build on
+// each other and run after every test above, in this order. The cap comes last:
+// a truncated listing would hide the bogus rows the earlier tests look for.
+describe('a wide workspace', () => {
+  it('does not list a nested repository directory', async () => {
+    const nested = path.join(repoPath, 'nested-repo');
+    mkdirSync(nested, { recursive: true });
+    git(['init', '-b', 'main'], nested);
+    writeFileSync(path.join(nested, 'inner.txt'), 'inner\n', 'utf8');
+    git(['add', '.'], nested);
+
+    const paths = await listPaths();
+
+    // git reports the directory as one `nested-repo/` entry, which is no file.
+    expect(paths).not.toContain('nested-repo/');
+    expect(paths.some((filePath) => filePath.startsWith('nested-repo'))).toBe(false);
+  });
+
+  it('does not list a submodule gitlink', async () => {
+    const source = path.join(tempRoot, 'submodule-source');
+    mkdirSync(source, { recursive: true });
+    git(['init', '-b', 'main'], source);
+    writeFileSync(path.join(source, 'inner.txt'), 'inner\n', 'utf8');
+    git(['add', '.'], source);
+    git(['commit', COMMIT_AUTHOR, '-m', 'inner'], source);
+    // A local source needs the file protocol, which git blocks by default.
+    git(['-c', 'protocol.file.allow=always', 'submodule', 'add', source, 'mods/sub'], repoPath);
+
+    const paths = await listPaths();
+
+    // The staging record is a mode 160000 gitlink: there is no blob to preview.
+    expect(paths).not.toContain('mods/sub');
+    expect(paths).toContain('.gitmodules');
+  });
+
+  it('skips a gitlink in a revision listing and keeps blobs', async () => {
+    commit('add submodule', '.gitmodules', 'mods/sub');
+
+    const paths = await listPaths('main');
+
+    expect(paths).not.toContain('mods/sub');
+    expect(paths).toContain('.gitmodules');
+    expect(paths).toContain('README.md');
+    expect(paths).toContain('src/app.ts');
+    expect(new Set(paths).size).toBe(paths.length);
+  });
+
+  it('lists a conflicted path exactly once', async () => {
+    writeFileSync(path.join(repoPath, 'conflict.txt'), 'base\n', 'utf8');
+    git(['add', 'conflict.txt'], repoPath);
+    commit('conflict base', 'conflict.txt');
+
+    git(['checkout', '-b', 'conflict-side'], repoPath);
+    writeFileSync(path.join(repoPath, 'conflict.txt'), 'side\n', 'utf8');
+    commit('conflict side', 'conflict.txt');
+
+    git(['checkout', 'main'], repoPath);
+    writeFileSync(path.join(repoPath, 'conflict.txt'), 'main\n', 'utf8');
+    commit('conflict main', 'conflict.txt');
+
+    // A conflicted path has one index entry per stage: stage 1, 2 and 3.
+    expect(() => git(['merge', 'conflict-side'], repoPath)).toThrow();
+    try {
+      const paths = await listPaths();
+      expect(paths.filter((filePath) => filePath === 'conflict.txt')).toHaveLength(1);
+    } finally {
+      git(['merge', '--abort'], repoPath);
+    }
+  });
+  it('lists every file above the old 5000 cap', { timeout: 120_000 }, async () => {
+    const before = await core!.files.list(taskId);
+    const created: string[] = [];
+
+    // Many small directories, because a flat directory of 6000 entries is
+    // slower to create, enumerate and sort than a spread-out tree.
+    for (let dir = 0; dir < BULK_FILES / BULK_PER_DIR; dir += 1) {
+      const directory = path.join(repoPath, 'bulk', `dir${dir}`);
+      mkdirSync(directory, { recursive: true });
+      for (let file = 0; file < BULK_PER_DIR; file += 1) {
+        const name = `file${dir}-${file}.txt`;
+        writeFileSync(path.join(directory, name), `${dir} ${file}\n`, 'utf8');
+        created.push(`bulk/dir${dir}/${name}`);
+      }
+    }
+    // Tracked, not merely untracked: the listing must be complete either way.
+    git(['add', 'bulk'], repoPath);
+
+    const result = await core!.files.list(taskId);
+    const paths = result.files.map((file) => file.path);
+
+    expect(created).toHaveLength(BULK_FILES);
+    expect(result.truncated).toBe(false);
+    expect(paths).toHaveLength(before.files.length + BULK_FILES);
+    expect(new Set(paths).size).toBe(paths.length);
+    const listed = new Set(paths);
+    expect(created.every((filePath) => listed.has(filePath))).toBe(true);
   });
 });
