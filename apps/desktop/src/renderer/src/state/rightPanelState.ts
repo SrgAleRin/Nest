@@ -36,7 +36,11 @@ export interface TaskRightPanelState {
   branches: BranchesViewState;
 }
 
-/** Stable default; `get` returns this very object for an unknown task and for `null`. */
+/**
+ * Stable default; `get` returns this very object for an unknown task and for a
+ * column that was never pointed anywhere. Only a tab chosen with no workspace
+ * selected replaces it.
+ */
 export const DEFAULT_TASK_RIGHT_PANEL: TaskRightPanelState = {
   tab: 'source-control',
   compare: { base: '', head: '', touched: false, nonce: 0 },
@@ -50,10 +54,22 @@ export const DEFAULT_TASK_RIGHT_PANEL: TaskRightPanelState = {
   },
 };
 
+/**
+ * The slot of a column with no workspace selected. It has no task to belong to,
+ * but its tabs still work: installing a plugin in an empty window must open its
+ * panel, and a task id is never the empty string.
+ */
+const NO_TASK_KEY = '';
+
+/** The store slot of a column, whether or not a workspace is selected. */
+function slotOf(taskId: string | null): string {
+  return taskId ?? NO_TASK_KEY;
+}
+
 export interface RightPanelStore {
   subscribe(listener: () => void): () => void;
   get(taskId: string | null): TaskRightPanelState;
-  setTab(taskId: string, tab: RightTab): void;
+  setTab(taskId: string | null, tab: RightTab): void;
   setCompare(taskId: string, patch: Partial<Omit<CompareViewState, 'nonce'>>): void;
   /** `Compare with current`: applies the pair, marks it touched, bumps the nonce. Always notifies. */
   requestCompare(taskId: string, base: string, head: string): void;
@@ -92,8 +108,8 @@ export function createRightPanelStore(): RightPanelStore {
     for (const listener of listeners) listener();
   }
 
-  function current(taskId: string): TaskRightPanelState {
-    return state[taskId] ?? DEFAULT_TASK_RIGHT_PANEL;
+  function current(taskId: string | null): TaskRightPanelState {
+    return state[slotOf(taskId)] ?? DEFAULT_TASK_RIGHT_PANEL;
   }
 
   return {
@@ -104,14 +120,15 @@ export function createRightPanelStore(): RightPanelStore {
       };
     },
     get(taskId) {
-      return taskId === null ? DEFAULT_TASK_RIGHT_PANEL : current(taskId);
+      return current(taskId);
     },
     setTab(taskId, tab) {
+      const key = slotOf(taskId);
       const base = current(taskId);
       if (base.tab === tab) return;
       // Only this task's object is replaced; the others keep their identity for
       // `useSyncExternalStore`, which compares snapshots by reference.
-      state = { ...state, [taskId]: { ...base, tab } };
+      state = { ...state, [key]: { ...base, tab } };
       emit();
     },
     setCompare(taskId, patch) {
@@ -156,7 +173,7 @@ export const rightPanelStore = createRightPanelStore();
 
 /** Facade for call sites that only write. */
 export const rightPanelActions = {
-  setTab(taskId: string, tab: RightTab): void {
+  setTab(taskId: string | null, tab: RightTab): void {
     rightPanelStore.setTab(taskId, tab);
   },
   setCompare(taskId: string, patch: Partial<Omit<CompareViewState, 'nonce'>>): void {

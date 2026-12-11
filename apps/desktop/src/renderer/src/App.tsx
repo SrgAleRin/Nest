@@ -159,8 +159,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   const rightTab = useTaskRightTab(selectedTaskId);
   const setRightTab = useCallback(
     (tab: RightTab) => {
-      // With no workspace there is nothing to remember; the default stands.
-      if (!selectedTaskId) return;
+      // With no workspace the column keeps a tab of its own: a plugin panel
+      // installed into an empty window still has to open.
       rightPanelActions.setTab(selectedTaskId, tab);
     },
     [selectedTaskId],

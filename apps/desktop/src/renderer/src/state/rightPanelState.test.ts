@@ -53,6 +53,20 @@ describe('right panel state', () => {
     expect(store.get('a')).toBe(before);
   });
 
+  it('opens a tab in a column that has no workspace selected', () => {
+    const store = createRightPanelStore();
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    store.setTab(null, 'plugin:hello-panel/hello');
+    expect(store.get(null).tab).toBe('plugin:hello-panel/hello');
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // The slot belongs to the empty column alone: a task keeps its own tab.
+    expect(store.get('a')).toBe(DEFAULT_TASK_RIGHT_PANEL);
+    expect(store.get(null).compare).toEqual(DEFAULT_TASK_RIGHT_PANEL.compare);
+  });
+
   it('does not notify or replace the object on a no-op mutation', () => {
     const store = createRightPanelStore();
     store.setTab('a', 'files');
