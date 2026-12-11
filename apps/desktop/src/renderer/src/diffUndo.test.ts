@@ -88,6 +88,27 @@ describe('permission of a file undo', () => {
       reason: null,
     });
   });
+
+  it('refuses a conflicted path before every other rule', () => {
+    const reason = 'Resolve the conflict before undoing this file';
+    expect(fileUndoPermission({ conflict: true, untracked: true, hasHead: true })).toEqual({
+      allowed: false,
+      reason,
+    });
+    // The conflict wins over the untracked and the unborn-branch rules too.
+    expect(fileUndoPermission({ conflict: true, untracked: false, hasHead: false })).toEqual({
+      allowed: false,
+      reason,
+    });
+    expect(fileUndoPermission({ conflict: true, untracked: false, hasHead: true })).toEqual({
+      allowed: false,
+      reason,
+    });
+  });
+
+  it('takes a missing conflict flag as not conflicted', () => {
+    expect(fileUndoPermission({ untracked: false, hasHead: true }).allowed).toBe(true);
+  });
 });
 
 describe('counts of a whole-comparison undo', () => {

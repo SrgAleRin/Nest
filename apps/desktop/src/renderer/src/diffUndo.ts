@@ -35,11 +35,19 @@ export interface UndoPermission {
  * An untracked file is deleted even without HEAD; a tracked one needs HEAD to
  * restore from, so an unborn branch asks for an unstage first — the wording
  * `sourceControl.ts` already uses for the same situation.
+ *
+ * A conflicted path is refused before either rule: `git restore` on an unmerged
+ * path exits 0 and silently resolves the conflict, wiping both sides.
  */
 export function fileUndoPermission(input: {
+  /** The status marks this path as unmerged (conflicted). */
+  conflict?: boolean;
   untracked: boolean;
   hasHead: boolean;
 }): UndoPermission {
+  if (input.conflict === true) {
+    return { allowed: false, reason: 'Resolve the conflict before undoing this file' };
+  }
   if (input.untracked) return { allowed: true, reason: null };
   if (!input.hasHead) {
     return {

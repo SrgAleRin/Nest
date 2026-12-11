@@ -585,10 +585,12 @@ function WorkingDiffPanel({
   const undoAllCount = undoAll.files + undoAll.untracked;
   /** Untracked paths of the status, what a per-file undo would delete from disk. */
   const untrackedPaths = useMemo(
-    () =>
-      new Set(
-        (statusFiles ?? []).filter((file) => file.untracked).map((file) => file.path),
-      ),
+    () => new Set((statusFiles ?? []).filter((file) => file.untracked).map((file) => file.path)),
+    [statusFiles],
+  );
+  /** Unmerged paths of the status; a per-file undo must never touch one. */
+  const conflictedPaths = useMemo(
+    () => new Set((statusFiles ?? []).filter((file) => file.conflict).map((file) => file.path)),
     [statusFiles],
   );
   // Core refuses a HEAD-less undo of tracked files with `no_head`, so the
@@ -1575,9 +1577,18 @@ function WorkingDiffPanel({
     return diffDrafts.getEntry(task.id, file.path, editableMode).dirty;
   }
 
+  /** The status entry of a path as of the latest status tick, `undefined` if absent. */
+  function liveStatusFileOf(path: string): GitFile | undefined {
+    return statusFilesRef.current?.find((file) => file.path === path);
+  }
+
   /** Whether an undo of this row may run, and the reason when it may not. */
   function undoPermissionOf(file: DiffFile): UndoPermission {
-    return fileUndoPermission({ untracked: untrackedPaths.has(file.path), hasHead });
+    return fileUndoPermission({
+      conflict: conflictedPaths.has(file.path),
+      untracked: untrackedPaths.has(file.path),
+      hasHead,
+    });
   }
 
   /** Confirms an undo of one file row; the block confirmation closes. */
@@ -1597,7 +1608,8 @@ function WorkingDiffPanel({
   /**
    * Runs the confirmed undo. A dirty draft of the file (or of the whole task)
    * is dropped first: the editor must not keep text for a file that was just
-   * restored.
+   * restored. A path that became conflicted after the confirmation opened is
+   * refused here, because `git restore` would silently resolve the conflict.
    */
   async function runUndo(): Promise<void> {
     if (!task || !undo || busy) return;
@@ -1608,6 +1620,10 @@ function WorkingDiffPanel({
     try {
       if (wanted.kind === 'file') {
         const { file } = wanted;
+        if (liveStatusFileOf(file.path)?.conflict === true) {
+          onNotify('error', 'Resolve the conflict before undoing this file');
+          return;
+        }
         if (hasDirtyDraft(file) && editableMode !== null) {
           diffDrafts.discardDraft(taskId, file.path, editableMode);
         }
@@ -1628,9 +1644,9 @@ function WorkingDiffPanel({
       invalidateDiff(taskId);
       const skipped =
         result.skippedConflicts > 0
-          ? `; ${result.skippedConflicts} conflicted file(s) left untouched`
+          ? `; ${countedNoun(result.skippedConflicts, 'conflicted file')} left untouched`
           : '';
-      onNotify('info', `Undid changes in ${result.discarded} file(s)${skipped}`);
+      onNotify('info', `Undid changes in ${countedNoun(result.discarded, 'file')}${skipped}`);
     } catch (error) {
       onNotify('error', errorMessage(error));
     } finally {
@@ -2265,6 +2281,14 @@ function WorkingDiffPanel({
       {ask.dialog !== null ? <AskAgentDialog {...ask.dialog} /> : null}
     </div>
   );
+}
+
+/**
+ * A notice of an undo that covers a number of files: `1 file`, `3 files`. The
+ * `file(s)` marker is the wording this panel must never print.
+ */
+export function countedNoun(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
 
 /**

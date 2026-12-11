@@ -14,6 +14,7 @@ import {
   buildRows,
   clearDiffSelection,
   CommentThread,
+  countedNoun,
   DiffFileHeader,
   DiffHead,
   DiffLineContent,
@@ -26,6 +27,7 @@ import {
   type HistoryAskTargets,
 } from './DiffPanel';
 import type { NotesCounts } from '../commentPlacement';
+import { fileUndoPermission } from '../diffUndo';
 import type { DiffRequest } from '../diffTarget';
 import {
   clampPreviewLine,
@@ -634,6 +636,34 @@ describe('DiffFileHeader undo action', () => {
     );
     expect(html).not.toContain('disabled=""');
     expect(html).toContain('Undo every change of this file');
+  });
+
+  it('disables the button of a conflicted path with the conflict reason', () => {
+    const html = renderToStaticMarkup(
+      createElement(DiffFileHeader, {
+        file,
+        mode: 'both',
+        onUndoFile: () => undefined,
+        undoPermission: fileUndoPermission({
+          conflict: true,
+          untracked: false,
+          hasHead: true,
+        }),
+      }),
+    );
+    expect(undoTag(html)).toContain('disabled=""');
+    expect(undoTag(html)).toContain('title="Resolve the conflict before undoing this file"');
+  });
+});
+
+describe('undo notices', () => {
+  it('speaks of one and of many files without a plural marker', () => {
+    expect(countedNoun(0, 'file')).toBe('0 files');
+    expect(countedNoun(1, 'file')).toBe('1 file');
+    expect(countedNoun(3, 'file')).toBe('3 files');
+    expect(countedNoun(1, 'conflicted file')).toBe('1 conflicted file');
+    expect(countedNoun(2, 'conflicted file')).toBe('2 conflicted files');
+    expect(countedNoun(2, 'file')).not.toContain('(s)');
   });
 });
 
