@@ -130,7 +130,6 @@ export interface FilesPanelViewProps {
   collapseAllNonce?: number;
   revealTarget?: { nonce: number; path: string } | null;
   onRevealHandled?: (nonce: number) => void;
-  truncated?: boolean;
   onOpenFile: (target: FilePreviewTarget) => void;
   /**
    * The scrolling element of the tree, owned by the wrapper. A large listing
@@ -277,7 +276,7 @@ export function FilesPanel({
   }
 
   const storageKey = filesExpandedStorageKey(task.id, inspectedRef);
-  const shared: Omit<FilesPanelViewProps, 'files' | 'count' | 'truncated'> = {
+  const shared: Omit<FilesPanelViewProps, 'files' | 'count'> = {
     loading,
     filter,
     onFilterChange: setFilter,
@@ -306,12 +305,7 @@ export function FilesPanel({
   }
 
   return (
-    <FilesPanelView
-      {...shared}
-      files={filteredFiles}
-      count={list.files.length}
-      truncated={list.truncated}
-    />
+    <FilesPanelView {...shared} files={filteredFiles} count={list.files.length} />
   );
 }
 
@@ -339,7 +333,6 @@ export function FilesPanelView({
   collapseAllNonce = 0,
   revealTarget = null,
   onRevealHandled,
-  truncated = false,
   onOpenFile,
   scrollRef,
 }: FilesPanelViewProps) {
@@ -436,12 +429,6 @@ export function FilesPanelView({
         </ErrorState>
       ) : (
         <>
-          {truncated ? (
-            <div className="files-note">
-              Only the first {count ?? files.length} files are listed.
-            </div>
-          ) : null}
-
           <div className="files-scroll" ref={scrollRef}>
             {emptyState ?? (
               <FileTree

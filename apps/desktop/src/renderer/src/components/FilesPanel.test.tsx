@@ -65,7 +65,6 @@ function file(path: string): WorkspaceFile {
 function listing(paths: number): WorkspaceFiles {
   return {
     files: Array.from({ length: paths }, (_, index) => file(`src/file-${index}.ts`)),
-    truncated: false,
   };
 }
 
@@ -459,20 +458,6 @@ describe('files panel with a full listing', () => {
     expect(html).toContain('data-testid="files-count"');
     expect(html).toContain('>120000 files</span>');
     expect(html).toContain('placeholder="Filter files… (120000)"');
-
-    // The truncation note stays while the contract still reports it, and it
-    // names the same real total.
-    const truncated = renderToStaticMarkup(
-      <FilesPanelView
-        {...viewProps({
-          files,
-          count: files.length,
-          truncated: true,
-          scrollRef: { current: null },
-        })}
-      />,
-    );
-    expect(truncated).toContain('Only the first 120000 files are listed.');
 
     // A filter narrows the rows but never the total.
     const filtered = renderToStaticMarkup(

@@ -1037,10 +1037,14 @@ occupied by another worktree.
 **Changes and comparisons in the list.** `Source Control` shows changes as a tree (collapsible
 directories, single chains collapse: `apps/desktop/src/main`) or as a flat list. The tree is built in the
 renderer (`fileTree.ts`, no core requests) from the flat paths of `git status`/`git diff`/`files.list`,
-so it works the same for changes, a commit, a branch comparison and project files. `Files` shows tracked
-and untracked files without ignored ones (`git ls-files --cached --others --exclude-standard`, limit
-5000); a click opens a read-only preview (the first 512 KB, binary ones without text) with Shiki
-highlighting, and the path is checked for belonging to the workspace. `Compare` is a three-dot
+so it works the same for changes, a commit, a branch comparison and project files. `Files` shows every
+tracked and untracked file without ignored ones, with no cap: one
+`git ls-files -z --stage --cached --others --exclude-standard` read, where a conflicted path printed
+once per index stage is folded into one entry, a submodule gitlink (mode `160000`) and a nested
+repository directory are dropped because neither is a file, and a revision is read with
+`git ls-tree -r -z` keeping only blobs. A click opens a read-only preview (the first 512 KB, binary
+ones without text) with Shiki highlighting, and the path is checked for belonging to the workspace.
+`Compare` is a three-dot
 `base...head` comparison (like a PR): commits missing in the base and files changed relative to the merge
 base; by default the base is the upstream of the current branch, then `origin/HEAD`, then `origin/main`,
 then `main`.

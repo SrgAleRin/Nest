@@ -22,8 +22,6 @@ export type WorkspaceFile = z.infer<typeof WorkspaceFileSchema>;
 
 export const WorkspaceFilesSchema = z.object({
   files: z.array(WorkspaceFileSchema),
-  /** True when the workspace has more files than the panel lists. */
-  truncated: z.boolean(),
 });
 export type WorkspaceFiles = z.infer<typeof WorkspaceFilesSchema>;
 

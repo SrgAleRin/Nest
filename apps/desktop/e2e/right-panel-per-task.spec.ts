@@ -102,10 +102,15 @@ test('the section, the compare pair and the branches view belong to the task', a
   // The checkout task compares `main` with `feature` and leaves it there.
   await selectCheckout(page);
   await openCompare(page);
-  const pickers = page.locator('.compare-picker select');
+  const pickers = page.locator('.compare-picker .compare-ref-input');
   await expect(pickers).toHaveCount(2);
   await expect(page.locator('.compare-summary')).toContainText('↑ 0');
-  await pickers.nth(1).selectOption('feature');
+  // The head picker is a searchable combobox: typing filters, Enter commits.
+  const head = page.getByRole('combobox', { name: 'Head' });
+  await head.click();
+  await head.fill('feature');
+  await head.press('Enter');
+  await expect(head).toHaveValue('feature');
   await expect(page.locator('.compare-summary')).toContainText('↑ 1');
   await expect(page.locator('.compare-commits')).toContainText('feat: follow-up');
 

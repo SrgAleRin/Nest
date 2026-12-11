@@ -105,7 +105,7 @@ describe('files view store', () => {
 
 describe('files view listing cache', () => {
   function listing(...paths: string[]): WorkspaceFiles {
-    return { files: paths.map((path) => ({ path })), truncated: false };
+    return { files: paths.map((path) => ({ path })) };
   }
 
   it('starts empty and answers a miss with null', () => {

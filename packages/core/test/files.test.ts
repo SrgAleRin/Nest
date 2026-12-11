@@ -95,7 +95,6 @@ describe('workspace files', () => {
     expect(paths).not.toContain('ignored.txt');
     // Sorted by codepoint, the order the renderer's tree rebuilds from anyway.
     expect(paths).toEqual([...paths].sort());
-    expect(result.truncated).toBe(false);
   });
 
   it('reads a text file with its size', async () => {
@@ -248,9 +247,9 @@ describe('worktree listing records', () => {
   });
 });
 
-// The listing defects and the cap share one workspace, so these tests build on
-// each other and run after every test above, in this order. The cap comes last:
-// a truncated listing would hide the bogus rows the earlier tests look for.
+// The listing defects and the bulk listing share one workspace, so these tests
+// build on each other and run after every test above, in this order. The bulk
+// test comes last: thousands of extra paths would only slow the earlier ones.
 describe('a wide workspace', () => {
   it('does not list a nested repository directory', async () => {
     const nested = path.join(repoPath, 'nested-repo');
@@ -339,7 +338,6 @@ describe('a wide workspace', () => {
     const paths = result.files.map((file) => file.path);
 
     expect(created).toHaveLength(BULK_FILES);
-    expect(result.truncated).toBe(false);
     expect(paths).toHaveLength(before.files.length + BULK_FILES);
     expect(new Set(paths).size).toBe(paths.length);
     const listed = new Set(paths);

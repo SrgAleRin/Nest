@@ -53,7 +53,7 @@ export class FilesService {
 
     const files: WorkspaceFile[] = paths.map((filePath) => ({ path: filePath }));
     files.sort(comparePath);
-    return { files, truncated: false };
+    return { files };
   }
 
   /** UTF-8 preview of one workspace file; binary files return an empty text. */
