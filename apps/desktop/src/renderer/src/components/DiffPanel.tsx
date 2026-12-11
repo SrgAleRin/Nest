@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import type { Virtualizer } from '@tanstack/react-virtual';
-import { DEFAULT_DIFF_MODE } from '@nest/shared';
+import { commentAnchorLabel, DEFAULT_DIFF_MODE } from '@nest/shared';
 import type {
   CommentBulkAction,
   CommentSide,
@@ -209,6 +209,12 @@ interface ComposerState {
   side: CommentSide;
   /** The row was the staged side of a mixed view, which decides its anchor. */
   staged: boolean;
+  /**
+   * Whether the draft is about one line of the patch or about the whole file.
+   * A file note keeps the sentinel row `1` of the new side and is drawn under
+   * the header of its file instead of under a line.
+   */
+  scope: 'line' | 'file';
 }
 
 export type DiffRow =
@@ -764,9 +770,31 @@ function WorkingDiffPanel({
     () =>
       inPlacePath === null
         ? []
-        : visibleInlineComments(placedComments).filter((item) => item.filePath === inPlacePath),
+        : visibleInlineComments(placedComments).filter(
+            (item) => item.scope === 'line' && item.filePath === inPlacePath,
+          ),
     [placedComments, inPlacePath],
   );
+  /**
+   * Open notes about the whole file of the in-place editor. They are never
+   * handed to the editor: the block above it draws them.
+   */
+  const inPlaceFileNotes = useMemo(
+    () =>
+      inPlacePath === null
+        ? []
+        : placedComments.filter(
+            (item) =>
+              item.scope === 'file' &&
+              item.placement.kind === 'file' &&
+              item.status === 'open' &&
+              item.filePath === inPlacePath,
+          ),
+    [placedComments, inPlacePath],
+  );
+  /** The open file composer of the in-place view, drawn above its editor. */
+  const inPlaceFileComposer =
+    composer?.scope === 'file' && composer.filePath === inPlacePath ? composer : null;
 
   /**
    * The files of the `All files` list that draw their own lines: one in-place
@@ -881,6 +909,7 @@ function WorkingDiffPanel({
         composer,
         targetPath !== null,
         inPlaceKeyOf,
+        placedComments.filter((item) => item.placement.kind === 'file' && item.status === 'open'),
       ),
     [shownDiff, placedComments, composer, targetPath, inPlaceKeyOf],
   );
@@ -972,6 +1001,12 @@ function WorkingDiffPanel({
     const comment = placedComments.find((item) => item.id === focusCommentId);
     if (comment === undefined) {
       if (!loading) setFocusCommentId(null);
+      return;
+    }
+    // A file note has no line to scroll to: its thread is drawn above the
+    // editor, so clearing the request is all that is left to do.
+    if (comment.scope === 'file') {
+      setFocusCommentId(null);
       return;
     }
     if (comment.placement.kind !== 'inline' || comment.filePath !== inPlacePath) {
@@ -1119,9 +1154,28 @@ function WorkingDiffPanel({
         endLine: lineNumber,
         side,
         staged: file.staged,
+        scope: 'line',
       };
     });
     if (!extend) setDraft('');
+  }
+
+  /**
+   * Opens a draft note about the whole file: the anchor is the header row, not
+   * a line. One composer at a time, so a file note replaces an open line note.
+   */
+  function openComposerForFile(file: DiffFile): void {
+    const id = (composerSeq.current += 1);
+    setComposer({
+      filePath: file.path,
+      id,
+      line: 1,
+      endLine: 1,
+      side: 'new',
+      staged: file.staged,
+      scope: 'file',
+    });
+    setDraft('');
   }
 
   function openComposer(file: DiffFile, line: DiffLine, extend: boolean): void {
@@ -1137,6 +1191,23 @@ function WorkingDiffPanel({
     if (!task || !composer || !text) return;
     setBusy(true);
     try {
+      if (composer.scope === 'file') {
+        // A file note carries no anchor at all: core fills in the sentinel row
+        // and the note is placed under the header of its file in this view.
+        const comment = await client.invoke('comments.create', {
+          taskId: task.id,
+          filePath: composer.filePath,
+          scope: 'file',
+          body: text,
+        });
+        const added: CommentView = { ...comment, placement: { kind: 'file' } };
+        commentsEpoch.current += 1;
+        setComments((prev) => [...prev, added]);
+        diffCache.updateWorkingComments(task.id, (prev) => [...prev, added]);
+        setComposer(null);
+        setDraft('');
+        return;
+      }
       const comment = await client.invoke('comments.create', {
         taskId: task.id,
         filePath: composer.filePath,
@@ -1523,6 +1594,7 @@ function WorkingDiffPanel({
               busy={busy}
               onStage={(action) => void changeStage(row.file, action)}
               onOpenFile={openDiffFile(row.file, firstDiffLine(row.file))}
+              onAddNote={() => openComposerForFile(row.file)}
               editToggle={
                 hasEditToggle(row.file)
                   ? {
@@ -1555,11 +1627,14 @@ function WorkingDiffPanel({
             showWhitespace={showWhitespace}
             comments={placedComments.filter(
               (comment) =>
+                comment.scope === 'line' &&
                 comment.filePath === row.file.path &&
                 comment.placement.kind === 'inline' &&
                 comment.status === 'open',
             )}
-            composer={composer?.filePath === row.file.path ? composer : null}
+            composer={
+              composer?.scope === 'line' && composer.filePath === row.file.path ? composer : null
+            }
             commentCallbacks={{
               activeSessionTitle: activeSession?.title ?? null,
               busy,
@@ -1685,42 +1760,14 @@ function WorkingDiffPanel({
         );
       case 'composer':
         return (
-          <div className="comment-composer">
-            <div className="comment-composer-head">
-              {row.composer.filePath}:{formatRange(row.composer)}{' '}
-              <span className="muted">({row.composer.side} line)</span>
-            </div>
-            <textarea
-              autoFocus
-              rows={3}
-              value={draft}
-              placeholder="Leave a review note…"
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-                  event.preventDefault();
-                  void addComment();
-                }
-                if (event.key === 'Escape') setComposer(null);
-              }}
-            />
-            <div className="comment-composer-hint">
-              Shift+click another + to extend the range; Esc cancels.
-            </div>
-            <div className="comment-composer-actions">
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy || !draft.trim()}
-                onClick={() => void addComment()}
-              >
-                Add comment
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setComposer(null)}>
-                Cancel
-              </Button>
-            </div>
-          </div>
+          <DiffNoteComposer
+            composer={row.composer}
+            draft={draft}
+            busy={busy}
+            onDraft={setDraft}
+            onSubmit={() => void addComment()}
+            onCancel={() => setComposer(null)}
+          />
         );
       default:
         return null;
@@ -1836,6 +1883,7 @@ function WorkingDiffPanel({
           busy={busy}
           onStage={(action) => void changeStage(inPlace.file, action)}
           onOpenFile={openInPlaceFile(inPlace.file)}
+          onAddNote={() => openComposerForFile(inPlace.file)}
         />
       ) : unsupportedNotice !== null && unsupportedNotice.key === targetFileKey ? (
         <div className="diff-unsupported-note" role="status">
@@ -1847,6 +1895,40 @@ function WorkingDiffPanel({
         <div className="diff-body-main">
           {inPlace !== null ? (
             <>
+              {/*
+               * Notes about the whole file belong to its header, not to a line:
+               * the editor never sees them.
+               */}
+              {inPlaceFileNotes.length > 0 || inPlaceFileComposer !== null ? (
+                <div className="diff-file-notes" data-testid="diff-file-notes">
+                  {inPlaceFileNotes.map((comment) => (
+                    <CommentThread
+                      key={comment.id}
+                      comment={comment}
+                      activeSession={activeSession}
+                      busy={busy}
+                      onSend={() => void sendComments([comment])}
+                      onResolve={() =>
+                        void updateComment(comment, {
+                          status: comment.status === 'resolved' ? 'open' : 'resolved',
+                        })
+                      }
+                      onSaveEdit={(body) => void updateComment(comment, { body })}
+                      onDelete={() => void removeComment(comment)}
+                    />
+                  ))}
+                  {inPlaceFileComposer !== null ? (
+                    <DiffNoteComposer
+                      composer={inPlaceFileComposer}
+                      draft={draft}
+                      busy={busy}
+                      onDraft={setDraft}
+                      onSubmit={() => void addComment()}
+                      onCancel={() => setComposer(null)}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
               <div className="diff-cm-wrap">
                 <CodeMirrorDiffEditor
                   key={targetFileKey}
@@ -1861,7 +1943,11 @@ function WorkingDiffPanel({
                   refreshKey={refreshKey}
                   showWhitespace={showWhitespace}
                   comments={inPlaceComments}
-                  composer={composer?.filePath === inPlace.file.path ? composer : null}
+                  composer={
+                    composer?.scope === 'line' && composer.filePath === inPlace.file.path
+                      ? composer
+                      : null
+                  }
                   commentCallbacks={{
                     activeSessionTitle: activeSession?.title ?? null,
                     busy,
@@ -2309,6 +2395,7 @@ export function DiffFileHeader({
   onStage,
   onAskAgent,
   onOpenFile,
+  onAddNote,
   editToggle,
 }: {
   file: DiffFile;
@@ -2320,6 +2407,8 @@ export function DiffFileHeader({
   onAskAgent?: (() => void) | undefined;
   /** Opens this file and positions the Files tree on it. */
   onOpenFile?: (() => void) | undefined;
+  /** Starts a draft note about the whole file rather than one of its lines. */
+  onAddNote?: (() => void) | undefined;
   /**
    * A large editable file of the `All files` list: the header is the only place
    * that says whether its in-place editor or the plain diff is drawn.
@@ -2361,6 +2450,20 @@ export function DiffFileHeader({
           onClick={onOpenFile}
         >
           <FileTextIcon size={11} /> Open file
+        </button>
+      ) : null}
+      {onAddNote ? (
+        <button
+          type="button"
+          className="mini-btn diff-file-note-btn"
+          data-testid="diff-file-note"
+          data-path={file.path}
+          title={`Add a note on the whole file ${file.path}`}
+          aria-label={`Add a note on ${file.path}`}
+          disabled={busy}
+          onClick={onAddNote}
+        >
+          <PlusIcon size={11} /> Note
         </button>
       ) : null}
       {action && onStage ? (
@@ -2452,7 +2555,7 @@ export function CommentThread({
       <div className="comment-head">
         <span className={`comment-status ${comment.status}`}>{comment.status}</span>
         <span className="comment-anchor">
-          {comment.filePath}:{formatRange(comment)}
+          {commentAnchorLabel(comment)}
         </span>
         {sent !== null ? (
           <span className="comment-sent-badge" title={`Sent at ${comment.sentAt}`}>
@@ -2531,7 +2634,69 @@ export function CommentThread({
   );
 }
 
-function buildRows(
+/**
+ * The draft-note box of a patch row and of the file block above the in-place
+ * editor. One component, so a line note and a note about the whole file read,
+ * key and behave the same on both surfaces.
+ */
+function DiffNoteComposer({
+  composer,
+  draft,
+  busy,
+  onDraft,
+  onSubmit,
+  onCancel,
+}: {
+  composer: ComposerState;
+  draft: string;
+  busy: boolean;
+  onDraft: (value: string) => void;
+  onSubmit: () => void;
+  onCancel: () => void;
+}) {
+  const fileScope = composer.scope === 'file';
+  return (
+    <div className="comment-composer" data-testid={fileScope ? 'diff-file-composer' : undefined}>
+      <div className="comment-composer-head">
+        {fileScope ? (
+          commentAnchorLabel(composer)
+        ) : (
+          <>
+            {commentAnchorLabel(composer)}{' '}
+            <span className="muted">({composer.side} line)</span>
+          </>
+        )}
+      </div>
+      <textarea
+        autoFocus
+        rows={3}
+        value={draft}
+        placeholder="Leave a review note…"
+        onChange={(event) => onDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+            event.preventDefault();
+            onSubmit();
+          }
+          if (event.key === 'Escape') onCancel();
+        }}
+      />
+      <div className="comment-composer-hint">
+        {fileScope ? 'Esc cancels.' : 'Shift+click another + to extend the range; Esc cancels.'}
+      </div>
+      <div className="comment-composer-actions">
+        <Button size="sm" variant="primary" disabled={busy || !draft.trim()} onClick={onSubmit}>
+          Add comment
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function buildRows(
   diff: GitDiff | null,
   comments: CommentView[],
   composer: ComposerState | null,
@@ -2542,16 +2707,22 @@ function buildRows(
    * editor, so the list keeps only its header and that one row.
    */
   inPlaceKey?: (file: DiffFile) => string | null,
+  /**
+   * Notes about a whole file: they are drawn once, right under the header of
+   * their file, never on a line. A file note cannot be inline or stale.
+   */
+  fileNotes: readonly ReviewComment[] = [],
 ): DiffRow[] {
   if (!diff) return [];
 
   // Core already decided where each note belongs in this view; the panel only
   // draws the ones that matched a row or lost their text. Off-patch notes live
-  // in their own area and never disappear.
+  // in their own area and never disappear, and file notes are passed apart.
   const byAnchor = new Map<string, ReviewComment[]>();
   const staleByFile = new Map<string, ReviewComment[]>();
   for (const comment of comments) {
     if (comment.placement.kind === 'outside') continue;
+    if (comment.placement.kind === 'file') continue;
     if (comment.placement.kind === 'stale') {
       const stale = staleByFile.get(comment.filePath);
       if (stale) stale.push(comment);
@@ -2565,8 +2736,23 @@ function buildRows(
   }
 
   const rows: DiffRow[] = [];
+  /** Paths that already drew their file notes and file composer row. */
+  const drawnFilePaths = new Set<string>();
   diff.files.forEach((file, fileIndex) => {
     rows.push({ kind: 'file', key: `file:${fileIndex}`, file });
+
+    // A note about the whole file hangs off its header, and `both` mode can
+    // list one path twice (staged and unstaged): it is drawn only once.
+    if (!drawnFilePaths.has(file.path)) {
+      drawnFilePaths.add(file.path);
+      for (const comment of fileNotes) {
+        if (comment.filePath !== file.path) continue;
+        rows.push({ kind: 'comment', key: `file-comment:${comment.id}`, comment });
+      }
+      if (composer?.scope === 'file' && composer.filePath === file.path) {
+        rows.push({ kind: 'composer', key: `file-composer:${fileIndex}`, composer });
+      }
+    }
 
     // Comments whose anchor text disappeared are shown at the top of their
     // file, because there is no line left to attach them to.
@@ -2617,6 +2803,7 @@ function buildRows(
 
         if (
           composer &&
+          composer.scope === 'line' &&
           composer.filePath === file.path &&
           composer.side === side &&
           composer.endLine === anchor
@@ -2917,10 +3104,6 @@ function embeddedFileKeys(
     keys.add(rowFileKey(file));
   }
   return keys;
-}
-
-function formatRange(value: { line: number; endLine: number }): string {
-  return value.endLine > value.line ? `${value.line}-${value.endLine}` : `${value.line}`;
 }
 
 function estimateRowSize(row: DiffRow): number {
