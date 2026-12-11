@@ -533,10 +533,7 @@ export function openNoteNavigation(
 
 /** Notes the diff draws inline: resolved ones leave the rows once they are closed. */
 export function visibleInlineComments(comments: readonly CommentView[]): CommentView[] {
-  return comments.filter(
-    (comment) =>
-      comment.placement.kind === 'inline' && comment.scope === 'line' && comment.status === 'open',
-  );
+  return comments.filter((comment) => comment.status === 'open' && comment.scope === 'line');
 }
 
 /**

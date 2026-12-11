@@ -596,13 +596,18 @@ describe('visibleInlineComments', () => {
     expect(visibleInlineComments([])).toEqual([]);
   });
 
-  it('keeps only open line notes that sit on a visible row', () => {
+  it('keeps open line notes of every placement and drops file notes', () => {
     const comments = [
       fresh({ id: 'inline' }),
+      comment({ id: 'stale', placement: { kind: 'stale' }, stale: true }),
       outside('not_in_patch', { id: 'off-patch' }),
       fileNote({ id: 'file' }),
     ];
-    expect(visibleInlineComments(comments).map((item) => item.id)).toEqual(['inline']);
+    expect(visibleInlineComments(comments).map((item) => item.id)).toEqual([
+      'inline',
+      'stale',
+      'off-patch',
+    ]);
   });
 });
 

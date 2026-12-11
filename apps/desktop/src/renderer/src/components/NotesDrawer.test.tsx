@@ -148,7 +148,7 @@ describe('notes drawer badges', () => {
 });
 
 describe('notes drawer file notes', () => {
-  it('marks a whole-file note with its path and a File badge', () => {
+  it('shows a compact anchor for a line note and Whole file for a file note', () => {
     const html = render({
       comments: [
         comment({
@@ -158,18 +158,18 @@ describe('notes drawer file notes', () => {
           endLine: 1,
           placement: { kind: 'file' },
         }),
-        comment({ id: 'line', placement: { kind: 'inline' } }),
+        comment({ id: 'line', line: 41, endLine: 41, placement: { kind: 'inline' } }),
       ],
     });
 
     const fileCard = card(html, 'file');
-    expect(fileCard).toContain('src/a.ts (file)');
-    expect(fileCard).toContain('note-scope-badge');
-    expect(fileCard).toContain('>File</span>');
+    expect(fileCard).toContain('Whole file');
+    expect(fileCard).not.toContain('L1');
 
     const lineCard = card(html, 'line');
+    expect(lineCard).toContain('L41');
     expect(lineCard).not.toContain('note-scope-badge');
-    expect(lineCard).not.toContain('(file)');
+    expect(lineCard).not.toContain('Whole file');
   });
 });
 

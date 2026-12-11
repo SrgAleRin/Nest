@@ -312,7 +312,10 @@ function DrawerNoteCard({
   const workflow = noteWorkflowBadge(comment);
   const relevance = noteRelevanceBadge(comment);
   const stray = isStrayNote(comment);
-  const anchor = commentAnchorLabel(comment);
+  const anchorTitle = commentAnchorLabel(comment);
+  const range =
+    comment.endLine > comment.line ? `${comment.line}-${comment.endLine}` : `${comment.line}`;
+  const anchorText = comment.scope === 'file' ? 'Whole file' : `L${range}`;
 
   const modifiers = [
     comment.status === 'resolved' ? ' resolved' : '',
@@ -345,12 +348,11 @@ function DrawerNoteCard({
           type="button"
           className="notes-card-anchor"
           onClick={onOpen}
-          title={`Jump to ${anchor}`}
+          title={`Jump to ${anchorTitle}`}
         >
-          {anchor}
+          {anchorText}
           {comment.side === 'old' ? ' (old)' : ''}
         </button>
-        {comment.scope === 'file' ? <span className="note-scope-badge">File</span> : null}
       </div>
 
       {comment.excerpt ? <pre className="notes-card-excerpt">{comment.excerpt}</pre> : null}
