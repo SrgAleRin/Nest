@@ -10,6 +10,7 @@ import {
   batchSendSummary,
   countNotes,
   defaultNotesTab,
+  fileComments,
   filterNotesByTab,
   groupNotesByFile,
   groupOutsideComments,
@@ -595,9 +596,69 @@ describe('visibleInlineComments', () => {
     expect(visibleInlineComments([])).toEqual([]);
   });
 
-  it('keeps the open rows of the diff, whatever their placement', () => {
-    const comments = [fresh({ id: 'inline' }), outside('not_in_patch', { id: 'off-patch' })];
-    expect(visibleInlineComments(comments).map((item) => item.id)).toEqual(['inline', 'off-patch']);
+  it('keeps only open line notes that sit on a visible row', () => {
+    const comments = [
+      fresh({ id: 'inline' }),
+      outside('not_in_patch', { id: 'off-patch' }),
+      fileNote({ id: 'file' }),
+    ];
+    expect(visibleInlineComments(comments).map((item) => item.id)).toEqual(['inline']);
+  });
+});
+
+/** An open note about a whole file: sentinel line and `file` placement. */
+function fileNote(patch: Partial<CommentView> & NoteSendFields = {}): NoteView {
+  return comment({
+    line: 1,
+    endLine: 1,
+    scope: 'file',
+    placement: { kind: 'file' },
+    excerpt: null,
+    ...patch,
+  });
+}
+
+describe('whole-file notes', () => {
+  it('keeps file notes out of the inline rows and returns them from fileComments', () => {
+    const comments = [
+      fresh({ id: 'inline' }),
+      fileNote({ id: 'file' }),
+      fileNote({ id: 'file-resolved', status: 'resolved' }),
+    ];
+    expect(inlineComments(comments).map((item) => item.id)).toEqual(['inline']);
+    expect(fileComments(comments).map((item) => item.id)).toEqual(['file']);
+  });
+
+  it('draws no relevance badge for a file note on the patch', () => {
+    expect(noteRelevanceBadge(fileNote())).toBeNull();
+  });
+
+  it('puts file notes before line notes inside an outside group', () => {
+    const sections = groupOutsideComments([
+      outside('staged', { id: 'line', line: 4 }),
+      comment({
+        id: 'file',
+        scope: 'file',
+        line: 1,
+        endLine: 1,
+        placement: { kind: 'outside', reason: 'staged' },
+      }),
+    ]);
+    expect(sections[0]?.comments.map((item) => item.id)).toEqual(['file', 'line']);
+  });
+
+  it('puts file notes before line notes inside a file group', () => {
+    const groups = groupNotesByFile(
+      [fresh({ id: 'line', line: 4 }), fileNote({ id: 'file' })],
+      null,
+    );
+    expect(groups[0]?.comments.map((item) => item.id)).toEqual(['file', 'line']);
+  });
+
+  it('counts a file note like any other note', () => {
+    const comments = [fresh({ id: 'inline' }), fileNote({ id: 'file' })];
+    expect(countNotes(comments)).toMatchObject({ total: 2, open: 2, unsent: 2 });
+    expect(filterNotesByTab(comments, 'open').map((item) => item.id)).toEqual(['inline', 'file']);
   });
 });
 

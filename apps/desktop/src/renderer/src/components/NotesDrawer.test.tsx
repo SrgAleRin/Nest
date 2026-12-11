@@ -147,6 +147,32 @@ describe('notes drawer badges', () => {
   });
 });
 
+describe('notes drawer file notes', () => {
+  it('marks a whole-file note with its path and a File badge', () => {
+    const html = render({
+      comments: [
+        comment({
+          id: 'file',
+          scope: 'file',
+          line: 1,
+          endLine: 1,
+          placement: { kind: 'file' },
+        }),
+        comment({ id: 'line', placement: { kind: 'inline' } }),
+      ],
+    });
+
+    const fileCard = card(html, 'file');
+    expect(fileCard).toContain('src/a.ts (file)');
+    expect(fileCard).toContain('note-scope-badge');
+    expect(fileCard).toContain('>File</span>');
+
+    const lineCard = card(html, 'line');
+    expect(lineCard).not.toContain('note-scope-badge');
+    expect(lineCard).not.toContain('(file)');
+  });
+});
+
 describe('notes drawer file groups', () => {
   it('groups by file, pins the current file first and marks it Current', () => {
     const html = render({
