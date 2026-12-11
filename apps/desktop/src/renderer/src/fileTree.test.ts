@@ -104,6 +104,16 @@ describe('filterFileEntries', () => {
     const filtered = filterFileEntries(entries, '');
     expect(filtered).not.toBe(entries);
   });
+
+  it('re-matches an entry whose path changes between calls', () => {
+    // The filter memoizes each entry's lower-cased path, so a reused object with
+    // a new path must not keep matching its old one.
+    const reused = entry('src/main/index.ts');
+    expect(filterFileEntries([reused], 'main')).toHaveLength(1);
+    reused.path = 'docs/readme.md';
+    expect(filterFileEntries([reused], 'main')).toHaveLength(0);
+    expect(filterFileEntries([reused], 'README')).toEqual([reused]);
+  });
 });
 
 describe('flattenFileTree', () => {
@@ -232,6 +242,86 @@ describe('flattenFileTree', () => {
     // benchmark. The old per-call collator and the recursive flattening were
     // both well inside it.
     expect(elapsed).toBeLessThan(2000);
+  });
+});
+
+describe('huge listing (100_000 paths across ~2_000 directories)', () => {
+  // A wide listing is the shape `files.list` is about to deliver once it stops
+  // capping at 5000 paths. Two thousand directories each holding fifty files is
+  // enough to expose quadratic work in any of the tree helpers.
+  const DIR_COUNT = 2_000;
+  const FILE_COUNT = 100_000;
+  // A generous budget: it only has to catch a regression to quadratic behaviour,
+  // never to measure the machine. Linear passes land in tens of milliseconds.
+  const BUDGET_MS = 3_000;
+
+  const listing = (): Entry[] =>
+    Array.from({ length: FILE_COUNT }, (_, index) =>
+      entry(`pkg-${index % DIR_COUNT}/file-${index}.ts`),
+    );
+
+  const countTreeFiles = (nodes: TreeNode<Entry>[]): number => {
+    let total = 0;
+    for (const node of nodes) {
+      total += node.kind === 'file' ? 1 : countTreeFiles(node.children);
+    }
+    return total;
+  };
+
+  it('builds the whole tree without dropping a path', () => {
+    const entries = listing();
+    const started = Date.now();
+    const tree = buildFileTree(entries);
+    const elapsed = Date.now() - started;
+
+    expect(countTreeFiles(tree)).toBe(FILE_COUNT);
+    expect(tree.filter((node) => node.kind === 'dir')).toHaveLength(DIR_COUNT);
+    expect(elapsed).toBeLessThan(BUDGET_MS);
+  });
+
+  it('flattens a collapsed tree to just the root rows', () => {
+    const tree = buildFileTree(listing());
+    const started = Date.now();
+    const rows = flattenFileTree(tree, new Set(), false, true);
+    const elapsed = Date.now() - started;
+
+    // Nothing expanded: one closed row per top-level directory (the listing has
+    // no root files), and no file rows at all.
+    expect(rows).toHaveLength(DIR_COUNT);
+    expect(rows.every((row) => row.kind === 'dir' && !row.open && row.depth === 0)).toBe(true);
+    expect(elapsed).toBeLessThan(BUDGET_MS);
+  });
+
+  it('flattens an expanded tree to one row per visible node', () => {
+    const tree = buildFileTree(listing());
+    const started = Date.now();
+    const rows = flattenFileTree(tree, new Set(), true, false);
+    const elapsed = Date.now() - started;
+
+    expect(rows.filter((row) => row.kind === 'file')).toHaveLength(FILE_COUNT);
+    expect(rows.filter((row) => row.kind === 'dir')).toHaveLength(DIR_COUNT);
+    expect(rows).toHaveLength(FILE_COUNT + DIR_COUNT);
+    // Virtualized rows need stable, unique keys across every visible node.
+    expect(new Set(rows.map((row) => row.key)).size).toBe(FILE_COUNT + DIR_COUNT);
+    expect(elapsed).toBeLessThan(BUDGET_MS);
+  });
+
+  it('filters to exactly the matching subset', () => {
+    const entries = listing();
+    const needle = 'FILE-1234';
+    // Reference subset, independent of the implementation: case-insensitive
+    // substring match on the path.
+    const expected = entries
+      .filter((item) => item.path.toLowerCase().includes(needle.toLowerCase()))
+      .map((item) => item.path);
+
+    const started = Date.now();
+    const matches = filterFileEntries(entries, needle);
+    const elapsed = Date.now() - started;
+
+    expect(matches.map((item) => item.path)).toEqual(expected);
+    expect(matches).toHaveLength(expected.length);
+    expect(elapsed).toBeLessThan(BUDGET_MS);
   });
 });
 

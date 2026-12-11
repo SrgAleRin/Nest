@@ -134,6 +134,23 @@ function normalizePath(path: string): string {
   return path.replace(/\\/g, '/');
 }
 
+/**
+ * Lower-cased, normalized path per entry object. The filter runs over every
+ * entry on every keystroke, so without this each keystroke reallocates two
+ * strings per row; a 100k listing then churns a lot of garbage while typing.
+ * The cache is weak, so a replaced listing frees its entries with no cleanup,
+ * and the stored raw path guards against an entry whose path is mutated.
+ */
+const LOWER_PATH_CACHE = new WeakMap<object, { path: string; lower: string }>();
+
+function lowerPath(entry: { path: string }): string {
+  const cached = LOWER_PATH_CACHE.get(entry);
+  if (cached && cached.path === entry.path) return cached.lower;
+  const lower = normalizePath(entry.path).toLowerCase();
+  LOWER_PATH_CACHE.set(entry, { path: entry.path, lower });
+  return lower;
+}
+
 /** The quick filter above the tree: an empty query keeps every entry. */
 export function filterFileEntries<T extends { path: string }>(
   entries: readonly T[],
@@ -141,7 +158,7 @@ export function filterFileEntries<T extends { path: string }>(
 ): T[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [...entries];
-  return entries.filter((entry) => normalizePath(entry.path).toLowerCase().includes(needle));
+  return entries.filter((entry) => lowerPath(entry).includes(needle));
 }
 
 /**
