@@ -64,6 +64,10 @@ const SHOWN_PROPERTY_OPTIONS: ReadonlyArray<{
   { key: 'workflowStatus', label: 'Workflow status' },
 ];
 
+/** What the options menu says about manual ordering; the test asserts on it. */
+export const MANUAL_ORDER_HINT =
+  'Move up / Move down (right-click a workspace, or Alt+↑ / Alt+↓) reorder the cards and switch sorting to Manual.';
+
 export interface SidebarOptionsMenuProps {
   view: SidebarViewState;
   projects: Project[];
@@ -191,6 +195,8 @@ export function SidebarOptionsMenu({
           />
         ))}
       </Section>
+
+      <p className="ws-options-hint">{MANUAL_ORDER_HINT}</p>
 
       {view.groupBy === 'project' ? (
         <Section label="Project order">

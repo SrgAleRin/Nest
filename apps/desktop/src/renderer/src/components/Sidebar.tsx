@@ -51,6 +51,7 @@ import {
   type SidebarTextSize,
   type SidebarViewState,
 } from '../sidebarView';
+import { canMoveTask, planTaskMove, type MoveDirection } from '../sidebarMove';
 import { useGitSnapshotStore } from '../state/GitSnapshotProvider';
 import type { TaskOperations } from '../state/taskOperations';
 import { isRemoving, type TaskRemovals } from '../state/taskRemovals';
@@ -70,6 +71,19 @@ import { ProjectContextMenu } from './sidebar/ProjectContextMenu';
 import { reorderIds, WorkspaceCard } from './sidebar/WorkspaceCard';
 import { WorkspaceContextMenu } from './sidebar/WorkspaceContextMenu';
 import { SidebarToolbar } from './sidebar/SidebarToolbar';
+
+/** The manual move a key press asks for, or `null` when the key is not one. */
+export function manualMoveKey(event: {
+  key: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+}): MoveDirection | null {
+  if (!event.altKey || event.ctrlKey || event.metaKey) return null;
+  if (event.key === 'ArrowUp') return 'up';
+  if (event.key === 'ArrowDown') return 'down';
+  return null;
+}
 
 export interface SidebarProps {
   projects: Project[];
@@ -145,6 +159,8 @@ export interface SidebarProps {
   onCleanUpMerged?: (tasks: Task[]) => void;
   onRevealTask: (task: Task) => void;
   onCopyText: (value: string, label: string) => void;
+  /** Shows a toast, e.g. when a manual move switches the sorting to `Manual`. */
+  onNotify?: (level: 'info' | 'warn' | 'error', message: string) => void;
 }
 
 /** Estimated heights; the virtualizer measures the real ones after a paint. */
@@ -933,6 +949,30 @@ export function Sidebar(props: SidebarProps) {
     [dragState, endDrag, groupKeyByTaskId, onReorderTasks, taskIdsInGroup],
   );
 
+  /**
+   * Moves a card one step in the order it is displayed right now. The order
+   * only persists in `Manual` sorting, so the first move switches to it; a
+   * main checkout stays where it is.
+   */
+  const moveTask = useCallback(
+    (taskId: string, direction: MoveDirection): void => {
+      const groupKey = groupKeyByTaskId.get(taskId);
+      if (groupKey === undefined) return;
+      const candidates = taskIdsInGroup(groupKey).map((id) => ({
+        id,
+        isCheckout: tasksById.get(id)?.kind === 'checkout',
+      }));
+      const next = planTaskMove(candidates, taskId, direction);
+      if (next === null) return;
+      if (view.sortBy !== 'manual') {
+        updateView((previous) => ({ ...previous, sortBy: 'manual' }));
+        props.onNotify?.('info', 'Sorting switched to Manual');
+      }
+      props.onReorderTasks(next);
+    },
+    [groupKeyByTaskId, props, taskIdsInGroup, tasksById, updateView, view.sortBy],
+  );
+
   const projectIdsInOrder = useMemo(
     () =>
       rows.flatMap((row) => (row.kind === 'group-header' && row.project ? [row.project.id] : [])),
@@ -985,6 +1025,19 @@ export function Sidebar(props: SidebarProps) {
     }
 
     const effectiveFocusedKey = focusedKey ?? (selectedTaskId ? `card:${selectedTaskId}` : null);
+
+    // Alt+Arrow moves the focused card instead of the focus, so it runs before
+    // the plain arrow navigation below. Headers, pending rows and the folding
+    // toggle keep their own keys.
+    const manualMove = manualMoveKey(event);
+    if (manualMove !== null) {
+      const row = rows.find((candidate) => candidate.key === effectiveFocusedKey);
+      if (row?.kind !== 'workspace-card') return;
+      event.preventDefault();
+      moveTask(row.item.task.id, manualMove);
+      return;
+    }
+
     const navigable = rows.flatMap((row, index) => (row.kind === 'pending-task' ? [] : [index]));
     const currentIndex =
       effectiveFocusedKey === null ? -1 : rows.findIndex((row) => row.key === effectiveFocusedKey);
@@ -1207,6 +1260,10 @@ export function Sidebar(props: SidebarProps) {
 
     const { item } = contextMenu;
     const task = item.task;
+    const moveCandidates = taskIdsInGroup(groupKeyForTask(task)).map((id) => ({
+      id,
+      isCheckout: tasksById.get(id)?.kind === 'checkout',
+    }));
     return (
       <WorkspaceContextMenu
         task={task}
@@ -1229,6 +1286,9 @@ export function Sidebar(props: SidebarProps) {
         onCopy={(value) => props.onCopyText(value, 'Copied')}
         onArchive={() => props.onArchiveTask(task)}
         onDelete={() => props.onDeleteTask(task)}
+        canMoveUp={canMoveTask(moveCandidates, task.id, 'up')}
+        canMoveDown={canMoveTask(moveCandidates, task.id, 'down')}
+        onMove={(direction) => moveTask(task.id, direction)}
       />
     );
   };

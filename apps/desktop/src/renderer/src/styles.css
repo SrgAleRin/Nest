@@ -11933,3 +11933,12 @@ button.status-plugin-item:hover {
 .status-update.installing {
   color: var(--dim);
 }
+
+/* ---------- sidebar options hint ---------- */
+
+.ws-options-hint {
+  margin: 0;
+  padding: 0 5px;
+  color: var(--dim);
+  font-size: calc(11.5px * var(--sidebar-scale));
+}

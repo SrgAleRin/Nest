@@ -254,6 +254,26 @@ export function ChevronDownIcon({ size = 14 }: IconProps) {
   );
 }
 
+/** An arrow that points up: `Move up`. */
+export function ArrowUpIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="M8 12V4" />
+      <path d="m4.5 7.5 3.5-3.5 3.5 3.5" />
+    </svg>
+  );
+}
+
+/** An arrow that points down: `Move down`. */
+export function ArrowDownIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <path d="M8 4v8" />
+      <path d="m4.5 8.5 3.5 3.5 3.5-3.5" />
+    </svg>
+  );
+}
+
 export function SourceControlIcon({ size = 14 }: IconProps) {
   return (
     <svg {...svgProps(size)}>
