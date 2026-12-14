@@ -11859,3 +11859,12 @@ button.status-plugin-item:hover {
   font-size: calc(10.5px * var(--text-scale));
   white-space: nowrap;
 }
+
+/* ---------- sidebar options hint ---------- */
+
+.ws-options-hint {
+  margin: 0;
+  padding: 0 5px;
+  color: var(--dim);
+  font-size: calc(11.5px * var(--sidebar-scale));
+}

@@ -72,6 +72,19 @@ import { reorderIds, WorkspaceCard } from './sidebar/WorkspaceCard';
 import { WorkspaceContextMenu } from './sidebar/WorkspaceContextMenu';
 import { SidebarToolbar } from './sidebar/SidebarToolbar';
 
+/** The manual move a key press asks for, or `null` when the key is not one. */
+export function manualMoveKey(event: {
+  key: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+}): MoveDirection | null {
+  if (!event.altKey || event.ctrlKey || event.metaKey) return null;
+  if (event.key === 'ArrowUp') return 'up';
+  if (event.key === 'ArrowDown') return 'down';
+  return null;
+}
+
 export interface SidebarProps {
   projects: Project[];
   /** Saved composite roots: sidebar folders, not projects of their own. */
@@ -1012,6 +1025,19 @@ export function Sidebar(props: SidebarProps) {
     }
 
     const effectiveFocusedKey = focusedKey ?? (selectedTaskId ? `card:${selectedTaskId}` : null);
+
+    // Alt+Arrow moves the focused card instead of the focus, so it runs before
+    // the plain arrow navigation below. Headers, pending rows and the folding
+    // toggle keep their own keys.
+    const manualMove = manualMoveKey(event);
+    if (manualMove !== null) {
+      const row = rows.find((candidate) => candidate.key === effectiveFocusedKey);
+      if (row?.kind !== 'workspace-card') return;
+      event.preventDefault();
+      moveTask(row.item.task.id, manualMove);
+      return;
+    }
+
     const navigable = rows.flatMap((row, index) => (row.kind === 'pending-task' ? [] : [index]));
     const currentIndex =
       effectiveFocusedKey === null ? -1 : rows.findIndex((row) => row.key === effectiveFocusedKey);

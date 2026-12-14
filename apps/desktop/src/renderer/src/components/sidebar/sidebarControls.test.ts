@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SIDEBAR_VIEW, type SidebarViewState } from '../../sidebarView';
 import { groupHeaderKind, groupHeaderKindClass, type GroupHeaderRowData } from './GroupHeaderRow';
 import { mergedCleanupLabel } from './ProjectContextMenu';
-import { SidebarOptionsMenu } from './SidebarOptionsMenu';
+import { SidebarOptionsMenu, MANUAL_ORDER_HINT } from './SidebarOptionsMenu';
 import { nextQuickFilter, SidebarToolbar } from './SidebarToolbar';
 import type { SidebarQuickFilterCounts } from './SidebarToolbar';
 
@@ -344,6 +344,10 @@ describe('SidebarOptionsMenu', () => {
     expect(html).toContain('Show properties');
     expect(html).toContain('Last activity');
     expect(html).toContain('Branch name');
+  });
+
+  it('explains how to reorder cards by hand', () => {
+    expect(html).toContain(MANUAL_ORDER_HINT);
   });
 
   it('switches to selected-only and drops the per-task overrides', () => {
