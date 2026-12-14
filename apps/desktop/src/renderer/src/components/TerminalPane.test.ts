@@ -572,6 +572,7 @@ function viewProps(overrides: Partial<TerminalViewProps> = {}): TerminalViewProp
     onQuickSend: () => undefined,
     onAskSelection: () => undefined,
     onSelectionChange: () => undefined,
+    onOpenFileReference: () => undefined,
     ...overrides,
   };
 }
@@ -590,6 +591,7 @@ describe('sameTerminalView', () => {
         onQuickSend: () => undefined,
         onAskSelection: () => undefined,
         onSelectionChange: () => undefined,
+        onOpenFileReference: () => undefined,
       }),
     ).toBe(true);
   });
@@ -602,6 +604,7 @@ describe('sameTerminalView', () => {
     expect(sameTerminalView(prev, { ...prev, onQuickSend: () => undefined })).toBe(false);
     expect(sameTerminalView(prev, { ...prev, onAskSelection: () => undefined })).toBe(false);
     expect(sameTerminalView(prev, { ...prev, onSelectionChange: () => undefined })).toBe(false);
+    expect(sameTerminalView(prev, { ...prev, onOpenFileReference: () => undefined })).toBe(false);
   });
 
   it('re-renders an active view when its targets or displayed names change', () => {
