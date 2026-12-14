@@ -13,7 +13,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { NestEvent, Session, Task } from '@nest/shared';
 import { migrate, openDatabase, type Db } from '../src/db/database.js';
-import { HarnessDiscovery, type DiscoveryResult } from '../src/harness/discovery.js';
+import {
+  HarnessDiscovery,
+  type DiscoveryResult,
+  type FindOptions,
+} from '../src/harness/discovery.js';
 import { HarnessRegistry } from '../src/harness/registry.js';
 import { ProjectService } from '../src/services/projects.js';
 import { SessionService, type SpawnPty } from '../src/services/sessions.js';
@@ -236,12 +240,13 @@ const silentPty: SpawnPty = () => {
 
 /** Discovery whose answers the test controls; nothing is read from disk. */
 function scriptedDiscovery(script: {
-  find?: () => DiscoveryResult;
-  titleFor?: () => string | null;
+  find?: (options?: FindOptions) => DiscoveryResult;
+  titleFor?: (conversationId: string) => string | null;
 }): HarnessDiscovery {
   return {
-    find: async () => script.find?.() ?? NO_CANDIDATES,
-    titleFor: async () => script.titleFor?.() ?? null,
+    find: async (_harnessId: string, _cwd: string, _since: Date, options?: FindOptions) =>
+      script.find?.(options) ?? NO_CANDIDATES,
+    titleFor: async (_harnessId: string, _cwd: string, id: string) => script.titleFor?.(id) ?? null,
   } as unknown as HarnessDiscovery;
 }
 
@@ -265,8 +270,8 @@ function titleSourceOf(fixture: Fixture, sessionId: string): string {
 
 /** Fixture whose sessions service answers discovery from the script. */
 async function setupTitles(script: {
-  find?: () => DiscoveryResult;
-  titleFor?: () => string | null;
+  find?: (options?: FindOptions) => DiscoveryResult;
+  titleFor?: (conversationId: string) => string | null;
 }): Promise<Fixture> {
   const fixture = await setup('silent', silentPty);
   fixture.sessions = createSessions(
@@ -660,5 +665,90 @@ describe('session conversation identity', () => {
 
     await waitFor(() => fixture.sessions.get(session.id).title === 'Parser work');
     expect(titleSourceOf(fixture, session.id)).toBe('auto');
+  });
+
+  it('updates the tab title when /new starts a fresh conversation and receives a prompt', async () => {
+    const conversations: Array<{ id: string; title: string | null }> = [
+      { id: 'conversation-1', title: 'Initial task' },
+    ];
+    const fixture = await setupTitles({
+      find: (options) => {
+        const ignored = new Set(options?.ignoreIds ?? []);
+        const next = conversations.find((entry) => !ignored.has(entry.id));
+        if (!next) return NO_CANDIDATES;
+        return {
+          id: next.id,
+          confidence: 'exact',
+          reason: 'unique_after_launch',
+          candidates: 1,
+          createdAtMs: Date.now(),
+          title: next.title,
+        };
+      },
+      titleFor: (id) => conversations.find((entry) => entry.id === id)?.title ?? null,
+    });
+    const session = await startStub(fixture);
+
+    await waitFor(() => fixture.sessions.get(session.id).title === 'Initial task');
+    expect(fixture.sessions.get(session.id).harnessSessionId).toBe('conversation-1');
+    expect(titleSourceOf(fixture, session.id)).toBe('auto');
+
+    // Typing without submitting does not replace anything.
+    fixture.sessions.write(session.id, 'follow up');
+    await sleep(200);
+    expect(fixture.sessions.get(session.id).title).toBe('Initial task');
+
+    // `/new` creates an empty conversation first (like pi); the old title stays
+    // visible until the user submits the first prompt of that new session.
+    conversations.push({ id: 'conversation-2', title: null });
+    fixture.sessions.write(session.id, '/new\r');
+    await waitFor(() => fixture.sessions.get(session.id).harnessSessionId === 'conversation-2');
+    expect(fixture.sessions.get(session.id).title).toBe('Initial task');
+
+    // Submitting the new prompt writes its title into the new conversation.
+    conversations[1]!.title = 'Refactor sidebar';
+    fixture.sessions.write(session.id, 'Refactor sidebar\r');
+    await waitFor(() => fixture.sessions.get(session.id).title === 'Refactor sidebar', 10_000);
+    expect(titleSourceOf(fixture, session.id)).toBe('auto');
+    expect(fixture.sessions.get(session.id).harnessSessionId).toBe('conversation-2');
+
+    // A third session started lazily on prompt submission also updates the title.
+    conversations.push({ id: 'conversation-3', title: 'Fix diff scrolling' });
+    fixture.sessions.write(session.id, '/new\rFix diff scrolling\r');
+    await waitFor(() => fixture.sessions.get(session.id).title === 'Fix diff scrolling', 10_000);
+    expect(fixture.sessions.get(session.id).harnessSessionId).toBe('conversation-3');
+    expect(titleSourceOf(fixture, session.id)).toBe('auto');
+  });
+
+  it('keeps a manual user title after /new while rebinding to the new conversation', async () => {
+    const conversations: Array<{ id: string; title: string | null }> = [
+      { id: 'conversation-1', title: 'Initial task' },
+    ];
+    const fixture = await setupTitles({
+      find: (options) => {
+        const ignored = new Set(options?.ignoreIds ?? []);
+        const next = conversations.find((entry) => !ignored.has(entry.id));
+        if (!next) return NO_CANDIDATES;
+        return {
+          id: next.id,
+          confidence: 'exact',
+          reason: 'unique_after_launch',
+          candidates: 1,
+          createdAtMs: Date.now(),
+          title: next.title,
+        };
+      },
+    });
+    const session = await startStub(fixture);
+
+    await waitFor(() => fixture.sessions.get(session.id).title === 'Initial task');
+    fixture.sessions.rename(session.id, 'Pinned tab name');
+
+    conversations.push({ id: 'conversation-2', title: 'Second task' });
+    fixture.sessions.write(session.id, '/new\rSecond task\r');
+    await waitFor(() => fixture.sessions.get(session.id).harnessSessionId === 'conversation-2');
+
+    expect(fixture.sessions.get(session.id).title).toBe('Pinned tab name');
+    expect(titleSourceOf(fixture, session.id)).toBe('user');
   });
 });

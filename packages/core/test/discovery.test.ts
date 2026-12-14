@@ -1050,6 +1050,127 @@ describe('harness session discovery', () => {
     // One metadata sniff, one widened read, and nothing after the verdict.
     expect(reads).toEqual([META_BYTES, HEAD_BYTES]);
   });
+
+  it('ignores previously owned conversations when looking for a fresh one after /new', async () => {
+    const home = path.join(root, 'ignore-ids-home');
+    const directory = path.join(home, '.pi', 'agent', 'sessions', '--ignore--');
+    const line = (value: object) => JSON.stringify(value) + '\n';
+    writeFile(
+      path.join(directory, 'first.jsonl'),
+      line({ type: 'session', id: 'pi-first', cwd: repo }) +
+        line({ type: 'message', message: { role: 'user', content: 'First prompt' } }),
+    );
+    writeFile(
+      path.join(directory, 'second.jsonl'),
+      line({ type: 'session', id: 'pi-second', cwd: repo }) +
+        line({ type: 'message', message: { role: 'user', content: 'Second prompt' } }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(
+      discovery.find('pi', repo, since(), { ignoreIds: ['pi-first'] }),
+    ).resolves.toMatchObject({
+      id: 'pi-second',
+      confidence: 'exact',
+      reason: 'unique_after_launch',
+      candidates: 1,
+      title: 'Second prompt',
+    });
+  });
+
+  it('ignores Claude subagent and sidechain transcripts', async () => {
+    const home = path.join(root, 'claude-subagent-home');
+    const encoded = repo.replace(/[^a-z0-9]/gi, '-');
+    const projectDir = path.join(home, '.claude', 'projects', encoded);
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    writeFile(
+      path.join(projectDir, 'claude-main.jsonl'),
+      line({ sessionId: 'claude-main', cwd: repo }) +
+        line({ type: 'user', message: { role: 'user', content: 'Main task' } }),
+    );
+    writeFile(
+      path.join(projectDir, 'claude-main', 'subagents', 'agent-1.jsonl'),
+      line({ sessionId: 'claude-sub-path', cwd: repo }) +
+        line({ type: 'user', message: { role: 'user', content: 'Subagent task' } }),
+    );
+    writeFile(
+      path.join(projectDir, 'claude-sidechain.jsonl'),
+      line({ sessionId: 'claude-sidechain', cwd: repo, isSidechain: true }) +
+        line({ type: 'user', message: { role: 'user', content: 'Sidechain task' } }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('claude', repo, since())).resolves.toMatchObject({
+      id: 'claude-main',
+      confidence: 'exact',
+      candidates: 1,
+      title: 'Main task',
+    });
+  });
+
+  it('ignores Codex subagent rollouts', async () => {
+    const home = path.join(root, 'codex-subagent-home');
+    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '09');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const prompt = (text: string) =>
+      line({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+      });
+    writeFile(
+      path.join(directory, 'rollout-main.jsonl'),
+      line({ type: 'session_meta', payload: { id: 'codex-main', cwd: repo, source: 'cli' } }) +
+        prompt('Main prompt'),
+    );
+    writeFile(
+      path.join(directory, 'rollout-sub.jsonl'),
+      line({
+        type: 'session_meta',
+        payload: { id: 'codex-sub', cwd: repo, source: { subagent: 'thread_spawn' } },
+      }) + prompt('Subagent prompt'),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.find('codex', repo, since())).resolves.toMatchObject({
+      id: 'codex-main',
+      confidence: 'exact',
+      candidates: 1,
+      title: 'Main prompt',
+    });
+  });
+
+  it('ignores OpenCode child sessions and placeholder new-session titles', async () => {
+    const now = Date.now();
+    const discovery = new HarnessDiscovery({
+      homeDir: path.join(root, 'opencode-subagent-home'),
+      env: {},
+      run: async () =>
+        JSON.stringify([
+          {
+            id: 'ses-main',
+            directory: repo,
+            created: now,
+            updated: now,
+            title: 'New session - 2026-12-14T10:00:00.000Z',
+          },
+          {
+            id: 'ses-child',
+            directory: repo,
+            created: now,
+            updated: now,
+            parentID: 'ses-main',
+            title: 'Child prompt',
+          },
+        ]),
+    });
+
+    await expect(discovery.find('opencode', repo, since())).resolves.toMatchObject({
+      id: 'ses-main',
+      confidence: 'exact',
+      candidates: 1,
+      title: null,
+    });
+  });
 });
 
 /** The prompt the Ask Agent dialog sends for a commit question. */

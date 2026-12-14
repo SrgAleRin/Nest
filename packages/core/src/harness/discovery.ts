@@ -81,6 +81,12 @@ export interface FindOptions {
   /** Ids already bound to another Nest session; they are never returned. */
   claimedIds?: Iterable<string>;
   /**
+   * Ids already owned earlier by this same session (e.g. before an in-harness
+   * `/new`). Excluded before candidate counting so ongoing writes to the old
+   * transcript do not make a new conversation look ambiguous.
+   */
+  ignoreIds?: Iterable<string>;
+  /**
    * Output of the launched process itself. A conversation id printed there is
    * the only positive proof that the conversation belongs to this process.
    */
@@ -203,6 +209,7 @@ export class HarnessDiscovery {
       includeUpdated,
       launchMs,
       claimedIds: options.claimedIds ?? [],
+      ignoreIds: options.ignoreIds ?? [],
       processOutput: options.processOutput ?? '',
       hasSiblingSession: options.hasSiblingSession ?? false,
     });
@@ -337,6 +344,12 @@ export class HarnessDiscovery {
       const updated = record.updated;
       if (typeof id !== 'string') continue;
       if (typeof directory !== 'string' || !samePath(directory, cwd)) continue;
+      if (
+        (typeof record.parentID === 'string' && record.parentID.length > 0) ||
+        (typeof record.parentId === 'string' && record.parentId.length > 0)
+      ) {
+        continue;
+      }
 
       const createdAtMs = validTimestamp(created);
       const updatedAtMs = validTimestamp(updated) ?? createdAtMs;
@@ -345,8 +358,9 @@ export class HarnessDiscovery {
         (includeUpdated && updatedAtMs !== null && updatedAtMs >= sinceMs);
       if (!fresh) continue;
 
+      const rawTitle = typeof record.title === 'string' ? record.title.trim().slice(0, 160) : '';
       const title =
-        typeof record.title === 'string' ? record.title.trim().slice(0, 160) : undefined;
+        rawTitle && !/^New session - \d{4}-\d{2}-\d{2}T/.test(rawTitle) ? rawTitle : undefined;
       found.push({ id, createdAtMs, updatedAtMs, title });
     }
     return found;
@@ -453,8 +467,15 @@ export class HarnessDiscovery {
     // Claude names each project directory after an encoded cwd, but a transcript
     // may sit in a folder that does not encode this workspace (older layouts, a
     // custom folder name) and still record the real cwd inside, so the whole tree
-    // is walked and the recorded `cwd` decides.
-    const files = await recentFiles(root, sinceMs, (filePath) => filePath.endsWith('.jsonl'));
+    // is walked and the recorded `cwd` decides. Subagent transcripts live under
+    // `<sessionId>/subagents/agent-*.jsonl` and carry `isSidechain: true`; never
+    // adopt a subagent as the tab itself.
+    const files = await recentFiles(
+      root,
+      sinceMs,
+      (filePath) =>
+        filePath.endsWith('.jsonl') && path.basename(path.dirname(filePath)) !== 'subagents',
+    );
     const encodedDir = encodeCwd(cwd);
 
     return scanCandidates(files, limits, async (file) => {
@@ -542,12 +563,18 @@ function resolveCandidates(
     includeUpdated: boolean;
     launchMs: number;
     claimedIds: Iterable<string>;
+    ignoreIds: Iterable<string>;
     processOutput: string;
     hasSiblingSession: boolean;
   },
 ): DiscoveryResult {
   const claimed = new Set(input.claimedIds);
-  const ordered = [...conversations].sort(
+  const ignored = new Set(input.ignoreIds);
+  const visible =
+    ignored.size > 0
+      ? conversations.filter((conversation) => !ignored.has(conversation.id))
+      : conversations;
+  const ordered = [...visible].sort(
     (left, right) => stamp(right, input.includeUpdated) - stamp(left, input.includeUpdated),
   );
   const candidates = ordered.length;
@@ -1067,6 +1094,13 @@ function codexSessionId(lines: string[], cwd: string): HeaderScan<string> {
     if (!record || record.type !== 'session_meta') continue;
     const payload = asRecord(record.payload);
     if (!payload) continue;
+    if (
+      typeof payload.source === 'object' &&
+      payload.source !== null &&
+      'subagent' in payload.source
+    ) {
+      return { kind: 'foreign', value: null };
+    }
     const id = payload.id;
     const sessionCwd = payload.cwd;
     if (typeof id !== 'string' || typeof sessionCwd !== 'string') continue;
@@ -1099,6 +1133,7 @@ function claudeHeader(lines: string[], cwd: string, widened: boolean): HeaderSca
   for (const line of lines.slice(0, budget)) {
     const record = parseJsonObject(line);
     if (!record) continue;
+    if (record.isSidechain === true) return { kind: 'foreign', value: null };
     if (typeof record.sessionId === 'string') sessionId = record.sessionId;
     if (typeof record.cwd === 'string') sessionCwd = record.cwd;
     if (sessionId !== null && sessionCwd !== null) break;

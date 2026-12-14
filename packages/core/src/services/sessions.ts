@@ -74,6 +74,7 @@ const SQL_SCROLLBACK_BY_ID =
 
 const IDLE_AFTER_MS = 2000;
 const DISCOVERY_DELAYS = [1000, 2500, 5000, 10_000];
+const NEW_CONVERSATION_DELAYS = [2500];
 const DISCOVERY_NUDGE_MS = 1500;
 const EXACT_RESUME_GRACE_MS = 20_000;
 /** Longest tab title a user or a discovered conversation may set. */
@@ -195,6 +196,16 @@ interface DiscoveryState {
   running: boolean;
   /** Conversation ids we already warned about, so the notification is sent once. */
   warnedFor: string | null;
+  /**
+   * True after a user submission (or `sessionStart` hook) asks an already-bound
+   * tab to check whether the CLI started a newer conversation (e.g. `/new`).
+   */
+  watchNewConversation: boolean;
+  /**
+   * Re-arms one more lookup when another prompt is submitted while a lookup is
+   * already in flight, so the new prompt is not dropped.
+   */
+  rescanAfterCurrent: boolean;
 }
 
 interface Runtime {
@@ -229,6 +240,12 @@ interface Runtime {
   harnessSessionId: string | null;
   /** The stored id is proven to be this session's own conversation. */
   exactId: boolean;
+  /**
+   * Conversation ids already observed for this live PTY (including earlier
+   * conversations before an in-harness `/new`), so ongoing writes to an old
+   * transcript do not hide a newly started one.
+   */
+  seenConversationIds: Set<string>;
   /**
    * Where the tab title came from. Discovery may only replace a `default`
    * title, so a user rename is final.
@@ -411,9 +428,17 @@ export class SessionService {
     const runtime = this.runtimes.get(sessionId);
     if (runtime) {
       runtime.titleSource = 'user';
-      // A proven conversation has nothing left to discover; a title-only
-      // lookup must not run after the user named the tab.
-      if (runtime.exactId) this.stopDiscovery(runtime);
+      // A proven conversation needs no title-only lookup once the user named
+      // the tab; keep the discovery slot dormant until a future submission
+      // switches to a new conversation.
+      if (runtime.exactId && runtime.discovery) {
+        if (runtime.discovery.timer) {
+          clearTimeout(runtime.discovery.timer);
+          runtime.discovery.timer = null;
+        }
+        runtime.discovery.watchNewConversation = false;
+        runtime.discovery.rescanAfterCurrent = false;
+      }
     }
 
     this.emitSession(sessionId);
@@ -899,6 +924,7 @@ export class SessionService {
       idleTimer: null,
       harnessSessionId: input.harnessSessionId,
       exactId: input.exactId,
+      seenConversationIds: new Set(input.harnessSessionId ? [input.harnessSessionId] : []),
       titleSource: input.titleSource ?? this.titleSourceOf(sessionId),
       processOutput: '',
       discovery: null,
@@ -990,13 +1016,14 @@ export class SessionService {
 
     this.setStatus(sessionId, 'running');
 
-    if (input.discovery) {
+    if (this.harnesses.supportsDiscovery(input.harness.id)) {
       this.startDiscovery(
         sessionId,
         input.harness.id,
         input.cwd,
-        input.discovery.since,
-        input.discovery.includeUpdated,
+        input.discovery?.since ?? new Date(),
+        input.discovery?.includeUpdated ?? false,
+        Boolean(input.discovery),
       );
     }
   }
@@ -1006,11 +1033,14 @@ export class SessionService {
     // Focus events and terminal capability replies (e.g. `\x1b[I` from xterm's
     // focus reporting when a tab is clicked) travel through `write` but are not
     // the user answering a prompt, so they must not clear `needs_input`.
-    if (data.length > 0 && !isTerminalProtocolReply(data)) {
+    const protocolReply = isTerminalProtocolReply(data);
+    if (data.length > 0 && !protocolReply) {
       this.clearNeedsInput(sessionId, runtime);
     }
     runtime.pty.write(data);
-    this.nudgeDiscovery(sessionId);
+    if (data.length > 0 && !protocolReply) {
+      this.nudgeDiscovery(sessionId, { submitted: data.includes('\r') || data.includes('\n') });
+    }
   }
 
   /**
@@ -1064,10 +1094,15 @@ export class SessionService {
     // quiet and the Enter would land in the middle of paste ingestion.
     const outputSeqBeforeWrite = runtime.outputSeq;
     runtime.pty.write(chunks.body);
-    this.nudgeDiscovery(sessionId);
     const submit = chunks.submit;
-    if (submit === null) return Promise.resolve(true);
-    if (this.pasteSubmitDelayMs <= 0) return Promise.resolve(this.writeSubmit(runtime, submit));
+    if (submit === null) {
+      this.nudgeDiscovery(sessionId, { submitted: true });
+      return Promise.resolve(true);
+    }
+    this.nudgeDiscovery(sessionId);
+    if (this.pasteSubmitDelayMs <= 0) {
+      return Promise.resolve(this.writeSubmit(sessionId, runtime, submit));
+    }
 
     const floorMs = pasteSubmitDelayMs(chunks.body.length, this.pasteSubmitDelayMs);
     const echoWaitMs = pasteEchoWaitMs(chunks.body.length, this.pasteEchoWaitMs);
@@ -1110,9 +1145,11 @@ export class SessionService {
             runtime.lastOutputAt + this.pasteQuietMs,
           );
           const quiet = now - runtime.lastOutputAt >= this.pasteQuietMs;
-          if (quiet || now >= quietDeadline) finish(this.writeSubmit(runtime, submit));
+          if (quiet || now >= quietDeadline) {
+            finish(this.writeSubmit(sessionId, runtime, submit));
+          }
         } else if (now >= echoDeadline) {
-          finish(this.writeSubmit(runtime, submit));
+          finish(this.writeSubmit(sessionId, runtime, submit));
         }
       }, PASTE_SETTLE_POLL_MS);
       // A pending Enter must never keep the process alive on its own.
@@ -1126,9 +1163,10 @@ export class SessionService {
    * the keypress, and a throw inside a timer callback would be an uncaught
    * exception, so the failure is reported as `false` instead.
    */
-  private writeSubmit(runtime: Runtime, submit: string): boolean {
+  private writeSubmit(sessionId: string, runtime: Runtime, submit: string): boolean {
     try {
       runtime.pty.write(submit);
+      this.nudgeDiscovery(sessionId, { submitted: true });
       return true;
     } catch {
       return false;
@@ -1363,11 +1401,10 @@ export class SessionService {
     cwd: string,
     since: Date,
     includeUpdated: boolean,
+    runNow = true,
   ): void {
     const runtime = this.runtimes.get(sessionId);
-    if (!runtime || runtime.discovery || (runtime.exactId && runtime.titleSource !== 'default')) {
-      return;
-    }
+    if (!runtime || runtime.discovery) return;
     if (!this.harnesses.supportsDiscovery(harnessId)) return;
 
     runtime.discovery = {
@@ -1379,8 +1416,12 @@ export class SessionService {
       timer: null,
       running: false,
       warnedFor: null,
+      watchNewConversation: false,
+      rescanAfterCurrent: false,
     };
-    this.runDiscovery(sessionId);
+    if (runNow && !(runtime.exactId && runtime.titleSource !== 'default')) {
+      this.runDiscovery(sessionId);
+    }
   }
 
   private runDiscovery(sessionId: string): void {
@@ -1388,34 +1429,60 @@ export class SessionService {
     const state = runtime?.discovery;
     if (!runtime || !state || state.running) return;
 
+    const findNewOnly = runtime.exactId && runtime.titleSource !== 'default';
+    if (findNewOnly && !state.watchNewConversation) return;
+
     // A proven conversation needs no more candidates, but its title may still
     // be missing: harnesses write the first user prompt (Copilot also writes
     // `summary`) a moment after the id, so the tab keeps a title-only lookup
     // for the remaining attempts instead of staying on the harness label.
     const titleOnly = runtime.exactId && runtime.titleSource === 'default';
-    if (runtime.exactId && !titleOnly) {
-      this.stopDiscovery(runtime);
-      return;
-    }
 
     state.running = true;
+    state.rescanAfterCurrent = false;
     let pending: Promise<DiscoveryLookup | null>;
     try {
-      pending = titleOnly
-        ? this.titleLookup(state, runtime)
-        : this.discovery
-            .find(state.harnessId, state.cwd, state.since, {
-              includeUpdated: state.includeUpdated,
-              processOutput: runtime.processOutput,
-              claimedIds: this.claimedConversationIds(sessionId),
-              hasSiblingSession: this.siblingConversation({
-                id: sessionId,
-                harnessId: state.harnessId,
-                cwd: state.cwd,
-                taskId: runtime.taskId,
-              }),
-            })
-            .then((result) => ({ result, title: result.title }));
+      if (findNewOnly) {
+        pending = this.findNewConversation(sessionId, state, runtime).then((result) => ({
+          result,
+          title: result.title,
+        }));
+      } else if (titleOnly) {
+        pending = this.titleLookup(state, runtime).then(async (lookup) => {
+          if (lookup.title !== null || !state.watchNewConversation) return lookup;
+          const replacement = await this.findNewConversation(sessionId, state, runtime);
+          return replacement.id && replacement.confidence === 'exact'
+            ? { result: replacement, title: replacement.title }
+            : lookup;
+        });
+      } else {
+        pending = this.discovery
+          .find(state.harnessId, state.cwd, state.since, {
+            includeUpdated: state.includeUpdated,
+            processOutput: runtime.processOutput,
+            claimedIds: this.claimedConversationIds(sessionId),
+            ignoreIds: runtime.seenConversationIds,
+            hasSiblingSession: this.siblingConversation({
+              id: sessionId,
+              harnessId: state.harnessId,
+              cwd: state.cwd,
+              taskId: runtime.taskId,
+            }),
+          })
+          .then(async (result) => {
+            if (
+              (!result.id || result.confidence !== 'exact') &&
+              runtime.harnessSessionId !== null &&
+              state.watchNewConversation
+            ) {
+              const replacement = await this.findNewConversation(sessionId, state, runtime);
+              if (replacement.id && replacement.confidence === 'exact') {
+                return { result: replacement, title: replacement.title };
+              }
+            }
+            return { result, title: result.title };
+          });
+      }
     } catch {
       // The database was closed under a timer that was already scheduled
       // (shutdown, quit, test teardown). Discovery is optional: drop it.
@@ -1429,50 +1496,135 @@ export class SessionService {
         if (!current || current.discovery !== state) return;
         state.running = false;
 
-        if (titleOnly) {
-          this.applyAutoTitle(sessionId, found?.title ?? null);
-          if (current.titleSource !== 'default') {
-            this.stopDiscovery(current);
+        const result = found?.result;
+        const resultId = result?.id ?? null;
+        if (result && resultId) {
+          const isNewCheck = findNewOnly || titleOnly;
+          if (
+            isNewCheck &&
+            (result.confidence !== 'exact' || current.seenConversationIds.has(resultId))
+          ) {
+            this.scheduleNextDiscovery(sessionId, current, state);
             return;
           }
-        } else if (found?.result?.id) {
-          const result = found.result;
+
+          const previousId = current.harnessSessionId;
           const outcome = this.bindConversation(sessionId, result);
-          if (outcome === 'claimed' && state.warnedFor !== result.id) {
-            state.warnedFor = result.id;
+          if (outcome === 'claimed' && state.warnedFor !== resultId) {
+            state.warnedFor = resultId;
             this.emit({
               type: 'notification',
               level: 'warn',
-              message: `Conversation ${result.id} already belongs to another tab, so this one keeps the "Resume latest" fallback.`,
+              message: `Conversation ${resultId} already belongs to another tab, so this one keeps the "Resume latest" fallback.`,
             });
           }
           // Only the conversation this tab really owns may name the tab.
-          if (outcome !== 'claimed' && current.harnessSessionId === result.id) {
-            this.applyAutoTitle(sessionId, result.title);
+          if (outcome !== 'claimed' && current.harnessSessionId === resultId) {
+            if (result.confidence === 'exact') {
+              current.seenConversationIds.add(resultId);
+            }
+            if (outcome === 'bound') {
+              if (previousId) current.seenConversationIds.add(previousId);
+              if (result.createdAtMs !== null) {
+                state.since = new Date(Math.max(state.since.getTime(), result.createdAtMs));
+              }
+              state.includeUpdated = false;
+              state.watchNewConversation = false;
+            }
+            if (outcome === 'bound' && previousId !== null) {
+              if (result.title) {
+                this.applyReplacementTitle(sessionId, result.title);
+              } else {
+                this.resetAutoTitlePending(sessionId);
+              }
+            } else {
+              this.applyAutoTitle(sessionId, result.title);
+            }
           }
-          // A heuristic binding can still be upgraded to exact once the CLI
-          // prints its id, and an exact one without a title keeps looking for
-          // it; otherwise discovery has nothing left to do.
           if (
             outcome !== 'claimed' &&
             result.confidence === 'exact' &&
             current.titleSource !== 'default'
           ) {
-            this.stopDiscovery(current);
+            this.finishDiscoveryCycle(sessionId, state);
+            return;
+          }
+          if (outcome === 'bound' && previousId !== null && current.titleSource === 'default') {
+            state.attempts = 0;
+          }
+        } else if (titleOnly) {
+          this.applyAutoTitle(sessionId, found?.title ?? null);
+          if (current.titleSource !== 'default') {
+            state.watchNewConversation = false;
+            this.finishDiscoveryCycle(sessionId, state);
             return;
           }
         }
 
-        const delay = DISCOVERY_DELAYS[state.attempts];
-        state.attempts += 1;
-        if (delay === undefined) return;
-
-        state.timer = setTimeout(() => {
-          state.timer = null;
-          this.runDiscovery(sessionId);
-        }, delay);
-        state.timer.unref();
+        this.scheduleNextDiscovery(sessionId, current, state);
       });
+  }
+
+  private findNewConversation(
+    sessionId: string,
+    state: DiscoveryState,
+    runtime: Runtime,
+  ): Promise<DiscoveryResult> {
+    const ignoreIds = new Set(runtime.seenConversationIds);
+    if (runtime.harnessSessionId) ignoreIds.add(runtime.harnessSessionId);
+    return this.discovery.find(state.harnessId, state.cwd, state.since, {
+      includeUpdated: false,
+      processOutput: '',
+      claimedIds: this.claimedConversationIds(sessionId),
+      ignoreIds,
+      hasSiblingSession: this.siblingConversation({
+        id: sessionId,
+        harnessId: state.harnessId,
+        cwd: state.cwd,
+        taskId: runtime.taskId,
+      }),
+    });
+  }
+
+  private finishDiscoveryCycle(sessionId: string, state: DiscoveryState): void {
+    state.attempts = 0;
+    if (!state.rescanAfterCurrent) return;
+    state.rescanAfterCurrent = false;
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      this.runDiscovery(sessionId);
+    }, DISCOVERY_NUDGE_MS);
+    state.timer.unref();
+  }
+
+  private scheduleNextDiscovery(sessionId: string, runtime: Runtime, state: DiscoveryState): void {
+    if (state.rescanAfterCurrent) {
+      state.rescanAfterCurrent = false;
+      state.attempts = 0;
+      state.timer = setTimeout(() => {
+        state.timer = null;
+        this.runDiscovery(sessionId);
+      }, DISCOVERY_NUDGE_MS);
+      state.timer.unref();
+      return;
+    }
+
+    const delays =
+      runtime.exactId && runtime.titleSource !== 'default'
+        ? NEW_CONVERSATION_DELAYS
+        : DISCOVERY_DELAYS;
+    const delay = delays[state.attempts];
+    state.attempts += 1;
+    if (delay === undefined) {
+      state.watchNewConversation = false;
+      return;
+    }
+
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      this.runDiscovery(sessionId);
+    }, delay);
+    state.timer.unref();
   }
 
   /**
@@ -1510,17 +1662,62 @@ export class SessionService {
   }
 
   /**
-   * Most harnesses create their conversation lazily, after the first prompt.
-   * Every keystroke re-arms a short lookup so the id is captured soon after
-   * the CLI writes it, even if the initial scheduled attempts are exhausted.
+   * Updates an auto-titled tab when the running harness switches to a brand-new
+   * conversation (for example after `/new`). A manual user rename (`user`) is
+   * never overwritten.
    */
-  private nudgeDiscovery(sessionId: string): void {
+  private applyReplacementTitle(sessionId: string, title: string | null): void {
+    const runtime = this.runtimes.get(sessionId);
+    if (!title || !runtime || runtime.titleSource === 'user') return;
+    const written = this.db
+      .prepare(
+        `UPDATE sessions SET title = ?, title_source = 'auto'
+          WHERE id = ? AND title_source <> 'user'`,
+      )
+      .run(title, sessionId);
+    if (Number(written.changes) === 0) return;
+    runtime.titleSource = 'auto';
+    this.emitSession(sessionId);
+  }
+
+  /**
+   * Marks an auto-titled tab as waiting for the new conversation's first
+   * prompt without clearing the visible title until that prompt arrives.
+   */
+  private resetAutoTitlePending(sessionId: string): void {
+    const runtime = this.runtimes.get(sessionId);
+    if (!runtime || runtime.titleSource !== 'auto') return;
+    const written = this.db
+      .prepare(
+        `UPDATE sessions SET title_source = 'default'
+          WHERE id = ? AND title_source = 'auto'`,
+      )
+      .run(sessionId);
+    if (Number(written.changes) === 0) return;
+    runtime.titleSource = 'default';
+  }
+
+  /**
+   * Most harnesses create their conversation lazily, after the first prompt.
+   * Every keystroke re-arms a short lookup while unbound, and a submission
+   * (`Enter` / `writeText` / `sessionStart`) also checks whether an already
+   * bound harness started a fresh conversation (e.g. `/new`).
+   */
+  private nudgeDiscovery(sessionId: string, options: { submitted?: boolean } = {}): void {
     const runtime = this.runtimes.get(sessionId);
     const state = runtime?.discovery;
-    if (!runtime || !state || state.running) return;
-    // A proven conversation only waits for its title now; once the tab has one
-    // there is nothing left to look up.
-    if (runtime.exactId && runtime.titleSource !== 'default') return;
+    if (!runtime || !state) return;
+
+    const needsInitialOrTitle = !runtime.exactId || runtime.titleSource === 'default';
+    const submitted = options.submitted ?? false;
+    if (!needsInitialOrTitle && !submitted) return;
+
+    if (submitted) state.watchNewConversation = true;
+
+    if (state.running) {
+      if (submitted || needsInitialOrTitle) state.rescanAfterCurrent = true;
+      return;
+    }
 
     if (state.timer) clearTimeout(state.timer);
     state.timer = setTimeout(() => {
@@ -1871,6 +2068,7 @@ export class SessionService {
           this.setPtyActivity(dispatch.sessionId, 'running');
           runtime.status = 'running';
         }
+        this.nudgeDiscovery(dispatch.sessionId, { submitted: true });
         return;
       }
       case 'idle': {
@@ -1889,6 +2087,7 @@ export class SessionService {
           this.setPtyActivity(dispatch.sessionId, 'running');
           runtime.status = 'running';
         }
+        this.nudgeDiscovery(dispatch.sessionId, { submitted: true });
         return;
       }
     }
@@ -2052,8 +2251,7 @@ function matchCsi(data: string, i: number): number {
   }
   switch (final) {
     case 'c':
-      return (priv === '?' || priv === '>') &&
-        (params.length === 0 || isDigitsOrSemicolons(params))
+      return (priv === '?' || priv === '>') && (params.length === 0 || isDigitsOrSemicolons(params))
         ? j + 1
         : -1;
     case 'R':
