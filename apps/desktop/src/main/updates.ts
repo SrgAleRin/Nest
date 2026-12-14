@@ -13,9 +13,12 @@ const SWITCHED_OFF_MESSAGE = 'Update checks are turned off in Settings.';
 const CHECKING_MESSAGE = 'Checking for updates…';
 /**
  * A silent NSIS install shows no window of its own, so Nest paints its own
- * "Installing…" indicator for a moment before the process quits.
+ * "Installing…" indicator for a moment before the process quits. The delay is
+ * long enough to read the indicator; it does not widen the window in which the
+ * installer may kill Nest, because quitAndInstall triggers the quit at the same
+ * moment the installer starts.
  */
-const INSTALL_PAINT_DELAY_MS = 400;
+const INSTALL_PAINT_DELAY_MS = 800;
 
 /**
  * The updater event payloads this service reads. `electron-updater` carries more
