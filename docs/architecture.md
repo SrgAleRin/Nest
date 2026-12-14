@@ -691,7 +691,11 @@ The detailed rework plan, the mockup, the stage breakdown and the outcome are in
   (`leftPanelLayout.ts` → `nest.leftPanel`: width `220…440 px`, collapse into a `28 px` rail, an
   overlay `.left-drawer` when the window is `<= 980 px` wide) and the appearance settings
   (`sidebarView.ts` → `nest.sidebarView`: grouping, sorting, `Detailed`/`Compact`, collapsed groups and
-  filters) live in `localStorage` and need no database migrations.
+  filters) live in `localStorage` and need no database migrations. A new worktree task takes the next
+  `sort_order` of its project, so it lands at the end of the manual order instead of on top of it. `Move
+  up` / `Move down` in the card's context menu and `Alt+↑` / `Alt+↓` on a focused card move it one step in
+  the order it is displayed in right now and switch the sorting to `Manual` on the first move (only
+  `Manual` can persist an order); the main checkout never moves and nothing passes it (`sidebarMove.ts`).
 - **Renaming without breaking paths.** `tasks.update({ title })` changes only the displayed task title
   and emits `task:updated`; the `workspace_path` directory, the `slug` and the branch on disk are not
   renamed, so live PTYs and open file descriptors keep working without a restart.
@@ -741,6 +745,12 @@ separate stage with `nestd`, after the MVP.
   and the app never executes code from the PTY stream as an API;
 - links in the output go through `@xterm/addon-web-links` and open on Ctrl/Cmd+click through
   `app.openExternal`, which allows only `http:`, `https:` and `mailto:`;
+- a `path:line` reference printed by a harness (`src/a.ts:12`, `src/a.ts:12:5`, `src/a.ts(12,5)`) becomes a
+  link only while Ctrl is held, so a plain hover and a drag selection look exactly as before. Ctrl+click
+  resolves it against the task's `files.list` (`fileReference.ts` parses, `fileReferenceResolve.ts`
+  matches: exact, unique suffix, ambiguous or missing), reveals the path in the `Files` tree and opens the
+  preview at that line; a reference that matches nothing or several files only shows a toast. A reference
+  must carry a line suffix, may not contain spaces and never leaves the workspace (`..` is refused);
 - clipboard: `Ctrl+V` / `Ctrl+Shift+V` (and `Cmd+V` / `Cmd+Shift+V` on macOS) paste into the PTY;
   `Ctrl+Shift+C` (`Cmd+Shift+C` on macOS) copies, and `Ctrl+C` copies only when there is a
   selection, otherwise it goes to the PTY as SIGINT; shortcuts match physical `code` so they keep
@@ -1766,6 +1776,12 @@ loopback during a local check.
   the installer, so that an artifact from a previous feed does not fire on exit;
 - contract: `updates.status` / `updates.check` / `updates.install` and the `updates:status` event; the
   renderer shows the status in Settings and an "Update ready" badge in the status bar;
+- `updates.install` publishes `installing` before it launches anything and starts the silent NSIS
+  installer only after a short delay, so the renderer can paint its own indicator: a silent install shows
+  no window and no percentage, and that overlay is the only feedback the user gets. `UpdateInstallOverlay`
+  covers the window with an indeterminate bar and blocks the UI until the process quits; the status bar and
+  Settings say "Installing" and a second `updates.install` is refused. While the state is `installing` no
+  new check starts and a feed or switch change no longer resets the status or drops the installer;
 - the status, the check, the download and the downloaded artifact are bound to the feed URL that
   produced them. Changing the URL interrupts the download (CancellationToken) or marks the current run
   stale, drops its event subscriptions, clears the artifact and publishes `idle`; the new check starts

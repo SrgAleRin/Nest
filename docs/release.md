@@ -161,6 +161,10 @@ address is cancelled (or its events are ignored), the old installer is no longer
 a check of the new address starts immediately. The **Install and restart** button only works with the
 installer of the current feed; installing on app exit does not happen.
 
+The installer runs silently, so it shows no window and no percentage. After **Install and restart** a
+full-window indicator says that the update is being installed, and the window closes by itself when Nest
+restarts.
+
 ### Checking an update locally
 
 1. Build version `0.1.1` and install it.
@@ -184,6 +188,8 @@ Without `release/win-unpacked` the spec is skipped.
 ### Limitations
 
 - installing an update ends the PTY sessions: `quitAndInstall` restarts Nest;
+- the install shows no percentage: the NSIS installer runs silently, and the app shows an indeterminate
+  indicator until it quits;
 - auto-update does not work in a dev build (`app.isPackaged === false`); `NEST_DISABLE_UPDATES=1` forces
   it off.
 

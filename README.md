@@ -78,6 +78,8 @@ If an agent does not show up, check that the command is available in `where <com
 | `Ctrl+Shift+A` | ask an agent about the terminal selection |
 | `Ctrl+Enter` | add a comment in the diff composer, or commit from the message box |
 | `Ctrl+1`–`Ctrl+9` | switch centre tabs by number |
+| `Alt+↑` / `Alt+↓` | move the focused workspace card up or down in the left panel |
+| `Ctrl`+click | open a `path:line` reference printed in the terminal at that line |
 
 `Ctrl+C` in the terminal stays the interrupt signal; it copies the selection only when there is one. `Ctrl+N`, `Ctrl+W` and `Ctrl+B` are left to the shell while the focus is inside a terminal.
 
@@ -123,7 +125,7 @@ https://github.com/SrgAleRin/Nest/releases/latest/download/
 
 It can be overridden in **Settings → Updates** if you run your own update server.
 
-In packaged builds, checks run 20 seconds after start and then every 6 hours unless disabled in **Settings → Updates**. Updates download automatically, but are installed only when you choose **Install and restart**.
+In packaged builds, checks run 20 seconds after start and then every 6 hours unless disabled in **Settings → Updates**. Updates download automatically, but are installed only when you choose **Install and restart**. The installer runs silently, so while it works a full-window indicator says that the update is being installed, and Nest restarts by itself when it is done.
 
 ## Data and privacy
 

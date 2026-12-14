@@ -184,6 +184,9 @@ conversations from supported CLIs separately from that scrollback.
 3. When the agent goes quiet, the status and the badge say `Idle`, without claiming "waiting for you".
 4. A second session can be opened on the same task (Codex for review, for example) — it lives in the
    same worktree.
+5. When the agent prints a file reference (`src/a.ts:12`, `src/a.ts:12:5`, `src/a.ts(12,5)`), holding
+   **Ctrl** turns it into a link; Ctrl+click reveals the file in the `Files` tree and opens it at that
+   line. A reference that matches no file or several files only shows a notice.
 
 ### 5.4 Reviewing changes
 
@@ -322,8 +325,8 @@ Details:
 - the `Pinned` section, collapsible groups with an activity summary in the header, grouping
   `Project` / `Status` / `None` and sorting `Agent Activity` / `Recent` / `Name` / `Manual`;
 - a right-click and `⋯` context menu (no bare trash buttons on the row), a split between `Archive` and
-  `Delete worktree…`, a footer with `Add project` and the `Archived` drawer, and drag-and-drop of a
-  repository folder;
+  `Delete worktree…`, `Move up` / `Move down`, a footer with `Add project` and the `Archived` drawer, and
+  drag-and-drop of a repository folder;
 - resizing (`220…440 px`), collapsing into a `28 px` rail and an automatic drawer in a narrow window;
   details and stages are in the [left panel plan](left-panel-plan.md).
 
@@ -403,6 +406,8 @@ The gear in the window header opens **Settings**:
   downloaded installer and gives the status `disabled`;
 - the update status: the current version, "up to date", downloading with a percentage, "ready", an error;
   the `Check now` and `Install and restart` buttons;
+- while an update is being installed a full-window indicator says so: the installer runs silently, so
+  there is no percentage and the window closes by itself when Nest restarts;
 - when an update is ready, an "Update ready" badge appears in the status bar and an install command in the
   command palette.
 
@@ -418,9 +423,10 @@ Priorities: **P0** — no MVP without it, **P1** — right after the MVP, **P2**
 | FR-01 | Adding/removing a project, checking it is a git repository, detecting and saving the default base ref (`origin/HEAD`, otherwise the current branch) | P0 |
 | FR-02 | Creating a task: worktree + branch, asynchronously, with progress and a rollback on error | P0 |
 | FR-02a | Main checkout: a singleton per project, auto-creation, sessions, diff/commit/push, no deletion | P0 |
-| FR-03 | Left workspace panel: `main checkout` and task cards with an aggregated status and live agents, search, grouping (`Project`/`Status`/`None`), sorting (`Agent Activity`/`Recent`/`Name`/`Manual`), filters, the `Pinned` section, inline rename, resize/collapse and keyboard navigation | P0 |
+| FR-03 | Left workspace panel: `main checkout` and task cards with an aggregated status and live agents, search, grouping (`Project`/`Status`/`None`), sorting (`Agent Activity`/`Recent`/`Name`/`Manual`), manual `Move up` / `Move down` (`Alt+↑` / `Alt+↓`, switching to `Manual`), filters, the `Pinned` section, inline rename, resize/collapse and keyboard navigation | P0 |
 | FR-04 | Launching an arbitrary harness CLI in a PTY, several sessions per task | P0 |
 | FR-05 | Terminal: xterm, resize, copy/paste, search, links, scrollback | P0 |
+| FR-05a | Ctrl+click on a `path:line` reference in the terminal output opens the file at that line in the task workspace | P1 |
 | FR-06 | Session statuses: starting/running/idle/exited/failed. needs_input is not computed: a silent agent is `idle` | P0 |
 | FR-07 | Git status: branch, ahead/behind, staged/unstaged/untracked | P0 |
 | FR-08 | Diff: file list, unified diff, highlighting, stage/unstage | P0 |
