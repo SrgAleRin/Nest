@@ -1,7 +1,10 @@
 import type { HarnessProfile, Project, Task, TaskWorkflowStatus } from '@nest/shared';
+import type { MoveDirection } from '../../sidebarMove';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import {
   ArchiveIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
   BranchIcon,
   CircleIcon,
   EyeIcon,
@@ -47,6 +50,38 @@ export interface WorkspaceContextMenuProps {
   onCopy: (value: string) => void;
   onArchive: () => void;
   onDelete: () => void;
+  /** The card can move one step up / down in its group; false disables the item. */
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  /** Moves the card one step in the displayed order of its group. */
+  onMove?: (direction: MoveDirection) => void;
+}
+
+/**
+ * The two `Move up` / `Move down` items. The flags are booleans, never
+ * `undefined`, so a blocked direction is disabled instead of missing.
+ */
+export function buildMoveMenuItems(input: {
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onMove: (direction: MoveDirection) => void;
+}): ContextMenuItem[] {
+  return [
+    {
+      label: 'Move up',
+      icon: <ArrowUpIcon size={12} />,
+      shortcut: 'Alt+↑',
+      disabled: !input.canMoveUp,
+      onSelect: () => input.onMove('up'),
+    },
+    {
+      label: 'Move down',
+      icon: <ArrowDownIcon size={12} />,
+      shortcut: 'Alt+↓',
+      disabled: !input.canMoveDown,
+      onSelect: () => input.onMove('down'),
+    },
+  ];
 }
 
 /**
@@ -75,6 +110,9 @@ export function WorkspaceContextMenu({
   onCopy,
   onArchive,
   onDelete,
+  canMoveUp,
+  canMoveDown,
+  onMove,
 }: WorkspaceContextMenuProps) {
   const isCheckout = task.kind === 'checkout';
 
@@ -101,6 +139,12 @@ export function WorkspaceContextMenu({
       checked: task.pinned,
       onSelect: onTogglePin,
     },
+    ...buildMoveMenuItems({
+      canMoveUp: canMoveUp === true,
+      canMoveDown: canMoveDown === true,
+      onMove: onMove ?? (() => undefined),
+    }),
+    { kind: 'separator' },
     {
       label: 'Status',
       icon: <CircleIcon size={12} />,

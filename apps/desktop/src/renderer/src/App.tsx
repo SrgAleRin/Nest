@@ -1082,6 +1082,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onCleanUpMerged={(targets) => void cleanUpMerged(targets)}
           onRevealTask={revealTask}
           onCopyText={copyText}
+          onNotify={notify}
         />
 
         <CenterPane

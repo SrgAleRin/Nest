@@ -42,6 +42,50 @@ export function moveTaskInGroup(
   return next;
 }
 
+export interface TaskMoveCandidate {
+  id: string;
+  /** The main checkout of a project: it never moves and is never displaced. */
+  isCheckout: boolean;
+}
+
+/**
+ * The new order of the group for moving `taskId` one step, or `null` when it
+ * cannot move that way. Main checkouts are fixed.
+ */
+export function planTaskMove(
+  candidates: readonly TaskMoveCandidate[],
+  taskId: string,
+  direction: MoveDirection,
+): string[] | null {
+  return moveTaskInGroup(
+    candidates.map((candidate) => candidate.id),
+    taskId,
+    direction,
+    { fixedIds: checkoutIds(candidates) },
+  );
+}
+
+/** True when `planTaskMove` would return an order. */
+export function canMoveTask(
+  candidates: readonly TaskMoveCandidate[],
+  taskId: string,
+  direction: MoveDirection,
+): boolean {
+  return canMoveTaskInGroup(
+    candidates.map((candidate) => candidate.id),
+    taskId,
+    direction,
+    { fixedIds: checkoutIds(candidates) },
+  );
+}
+
+/** The ids that never move, built from the candidates' `isCheckout` flags. */
+function checkoutIds(candidates: readonly TaskMoveCandidate[]): Set<string> {
+  return new Set(
+    candidates.filter((candidate) => candidate.isCheckout).map((candidate) => candidate.id),
+  );
+}
+
 /** True when `moveTaskInGroup` would return an order for this direction. */
 export function canMoveTaskInGroup(
   orderedIds: readonly string[],

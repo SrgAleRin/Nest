@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canMoveTask,
   canMoveTaskInGroup,
   moveTaskInGroup,
+  planTaskMove,
   type MoveDirection,
   type MoveTaskOptions,
+  type TaskMoveCandidate,
 } from './sidebarMove';
 
 /** A caller's view of one case, checked for both the move and the predicate. */
@@ -86,5 +89,69 @@ describe('moveTaskInGroup with fixed ids', () => {
     expect(move(THREE, 'a', 'down')).toEqual(['b', 'a', 'c']);
     expect(move(THREE, 'a', 'down', {})).toEqual(['b', 'a', 'c']);
     expect(move(THREE, 'a', 'down', { fixedIds: new Set() })).toEqual(['b', 'a', 'c']);
+  });
+});
+
+/** A caller's view of one case, checked for both the move and the predicate. */
+function plan(
+  candidates: readonly TaskMoveCandidate[],
+  taskId: string,
+  direction: MoveDirection,
+): string[] | null {
+  const result = planTaskMove(candidates, taskId, direction);
+  expect(canMoveTask(candidates, taskId, direction)).toBe(result !== null);
+  return result;
+}
+
+const WITH_CHECKOUT: TaskMoveCandidate[] = [
+  { id: 'checkout', isCheckout: true },
+  { id: 'a', isCheckout: false },
+  { id: 'b', isCheckout: false },
+];
+
+const WORKTREES_ONLY: TaskMoveCandidate[] = [
+  { id: 'a', isCheckout: false },
+  { id: 'b', isCheckout: false },
+  { id: 'c', isCheckout: false },
+];
+
+describe('planTaskMove', () => {
+  it('blocks the step up over a checkout at the top but not the step down', () => {
+    expect(plan(WITH_CHECKOUT, 'a', 'up')).toBeNull();
+    expect(plan(WITH_CHECKOUT, 'a', 'down')).toEqual(['checkout', 'b', 'a']);
+    expect(canMoveTask(WITH_CHECKOUT, 'a', 'up')).toBe(false);
+    expect(canMoveTask(WITH_CHECKOUT, 'a', 'down')).toBe(true);
+  });
+
+  it('never moves the checkout itself', () => {
+    expect(plan(WITH_CHECKOUT, 'checkout', 'up')).toBeNull();
+    expect(plan(WITH_CHECKOUT, 'checkout', 'down')).toBeNull();
+  });
+
+  it('moves freely in a group without a checkout', () => {
+    expect(plan(WORKTREES_ONLY, 'a', 'down')).toEqual(['b', 'a', 'c']);
+    expect(plan(WORKTREES_ONLY, 'b', 'up')).toEqual(['b', 'a', 'c']);
+    expect(plan(WORKTREES_ONLY, 'c', 'up')).toEqual(['a', 'c', 'b']);
+    expect(plan(WORKTREES_ONLY, 'a', 'up')).toBeNull();
+    expect(plan(WORKTREES_ONLY, 'c', 'down')).toBeNull();
+  });
+
+  it('returns null for an unknown id', () => {
+    expect(plan(WITH_CHECKOUT, 'zzz', 'up')).toBeNull();
+    expect(plan(WITH_CHECKOUT, 'zzz', 'down')).toBeNull();
+    expect(plan([], 'a', 'up')).toBeNull();
+  });
+
+  it('returns only ids, in the candidates\u2019 order', () => {
+    const next = plan(WORKTREES_ONLY, 'a', 'down');
+    expect(next).not.toBeNull();
+    // A plain array, so the caller can persist it as is.
+    expect([...(next ?? [])]).toEqual(['b', 'a', 'c']);
+  });
+
+  it('does not mutate the candidates', () => {
+    const candidates = WORKTREES_ONLY.map((candidate) => ({ ...candidate }));
+    plan(candidates, 'a', 'down');
+    expect(candidates.map((candidate) => candidate.id)).toEqual(['a', 'b', 'c']);
   });
 });
