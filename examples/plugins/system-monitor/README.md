@@ -20,11 +20,12 @@ It adds a `Resources` panel in the right column and a status bar item that reads
   - **Nest's own processes** — a table of the Electron processes (main, renderers,
     GPU, utilities) with `PID`, `CPU` and `RAM`, the busiest first.
   - **Launched by Nest** — every process Nest started, at any depth: terminals,
-    git, node CLIs, agent workers. The walk starts from Nest's own pids and
-    follows the parent pids the machine sampler reports, so a shell spawned by a
-    terminal and the git it runs both appear, indented under their parent and
-    sorted by CPU. A `Nest children` indicator totals their RAM, CPU and disk
-    throughput; the table keeps the first 20 rows and says when it truncates.
+    git, node CLIs, agent workers. The walk starts from Nest's own pids (excluding
+    the Electron processes already listed above) and follows parent pids
+    depth-first, so a shell spawned by a terminal and the git it runs stay grouped
+    under their parent, indented and sorted by CPU. A `Nest children` indicator
+    totals their RAM, process count, CPU and disk throughput across the full
+    subtree; the table keeps the first 20 rows and says when it truncates.
     A host that does not report parent pids shows one caption instead of a tree.
 - **Processes** — every process on the machine, sorted the way Task Manager
   sorts them. The `CPU`, `Memory` and `Disk` buttons above the table switch the
@@ -93,7 +94,7 @@ and the `system-monitor.summary` status bar item, which carries
 
 Settings: `pollIntervalSec` (1–60, default 2), `processPollIntervalSec` (1–60,
 default 2), `cpuWarnPercent` (`70`), `cpuDangerPercent` (`90`), `ramWarnPercent`
-(`75`), `ramDangerPercent` (`90`), `maxProcesses` (5–50, default 15),`showProcesses` (`true`), `showNestTree` (`true`), `notifyHighLoad` (`false`).
+(`75`), `ramDangerPercent` (`90`), `maxProcesses` (5–50, default 15), `showProcesses` (`true`), `showNestTree` (`true`), `notifyHighLoad` (`false`).
 
 ## The `main.js` contract
 

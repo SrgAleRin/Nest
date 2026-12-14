@@ -580,82 +580,115 @@ function appIndicator(metrics) {
 
 /** Rows the Nest tree table keeps; the rest is cut and counted. */
 var NEST_TREE_MAX = 20;
+/**
+ * Non-breaking space indent per tree level so browsers keep leading whitespace
+ * inside table cells instead of collapsing ASCII spaces.
+ */
+var TREE_INDENT = '\u00A0\u00A0';
 
-/** The machine snapshot knows parent pids, so Nest's subtree can be built. */
+/** Pre-order DFS of Nest's child processes, keeping totals across the whole subtree. */
 function nestTreeData() {
   var app =
     state.metrics && state.metrics.app && typeof state.metrics.app === 'object'
       ? state.metrics.app
       : null;
   var snapshot = state.processes;
-  if (!app || !Array.isArray(app.processes) || !snapshot || !Array.isArray(snapshot.processes)) {
+  if (!app || !Array.isArray(app.processes)) {
     return null;
   }
+  if (!snapshot || !Array.isArray(snapshot.processes)) {
+    return { status: state.processesNote ? 'note' : 'waiting' };
+  }
 
-  // Nest's own Electron processes seed the walk: everything they launched, at
-  // any depth, is what Nest runs — shells, git, node CLIs, the helper itself.
-  var roots = {};
-  app.processes.forEach(function (process) {
-    if (process && typeof process.pid === 'number' && process.pid > 0) roots[process.pid] = true;
-  });
+  function byLoadDesc(left, right) {
+    return (
+      count(right.cpuPercent) - count(left.cpuPercent) ||
+      count(right.workingSetBytes) - count(left.workingSetBytes)
+    );
+  }
 
-  var childrenOf = {};
+  // Nest's own Electron processes seed the walk and are marked seen so they
+  // stay in "Nest's own processes" instead of being counted twice as children.
+  // Sorting roots by load keeps top-level branches ordered when multiple
+  // Electron processes spawned external children.
+  var roots = [];
+  var seen = Object.create(null);
+  var sortedOwn = app.processes.slice().sort(byLoadDesc);
+  for (var i = 0; i < sortedOwn.length; i += 1) {
+    var own = sortedOwn[i];
+    if (own && typeof own.pid === 'number' && own.pid > 0 && !seen[own.pid]) {
+      seen[own.pid] = true;
+      roots.push(own.pid);
+    }
+  }
+
+  var childrenOf = Object.create(null);
   var knowsParents = false;
-  snapshot.processes.forEach(function (process) {
-    if (!process || typeof process.pid !== 'number') return;
-    var parent = typeof process.parentPid === 'number' ? process.parentPid : 0;
-    if (parent <= 0) return;
+  var list = snapshot.processes;
+  for (var j = 0; j < list.length; j += 1) {
+    var proc = list[j];
+    if (!proc || typeof proc.pid !== 'number') continue;
+    var parent = typeof proc.parentPid === 'number' ? proc.parentPid : 0;
+    if (parent <= 0) continue;
     knowsParents = true;
     if (!childrenOf[parent]) childrenOf[parent] = [];
-    childrenOf[parent].push(process);
-  });
+    childrenOf[parent].push(proc);
+  }
   // A host without parent pids (older Nest, or truncated rows) cannot say
   // which processes belong to Nest, so the section says so instead of guessing.
-  if (!knowsParents) return null;
+  if (!knowsParents) return { status: 'no-parents' };
 
-  // Breadth-first walk from the roots; cycles and reused pids are guarded by
-  // `seen`. Children of one parent keep the CPU-descending order, and `depth`
-  // drives the indent, so the tree reads top-down like Task Manager's.
-  var seen = {};
+  // Iterative pre-order DFS from the roots: children always follow their
+  // parent directly, sorted by CPU descending. Totals cover the full subtree
+  // even when the rendered table stops at `NEST_TREE_MAX`.
   var tree = [];
+  var totalCount = 0;
   var totalCpu = 0;
   var totalRam = 0;
   var totalRead = 0;
   var totalWrite = 0;
-  var truncated = false;
-  var frontier = Object.keys(roots).map(Number);
-  var level = 0;
-  while (frontier.length > 0 && !truncated) {
-    var nextLevel = [];
-    frontier.forEach(function (pid) {
-      var kids = (childrenOf[pid] || []).slice().sort(function (left, right) {
-        return (
-          count(right.cpuPercent) - count(left.cpuPercent) ||
-          count(right.workingSetBytes) - count(left.workingSetBytes)
-        );
-      });
-      kids.forEach(function (child) {
-        if (seen[child.pid] || truncated) return;
-        seen[child.pid] = true;
-        if (tree.length >= NEST_TREE_MAX) {
-          truncated = true;
-          return;
+  var stack = [];
+  for (var r = roots.length - 1; r >= 0; r -= 1) {
+    var rootKids = childrenOf[roots[r]];
+    if (!rootKids) continue;
+    var sortedRootKids = rootKids.slice().sort(byLoadDesc);
+    for (var rk = sortedRootKids.length - 1; rk >= 0; rk -= 1) {
+      stack.push({ process: sortedRootKids[rk], depth: 0 });
+    }
+  }
+
+  while (stack.length > 0) {
+    var entry = stack.pop();
+    var child = entry.process;
+    if (seen[child.pid]) continue;
+    seen[child.pid] = true;
+
+    totalCount += 1;
+    totalCpu += count(child.cpuPercent);
+    totalRam += count(child.workingSetBytes);
+    totalRead += count(child.diskReadBytesPerSec);
+    totalWrite += count(child.diskWriteBytesPerSec);
+
+    if (tree.length < NEST_TREE_MAX) {
+      tree.push(entry);
+    }
+
+    var kids = childrenOf[child.pid];
+    if (kids && kids.length > 0) {
+      var sortedKids = kids.length > 1 ? kids.slice().sort(byLoadDesc) : kids;
+      for (var k = sortedKids.length - 1; k >= 0; k -= 1) {
+        if (!seen[sortedKids[k].pid]) {
+          stack.push({ process: sortedKids[k], depth: entry.depth + 1 });
         }
-        tree.push({ process: child, depth: level });
-        totalCpu += count(child.cpuPercent);
-        totalRam += count(child.workingSetBytes);
-        totalRead += count(child.diskReadBytesPerSec);
-        totalWrite += count(child.diskWriteBytesPerSec);
-        nextLevel.push(child.pid);
-      });
-    });
-    frontier = nextLevel;
-    level += 1;
+      }
+    }
   }
 
   return {
+    status: 'ok',
     rows: tree,
-    truncated: truncated,
+    totalCount: totalCount,
+    truncated: totalCount > tree.length,
     totals: { cpu: totalCpu, ram: totalRam, read: totalRead, write: totalWrite },
   };
 }
@@ -709,7 +742,16 @@ function nestTreeNodes() {
 
   nodes.push({ type: 'text', text: 'Launched by Nest', variant: 'caption', tone: 'muted' });
   var tree = nestTreeData();
-  if (tree === null) {
+  if (!tree) return nodes;
+  if (tree.status === 'waiting') {
+    nodes.push({ type: 'text', text: 'Sampling processes…', variant: 'caption', tone: 'muted' });
+    return nodes;
+  }
+  if (tree.status === 'note') {
+    nodes.push({ type: 'text', text: state.processesNote, variant: 'caption', tone: 'muted' });
+    return nodes;
+  }
+  if (tree.status === 'no-parents') {
     nodes.push({
       type: 'text',
       text: 'Parent pids are unavailable, so processes Nest launched cannot be listed.',
@@ -725,6 +767,8 @@ function nestTreeNodes() {
     value:
       bytes(totals.ram, true) +
       ' · ' +
+      whole(tree.totalCount) +
+      ' proc · ' +
       decimal(totals.cpu) +
       '% CPU · ' +
       rate(totals.read + totals.write),
@@ -742,7 +786,12 @@ function nestTreeNodes() {
   if (tree.truncated) {
     nodes.push({
       type: 'text',
-      text: 'Showing the first ' + NEST_TREE_MAX + ' processes Nest launched.',
+      text:
+        'Showing the first ' +
+        NEST_TREE_MAX +
+        ' of ' +
+        tree.totalCount +
+        ' processes Nest launched.',
       variant: 'caption',
       tone: 'muted',
     });
@@ -760,7 +809,7 @@ function nestTreeNodes() {
     rows: tree.rows.map(function (entry) {
       var item = entry.process;
       var indent = '';
-      for (var i = 0; i < entry.depth; i += 1) indent += '  ';
+      for (var i = 0; i < entry.depth; i += 1) indent += TREE_INDENT;
       return {
         name: indent + shortName(item.name),
         pid: whole(item.pid),

@@ -542,9 +542,12 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(indicator(page, 'Nest App')).toBeVisible();
     await expect(indicator(page, 'Nest children')).toBeVisible();
     await expect(indicator(page, 'Disk read')).toBeVisible();
-    // Three tables: Nest's own processes, the tree Nest launched, then the
-    // machine's busiest processes, sorted by CPU until another sort is picked.
-    await expect(panel.locator('.plugin-table')).toHaveCount(3);
+    // Nest's own processes and the machine's busiest processes are always
+    // tables once a sample arrives; Launched by Nest renders a table when
+    // child processes (such as the PowerShell sampler helper) are running, or
+    // an empty-state caption otherwise.
+    expect(await panel.locator('.plugin-table').count()).toBeGreaterThanOrEqual(2);
+    await expect(panel).toContainText('Launched by Nest');
     await expect(panel).toContainText('Processes by CPU');
     await expect(panel.locator('.plugin-table thead')).toContainText('Read');
     await expect(panel.locator('.plugin-table thead')).toContainText('Write');
