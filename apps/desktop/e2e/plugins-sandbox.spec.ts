@@ -549,8 +549,11 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     expect(await panel.locator('.plugin-table').count()).toBeGreaterThanOrEqual(2);
     await expect(panel).toContainText('Launched by Nest');
     await expect(panel).toContainText('Processes by CPU');
-    await expect(panel.locator('.plugin-table thead')).toContainText('Read');
-    await expect(panel.locator('.plugin-table thead')).toContainText('Write');
+    // Two of the tables carry the disk columns (the launched tree and the
+    // machine's processes); the Nest's-own-processes table is PID/CPU/RAM only.
+    const processTable = panel.locator('.plugin-table').last();
+    await expect(processTable.locator('thead')).toContainText('Read');
+    await expect(processTable.locator('thead')).toContainText('Write');
 
     // Sorting redraws from the last snapshot, without a restart.
     await panel.getByRole('button', { name: 'Disk', exact: true }).click();
@@ -574,7 +577,8 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await panel.getByRole('button', { name: 'Resume', exact: true }).click();
     await expect(statusItem(page, /CPU \d+% · RAM \d+%/)).toHaveCount(1, { timeout: 60_000 });
 
-    // Updating plugin settings hides the process table without restarting the plugin.
+    // Updating plugin settings hides the machine process table without
+    // restarting the plugin. The Nest section has its own setting and stays.
     await openSettingsTab(page, 'Extensions');
     const monitorRow = extensionRow(page, 'System Monitor');
     await monitorRow.getByRole('button', { name: 'Plugin settings' }).click();
@@ -585,7 +589,23 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     );
     await closeSettings(page);
 
+    await expect(panel).not.toContainText('Processes by CPU');
+    await expect(panel.getByRole('button', { name: 'Disk', exact: true })).toHaveCount(0);
+    await expect(panel).toContainText('Launched by Nest');
+
+    // The Nest section has its own switch; hiding it takes the remaining tables.
+    await openSettingsTab(page, 'Extensions');
+    const nestRow = extensionRow(page, 'System Monitor');
+    await nestRow.getByRole('button', { name: 'Plugin settings' }).click();
+    await nestRow.getByLabel('Show Nest usage section').uncheck();
+    await nestRow.getByRole('button', { name: 'Save plugin settings' }).click();
+    await expect(nestRow.locator('.extensions-settings-status')).toHaveText(
+      'Plugin settings saved',
+    );
+    await closeSettings(page);
+
     await expect(panel.locator('.plugin-table')).toHaveCount(0);
+    await expect(panel).not.toContainText('Launched by Nest');
 
     // Disabling tears down the panel and the status bar item at once.
     await openSettingsTab(page, 'Extensions');
