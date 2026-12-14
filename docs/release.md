@@ -190,6 +190,9 @@ Without `release/win-unpacked` the spec is skipped.
 - installing an update ends the PTY sessions: `quitAndInstall` restarts Nest;
 - the install shows no percentage: the NSIS installer runs silently, and the app shows an indeterminate
   indicator until it quits;
+- an install whose release of sessions, database and watches does not finish in time is refused: the
+  artifact stays ready and the message asks for a restart of Nest, because the installer must never
+  start while the app still has something to close;
 - auto-update does not work in a dev build (`app.isPackaged === false`); `NEST_DISABLE_UPDATES=1` forces
   it off.
 

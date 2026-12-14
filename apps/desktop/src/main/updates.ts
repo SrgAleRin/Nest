@@ -14,9 +14,9 @@ const CHECKING_MESSAGE = 'Checking for updates…';
 /**
  * A silent NSIS install shows no window of its own, so Nest paints its own
  * "Installing…" indicator for a moment before the process quits. The delay is
- * long enough to read the indicator; it does not widen the window in which the
- * installer may kill Nest, because quitAndInstall triggers the quit at the same
- * moment the installer starts.
+ * long enough to read the indicator; it starts once the app has let go of
+ * everything it holds, so nothing is closed while the installer is already
+ * running.
  */
 const INSTALL_PAINT_DELAY_MS = 800;
 
@@ -66,6 +66,13 @@ export interface UpdateServiceDeps {
   artifactExists?: (file: string) => boolean;
   /** Waits before the installer is launched, so the renderer can paint `installing`. */
   schedule?: (work: () => void, ms: number) => void;
+  /**
+   * Releases everything the app holds (PTY sessions, database, watches) once
+   * `installing` is published and before the installer is launched. The NSIS
+   * installer kills a Nest that is still running about a second after it
+   * started, so nothing may be left to close once it is running.
+   */
+  prepare?: () => Promise<void>;
 }
 
 /** An installer produced by one feed URL; it is never valid for another. */
@@ -108,6 +115,7 @@ export class UpdateService {
   private readonly now: () => Date;
   private readonly artifactExists: (file: string) => boolean;
   private readonly schedule: (work: () => void, ms: number) => void;
+  private readonly prepare: () => Promise<void>;
 
   private status: UpdateStatus;
   /** The feed the current status, run and artifact belong to. */
@@ -135,6 +143,7 @@ export class UpdateService {
     this.now = deps.now ?? (() => new Date());
     this.artifactExists = deps.artifactExists ?? ((file) => existsSync(file));
     this.schedule = deps.schedule ?? ((work, ms) => { setTimeout(work, ms); });
+    this.prepare = deps.prepare ?? (() => Promise.resolve());
 
     this.status = {
       state: 'idle',
@@ -276,6 +285,28 @@ export class UpdateService {
       percent: null,
       message: `Installing version ${artifact.version}. Nest will restart automatically.`,
     });
+    // Let go of the sessions, the database and the watches first. The installer
+    // kills a Nest that is still alive about a second after it started, and a
+    // kill in the middle of the shutdown could leave an agent process behind or
+    // a session row half written; after this call there is nothing left to lose.
+    try {
+      await this.prepare();
+    } catch {
+      // The app may be half released, so the installer is not started: the
+      // artifact stays ready and a restart of Nest is the safe way out.
+      this.setStatus({
+        state: 'downloaded',
+        availableVersion: artifact.version,
+        percent: 100,
+        message:
+          'Nest could not close its sessions, so the update was not installed. ' +
+          'Restart Nest and try again.',
+      });
+      throw new NestError(
+        'update_install_failed',
+        'Nest could not close its sessions before installing the update',
+      );
+    }
     // Only this verified artifact is installed: run NSIS silently (`isSilent`)
     // into the existing directory and relaunch Nest afterwards (`isForceRunAfter`).
     this.schedule(() => this.updater.quitAndInstall(true, true), INSTALL_PAINT_DELAY_MS);

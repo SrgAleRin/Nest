@@ -854,10 +854,12 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     openPalette,
     focusTerminal,
     toggleLeftPanel: leftLayout.toggle,
-    // Any dialog owns the keyboard while it is on screen.
+    // Any dialog owns the keyboard while it is on screen, and so does the
+    // update overlay: nothing may be started behind it.
     modalOpen:
       settingsOpen ||
       paletteOpen ||
+      updateStatus?.state === 'installing' ||
       Boolean(newTaskProjectId) ||
       Boolean(deleteTaskTarget) ||
       Boolean(removeProjectTarget) ||

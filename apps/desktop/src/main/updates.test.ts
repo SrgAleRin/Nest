@@ -115,7 +115,11 @@ function createToken(): { cancelled: boolean; token: { cancel: () => void } } {
 function createHarness(
   initialFeed: string,
   updatesEnabled = true,
-  options: { manualSchedule?: boolean } = {},
+  options: {
+    manualSchedule?: boolean;
+    /** What the app's release does before the installer may start. */
+    prepare?: () => Promise<void>;
+  } = {},
 ) {
   const envBefore = { url: process.env.NEST_UPDATE_URL, disabled: process.env.NEST_DISABLE_UPDATES };
   delete process.env.NEST_UPDATE_URL;
@@ -133,6 +137,8 @@ function createHarness(
   const files = new Set<string>();
   /** Callbacks the install() delays; manual mode only records them. */
   const scheduled: Array<() => void> = [];
+  /** The order the install steps happened in: `prepare`, then `launch`. */
+  const order: string[] = [];
   const service = new UpdateService(() => settings, (event) => events.push(event), {
     updater,
     getVersion: () => '0.1.3',
@@ -143,6 +149,11 @@ function createHarness(
       if (options.manualSchedule) scheduled.push(work);
       else work();
     },
+    prepare:
+      options.prepare ??
+      (async () => {
+        order.push('prepare');
+      }),
   });
 
   return {
@@ -151,6 +162,7 @@ function createHarness(
     updater,
     files,
     scheduled,
+    order,
     service,
     restoreEnv: () => {
       if (envBefore.url === undefined) delete process.env.NEST_UPDATE_URL;
@@ -516,6 +528,73 @@ describe('UpdateService', () => {
       // Nothing launches until the paint delay elapses.
       expect(h.updater.installs).toHaveLength(0);
 
+      h.scheduled[0]?.();
+      expect(h.updater.installs).toEqual([[true, true]]);
+    } finally {
+      h.restoreEnv();
+    }
+  });
+
+  it('releases the app before the installer is launched', async () => {
+    const h = createHarness(FEED_A, true, { manualSchedule: true });
+    try {
+      await reachDownloaded(h);
+
+      await h.service.install();
+      // The release has already run; the installer is only scheduled.
+      expect(h.order).toEqual(['prepare']);
+      expect(h.updater.installs).toHaveLength(0);
+      expect(h.scheduled).toHaveLength(1);
+
+      h.scheduled[0]?.();
+      expect(h.updater.installs).toEqual([[true, true]]);
+    } finally {
+      h.restoreEnv();
+    }
+  });
+
+  it('refuses the install and keeps the artifact when the release fails', async () => {
+    const h = createHarness(FEED_A, true, {
+      manualSchedule: true,
+      prepare: async () => {
+        throw new Error('a watch handle is stuck');
+      },
+    });
+    try {
+      await reachDownloaded(h);
+
+      await expect(h.service.install()).rejects.toMatchObject({ code: 'update_install_failed' });
+      // Nothing was launched and nothing is scheduled: the installer must never
+      // start while the app is only half released.
+      expect(h.updater.installs).toHaveLength(0);
+      expect(h.scheduled).toHaveLength(0);
+      // The artifact is still offered, with a message that says what to do.
+      expect(h.service.getStatus()).toMatchObject({
+        state: 'downloaded',
+        availableVersion: '0.2.0',
+        percent: 100,
+      });
+      expect(h.service.getStatus().message).toContain('Restart Nest');
+    } finally {
+      h.restoreEnv();
+    }
+  });
+
+  it('lets a second install start after a refused one', async () => {
+    let fail = true;
+    const h = createHarness(FEED_A, true, {
+      manualSchedule: true,
+      prepare: async () => {
+        if (fail) throw new Error('a watch handle is stuck');
+      },
+    });
+    try {
+      await reachDownloaded(h);
+      await expect(h.service.install()).rejects.toMatchObject({ code: 'update_install_failed' });
+
+      fail = false;
+      await h.service.install();
+      expect(h.service.getStatus().state).toBe('installing');
       h.scheduled[0]?.();
       expect(h.updater.installs).toEqual([[true, true]]);
     } finally {

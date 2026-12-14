@@ -20,6 +20,7 @@ import { decideExternalLink, decideNavigation, isAppUrl } from './boundaries';
 import { registerIpc } from './ipc';
 import { setAppBadge, showNotification } from './notifications';
 import { PluginRuntimeManager } from './pluginHost';
+import { createBoundedRelease } from './release';
 import { resolveProfileName } from './profile';
 import { trayIconDataUrl } from './trayIcon';
 import { UpdateService } from './updates';
@@ -128,6 +129,9 @@ function appearanceScript(
  * caller waits for them, so quitting ends after the handles are gone instead of
  * leaving them to process teardown while the next process touches the same
  * folders.
+ *
+ * Every handle is dropped as it is released, so a second call finds nothing
+ * left and resolves at once.
  */
 function releaseResources(): Promise<void> {
   updates?.stop();
@@ -143,18 +147,12 @@ function releaseResources(): Promise<void> {
   return Promise.all([watchesClosed, hooksClosed]).then(() => undefined);
 }
 
-/** Resolves with `work` or when `ms` runs out, whichever comes first. */
-function withTimeout(work: Promise<void>, ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
-    const settle = (): void => {
-      clearTimeout(timer);
-      resolve();
-    };
-    void work.then(settle, settle);
-  });
-}
+/**
+ * Releases everything once and reports whether it finished inside the bound.
+ * Quit and the updater share this run: an update must not start while a
+ * release is still in flight, and a second caller must not start a second one.
+ */
+const releaseWithinBound = createBoundedRelease(releaseResources, RELEASE_TIMEOUT_MS);
 
 /**
  * Tells the plugin runtimes whether the window can be seen, so a plugin that
@@ -380,7 +378,20 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
     watcher = new WorkspaceWatcher(broadcast);
     void watcher.sync(core.tasks.list(undefined, { includeArchived: false }));
 
-    const updateService = new UpdateService(() => core!.settings.get(), broadcast);
+    const updateService = new UpdateService(() => core!.settings.get(), broadcast, {
+      // The silent installer kills a Nest that is still running about a second
+      // after it started, so an update may only begin once the app holds
+      // nothing: no PTY, no database, no watch. A release that fails or does
+      // not finish in time refuses the install instead of letting the installer
+      // kill Nest in the middle of its shutdown.
+      prepare: async () => {
+        quitting = true;
+        if (!(await releaseWithinBound())) {
+          throw new Error('the workspace watches did not close in time');
+        }
+        resourcesReleased = true;
+      },
+    });
     updates = updateService;
 
     const pluginRuntime = new PluginRuntimeManager({
@@ -450,7 +461,12 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
     event.preventDefault();
     if (shuttingDown) return;
     shuttingDown = true;
-    void withTimeout(releaseResources(), RELEASE_TIMEOUT_MS).then(() => {
+    // The release can fail outright (a watch handle that is already gone); the
+    // quit must still happen, or the window could never be closed.
+    void releaseWithinBound().then(
+      () => undefined,
+      () => undefined,
+    ).then(() => {
       resourcesReleased = true;
       app.quit();
     });

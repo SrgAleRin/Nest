@@ -1779,9 +1779,17 @@ loopback during a local check.
 - `updates.install` publishes `installing` before it launches anything and starts the silent NSIS
   installer only after a short delay, so the renderer can paint its own indicator: a silent install shows
   no window and no percentage, and that overlay is the only feedback the user gets. `UpdateInstallOverlay`
-  covers the window with an indeterminate bar and blocks the UI until the process quits; the status bar and
+  covers the window with an indeterminate bar; it takes pointer input, and the keyboard shortcuts are
+  ignored while it is up, so nothing can start a session or change a task behind it. The status bar and
   Settings say "Installing" and a second `updates.install` is refused. While the state is `installing` no
   new check starts and a feed or switch change no longer resets the status or drops the installer;
+- the installer is launched only after the app has released everything it holds (PTY sessions, database,
+  watches). `electron-updater` starts the installer first and quits the app afterwards, and the NSIS
+  template kills a `Nest.exe` that is still running about a second after the installer started, so the
+  old order could kill Nest in the middle of its shutdown. The release is one shared run
+  (`release.ts`): Quit and the updater wait for the same run, and an install whose release fails or
+  does not finish inside `RELEASE_TIMEOUT_MS` is refused with `update_install_failed`, keeps the
+  artifact and never starts the installer;
 - the status, the check, the download and the downloaded artifact are bound to the feed URL that
   produced them. Changing the URL interrupts the download (CancellationToken) or marks the current run
   stale, drops its event subscriptions, clears the artifact and publishes `idle`; the new check starts
