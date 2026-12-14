@@ -45,9 +45,11 @@ export function findTerminalFileLinks(line: BufferLineLike): TerminalFileLinkRan
       text += ' ';
       continue;
     }
-    // A cell may carry a combining sequence; every code unit of it stays on
-    // the same column, so a string index still maps back to its cell.
-    for (const _char of cellChars) columns.push(x);
+    // A cell may carry an astral character (a surrogate pair) or a combining
+    // sequence; `for...of` would iterate code points and push one column per
+    // pair. Every code unit of the cell maps to the same column instead, so a
+    // string index always maps back to its cell.
+    for (let index = 0; index < cellChars.length; index += 1) columns.push(x);
     text += cellChars;
   }
   if (text === '') return [];

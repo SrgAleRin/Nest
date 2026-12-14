@@ -39,8 +39,8 @@ function charCells(value: string): { getChars(): string; getWidth(): number }[] 
 }
 
 describe('findTerminalFileLinks', () => {
-  // `findFileReferences` measures `end` in the same string, so a trailing `.`
-  // of the path is part of the span (`src/a.ts:12` ends at index 11).
+  // `end` is exclusive, so `endX` is the 1-based column of the last character
+  // of the reference (`src/a.ts:12` ends at column 11).
   it('reports the columns of a reference at the start of the line', () => {
     expect(findTerminalFileLinks(fakeLine([...'src/a.ts:12']))).toEqual([
       { startX: 1, endX: 11, text: 'src/a.ts:12' },
@@ -76,6 +76,40 @@ describe('findTerminalFileLinks', () => {
       ...charCells(' x'),
     ]);
     expect(findTerminalFileLinks(line)).toEqual([{ startX: 1, endX: 1, text: 'src/a.ts:3' }]);
+  });
+
+  it('maps an astral wide character to one column per code unit', () => {
+    // `😀` is a surrogate pair in one width-2 cell, so it takes columns 1-2 and
+    // its spacer is the cell at x=1. A blank cell at x=2 ends the token, so
+    // `src/a.ts:12` starts at x=3 (column 4) and ends at x=13 (column 14).
+    const line = cellLine([
+      wideCell('\u{1F600}'),
+      SPACER,
+      ...charCells(' '),
+      ...charCells('src/a.ts:12'),
+    ]);
+    expect(findTerminalFileLinks(line)).toEqual([{ startX: 4, endX: 14, text: 'src/a.ts:12' }]);
+  });
+
+  it('maps an astral narrow character to one column per code unit', () => {
+    // `✅` is a surrogate pair in a width-1 cell (x=0), the space is at x=1, so
+    // `src/a.ts:12` starts at x=2 (column 3) and ends at x=12 (column 13).
+    const astral = { getChars: () => '\u2705', getWidth: () => 1 };
+    const line = cellLine([astral, ...charCells(' '), ...charCells('src/a.ts:12')]);
+    expect(findTerminalFileLinks(line)).toEqual([{ startX: 3, endX: 13, text: 'src/a.ts:12' }]);
+  });
+
+  it('keeps the columns of the reference after a combining sequence', () => {
+    // One width-1 cell carries `e` and its combining accent (`e\u0301`, two
+    // code units) at x=0; the space is at x=1; the reference starts at x=2 and
+    // its last character sits at x=12.
+    const combining = { getChars: () => 'e\u0301', getWidth: () => 1 };
+    const refStart = 2;
+    const refLast = refStart + 'src/a.ts:12'.length - 1;
+    const cells = [combining, ...charCells(' '), ...charCells('src/a.ts:12')];
+    expect(findTerminalFileLinks(cellLine(cells))).toEqual([
+      { startX: refStart + 1, endX: refLast + 1, text: 'src/a.ts:12' },
+    ]);
   });
 
   it('returns nothing for a line without a reference', () => {
