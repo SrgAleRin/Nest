@@ -19,10 +19,10 @@ export function insertWorktreeTask(
   // keeps its own `sort_order` and must not collide with a fresh one.
   db.exec('BEGIN');
   try {
-    const next = db
+    const last = db
       .prepare('SELECT COALESCE(MAX(sort_order), 0) AS last FROM tasks WHERE project_id = ?')
       .get(task.projectId) as { last: number | bigint } | undefined;
-    const sortOrder = Number(next?.last ?? 0) + 1;
+    const sortOrder = Number(last?.last ?? 0) + 1;
     db.prepare(
       `INSERT INTO tasks (id, project_id, kind, slug, title, branch, base_ref, workspace_path, status, created_at, updated_at, sort_order)
        VALUES (?, ?, 'worktree', ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,

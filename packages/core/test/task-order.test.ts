@@ -22,7 +22,7 @@ function insert(
   id: string,
   projectId = PROJECT_ID,
   title = id,
-): ReturnType<typeof insertWorktreeTask> {
+): void {
   return insertWorktreeTask(db, {
     id,
     projectId,
@@ -68,7 +68,6 @@ describe('insertWorktreeTask sort_order', () => {
       insert(db, 't3');
       insert(db, 'u1', 'p2');
       expect(orders(db)).toEqual([1, 2, 3]);
-      expect(orders(db, 'p2')).toEqual([1]);
       expect(orders(db, 'p2')).toEqual([1]);
     } finally {
       db.close();
