@@ -58,8 +58,6 @@ describe('moveTaskInGroup', () => {
     expect(moveTaskInGroup(ordered, 'c', 'up', { fixedIds })).toEqual(['a', 'c', 'b']);
     expect(moveTaskInGroup(ordered, 'b', 'down')).toEqual(['a', 'c', 'b']);
     expect(ordered).toEqual(before);
-    expect(ordered).toEqual(['a', 'b', 'c']);
-    expect(before).toEqual(['a', 'b', 'c']);
   });
 });
 

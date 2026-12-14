@@ -32,12 +32,12 @@ export function moveTaskInGroup(
 
   const target = direction === 'up' ? index - 1 : index + 1;
   if (target < 0 || target >= orderedIds.length) return null;
-  // The neighbour stays put, so nothing may pass it: a main checkout is always
-  // first in its group and a card below it can never climb above it.
-  if (fixedIds?.has(orderedIds[target] as string)) return null;
+  // A fixed id is never displaced, so a card cannot swap places with it: a
+  // main checkout is always first in its group and nothing may climb above it.
+  if (fixedIds?.has(orderedIds[target]!)) return null;
 
   const next = [...orderedIds];
-  next[index] = orderedIds[target] as string;
+  next[index] = orderedIds[target]!;
   next[target] = taskId;
   return next;
 }
