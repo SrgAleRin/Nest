@@ -25,20 +25,22 @@ const MAX_PATH_LENGTH = 512;
  *
  * - The optional drive prefix `C:` is followed by a separator, so the letter
  *   and colon stay inside the match and `path`/`start` cover them.
- * - The path is segments of `[A-Za-z0-9_@.+-]` joined by `/` or `\`. A separator
- *   needs a segment after it, so `a.ts(:1` never matches.
+ * - The path is segments of `[\p{L}\p{N}_@.+-]` (any Unicode letter or digit)
+ *   joined by `/` or `\`. A separator needs a segment after it, so `a.ts(:1`
+ *   never matches. A path may not contain spaces.
  * - The suffix is `:line`, `:line:column`, `(line)` or `(line, column)`. Only
- *   the digits are captured, so the path group never swallows a colon.
+ *   the digits are captured, so the path group never swallows a colon. A
+ *   reference always needs this line suffix; that is a deliberate limit.
  * - The trailing lookahead rejects a letter, digit or path character that would
  *   extend the token (`src/a.ts:12abc`, `src/a.ts:12.x`), while a lone trailing
  *   `.` is punctuation and stays outside the match, so `src/a.ts:12.` matches
  *   `src/a.ts:12`.
  */
 const REFERENCE_PATTERN =
-  /(?:[A-Za-z]:[\\/])?(?:\.\.?[\\/])?[A-Za-z0-9_@.+-]+(?:[\\/][A-Za-z0-9_@.+-]+)*(?::(\d{1,6})(?::(\d{1,4}))?|\((\d{1,6})(?:,\s*(\d{1,4}))?\))(?!\.?[A-Za-z0-9_@+-])(?!\.[A-Za-z0-9_@.+-])/g;
+  /(?:[A-Za-z]:[\\/])?(?:\.\.?[\\/])?[\p{L}\p{N}_@.+-]+(?:[\\/][\p{L}\p{N}_@.+-]+)*(?::(\d{1,6})(?::(\d{1,4}))?|\((\d{1,6})(?:,\s*(\d{1,4}))?\))(?!\.?[\p{L}\p{N}_@+-])(?!\.[\p{L}\p{N}_@.+-])/gu;
 
 /** A character that may not directly precede a match: a path segment character. */
-const WORD_CHAR = /[A-Za-z0-9_@.+-]/;
+const WORD_CHAR = /[\p{L}\p{N}_@.+-]/u;
 
 /** Characters that end the token a match sits in, used only to spot a URL around it. */
 const TOKEN_BREAK = /[\s"'`<>(){}[\],;]/;

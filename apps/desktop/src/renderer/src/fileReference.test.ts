@@ -107,6 +107,35 @@ describe('findFileReferences', () => {
     expect(finds(`${path512}:1`)).toEqual([`${path512}:1`]);
     expect(findFileReferences(`${path513}:1`)).toEqual([]);
   });
+
+  it('parses non-ASCII (Cyrillic) path segments', () => {
+    expect(findFileReferences('Проект/Модуль/Файл.cs:12')).toEqual([
+      {
+        path: 'Проект/Модуль/Файл.cs',
+        line: 12,
+        column: null,
+        text: 'Проект/Модуль/Файл.cs:12',
+        start: 0,
+        end: 24,
+      },
+    ]);
+    expect(findFileReferences('src/Модуль/a.ts:4:2')).toEqual([
+      {
+        path: 'src/Модуль/a.ts',
+        line: 4,
+        column: 2,
+        text: 'src/Модуль/a.ts:4:2',
+        start: 0,
+        end: 19,
+      },
+    ]);
+  });
+
+  it('accepts a bare non-ASCII name with an extension', () => {
+    expect(findFileReferences('файл.txt:3')).toEqual([
+      { path: 'файл.txt', line: 3, column: null, text: 'файл.txt:3', start: 0, end: 10 },
+    ]);
+  });
 });
 
 describe('findFileReferences rejections', () => {
@@ -116,6 +145,8 @@ describe('findFileReferences rejections', () => {
     ['a bare word', 'foo:12'],
     ['a plain word', 'note:3'],
     ['another plain word', 'at:1'],
+    ['a bare non-ASCII word without an extension', 'привет:12'],
+    ['another bare non-ASCII word', 'заметка:3'],
     ['a version-like token', 'v1.2.3:4'],
     ['a time stamp', '12:30:45'],
     ['plain numbers', '3:4'],
