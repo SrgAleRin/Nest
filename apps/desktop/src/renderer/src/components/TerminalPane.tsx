@@ -27,6 +27,7 @@ import { BranchIcon, DiffSplitIcon, HarnessIcon, TerminalIcon } from './Icons';
 import { onSessionData, onSessionReset } from '../state/terminalBus';
 import { replayTerminal } from '../state/chunkReplay';
 import { TerminalInputModeTracker, resolveModifiedEnterSequence } from '../terminalInputMode';
+import { findTerminalFileLinks } from '../terminalFileLinks';
 import { loadHarnessHistory } from './HarnessHistory';
 import { harnessHistoryCache } from '../state/harnessHistoryCache';
 import { pickQuickSendTargets, type AskTerminalSelectionContext } from '../state/askAgent';
@@ -403,6 +404,8 @@ interface TerminalPaneProps {
    * is no longer the active one. The strip uses it for its selection actions.
    */
   onActiveSelectionChange?: (sessionId: string, text: string | null) => void;
+  /** Ctrl+click on a `path:line` reference in this terminal; absent disables the links. */
+  onOpenFileReference?: (reference: string) => void;
 }
 
 export function TerminalPane(props: TerminalPaneProps) {
@@ -517,6 +520,7 @@ export function TerminalPane(props: TerminalPaneProps) {
             onQuickSend={props.onQuickSendSelection}
             onAskSelection={props.onAskSelection}
             onSelectionChange={props.onActiveSelectionChange}
+            onOpenFileReference={props.onOpenFileReference}
           />
         );
       })}
@@ -776,6 +780,8 @@ interface TerminalViewProps {
   ) => Promise<boolean> | void;
   onAskSelection?: (selection: AskTerminalSelectionContext) => void;
   onSelectionChange?: (sessionId: string, text: string | null) => void;
+  /** Ctrl+click on a `path:line` reference here; absent leaves the line plain. */
+  onOpenFileReference?: (reference: string) => void;
 }
 
 function TerminalViewImpl({
@@ -798,6 +804,7 @@ function TerminalViewImpl({
   onQuickSend,
   onAskSelection,
   onSelectionChange,
+  onOpenFileReference,
 }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -827,6 +834,8 @@ function TerminalViewImpl({
   onAskSelectionRef.current = onAskSelection;
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
+  const onOpenFileReferenceRef = useRef(onOpenFileReference);
+  onOpenFileReferenceRef.current = onOpenFileReference;
   /** The label is read through a ref: a rename must reach the key handler. */
   const sourceLabelRef = useRef(displayNames[session.id] ?? session.title);
   sourceLabelRef.current = displayNames[session.id] ?? session.title;
@@ -1054,6 +1063,44 @@ function TerminalViewImpl({
           .catch((error) => onErrorRef.current(errorMessage(error)));
       }),
     );
+
+    // A file reference is a link only while Ctrl is held, so a plain hover and a
+    // drag selection look exactly as before.
+    const ctrlHeld = { current: false };
+    const trackCtrl = (event: MouseEvent | KeyboardEvent): void => {
+      ctrlHeld.current = event.ctrlKey;
+    };
+    host.addEventListener('mousemove', trackCtrl, true);
+    host.addEventListener('keydown', trackCtrl, true);
+    host.addEventListener('keyup', trackCtrl, true);
+
+    const fileLinks = term.registerLinkProvider({
+      provideLinks(bufferLineNumber, callback) {
+        const handler = onOpenFileReferenceRef.current;
+        if (!handler || !ctrlHeld.current) {
+          callback(undefined);
+          return;
+        }
+        const line = term.buffer.active.getLine(bufferLineNumber - 1);
+        if (!line) {
+          callback(undefined);
+          return;
+        }
+        const links = findTerminalFileLinks(line).map((range) => ({
+          range: {
+            start: { x: range.startX, y: bufferLineNumber },
+            end: { x: range.endX, y: bufferLineNumber },
+          },
+          text: range.text,
+          activate: (event: MouseEvent, text: string) => {
+            // A release of Ctrl between hover and click must not open anything.
+            if (!event.ctrlKey) return;
+            handler(text);
+          },
+        }));
+        callback(links.length > 0 ? links : undefined);
+      },
+    });
 
     const copySelection = (): void => {
       copyText(term.getSelection());
@@ -1301,6 +1348,10 @@ function TerminalViewImpl({
       cancelAnimationFrame(initialFrame);
       if (frame !== 0) cancelAnimationFrame(frame);
       observer.disconnect();
+      fileLinks.dispose();
+      host.removeEventListener('mousemove', trackCtrl, true);
+      host.removeEventListener('keydown', trackCtrl, true);
+      host.removeEventListener('keyup', trackCtrl, true);
       searchResults.dispose();
       offData();
       offReset();
@@ -1580,10 +1631,11 @@ function sameDisplayNames(
  * it never needs `currentAgent`, `otherAgents`, `displayNames` or the
  * interaction callbacks, and it re-renders the moment it becomes active. An
  * active view, however, stores `onError`, `onOpenPalette`, `onQuickSend`,
- * `onAskSelection` and `onSelectionChange` in refs: skipping their comparison
- * would leave those refs stale on the terminal the user is looking at, so they
- * are compared whenever `next.active` is true. `onResume`/`onNewSession` are
- * drawn by the exit overlay, so they are always compared.
+ * `onAskSelection`, `onSelectionChange` and `onOpenFileReference` in refs:
+ * skipping their comparison would leave those refs stale on the terminal the
+ * user is looking at, so they are compared whenever `next.active` is true.
+ * `onResume`/`onNewSession` are drawn by the exit overlay, so they are always
+ * compared.
  */
 export function sameTerminalView(prev: TerminalViewProps, next: TerminalViewProps): boolean {
   const sameCommon =
@@ -1611,7 +1663,8 @@ export function sameTerminalView(prev: TerminalViewProps, next: TerminalViewProp
     prev.onOpenPalette === next.onOpenPalette &&
     prev.onQuickSend === next.onQuickSend &&
     prev.onAskSelection === next.onAskSelection &&
-    prev.onSelectionChange === next.onSelectionChange
+    prev.onSelectionChange === next.onSelectionChange &&
+    prev.onOpenFileReference === next.onOpenFileReference
   );
 }
 

@@ -140,6 +140,8 @@ export interface CenterPaneProps {
   onOpenGraph?: () => void;
   /** Everything the graph may ask for: scope, ref, commit, compare, browse, task. */
   graph: GraphActions;
+  /** Ctrl+click on a `path:line` reference in a terminal. */
+  onOpenFileReference?: (reference: string) => void;
 }
 
 /**
@@ -538,6 +540,7 @@ export function CenterPane(props: CenterPaneProps) {
             onOpenConversation={props.onOpenConversation}
             onOpenDiff={props.onOpenDiff}
             onOpenGraph={props.onOpenGraph}
+            onOpenFileReference={props.onOpenFileReference}
           />
         </div>
 

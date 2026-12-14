@@ -59,6 +59,8 @@ import { rightPanelActions, useTaskRightTab } from './state/rightPanelState';
 import { statusChangedCount } from './sourceControl';
 import { resolveShortcut } from './shortcuts';
 import { errorMessage, upsert } from './utils';
+import { parseFileReference } from './fileReference';
+import { resolveWorkspacePath } from './fileReferenceResolve';
 
 interface Toast {
   id: number;
@@ -506,6 +508,43 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       showCenterTool();
     },
     [centerTabs, rightLayout, selectedTaskId, setRightTab, showCenterTool],
+  );
+
+  /**
+   * Ctrl+click on a `path:line` reference in a terminal: resolve it against the
+   * selected task's files and open the match at that line.
+   */
+  const openFileReference = useCallback(
+    async (reference: string): Promise<void> => {
+      const taskId = selectedTaskId;
+      if (!taskId) return;
+      const parsed = parseFileReference(reference);
+      if (!parsed) return;
+      try {
+        const listing =
+          filesViewActions.getCachedListing(taskId, null) ??
+          (await client.invoke('files.list', { taskId }));
+        const match = resolveWorkspacePath(
+          parsed.path,
+          listing.files.map((file) => file.path),
+        );
+        if (match.kind === 'missing') {
+          notify('warn', `${parsed.path} was not found in this workspace`);
+          return;
+        }
+        if (match.kind === 'ambiguous') {
+          notify(
+            'warn',
+            `${parsed.path} matches ${match.candidates.length} files — open the file from the Files panel`,
+          );
+          return;
+        }
+        openFileFromDiff({ path: match.path, ref: null, line: parsed.line });
+      } catch (error) {
+        notify('error', errorMessage(error));
+      }
+    },
+    [client, notify, openFileFromDiff, selectedTaskId],
   );
 
   /**
@@ -1127,6 +1166,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onOpenConversation={(taskId, conversation) => void openConversation(taskId, conversation)}
           onOpenDiff={openWholeDiff}
           onOpenGraph={() => openGraph()}
+          onOpenFileReference={(reference) => void openFileReference(reference)}
           graph={graphActions}
         />
 
