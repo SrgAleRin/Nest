@@ -101,7 +101,7 @@ export const EMPTY_CENTER_STATE: TaskCenterState = {
   historyTarget: null,
   diffReturnToGraph: false,
   graphOpen: false,
-  graphScope: 'all',
+  graphScope: 'head',
   graphRef: null,
   selectedCommitHash: null,
   selectedCommitHashes: [],
@@ -188,7 +188,7 @@ export function backToGraph(state: TaskCenterState): TaskCenterState {
 /**
  * Opens the graph, or switches the open one to another scope, ref or commit.
  * Without a focus a graph that is already open keeps what it shows, and a fresh
- * one starts on `All branches`. The key decides, not its value: `commitHash:
+ * one starts on `Current (HEAD)`. The key decides, not its value: `commitHash:
  * null` is the `Back` control asking for an empty detail pane, while a focus
  * without the key has no opinion and keeps the selection.
  *
@@ -309,7 +309,7 @@ export function closeCenterTab(state: TaskCenterState, tab: CenterTabId): TaskCe
     ...state,
     active: state.active === 'graph' ? 'terminal' : state.active,
     graphOpen: false,
-    graphScope: 'all',
+    graphScope: 'head',
     graphRef: null,
     selectedCommitHash: null,
     selectedCommitHashes: [],
@@ -376,7 +376,7 @@ function resolvedScope(
 ): { graphScope: GraphScope; graphRef: string | null } {
   const requested = focus.ref ?? null;
   const scope =
-    focus.scope ?? (requested !== null ? 'ref' : state.graphOpen ? state.graphScope : 'all');
+    focus.scope ?? (requested !== null ? 'ref' : state.graphOpen ? state.graphScope : 'head');
   if (scope !== 'ref') return { graphScope: scope, graphRef: null };
   // A ref scope without a name cannot be read; fall back to the whole tree.
   const ref = requested ?? state.graphRef;

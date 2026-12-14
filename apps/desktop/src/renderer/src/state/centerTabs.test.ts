@@ -47,11 +47,11 @@ describe('center tabs', () => {
       expect(compared.graphRef).toBe('origin/main');
     });
 
-    it('opens the graph on all branches by default and on a ref when asked', () => {
+    it('opens the graph on the current branch by default and on a ref when asked', () => {
       const all = openGraph(EMPTY_CENTER_STATE);
       expect(all.active).toBe('graph');
       expect(all.graphOpen).toBe(true);
-      expect(all.graphScope).toBe('all');
+      expect(all.graphScope).toBe('head');
       expect(all.graphRef).toBeNull();
 
       const onRef = openGraph(EMPTY_CENTER_STATE, { ref: 'nest/b' });
@@ -78,8 +78,8 @@ describe('center tabs', () => {
       // A later focus without a commit keeps the selection; another scope is
       // another list of rows, so the selection cannot survive it.
       expect(openGraph(focused, {}).selectedCommitHash).toBe('abc123');
-      expect(openGraph(focused, { scope: 'head' }).selectedCommitHashes).toEqual([]);
-      expect(openGraph(focused, { scope: 'head' }).selectionAnchorHash).toBeNull();
+      expect(openGraph(focused, { scope: 'branches' }).selectedCommitHashes).toEqual([]);
+      expect(openGraph(focused, { scope: 'branches' }).selectionAnchorHash).toBeNull();
     });
 
     /**
