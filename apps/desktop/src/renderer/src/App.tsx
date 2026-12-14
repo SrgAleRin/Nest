@@ -16,6 +16,7 @@ import { LEFT_PANEL_RAIL_WIDTH, useLeftPanelLayout } from './leftPanelLayout';
 import { RightPanel, pluginTabOf, type RightTab } from './components/RightPanel';
 import { SettingsDialog } from './components/SettingsDialog';
 import { StatusBar } from './components/StatusBar';
+import { UpdateInstallOverlay } from './components/UpdateInstallOverlay';
 import { Sidebar } from './components/Sidebar';
 import { DeleteTaskDialog } from './components/sidebar/DeleteTaskDialog';
 import { ImportProjectsDialog } from './components/sidebar/ImportProjectsDialog';
@@ -1284,6 +1285,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       {paletteOpen ? (
         <CommandPalette items={paletteCommands} onClose={() => setPaletteOpen(false)} />
       ) : null}
+
+      <UpdateInstallOverlay status={updateStatus} />
 
       {toast ? (
         <div

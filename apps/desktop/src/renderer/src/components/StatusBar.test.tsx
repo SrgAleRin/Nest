@@ -225,6 +225,17 @@ function viewProps(patch: Partial<StatusBarViewProps> = {}): StatusBarViewProps 
 const markup = (patch: Partial<StatusBarViewProps> = {}) =>
   renderToStaticMarkup(<StatusBarView {...viewProps(patch)} />);
 
+const downloaded: UpdateStatus = {
+  state: 'downloaded',
+  currentVersion: '0.14.0',
+  enabled: true,
+  feedUrl: 'https://updates.example.com/nest/',
+  availableVersion: '0.15.0',
+  percent: 100,
+  message: 'Update ready',
+  checkedAt: '2026-01-01T11:00:00.000Z',
+};
+
 const tree = (patch: Partial<StatusBarViewProps> = {}) => expand(StatusBarView(viewProps(patch)));
 
 /* -------------------------------------------------------------- pure helpers */
@@ -717,16 +728,6 @@ describe('StatusBarView right edge', () => {
   });
 
   it('keeps the update button text the e2e suite asserts on', () => {
-    const downloaded: UpdateStatus = {
-      state: 'downloaded',
-      currentVersion: '0.14.0',
-      enabled: true,
-      feedUrl: 'https://updates.example.com/nest/',
-      availableVersion: '0.15.0',
-      percent: 100,
-      message: 'Update ready',
-      checkedAt: '2026-01-01T11:00:00.000Z',
-    };
     expect(markup({ updateStatus: downloaded })).toContain('Update 0.15.0 ready');
 
     const failed: UpdateStatus = {
@@ -742,6 +743,12 @@ describe('StatusBarView right edge', () => {
     expect(textOf(button.props.children)).toBe('Update check failed');
 
     expect(markup({ updateStatus: failed })).toContain('class="status-update error"');
+  });
+
+  it('shows an installing indicator while an update is applied', () => {
+    const html = markup({ updateStatus: { ...downloaded, state: 'installing' } });
+    expect(html).toContain('Installing update…');
+    expect(html).toContain('status-update installing');
   });
 
   it('drops the Electron version and the default profile, keeps a quiet version', () => {

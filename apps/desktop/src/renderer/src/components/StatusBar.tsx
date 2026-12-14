@@ -484,6 +484,17 @@ export function StatusBarView({
         </span>
       ) : null}
 
+      {updateStatus?.state === 'installing' ? (
+        <span className="status-item">
+          <span
+            className="status-update installing"
+            title={updateStatus.message ?? 'Installing update'}
+          >
+            Installing update…
+          </span>
+        </span>
+      ) : null}
+
       {info ? (
         <span className="status-item status-version">
           {profile && profile !== 'default' ? (

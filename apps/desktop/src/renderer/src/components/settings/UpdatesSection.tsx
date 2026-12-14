@@ -20,6 +20,10 @@ export function updateTitle(status: UpdateStatus | null): string {
       return status.percent === null ? 'Downloading…' : `Downloading ${status.percent}%`;
     case 'downloaded':
       return `Version ${status.availableVersion ?? 'new'} ready`;
+    case 'installing':
+      return status.availableVersion
+        ? `Installing version ${status.availableVersion}`
+        : 'Installing…';
     case 'error':
       return 'Update check failed';
     default:

@@ -11859,3 +11859,77 @@ button.status-plugin-item:hover {
   font-size: calc(10.5px * var(--text-scale));
   white-space: nowrap;
 }
+
+/* ---------- update install overlay ---------- */
+
+.update-install-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  background: var(--scrim-strong);
+  backdrop-filter: blur(2px);
+}
+
+.update-install-card {
+  width: 420px;
+  max-width: calc(100vw - 40px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+.update-install-title {
+  color: var(--text);
+  font-size: calc(13px * var(--text-scale));
+}
+
+.update-install-message,
+.update-install-note {
+  margin: 0;
+  color: var(--dim);
+  font-size: calc(11.5px * var(--text-scale));
+}
+
+.update-install-progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-hover);
+}
+
+.update-install-progress span {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--blue);
+  animation: update-install-slide 1.1s ease-in-out infinite;
+}
+
+@keyframes update-install-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-install-progress span {
+    width: 100%;
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+.status-update.installing {
+  color: var(--dim);
+}

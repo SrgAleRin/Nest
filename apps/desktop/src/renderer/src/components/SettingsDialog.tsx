@@ -654,7 +654,8 @@ export function SettingsDialog({
     updateStatus?.state === 'checking' ||
     updateStatus?.state === 'available' ||
     updateStatus?.state === 'downloading' ||
-    updateStatus?.state === 'downloaded';
+    updateStatus?.state === 'downloaded' ||
+    updateStatus?.state === 'installing';
   const canCheck =
     Boolean(updatesEnabled && updateStatus?.enabled && updateStatus.feedUrl) &&
     !busy &&

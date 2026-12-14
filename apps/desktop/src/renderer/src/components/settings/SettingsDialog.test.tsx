@@ -995,6 +995,7 @@ describe('UpdatesSection', () => {
       'Downloading…',
     );
     expect(updateTitle({ ...updateStatus, state: 'downloaded' })).toBe('Version 0.16.0 ready');
+    expect(updateTitle({ ...updateStatus, state: 'installing' })).toBe('Installing version 0.16.0');
     expect(updateTitle({ ...updateStatus, state: 'error' })).toBe('Update check failed');
   });
 });
