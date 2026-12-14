@@ -112,7 +112,11 @@ function createToken(): { cancelled: boolean; token: { cancel: () => void } } {
   };
 }
 
-function createHarness(initialFeed: string, updatesEnabled = true) {
+function createHarness(
+  initialFeed: string,
+  updatesEnabled = true,
+  options: { manualSchedule?: boolean } = {},
+) {
   const envBefore = { url: process.env.NEST_UPDATE_URL, disabled: process.env.NEST_DISABLE_UPDATES };
   delete process.env.NEST_UPDATE_URL;
   delete process.env.NEST_DISABLE_UPDATES;
@@ -127,12 +131,18 @@ function createHarness(initialFeed: string, updatesEnabled = true) {
   const updater = new FakeUpdater();
   /** Files that exist on disk; install() verifies the recorded artifact. */
   const files = new Set<string>();
+  /** Callbacks the install() delays; manual mode only records them. */
+  const scheduled: Array<() => void> = [];
   const service = new UpdateService(() => settings, (event) => events.push(event), {
     updater,
     getVersion: () => '0.1.3',
     isPackaged: () => true,
     artifactExists: (file) => files.has(file),
     now: () => new Date('2026-11-26T10:00:00.000Z'),
+    schedule: (work) => {
+      if (options.manualSchedule) scheduled.push(work);
+      else work();
+    },
   });
 
   return {
@@ -140,6 +150,7 @@ function createHarness(initialFeed: string, updatesEnabled = true) {
     events,
     updater,
     files,
+    scheduled,
     service,
     restoreEnv: () => {
       if (envBefore.url === undefined) delete process.env.NEST_UPDATE_URL;
@@ -475,6 +486,91 @@ describe('UpdateService', () => {
 
       await expect(h.service.install()).rejects.toMatchObject({ code: 'update_not_ready' });
       expect(h.updater.installs).toHaveLength(0);
+    } finally {
+      h.restoreEnv();
+    }
+  });
+
+  /** Drives the service to a verified `downloaded` artifact of the current feed. */
+  async function reachDownloaded(h: ReturnType<typeof createHarness>): Promise<void> {
+    h.service.check();
+    h.updater.emit('update-available', { version: '0.2.0' });
+    h.files.add(FILE_A);
+    h.updater.emit('update-downloaded', { version: '0.2.0', downloadedFile: FILE_A });
+    h.updater.lastCheck().deferred.resolve({ downloadPromise: null, cancellationToken: null });
+    await flush();
+    expect(h.service.getStatus().state).toBe('downloaded');
+  }
+
+  it('publishes installing before the installer starts', async () => {
+    const h = createHarness(FEED_A, true, { manualSchedule: true });
+    try {
+      await reachDownloaded(h);
+
+      await h.service.install();
+      expect(h.service.getStatus()).toMatchObject({
+        state: 'installing',
+        availableVersion: '0.2.0',
+        percent: null,
+      });
+      // Nothing launches until the paint delay elapses.
+      expect(h.updater.installs).toHaveLength(0);
+
+      h.scheduled[0]?.();
+      expect(h.updater.installs).toEqual([[true, true]]);
+    } finally {
+      h.restoreEnv();
+    }
+  });
+
+  it('rejects a second install while installing and launches only one installer', async () => {
+    const h = createHarness(FEED_A, true, { manualSchedule: true });
+    try {
+      await reachDownloaded(h);
+
+      await h.service.install();
+      await expect(h.service.install()).rejects.toMatchObject({ code: 'update_not_ready' });
+
+      h.scheduled[0]?.();
+      expect(h.updater.installs).toEqual([[true, true]]);
+    } finally {
+      h.restoreEnv();
+    }
+  });
+
+  it('starts no new check while installing and keeps the installing state', async () => {
+    const h = createHarness(FEED_A, true, { manualSchedule: true });
+    try {
+      await reachDownloaded(h);
+
+      await h.service.install();
+      const checksBefore = h.updater.checks.length;
+
+      expect(h.service.check()).toMatchObject({ state: 'installing' });
+      expect(h.updater.checks).toHaveLength(checksBefore);
+      expect(h.service.getStatus().state).toBe('installing');
+    } finally {
+      h.restoreEnv();
+    }
+  });
+
+  it('keeps installing and the artifact through a feed or switch change', async () => {
+    const h = createHarness(FEED_A, true, { manualSchedule: true });
+    try {
+      await reachDownloaded(h);
+      await h.service.install();
+
+      // A feed change must not reset the status or drop the installer.
+      h.setFeed(FEED_B);
+      expect(h.service.getStatus()).toMatchObject({ state: 'installing' });
+
+      // Neither must turning the switch off.
+      h.setEnabled(false);
+      expect(h.service.getStatus()).toMatchObject({ state: 'installing' });
+
+      // The pending install still runs after both changes.
+      h.scheduled[0]?.();
+      expect(h.updater.installs).toEqual([[true, true]]);
     } finally {
       h.restoreEnv();
     }

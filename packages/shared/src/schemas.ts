@@ -457,6 +457,7 @@ export const UpdateStateSchema = z.enum([
   'not-available',
   'downloading',
   'downloaded',
+  'installing',
   'error',
 ]);
 export type UpdateState = z.infer<typeof UpdateStateSchema>;

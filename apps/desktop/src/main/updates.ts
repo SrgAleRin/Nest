@@ -11,6 +11,11 @@ const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const NO_FEED_MESSAGE = 'No update feed configured. Add one in Settings to check for updates.';
 const SWITCHED_OFF_MESSAGE = 'Update checks are turned off in Settings.';
 const CHECKING_MESSAGE = 'Checking for updates…';
+/**
+ * A silent NSIS install shows no window of its own, so Nest paints its own
+ * "Installing…" indicator for a moment before the process quits.
+ */
+const INSTALL_PAINT_DELAY_MS = 400;
 
 /**
  * The updater event payloads this service reads. `electron-updater` carries more
@@ -56,6 +61,8 @@ export interface UpdateServiceDeps {
   now?: () => Date;
   /** Whether the recorded installer is still on disk. */
   artifactExists?: (file: string) => boolean;
+  /** Waits before the installer is launched, so the renderer can paint `installing`. */
+  schedule?: (work: () => void, ms: number) => void;
 }
 
 /** An installer produced by one feed URL; it is never valid for another. */
@@ -97,6 +104,7 @@ export class UpdateService {
   private readonly isPackaged: () => boolean;
   private readonly now: () => Date;
   private readonly artifactExists: (file: string) => boolean;
+  private readonly schedule: (work: () => void, ms: number) => void;
 
   private status: UpdateStatus;
   /** The feed the current status, run and artifact belong to. */
@@ -123,6 +131,7 @@ export class UpdateService {
     this.isPackaged = deps.isPackaged ?? (() => app.isPackaged);
     this.now = deps.now ?? (() => new Date());
     this.artifactExists = deps.artifactExists ?? ((file) => existsSync(file));
+    this.schedule = deps.schedule ?? ((work, ms) => { setTimeout(work, ms); });
 
     this.status = {
       state: 'idle',
@@ -208,7 +217,8 @@ export class UpdateService {
       current.state === 'checking' ||
       current.state === 'available' ||
       current.state === 'downloading' ||
-      current.state === 'downloaded'
+      current.state === 'downloaded' ||
+      current.state === 'installing'
     ) {
       return current;
     }
@@ -243,6 +253,9 @@ export class UpdateService {
         'An update check is still running; wait for it before installing',
       );
     }
+    if (this.status.state === 'installing') {
+      throw new NestError('update_not_ready', 'An update install is already running');
+    }
     const artifact = this.artifact;
     if (!artifact || artifact.feedUrl !== this.feedUrl || this.snapshot().state !== 'downloaded') {
       throw new NestError('update_not_ready', 'No downloaded update is ready to install');
@@ -253,9 +266,16 @@ export class UpdateService {
         `The downloaded update ${artifact.version} is no longer on disk`,
       );
     }
+    // Publish `installing` before anything launches, so the renderer can paint
+    // its own indicator while the silent installer takes over and Nest quits.
+    this.setStatus({
+      state: 'installing',
+      percent: null,
+      message: `Installing version ${artifact.version}. Nest will restart automatically.`,
+    });
     // Only this verified artifact is installed: run NSIS silently (`isSilent`)
     // into the existing directory and relaunch Nest afterwards (`isForceRunAfter`).
-    this.updater.quitAndInstall(true, true);
+    this.schedule(() => this.updater.quitAndInstall(true, true), INSTALL_PAINT_DELAY_MS);
   }
 
   private startRun(parsed: URL): void {
@@ -356,6 +376,10 @@ export class UpdateService {
     const feedUrl = this.resolveFeedUrl();
     const updatesEnabled = this.resolveUpdatesEnabled();
     if (feedUrl === this.feedUrl && updatesEnabled === this.updatesEnabled) return;
+    // Once `installing` is published the installer is already on its way and
+    // the process is quitting, so a feed or switch change must not reset the
+    // status or drop the artifact.
+    if (this.status.state === 'installing') return;
     this.feedUrl = feedUrl;
     this.updatesEnabled = updatesEnabled;
     this.supersedeRun();
