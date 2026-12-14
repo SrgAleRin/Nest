@@ -540,9 +540,11 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(panel.locator('.plugin-meter-track[role="progressbar"]')).toHaveCount(2);
     await expect(panel.locator('.plugin-sparkline-svg')).toHaveCount(2);
     await expect(indicator(page, 'Nest App')).toBeVisible();
+    await expect(indicator(page, 'Nest children')).toBeVisible();
     await expect(indicator(page, 'Disk read')).toBeVisible();
-    // One process table, sorted by CPU until another sort is picked.
-    await expect(panel.locator('.plugin-table')).toHaveCount(1);
+    // Three tables: Nest's own processes, the tree Nest launched, then the
+    // machine's busiest processes, sorted by CPU until another sort is picked.
+    await expect(panel.locator('.plugin-table')).toHaveCount(3);
     await expect(panel).toContainText('Processes by CPU');
     await expect(panel.locator('.plugin-table thead')).toContainText('Read');
     await expect(panel.locator('.plugin-table thead')).toContainText('Write');

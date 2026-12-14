@@ -444,6 +444,7 @@ const PROCESS_SAMPLE: SystemProcessesSample = {
   processes: [
     {
       pid: 900,
+      parentPid: 4242,
       name: 'node.exe',
       cpuPercent: 12.5,
       workingSetBytes: 512 * 1024 * 1024,

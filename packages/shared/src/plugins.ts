@@ -522,6 +522,8 @@ export type PluginSystemMetrics = z.infer<typeof PluginSystemMetricsSchema>;
 /** One process of the machine, with rates per second as of the sample. */
 export const PluginSystemProcessSchema = z.object({
   pid: z.number().int().nonnegative(),
+  /** Pid of the parent process, or `0` when unknown; lets callers build trees. */
+  parentPid: z.number().int().nonnegative(),
   name: z.string().min(1).max(120),
   cpuPercent: z.number().finite().min(0).max(100),
   workingSetBytes: z.number().finite().nonnegative(),

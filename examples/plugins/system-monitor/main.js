@@ -4,8 +4,9 @@
  * It samples CPU, memory, disk and the machine's processes through the host's
  * `nest.system.getMetrics()` and `nest.system.getProcesses()`, and redraws two
  * surfaces from those snapshots: a `Resources` panel with meters, history
- * sparklines and a sortable process table, and a status bar item that reads
- * `CPU 18% · RAM 58%`.
+ * sparklines, a Nest section (the app's own processes plus the tree of
+ * processes Nest launched, walked from parent pids) and a sortable machine
+ * process table, and a status bar item that reads `CPU 18% · RAM 58%`.
  *
  * Machine-wide processes are polled on their own cadence
  * (`processPollIntervalSec`): the host answers from one long-lived query helper,
@@ -44,6 +45,7 @@ var DEFAULTS = {
   ramDangerPercent: 90,
   maxProcesses: 15,
   showProcesses: true,
+  showNestTree: true,
   notifyHighLoad: false,
 };
 
@@ -193,12 +195,7 @@ function readSettings(raw) {
   var ramWarn = number(values.ramWarnPercent, DEFAULTS.ramWarnPercent, 10, 99);
   var ramDanger = number(values.ramDangerPercent, DEFAULTS.ramDangerPercent, 20, 100);
   var poll = number(values.pollIntervalSec, DEFAULTS.pollIntervalSec, 1, 60);
-  var processPoll = number(
-    values.processPollIntervalSec,
-    DEFAULTS.processPollIntervalSec,
-    1,
-    60,
-  );
+  var processPoll = number(values.processPollIntervalSec, DEFAULTS.processPollIntervalSec, 1, 60);
   return {
     pollIntervalSec: poll,
     // A process reading costs the host a system query; never let it run faster
@@ -211,6 +208,7 @@ function readSettings(raw) {
     ramDangerPercent: Math.max(ramWarn, ramDanger),
     maxProcesses: number(values.maxProcesses, DEFAULTS.maxProcesses, 5, 50),
     showProcesses: bool(values.showProcesses, DEFAULTS.showProcesses),
+    showNestTree: bool(values.showNestTree, DEFAULTS.showNestTree),
     notifyHighLoad: bool(values.notifyHighLoad, DEFAULTS.notifyHighLoad),
   };
 }
@@ -578,6 +576,205 @@ function appIndicator(metrics) {
   };
 }
 
+/** --------------------------- Nest and its children ----------------------- */
+
+/** Rows the Nest tree table keeps; the rest is cut and counted. */
+var NEST_TREE_MAX = 20;
+
+/** The machine snapshot knows parent pids, so Nest's subtree can be built. */
+function nestTreeData() {
+  var app =
+    state.metrics && state.metrics.app && typeof state.metrics.app === 'object'
+      ? state.metrics.app
+      : null;
+  var snapshot = state.processes;
+  if (!app || !Array.isArray(app.processes) || !snapshot || !Array.isArray(snapshot.processes)) {
+    return null;
+  }
+
+  // Nest's own Electron processes seed the walk: everything they launched, at
+  // any depth, is what Nest runs — shells, git, node CLIs, the helper itself.
+  var roots = {};
+  app.processes.forEach(function (process) {
+    if (process && typeof process.pid === 'number' && process.pid > 0) roots[process.pid] = true;
+  });
+
+  var childrenOf = {};
+  var knowsParents = false;
+  snapshot.processes.forEach(function (process) {
+    if (!process || typeof process.pid !== 'number') return;
+    var parent = typeof process.parentPid === 'number' ? process.parentPid : 0;
+    if (parent <= 0) return;
+    knowsParents = true;
+    if (!childrenOf[parent]) childrenOf[parent] = [];
+    childrenOf[parent].push(process);
+  });
+  // A host without parent pids (older Nest, or truncated rows) cannot say
+  // which processes belong to Nest, so the section says so instead of guessing.
+  if (!knowsParents) return null;
+
+  // Breadth-first walk from the roots; cycles and reused pids are guarded by
+  // `seen`. Children of one parent keep the CPU-descending order, and `depth`
+  // drives the indent, so the tree reads top-down like Task Manager's.
+  var seen = {};
+  var tree = [];
+  var totalCpu = 0;
+  var totalRam = 0;
+  var totalRead = 0;
+  var totalWrite = 0;
+  var truncated = false;
+  var frontier = Object.keys(roots).map(Number);
+  var level = 0;
+  while (frontier.length > 0 && !truncated) {
+    var nextLevel = [];
+    frontier.forEach(function (pid) {
+      var kids = (childrenOf[pid] || []).slice().sort(function (left, right) {
+        return (
+          count(right.cpuPercent) - count(left.cpuPercent) ||
+          count(right.workingSetBytes) - count(left.workingSetBytes)
+        );
+      });
+      kids.forEach(function (child) {
+        if (seen[child.pid] || truncated) return;
+        seen[child.pid] = true;
+        if (tree.length >= NEST_TREE_MAX) {
+          truncated = true;
+          return;
+        }
+        tree.push({ process: child, depth: level });
+        totalCpu += count(child.cpuPercent);
+        totalRam += count(child.workingSetBytes);
+        totalRead += count(child.diskReadBytesPerSec);
+        totalWrite += count(child.diskWriteBytesPerSec);
+        nextLevel.push(child.pid);
+      });
+    });
+    frontier = nextLevel;
+    level += 1;
+  }
+
+  return {
+    rows: tree,
+    truncated: truncated,
+    totals: { cpu: totalCpu, ram: totalRam, read: totalRead, write: totalWrite },
+  };
+}
+
+function nestOwnRows() {
+  var app =
+    state.metrics && state.metrics.app && Array.isArray(state.metrics.app.processes)
+      ? state.metrics.app.processes
+      : [];
+  return app
+    .slice()
+    .sort(function (left, right) {
+      return (
+        count(right.cpuPercent) - count(left.cpuPercent) ||
+        count(right.workingSetBytes) - count(left.workingSetBytes)
+      );
+    })
+    .slice(0, 10)
+    .map(function (process) {
+      return {
+        name: shortName(process.name || process.type || 'Process'),
+        pid: whole(process.pid),
+        cpu: decimal(process.cpuPercent) + '%',
+        ram: bytes(process.workingSetBytes, true),
+      };
+    });
+}
+
+function nestTreeNodes() {
+  var nodes = [];
+  if (!state.settings.showNestTree) return nodes;
+
+  nodes.push({ type: 'text', text: 'Nest', variant: 'caption', tone: 'muted' });
+  var metrics = state.metrics;
+  if (metrics) nodes.push(appIndicator(metrics));
+
+  var own = nestOwnRows();
+  if (own.length > 0) {
+    nodes.push({
+      type: 'table',
+      columns: [
+        { key: 'name', label: 'Process' },
+        { key: 'pid', label: 'PID', align: 'right' },
+        { key: 'cpu', label: 'CPU', align: 'right' },
+        { key: 'ram', label: 'RAM', align: 'right' },
+      ],
+      rows: own,
+      emptyText: 'No Nest process data.',
+    });
+  }
+
+  nodes.push({ type: 'text', text: 'Launched by Nest', variant: 'caption', tone: 'muted' });
+  var tree = nestTreeData();
+  if (tree === null) {
+    nodes.push({
+      type: 'text',
+      text: 'Parent pids are unavailable, so processes Nest launched cannot be listed.',
+      variant: 'caption',
+      tone: 'muted',
+    });
+    return nodes;
+  }
+  var totals = tree.totals;
+  nodes.push({
+    type: 'indicator',
+    label: 'Nest children',
+    value:
+      bytes(totals.ram, true) +
+      ' · ' +
+      decimal(totals.cpu) +
+      '% CPU · ' +
+      rate(totals.read + totals.write),
+    tone: 'accent',
+  });
+  if (tree.rows.length === 0) {
+    nodes.push({
+      type: 'text',
+      text: 'Nothing right now — terminals, git and agents appear here while they run.',
+      variant: 'caption',
+      tone: 'muted',
+    });
+    return nodes;
+  }
+  if (tree.truncated) {
+    nodes.push({
+      type: 'text',
+      text: 'Showing the first ' + NEST_TREE_MAX + ' processes Nest launched.',
+      variant: 'caption',
+      tone: 'muted',
+    });
+  }
+  nodes.push({
+    type: 'table',
+    columns: [
+      { key: 'name', label: 'Name' },
+      { key: 'pid', label: 'PID', align: 'right' },
+      { key: 'cpu', label: 'CPU', align: 'right' },
+      { key: 'ram', label: 'RAM', align: 'right' },
+      { key: 'read', label: 'Read', align: 'right' },
+      { key: 'write', label: 'Write', align: 'right' },
+    ],
+    rows: tree.rows.map(function (entry) {
+      var item = entry.process;
+      var indent = '';
+      for (var i = 0; i < entry.depth; i += 1) indent += '  ';
+      return {
+        name: indent + shortName(item.name),
+        pid: whole(item.pid),
+        cpu: one(item.cpuPercent) + '%',
+        ram: bytes(item.workingSetBytes, true),
+        read: rate(item.diskReadBytesPerSec),
+        write: rate(item.diskWriteBytesPerSec),
+      };
+    }),
+    emptyText: 'No process data.',
+  });
+  return nodes;
+}
+
 /** The value a sort key reads; disk means read plus write throughput. */
 function sortValue(item, key) {
   if (key === 'memory') return count(item.workingSetBytes);
@@ -714,7 +911,9 @@ function metricNodes(metrics) {
   var disk = diskSpaceIndicator(metrics);
   if (disk) nodes.push(disk);
   nodes = nodes.concat(diskIoNodes());
-  nodes.push(appIndicator(metrics));
+  // The Nest section: the app's own processes plus the tree of everything
+  // Nest launched. It renders even before the first machine sample.
+  nodes = nodes.concat(nestTreeNodes());
   if (state.settings.showProcesses) {
     nodes.push({ type: 'divider' });
     nodes = nodes.concat(processNodes());

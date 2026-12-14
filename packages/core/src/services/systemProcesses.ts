@@ -11,7 +11,8 @@
  * independent (performance counters are not, which is why they are not used).
  * Everywhere else `sample()` resolves to `null` and callers show the feature as
  * unavailable. The command line of a process is never read, so no user paths
- * or arguments leave the machine.
+ * or arguments leave the machine; the parent pid is read, which is how callers
+ * attribute processes to the app that launched them.
  *
  * Starting PowerShell costs about 300 ms, so the query runs inside one
  * long-lived helper instead of one process per reading: a warm query answers in
@@ -25,6 +26,8 @@ import os from 'node:os';
 /** One process, with rates per second as of the sample. */
 export interface SystemProcessSample {
   pid: number;
+  /** Pid of the parent process, or `0` when the row did not report one. */
+  parentPid: number;
   name: string;
   /** Share of the whole machine's CPU, `0..100`, as Task Manager reports it. */
   cpuPercent: number;
@@ -44,6 +47,7 @@ export interface SystemProcessesSample {
 /** One row of the CIM query; every field is untrusted, hence `unknown`. */
 export interface SystemProcessRawRow {
   ProcessId?: unknown;
+  ParentProcessId?: unknown;
   Name?: unknown;
   WorkingSetSize?: unknown;
   ReadTransferCount?: unknown;
@@ -89,7 +93,7 @@ const WORKER_SCRIPT = [
   '  $line = [Console]::In.ReadLine()',
   '  if ($null -eq $line -or $line -eq "exit") { break }',
   '  if ($line -ne "sample") { continue }',
-  '  $properties = @("ProcessId","Name","WorkingSetSize","ReadTransferCount",' +
+  '  $properties = @("ProcessId","ParentProcessId","Name","WorkingSetSize","ReadTransferCount",' +
     '"WriteTransferCount","KernelModeTime","UserModeTime")',
   // `-Property` keeps the query to the counters it needs, and the projection
   // keeps `ConvertTo-Json` from serialising the whole CIM instance.
@@ -272,9 +276,7 @@ function parseRows(stdout: string): SystemProcessRawRow[] {
   if (trimmed.length === 0) return [];
   const parsed: unknown = JSON.parse(trimmed);
   const rows = Array.isArray(parsed) ? parsed : [parsed];
-  return rows.filter(
-    (row): row is SystemProcessRawRow => typeof row === 'object' && row !== null,
-  );
+  return rows.filter((row): row is SystemProcessRawRow => typeof row === 'object' && row !== null);
 }
 
 interface PreviousRow {
@@ -367,6 +369,7 @@ export class SystemProcessSampler {
       diskWriteBytesPerSec += diskWrite;
       processes.push({
         pid,
+        parentPid: Math.max(0, Math.trunc(counter(row.ParentProcessId))),
         name: name.slice(0, NAME_MAX),
         cpuPercent,
         workingSetBytes: Math.round(counter(row.WorkingSetSize)),

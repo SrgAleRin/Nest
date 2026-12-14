@@ -82,8 +82,14 @@ describe('SystemProcessSampler', () => {
     let clock = START;
     const query = vi
       .fn<() => Promise<SystemProcessRawRow[]>>()
-      .mockResolvedValueOnce([row(0, 'System Idle Process'), row(10, 'a.exe', { ReadTransferCount: 5_000_000 })])
-      .mockResolvedValueOnce([row(0, 'System Idle Process'), row(10, 'b.exe', { ReadTransferCount: 10 })]);
+      .mockResolvedValueOnce([
+        row(0, 'System Idle Process'),
+        row(10, 'a.exe', { ReadTransferCount: 5_000_000 }),
+      ])
+      .mockResolvedValueOnce([
+        row(0, 'System Idle Process'),
+        row(10, 'b.exe', { ReadTransferCount: 10 }),
+      ]);
     const sampler = new SystemProcessSampler({
       now: () => clock,
       platform: () => 'win32',
@@ -101,6 +107,24 @@ describe('SystemProcessSampler', () => {
       cpuPercent: 0,
       diskReadBytesPerSec: 0,
     });
+  });
+
+  it('reads the parent pid and reports 0 when the row has none', async () => {
+    const sampler = new SystemProcessSampler({
+      now: () => START,
+      platform: () => 'win32',
+      logicalCores: () => 4,
+      query: async () => [
+        row(10, 'nest.exe', { ParentProcessId: 4242 }),
+        row(11, 'orphan.exe'),
+        row(12, 'bad.exe', { ParentProcessId: -5 }),
+      ],
+    });
+    const sample = await sampler.sample();
+
+    expect(sample?.processes[0]).toMatchObject({ pid: 10, parentPid: 4242 });
+    expect(sample?.processes[1]?.parentPid).toBe(0);
+    expect(sample?.processes[2]?.parentPid).toBe(0);
   });
 
   it('returns null off Windows and when the query fails', async () => {

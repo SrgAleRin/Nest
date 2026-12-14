@@ -819,7 +819,8 @@ describe('system:processes capability', () => {
 describe('system:processes host message', () => {
   it('accepts a request with an id and rejects a missing or oversized one', () => {
     expect(
-      PluginHostToMainMessageSchema.safeParse({ type: 'system:processes', requestId: 'r1' }).success,
+      PluginHostToMainMessageSchema.safeParse({ type: 'system:processes', requestId: 'r1' })
+        .success,
     ).toBe(true);
     expect(PluginHostToMainMessageSchema.safeParse({ type: 'system:processes' }).success).toBe(
       false,
@@ -848,6 +849,7 @@ describe('plugin system processes payload', () => {
     processes: [
       {
         pid: 900,
+        parentPid: 4242,
         name: 'node.exe',
         cpuPercent: 12.5,
         workingSetBytes: 512 * 1024 * 1024,
@@ -876,6 +878,7 @@ describe('plugin system processes payload', () => {
       { ...processes, processes: [{ ...process, cpuPercent: 101 }] },
       { ...processes, processes: [{ ...process, workingSetBytes: -1 }] },
       { ...processes, processes: [{ ...process, diskReadBytesPerSec: -1 }] },
+      { ...processes, processes: [{ ...process, parentPid: -1 }] },
       { ...processes, processes: [{ ...process, name: '' }] },
       { ...processes, disk: { readBytesPerSec: -1, writeBytesPerSec: 0 } },
     ]) {

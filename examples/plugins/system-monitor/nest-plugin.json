@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "system-monitor",
   "name": "System Monitor",
-  "version": "0.2.0",
-  "description": "Monitors CPU, RAM, disk throughput and the machine's busiest processes with live meters, history sparklines, a sortable process table and a status bar summary.",
+  "version": "0.3.0",
+  "description": "Monitors CPU, RAM, disk throughput and the machine's busiest processes with live meters, history sparklines, a sortable process table, a Nest usage section and a status bar summary.",
   "execution": "sandbox",
   "pluginApi": 1,
   "main": "main.js",
@@ -124,6 +124,13 @@
         "type": "boolean",
         "title": "Show process table",
         "description": "Adds the sortable table of the machine's busiest processes.",
+        "default": true
+      },
+      {
+        "key": "showNestTree",
+        "type": "boolean",
+        "title": "Show Nest usage section",
+        "description": "Adds the breakdown of Nest's own processes and the tree of processes Nest launched.",
         "default": true
       },
       {
