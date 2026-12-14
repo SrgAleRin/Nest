@@ -13,18 +13,38 @@ export function insertWorktreeTask(
   task: Pick<Task, 'id' | 'projectId' | 'slug' | 'title' | 'branch' | 'baseRef' | 'workspacePath'>,
 ): void {
   const timestamp = nowIso();
-  db.prepare(
-    `INSERT INTO tasks (id, project_id, kind, slug, title, branch, base_ref, workspace_path, status, created_at, updated_at)
-     VALUES (?, ?, 'worktree', ?, ?, ?, ?, ?, 'active', ?, ?)`,
-  ).run(
-    task.id,
-    task.projectId,
-    task.slug,
-    task.title,
-    task.branch,
-    task.baseRef,
-    task.workspacePath,
-    timestamp,
-    timestamp,
-  );
+  // A new task always lands at the end of its project's manual order, whatever
+  // the user dragged before: the sidebar sorts by `sort_order`, so the default
+  // 0 would put it on top. Archived rows count too, because a restored task
+  // keeps its own `sort_order` and must not collide with a fresh one.
+  db.exec('BEGIN');
+  try {
+    const last = db
+      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS last FROM tasks WHERE project_id = ?')
+      .get(task.projectId) as { last: number | bigint } | undefined;
+    const sortOrder = Number(last?.last ?? 0) + 1;
+    db.prepare(
+      `INSERT INTO tasks (id, project_id, kind, slug, title, branch, base_ref, workspace_path, status, created_at, updated_at, sort_order)
+       VALUES (?, ?, 'worktree', ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+    ).run(
+      task.id,
+      task.projectId,
+      task.slug,
+      task.title,
+      task.branch,
+      task.baseRef,
+      task.workspacePath,
+      timestamp,
+      timestamp,
+      sortOrder,
+    );
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // preserve original error
+    }
+    throw error;
+  }
 }
