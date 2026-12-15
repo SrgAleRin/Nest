@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { HarnessProfile, Session } from '@nest/shared';
-import { NewTabControl, SessionTabStrip, sessionDotClass, sessionTabLabels } from './TerminalTabs';
+import {
+  CenterToolTabs,
+  NewTabControl,
+  SessionTabStrip,
+  sessionDotClass,
+  sessionTabLabels,
+} from './TerminalTabs';
+import type { CenterTabId } from '../state/centerTabs';
 
 /**
  * The header strip as markup. The e2e specs match `.terminal-tab`,
@@ -237,6 +244,45 @@ describe('SessionTabStrip', () => {
     expect(plain).toContain('title="fake · running · Ctrl+1"');
     const renamable = renderStrip(sessions, null, true, undefined, { onRename: noop });
     expect(renamable).toContain('title="fake · running · Ctrl+1 · Double-click to rename"');
+  });
+});
+
+describe('CenterToolTabs', () => {
+  const allClosed: Record<CenterTabId, boolean> = {
+    diff: false,
+    'branch-diff': false,
+    graph: false,
+    file: false,
+    conflict: false,
+  };
+
+  it('shows the Branch Diff tab between Diff and Graph', () => {
+    const html = renderToStaticMarkup(
+      <CenterToolTabs
+        open={{
+          ...allClosed,
+          diff: true,
+          'branch-diff': true,
+          graph: true,
+        }}
+        active="branch-diff"
+        onSelect={noop}
+        onClose={noop}
+      />,
+    );
+    const ids = [...html.matchAll(/data-tool="([^"]+)"/g)].map((match) => match[1]);
+    expect(ids).toEqual(['diff', 'branch-diff', 'graph']);
+    expect(html).toContain('data-testid="center-branch-diff-tab"');
+    expect(html).toContain('All changes in the current branch vs base');
+    // The new tab is the active one, and only it reads as selected.
+    expect(html.match(/center-tool-tab selected/g)).toHaveLength(1);
+  });
+
+  it('hides the tab while it is closed', () => {
+    const html = renderToStaticMarkup(
+      <CenterToolTabs open={allClosed} active="terminal" onSelect={noop} onClose={noop} />,
+    );
+    expect(html).toBe('');
   });
 });
 

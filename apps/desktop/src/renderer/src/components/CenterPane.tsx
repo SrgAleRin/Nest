@@ -496,6 +496,7 @@ export function CenterPane(props: CenterPaneProps) {
           <CenterToolTabs
             open={{
               diff: center.diffOpen,
+              'branch-diff': center.branchDiffOpen,
               graph: center.graphOpen,
               file: fileTarget !== null,
               conflict: conflictTarget !== null,
