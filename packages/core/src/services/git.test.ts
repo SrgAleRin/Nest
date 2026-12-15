@@ -487,3 +487,522 @@ describe('deleteBranch', () => {
     expect(refused.message).toContain(path.basename(holder.workspacePath));
   });
 });
+
+/** A sandbox repository whose `main` is published to a local bare `origin`. */
+async function pushedSandbox(name: string): Promise<Sandbox & { origin: string }> {
+  const box = await sandbox(name);
+  const origin = path.join(tempRoot, `${name}-origin-${sandboxCount}`);
+  mkdirSync(origin, { recursive: true });
+  git(['init', '--bare', '-b', 'main'], origin);
+  git(['remote', 'add', 'origin', origin], box.repo);
+  git(['push', '-u', 'origin', 'main'], box.repo);
+  return { ...box, origin };
+}
+
+/** One commit on `main` inside a clone, pushed back to the shared origin. */
+function pushRemoteCommit(origin: string, name: string, file: string, content: string): void {
+  const clone = path.join(tempRoot, `${name}-clone-${sandboxCount}`);
+  git(['clone', origin, clone], tempRoot);
+  writeFileSync(path.join(clone, file), content, 'utf8');
+  commit(clone, `remote ${name}`);
+  git(['push', 'origin', 'main'], clone);
+}
+
+describe('resolveBranchDiffBase', () => {
+  it('never picks the current branch push upstream as the base', async () => {
+    const box = await pushedSandbox('branch-diff-base-upstream');
+    // Without a project default the resolution has to reach the well-known refs.
+    core!.projects.update(box.projectId, { defaultBaseRef: null });
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'feature.txt'), 'feature\n', 'utf8');
+    commit(box.repo, 'feature work');
+    git(['push', '-u', 'origin', 'feature'], box.repo);
+
+    const branches = await core!.git.branches(box.taskId);
+    expect(branches.local.find((branch) => branch.name === 'feature')?.upstream).toBe(
+      'origin/feature',
+    );
+
+    const summary = await core!.git.branchDiffSummary(box.taskId);
+
+    // `origin/feature` is the branch itself, so the base is the repository
+    // default; comparing with the push upstream would always show nothing.
+    expect(summary.base).toBe('origin/main');
+    expect(summary.ahead).toBe(1);
+    expect(summary.files.map((file) => file.path)).toEqual(['feature.txt']);
+  });
+
+  it('prefers the task base ref, then the project default', async () => {
+    const box = await sandbox('branch-diff-base-task');
+    git(['checkout', '-b', 'feature'], box.repo);
+
+    const task = await core!.tasks.create({
+      projectId: box.projectId,
+      title: 'Base priority',
+      baseRef: 'main',
+    });
+    expect((await core!.git.branchDiffSummary(task.id)).base).toBe('main');
+
+    // A checkout task has no base ref of its own, so the project default wins.
+    git(['branch', 'develop', 'main'], box.repo);
+    core!.projects.update(box.projectId, { defaultBaseRef: 'develop' });
+    expect((await core!.git.branchDiffSummary(box.taskId)).base).toBe('develop');
+  });
+
+  it('falls back to the only local branch when nothing else resolves', async () => {
+    const box = await sandbox('branch-diff-base-solo');
+    core!.projects.update(box.projectId, { defaultBaseRef: null });
+
+    const summary = await core!.git.branchDiffSummary(box.taskId);
+
+    expect(summary.base).toBe('main');
+    expect(summary.ahead).toBe(0);
+    expect(summary.baseRemoteStatus).toBeNull();
+  });
+});
+
+describe('branchDiffSummary', () => {
+  it('merges committed, staged, unstaged and untracked work', async () => {
+    const box = await sandbox('branch-diff-summary');
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'base.txt'), 'committed\n', 'utf8');
+    commit(box.repo, 'committed change');
+    writeFileSync(path.join(box.repo, 'staged.txt'), 'staged\n', 'utf8');
+    git(['add', 'staged.txt'], box.repo);
+    writeFileSync(path.join(box.repo, 'base.txt'), 'committed\nunstaged\n', 'utf8');
+    writeFileSync(path.join(box.repo, 'untracked.txt'), 'one\ntwo\n', 'utf8');
+
+    const summary = await core!.git.branchDiffSummary(box.taskId);
+
+    expect(summary.base).toBe('main');
+    expect(summary.resolvedBaseName).toBe('main');
+    expect(summary.headLabel).toBe('feature');
+    expect(summary.mergeBase).toBe(git(['rev-parse', 'main'], box.repo));
+    expect(summary.ahead).toBe(1);
+    expect(summary.behind).toBe(0);
+    expect(summary.commits.map((entry) => entry.subject)).toEqual(['committed change']);
+    expect(summary.commitsTruncated).toBe(false);
+    expect(summary.truncated).toBe(false);
+    expect(summary.totalFiles).toBe(3);
+    expect(summary.uncommittedCount).toBe(3);
+
+    const paths = summary.files.map((file) => file.path);
+    expect(paths).toEqual(['base.txt', 'staged.txt', 'untracked.txt']);
+    const modified = summary.files.find((file) => file.path === 'base.txt')!;
+    expect(modified).toMatchObject({
+      status: 'modified',
+      additions: 2,
+      deletions: 1,
+      binary: false,
+      uncommitted: true,
+    });
+    expect(summary.files.find((file) => file.path === 'staged.txt')).toMatchObject({
+      status: 'added',
+      additions: 1,
+      deletions: 0,
+      uncommitted: true,
+    });
+    expect(summary.files.find((file) => file.path === 'untracked.txt')).toMatchObject({
+      status: 'added',
+      additions: 2,
+      deletions: 0,
+      uncommitted: true,
+    });
+  });
+
+  it('reports an origin that moved ahead of the local base', async () => {
+    const box = await pushedSandbox('branch-diff-remote-ahead');
+    const task = await core!.tasks.create({
+      projectId: box.projectId,
+      title: 'Remote ahead',
+      baseRef: 'main',
+    });
+    pushRemoteCommit(box.origin, 'ahead', 'remote.txt', 'remote\n');
+    // Only a fetch teaches the local repository about the new remote commit.
+    git(['fetch', 'origin'], box.repo);
+
+    const summary = await core!.git.branchDiffSummary(task.id);
+
+    expect(summary.base).toBe('main');
+    expect(summary.baseRemoteStatus).toEqual({
+      remoteRef: 'origin/main',
+      remoteAhead: 1,
+      remoteBehind: 0,
+      gone: false,
+    });
+  });
+
+  it('reports a diverged local base', async () => {
+    const box = await pushedSandbox('branch-diff-remote-diverged');
+    const task = await core!.tasks.create({
+      projectId: box.projectId,
+      title: 'Diverged',
+      baseRef: 'main',
+    });
+    pushRemoteCommit(box.origin, 'diverged', 'remote.txt', 'remote\n');
+    writeFileSync(path.join(box.repo, 'local.txt'), 'local\n', 'utf8');
+    commit(box.repo, 'local work');
+    git(['fetch', 'origin'], box.repo);
+
+    const summary = await core!.git.branchDiffSummary(task.id);
+
+    expect(summary.baseRemoteStatus).toEqual({
+      remoteRef: 'origin/main',
+      remoteAhead: 1,
+      remoteBehind: 1,
+      gone: false,
+    });
+  });
+
+  it('reports an up-to-date base and a removed upstream', async () => {
+    const box = await pushedSandbox('branch-diff-remote-gone');
+    const task = await core!.tasks.create({
+      projectId: box.projectId,
+      title: 'Gone upstream',
+      baseRef: 'main',
+    });
+
+    expect((await core!.git.branchDiffSummary(task.id)).baseRemoteStatus).toEqual({
+      remoteRef: 'origin/main',
+      remoteAhead: 0,
+      remoteBehind: 0,
+      gone: false,
+    });
+
+    // A bare repository refuses to delete the branch its HEAD names unless
+    // told otherwise, and the local repository only forgets the ref on prune.
+    git(['config', 'receive.denyDeleteCurrent', 'ignore'], box.origin);
+    git(['push', 'origin', '--delete', 'main'], box.repo);
+    git(['fetch', '--prune', 'origin'], box.repo);
+
+    expect((await core!.git.branchDiffSummary(task.id)).baseRemoteStatus).toEqual({
+      remoteRef: 'origin/main',
+      remoteAhead: 0,
+      remoteBehind: 0,
+      gone: true,
+    });
+  });
+
+  it('has no remote status when the base is itself a remote ref', async () => {
+    const box = await pushedSandbox('branch-diff-remote-base');
+    const task = await core!.tasks.create({
+      projectId: box.projectId,
+      title: 'Remote base',
+      baseRef: 'main',
+    });
+
+    const summary = await core!.git.branchDiffSummary(task.id, { base: 'origin/main' });
+
+    expect(summary.base).toBe('origin/main');
+    expect(summary.baseRemoteStatus).toBeNull();
+  });
+
+  it('shows one commit but keeps the branch metadata and commit list', async () => {
+    const box = await sandbox('branch-diff-summary-commit');
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'first.txt'), 'first\n', 'utf8');
+    commit(box.repo, 'first');
+    writeFileSync(path.join(box.repo, 'second.txt'), 'second\n', 'utf8');
+    commit(box.repo, 'second');
+    const second = headOf(box.repo);
+    // Uncommitted work must not leak into a single commit's file list.
+    writeFileSync(path.join(box.repo, 'second.txt'), 'second\nunstaged\n', 'utf8');
+
+    const summary = await core!.git.branchDiffSummary(box.taskId, { commitHash: second });
+
+    // The commit picker and the ahead/behind header describe the whole branch
+    // even while one commit is selected.
+    expect(summary.base).toBe('main');
+    expect(summary.mergeBase).toBe(git(['rev-parse', 'main'], box.repo));
+    expect(summary.ahead).toBe(2);
+    expect(summary.behind).toBe(0);
+    expect(summary.commits.map((entry) => entry.subject)).toEqual(['second', 'first']);
+    expect(summary.commitsTruncated).toBe(false);
+    // Only the files describe the selected commit.
+    expect(summary.uncommittedCount).toBe(0);
+    expect(summary.files).toEqual([
+      {
+        path: 'second.txt',
+        oldPath: null,
+        status: 'added',
+        additions: 1,
+        deletions: 0,
+        binary: false,
+        uncommitted: false,
+      },
+    ]);
+    expect(summary.totalFiles).toBe(1);
+    expect(summary.truncated).toBe(false);
+  });
+
+  it('counts only the files the tree shows as uncommitted', async () => {
+    const box = await sandbox('branch-diff-uncommitted-count');
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'temp.txt'), 'temporary\n', 'utf8');
+    commit(box.repo, 'add a file');
+    // Removing the committed file again leaves no net change against `main`,
+    // so it is not a row of the branch diff even though git status mentions it.
+    rmSync(path.join(box.repo, 'temp.txt'));
+    writeFileSync(path.join(box.repo, 'base.txt'), 'base\nedited\n', 'utf8');
+
+    const summary = await core!.git.branchDiffSummary(box.taskId);
+
+    expect(summary.files.map((file) => file.path)).toEqual(['base.txt']);
+    expect(summary.uncommittedCount).toBe(1);
+    expect(summary.uncommittedCount).toBe(
+      summary.files.filter((file) => file.uncommitted).length,
+    );
+    expect(summary.totalFiles).toBe(1);
+  });
+
+  it('collects the first commit of an unborn branch from the status', async () => {
+    const box = await sandbox('branch-diff-unborn');
+    git(['checkout', '--orphan', 'fresh'], box.repo);
+    git(['rm', '-rf', '--quiet', '.'], box.repo);
+    writeFileSync(path.join(box.repo, 'new.txt'), 'one\ntwo\n', 'utf8');
+
+    const summary = await core!.git.branchDiffSummary(box.taskId);
+
+    expect(summary.base).toBeNull();
+    expect(summary.mergeBase).toBeNull();
+    expect(summary.ahead).toBe(0);
+    expect(summary.commits).toEqual([]);
+    expect(summary.files.map((file) => file.path)).toEqual(['new.txt']);
+    expect(summary.files[0]).toMatchObject({
+      status: 'added',
+      additions: 2,
+      uncommitted: true,
+    });
+  });
+});
+
+describe('branchDiffFile', () => {
+  /** A feature branch with one commit; `base` stays the untouched `main`. */
+  async function featureSandbox(name: string): Promise<Sandbox> {
+    const box = await sandbox(name);
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'base.txt'), 'feature\n', 'utf8');
+    commit(box.repo, 'feature work');
+    return box;
+  }
+
+  it('reads both sides of a modified file', async () => {
+    const box = await featureSandbox('branch-file-modified');
+    writeFileSync(path.join(box.repo, 'base.txt'), 'feature\nmore\n', 'utf8');
+
+    const content = await core!.git.branchDiffFile(box.taskId, { base: 'main', path: 'base.txt' });
+
+    expect(content).toEqual({
+      path: 'base.txt',
+      oldPath: null,
+      status: 'modified',
+      oldText: 'base\n',
+      newText: 'feature\nmore\n',
+      binary: false,
+      tooLarge: false,
+      fromRef: git(['rev-parse', 'main'], box.repo),
+      toRef: null,
+    });
+  });
+
+  it('reads an added and an untracked file against an empty old side', async () => {
+    const box = await featureSandbox('branch-file-added');
+    writeFileSync(path.join(box.repo, 'added.txt'), 'added\n', 'utf8');
+    commit(box.repo, 'add a file');
+    writeFileSync(path.join(box.repo, 'untracked.txt'), 'untracked\n', 'utf8');
+
+    const added = await core!.git.branchDiffFile(box.taskId, { base: 'main', path: 'added.txt' });
+    expect(added).toMatchObject({
+      status: 'added',
+      oldText: '',
+      newText: 'added\n',
+      binary: false,
+      tooLarge: false,
+    });
+
+    const untracked = await core!.git.branchDiffFile(box.taskId, {
+      base: 'main',
+      path: 'untracked.txt',
+    });
+    expect(untracked).toMatchObject({
+      status: 'added',
+      oldText: '',
+      newText: 'untracked\n',
+    });
+  });
+
+  it('reads a deleted file as an empty new side', async () => {
+    const box = await featureSandbox('branch-file-deleted');
+    git(['rm', 'base.txt'], box.repo);
+    commit(box.repo, 'delete the file');
+
+    const content = await core!.git.branchDiffFile(box.taskId, { base: 'main', path: 'base.txt' });
+
+    expect(content).toMatchObject({
+      status: 'deleted',
+      oldText: 'base\n',
+      newText: '',
+      binary: false,
+    });
+  });
+
+  it('reads both sides of a renamed file', async () => {
+    const box = await sandbox('branch-file-renamed');
+    writeFileSync(path.join(box.repo, 'orig.txt'), 'one\ntwo\nthree\n', 'utf8');
+    commit(box.repo, 'add the file on the base');
+    git(['checkout', '-b', 'feature'], box.repo);
+    git(['mv', 'orig.txt', 'moved.txt'], box.repo);
+    commit(box.repo, 'rename the file');
+
+    const content = await core!.git.branchDiffFile(box.taskId, {
+      base: 'main',
+      path: 'moved.txt',
+      oldPath: 'orig.txt',
+    });
+
+    expect(content).toMatchObject({
+      path: 'moved.txt',
+      oldPath: 'orig.txt',
+      status: 'renamed',
+      oldText: 'one\ntwo\nthree\n',
+      newText: 'one\ntwo\nthree\n',
+    });
+  });
+
+  it('marks a binary file without any text', async () => {
+    const box = await featureSandbox('branch-file-binary');
+    writeFileSync(path.join(box.repo, 'asset.bin'), Buffer.from([0x00, 0x01, 0x02, 0xff]));
+
+    const content = await core!.git.branchDiffFile(box.taskId, {
+      base: 'main',
+      path: 'asset.bin',
+    });
+
+    expect(content).toMatchObject({ binary: true, tooLarge: false, oldText: '', newText: '' });
+  });
+
+  it('marks a file above the editor cap as too large', async () => {
+    const box = await featureSandbox('branch-file-large');
+    writeFileSync(path.join(box.repo, 'huge.txt'), 'x'.repeat(512 * 1024 + 1), 'utf8');
+
+    const content = await core!.git.branchDiffFile(box.taskId, { base: 'main', path: 'huge.txt' });
+
+    expect(content).toMatchObject({ binary: false, tooLarge: true, oldText: '', newText: '' });
+  });
+
+  it('rejects a path outside the workspace', async () => {
+    const box = await featureSandbox('branch-file-traversal');
+
+    const refused = await failure(
+      core!.git.branchDiffFile(box.taskId, { base: 'main', path: '../escape.txt' }),
+    );
+
+    expect(refused.code).toBe('invalid_path');
+  });
+
+  it('reads both sides of one commit against its parent', async () => {
+    const box = await featureSandbox('branch-file-commit');
+    const commitHash = headOf(box.repo);
+
+    const content = await core!.git.branchDiffFile(box.taskId, {
+      base: 'main',
+      path: 'base.txt',
+      commitHash,
+    });
+
+    expect(content).toMatchObject({
+      status: 'modified',
+      oldText: 'base\n',
+      newText: 'feature\n',
+      fromRef: git(['rev-parse', 'main'], box.repo),
+      toRef: commitHash,
+    });
+  });
+
+  it('reads an unborn branch file with an empty old side', async () => {
+    const box = await sandbox('branch-file-unborn');
+    git(['checkout', '--orphan', 'fresh'], box.repo);
+    git(['rm', '-rf', '--quiet', '.'], box.repo);
+    writeFileSync(path.join(box.repo, 'first.txt'), 'hello\n', 'utf8');
+    git(['add', 'first.txt'], box.repo);
+    writeFileSync(path.join(box.repo, 'other.txt'), 'untracked\n', 'utf8');
+
+    const staged = await core!.git.branchDiffFile(box.taskId, { base: null, path: 'first.txt' });
+    expect(staged).toEqual({
+      path: 'first.txt',
+      oldPath: null,
+      status: 'added',
+      oldText: '',
+      newText: 'hello\n',
+      binary: false,
+      tooLarge: false,
+      fromRef: null,
+      toRef: null,
+    });
+
+    // A missing base means the same thing as an explicit null.
+    const untracked = await core!.git.branchDiffFile(box.taskId, { path: 'other.txt' });
+    expect(untracked).toMatchObject({
+      status: 'added',
+      oldText: '',
+      newText: 'untracked\n',
+      binary: false,
+      tooLarge: false,
+      fromRef: null,
+      toRef: null,
+    });
+  });
+});
+
+describe('branchDiffSearch', () => {
+  it('finds changed lines and untracked files case-insensitively', async () => {
+    const box = await sandbox('branch-diff-search');
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'find.txt'), 'alpha\nneedle here\nbeta\n', 'utf8');
+    commit(box.repo, 'add a needle');
+    writeFileSync(path.join(box.repo, 'untracked.txt'), 'first\nNEEDLE in untracked\n', 'utf8');
+
+    const result = await core!.git.branchDiffSearch(box.taskId, { base: 'main', query: 'needle' });
+
+    expect(result).toEqual({
+      matches: [
+        { path: 'find.txt', line: 2, text: 'needle here' },
+        { path: 'untracked.txt', line: 2, text: 'NEEDLE in untracked' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it('caps the match list and reports the truncation', async () => {
+    const box = await sandbox('branch-diff-search-truncated');
+    git(['checkout', '-b', 'feature'], box.repo);
+    const lines = Array.from({ length: 250 }, (_, index) => `needle ${index + 1}`);
+    writeFileSync(path.join(box.repo, 'many.txt'), `${lines.join('\n')}\n`, 'utf8');
+    commit(box.repo, 'many needles');
+
+    const result = await core!.git.branchDiffSearch(box.taskId, { base: 'main', query: 'needle' });
+
+    expect(result.truncated).toBe(true);
+    expect(result.matches).toHaveLength(200);
+    expect(result.matches[0]).toEqual({ path: 'many.txt', line: 1, text: 'needle 1' });
+  });
+
+  it('searches staged and untracked text of an unborn branch without a base', async () => {
+    const box = await sandbox('branch-diff-search-unborn');
+    git(['checkout', '--orphan', 'fresh'], box.repo);
+    git(['rm', '-rf', '--quiet', '.'], box.repo);
+    writeFileSync(path.join(box.repo, 'staged.txt'), 'first\nneedle staged\n', 'utf8');
+    git(['add', 'staged.txt'], box.repo);
+    writeFileSync(path.join(box.repo, 'loose.txt'), 'a\n\nneedle loose\n', 'utf8');
+
+    const result = await core!.git.branchDiffSearch(box.taskId, { base: null, query: 'needle' });
+
+    expect(result).toEqual({
+      matches: [
+        { path: 'staged.txt', line: 2, text: 'needle staged' },
+        { path: 'loose.txt', line: 3, text: 'needle loose' },
+      ],
+      truncated: false,
+    });
+  });
+});

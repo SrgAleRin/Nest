@@ -229,6 +229,15 @@ export function registerIpc(context: IpcContext): void {
     'git.compareDiff': ({ taskId, base, head, path }) =>
       core.git.compareDiff(taskId, { base, head, path }),
 
+    'git.branchDiffSummary': ({ taskId, base, commitHash }) =>
+      core.git.branchDiffSummary(taskId, { base, commitHash }),
+
+    'git.branchDiffFile': ({ taskId, base, path, oldPath, commitHash }) =>
+      core.git.branchDiffFile(taskId, { base, path, oldPath, commitHash }),
+
+    'git.branchDiffSearch': ({ taskId, base, query, commitHash }) =>
+      core.git.branchDiffSearch(taskId, { base, query, commitHash }),
+
     'git.fetch': async ({ taskId }) => core.git.fetch(taskId),
 
     'git.pull': async ({ taskId }) => core.git.pull(taskId),

@@ -1,8 +1,14 @@
 import path from 'node:path';
-import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
+import { lstat, open, readFile, realpath, type FileHandle } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { DEFAULT_DIFF_MODE, isProtectedBranch } from '@nest/shared';
+import {
+  decodeUtf8Normalized,
+  DEFAULT_DIFF_MODE,
+  isProtectedBranch,
+  MAX_DIFF_EDIT_BYTES,
+} from '@nest/shared';
 import type {
+  BranchDiffRemoteStatus,
   ConflictReadResult,
   ConflictSaveResult,
   ConflictSnapshotRef,
@@ -10,10 +16,16 @@ import type {
   DiffEditMode,
   DiffEditSnapshot,
   DiffFile,
+  DiffFileStatus,
   DiffHunk,
   DiffMode,
   GitBranches,
   GitBranch,
+  GitBranchDiffFile,
+  GitBranchDiffFileContent,
+  GitBranchDiffSearchMatch,
+  GitBranchDiffSearchResult,
+  GitBranchDiffSummary,
   GitCommit,
   GitCommitDetail,
   GitCommitDiff,
@@ -44,12 +56,18 @@ import {
   type BranchRecord,
 } from '../git/branches.js';
 import { LOG_FORMAT, parseLog } from '../git/log.js';
-import { parseNameStatus, toCompareFiles } from '../git/compare.js';
+import { parseNameStatus, toCompareFiles, type NameStatusEntry } from '../git/compare.js';
 import { parseRawDiff, toCommitFiles } from '../git/commitFiles.js';
 import { buildChangePatch, buildUntrackedDiff, parseUnifiedDiff } from '../git/diff.js';
-import { readDiffEditFile, readOriginalDiffEditText, saveDiffEditFile } from '../git/diff-edit.js';
-import { parseNumstat, sumNumstat, type NumstatSides } from '../git/numstat.js';
+import {
+  readDiffEditFile,
+  readOriginalDiffEditText,
+  saveDiffEditFile,
+  showBlob,
+} from '../git/diff-edit.js';
+import { parseNumstat, sumNumstat, type Numstat, type NumstatSides } from '../git/numstat.js';
 import { assertRef } from '../git/refs.js';
+import { resolveInsideWorkspace } from '../paths.js';
 import { sidesFor } from '../git/sides.js';
 import { parseStatus, type StatusFile } from '../git/status.js';
 import { readConflict, saveConflict, stageConflict, detectOperation } from '../git/conflicts.js';
@@ -75,6 +93,8 @@ const MAX_LOG_LIMIT = 5000;
 const SEARCH_SCAN_LIMIT = 2000;
 const MAX_COMPARE_COMMITS = 100;
 const MAX_COMPARE_FILES = 2000;
+/** Matches `git.branchDiffSearch` returns before it reports the list truncated. */
+const MAX_BRANCH_DIFF_SEARCH_MATCHES = 200;
 /** Reading untracked files costs IO; a huge untracked tree only needs a sample. */
 const MAX_UNTRACKED_FILES = 200;
 /**
@@ -128,6 +148,32 @@ export interface CompareDiffRequest {
   head?: string;
   /** Restrict the patch to one path of the comparison. */
   path?: string;
+}
+
+export interface BranchDiffSummaryRequest {
+  /**
+   * Base ref; core picks the task or project default when omitted or null.
+   * `null` is what the UI holds for an unborn branch.
+   */
+  base?: string | null;
+  /** Show one commit of the branch instead of the whole branch. */
+  commitHash?: string;
+}
+
+export interface BranchDiffFileRequest {
+  /** Null for an unborn branch: there is no base side to read. */
+  base?: string | null;
+  path: string;
+  /** Source path of a renamed file, so its base side is read too. */
+  oldPath?: string | null;
+  commitHash?: string;
+}
+
+export interface BranchDiffSearchRequest {
+  /** Null for an unborn branch: only staged and untracked text is searched. */
+  base?: string | null;
+  query: string;
+  commitHash?: string;
 }
 
 export interface CommitDiffRequest {
@@ -901,6 +947,325 @@ export class GitService {
       commitsTruncated: allCommits.length > MAX_COMPARE_COMMITS,
       files,
     };
+  }
+
+  /**
+   * Base ref the Branch Diff tab compares the current branch against. Unlike
+   * `resolveCompareBase`, the current branch's own push upstream is never a
+   * candidate: a branch already pushed to `origin/<branch>` must not be
+   * compared with itself. Returns null when the repository has no commit yet.
+   */
+  private async resolveBranchDiffBase(
+    cwd: string,
+    task: Task,
+    branches: GitBranches,
+  ): Promise<string | null> {
+    if (branches.unborn) return null;
+    const current = branches.current;
+    // A candidate is usable when it resolves and is not the branch we diff.
+    const usable = async (candidate: string | null): Promise<string | null> => {
+      if (!candidate) return null;
+      const ref = assertRef(candidate, 'base ref');
+      if (ref === current) return null;
+      if (!(await revisionExists(cwd, ref))) return null;
+      return ref;
+    };
+
+    const fromTask = await usable(task.baseRef);
+    if (fromTask) return fromTask;
+    const fromProject = await usable(projectDefaultBaseRef(this.db, task.projectId));
+    if (fromProject) return fromProject;
+    const originHead = await gitReadOrNull(cwd, [
+      'symbolic-ref',
+      '--short',
+      '-q',
+      'refs/remotes/origin/HEAD',
+    ]);
+    const fromOriginHead = await usable(originHead?.trim() || null);
+    if (fromOriginHead) return fromOriginHead;
+    for (const ref of ['origin/main', 'origin/master', 'main', 'master']) {
+      const resolved = await usable(ref);
+      if (resolved) return resolved;
+    }
+    // A repository with a single branch can only be compared with itself: the
+    // tab then shows the uncommitted work of that branch.
+    return current;
+  }
+
+  /**
+   * Everything the Branch Diff tab shows: the whole branch work against `base`
+   * (commits, index, worktree and untracked files) or the files one commit of
+   * the branch changed. A caller-supplied `base` wins over the default.
+   */
+  async branchDiffSummary(
+    taskId: string,
+    request: BranchDiffSummaryRequest = {},
+  ): Promise<GitBranchDiffSummary> {
+    this.assertNotRemoving(taskId);
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    const branches = await this.branches(taskId);
+    const headLabel = branches.current ?? 'HEAD';
+    const resolvedBaseName = await this.resolveBranchDiffBase(cwd, task, branches);
+    const base = await this.resolveBranchDiffRequestBase(cwd, request.base, resolvedBaseName);
+    const baseRemoteStatus = base ? await readBaseRemoteStatus(cwd, base, branches) : null;
+
+    // Without HEAD there is nothing to compare against: the status alone tells
+    // which files the first commit will carry.
+    if (branches.unborn || !base) {
+      const files = await branchDiffStatusFiles(
+        cwd,
+        (await readStatusResult(cwd, { maxFiles: Infinity })).status.files,
+      );
+      const sorted = files.sort((a, b) => comparePaths(a.path, b.path));
+      return {
+        base: null,
+        resolvedBaseName,
+        baseRemoteStatus: null,
+        headLabel,
+        mergeBase: null,
+        ahead: 0,
+        behind: 0,
+        commits: [],
+        commitsTruncated: false,
+        uncommittedCount: sorted.filter((file) => file.uncommitted).length,
+        files: sorted,
+        totalFiles: files.length,
+        truncated: false,
+      };
+    }
+
+    // The branch metadata is read in both modes: the commit picker and the
+    // ahead/behind header stay populated while one commit is being looked at.
+    const mergeBase = await readMergeBase(cwd, base);
+    const [counts, logRaw] = await Promise.all([
+      gitRead(cwd, ['rev-list', '--left-right', '--count', `${base}...HEAD`], {
+        timeout: LOG_TIMEOUT_MS,
+      }),
+      gitRead(
+        cwd,
+        [
+          'log',
+          '--no-color',
+          `--max-count=${MAX_COMPARE_COMMITS + 1}`,
+          `--format=${LOG_FORMAT}`,
+          `${base}..HEAD`,
+          '--',
+        ],
+        { timeout: LOG_TIMEOUT_MS },
+      ),
+    ]);
+    const [behindRaw, aheadRaw] = counts.stdout.split(/\s+/);
+    const allCommits = parseLog(logRaw.stdout);
+
+    let files: GitBranchDiffFile[];
+    let uncommittedCount: number;
+    if (request.commitHash) {
+      const commit = await readCommit(cwd, request.commitHash);
+      files = await readBranchDiffEntries(cwd, commitDiffRange(commit));
+      uncommittedCount = 0;
+    } else {
+      const diffFrom = mergeBase ?? base;
+      const [numstatRaw, nameStatusRaw, statusRead] = await Promise.all([
+        // A single revision compares it with the working tree including the
+        // index, so committed, staged and unstaged work arrive as one diff.
+        gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', diffFrom], {
+          timeout: NUMSTAT_TIMEOUT_MS,
+        }),
+        gitRead(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', diffFrom], {
+          timeout: NUMSTAT_TIMEOUT_MS,
+        }),
+        readStatusResult(cwd, { maxFiles: Infinity }),
+      ]);
+      const statusFiles = statusRead.status.files;
+      // Every path git status reports has local work beyond HEAD.
+      const dirty = new Set(
+        statusFiles
+          .filter((file) => file.staged || file.unstaged || file.untracked)
+          .map((file) => file.path),
+      );
+      files = toBranchDiffFiles(
+        parseNameStatus(nameStatusRaw.stdout),
+        parseNumstat(numstatRaw.stdout),
+        dirty,
+      );
+      await appendBranchDiffUntracked(cwd, files, statusFiles);
+      // Counted from the files the tree actually shows, so the uncommitted
+      // badge matches the number of dirty rows in the list.
+      uncommittedCount = files.filter((file) => file.uncommitted).length;
+    }
+
+    const totalFiles = files.length;
+    return {
+      base,
+      resolvedBaseName,
+      baseRemoteStatus,
+      headLabel,
+      mergeBase,
+      ahead: Number(aheadRaw ?? 0),
+      behind: Number(behindRaw ?? 0),
+      commits: allCommits.slice(0, MAX_COMPARE_COMMITS),
+      commitsTruncated: allCommits.length > MAX_COMPARE_COMMITS,
+      uncommittedCount,
+      files: files.slice(0, MAX_COMPARE_FILES).sort((a, b) => comparePaths(a.path, b.path)),
+      totalFiles,
+      truncated: totalFiles > MAX_COMPARE_FILES,
+    };
+  }
+
+  /**
+   * Both textual sides of one file of the branch diff: the base side from the
+   * object database and the new side from the working tree, or both sides of
+   * one commit when `commitHash` is given. A missing base (an unborn branch)
+   * has no old side, so the working-tree file is the whole content.
+   */
+  async branchDiffFile(
+    taskId: string,
+    request: BranchDiffFileRequest,
+  ): Promise<GitBranchDiffFileContent> {
+    this.assertNotRemoving(taskId);
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    const filePath = assertRevisionPath(request.path);
+    assertInsideWorkspace(cwd, filePath);
+    const oldPath = request.oldPath ? assertRevisionPath(request.oldPath) : null;
+    if (oldPath !== null) assertInsideWorkspace(cwd, oldPath);
+
+    let fromRef: string | null = null;
+    let toRef: string | null = null;
+    let status: DiffFileStatus = 'added';
+    let resolvedOldPath: string | null = oldPath;
+    let newSide: BranchDiffSide;
+    let oldSide: BranchDiffSide = EMPTY_BRANCH_SIDE;
+
+    if (request.commitHash) {
+      if (request.base) await assertRevision(cwd, assertRef(request.base, 'base ref'), 'base ref');
+      const commit = await readCommit(cwd, request.commitHash);
+      const commitRange = commitDiffRange(commit);
+      fromRef = commitRange[0];
+      toRef = commit.hash;
+      const resolved = await readBranchDiffFileStatus(cwd, commitRange, filePath, oldPath);
+      status = resolved.status;
+      resolvedOldPath = resolved.oldPath;
+      newSide = await readBranchDiffBlob(cwd, `${toRef}:${filePath}`);
+    } else if (request.base && (await hasHead(cwd))) {
+      const base = assertRef(request.base, 'base ref');
+      await assertRevision(cwd, base, 'base ref');
+      const mergeBase = await readMergeBase(cwd, base);
+      const diffFrom = mergeBase ?? base;
+      fromRef = diffFrom;
+      toRef = null;
+      const resolved = await readBranchDiffFileStatus(cwd, [diffFrom], filePath, oldPath);
+      status = resolved.status;
+      resolvedOldPath = resolved.oldPath;
+      newSide = await readBranchDiffWorktreeSide(cwd, filePath);
+    } else {
+      // No base side exists (an unborn branch): the file on disk is all there is.
+      newSide = await readBranchDiffWorktreeSide(cwd, filePath);
+    }
+
+    if (fromRef !== null) {
+      oldSide = await readBranchDiffBlob(cwd, `${fromRef}:${resolvedOldPath ?? filePath}`);
+    }
+    const binary = oldSide.binary || newSide.binary;
+    const tooLarge = oldSide.tooLarge || newSide.tooLarge;
+
+    return {
+      path: filePath,
+      oldPath: resolvedOldPath,
+      status,
+      oldText: binary || tooLarge ? '' : oldSide.text,
+      newText: binary || tooLarge ? '' : newSide.text,
+      binary,
+      tooLarge,
+      fromRef,
+      toRef,
+    };
+  }
+
+  /**
+   * Case-insensitive search across the lines the branch diff adds or removes,
+   * untracked files included. Matches are capped and the answer says whether
+   * the list was cut. Without a base (an unborn branch) the staged and
+   * untracked text is searched.
+   */
+  async branchDiffSearch(
+    taskId: string,
+    request: BranchDiffSearchRequest,
+  ): Promise<GitBranchDiffSearchResult> {
+    this.assertNotRemoving(taskId);
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    const needle = request.query.toLowerCase();
+    if (!needle) return { matches: [], truncated: false };
+
+    let range: string[];
+    let includeUntracked = false;
+    if (request.commitHash) {
+      if (request.base) await assertRevision(cwd, assertRef(request.base, 'base ref'), 'base ref');
+      const commit = await readCommit(cwd, request.commitHash);
+      range = commitDiffRange(commit);
+    } else if (request.base && (await hasHead(cwd))) {
+      const base = assertRef(request.base, 'base ref');
+      await assertRevision(cwd, base, 'base ref');
+      const mergeBase = await readMergeBase(cwd, base);
+      range = [mergeBase ?? base];
+      includeUntracked = true;
+    } else {
+      // Unborn branch: the index is the only committed-ish side and untracked
+      // files are the rest of the work.
+      range = ['--cached'];
+      includeUntracked = true;
+    }
+
+    const { stdout } = await gitRead(
+      cwd,
+      ['diff', '--no-color', '--no-ext-diff', '-M', '-U0', ...range],
+      { timeout: NUMSTAT_TIMEOUT_MS },
+    );
+    const matches: GitBranchDiffSearchMatch[] = [];
+    let truncated = false;
+
+    for (const file of parseUnifiedDiff(stdout)) {
+      for (const hunk of file.hunks) {
+        for (const line of hunk.lines) {
+          if (line.type !== 'add' && line.type !== 'del') continue;
+          if (!line.text.toLowerCase().includes(needle)) continue;
+          if (matches.length >= MAX_BRANCH_DIFF_SEARCH_MATCHES) {
+            truncated = true;
+            break;
+          }
+          matches.push({
+            path: file.path,
+            line: line.newLine ?? line.oldLine ?? 0,
+            text: line.text,
+          });
+        }
+        if (truncated) break;
+      }
+      if (truncated) break;
+    }
+
+    if (includeUntracked && !truncated) {
+      truncated = await collectUntrackedSearchMatches(cwd, needle, matches);
+    }
+
+    return { matches, truncated };
+  }
+
+  /**
+   * The base the summary compares against: the caller's ref when given (it has
+   * to resolve), otherwise the default the task or project implies.
+   */
+  private async resolveBranchDiffRequestBase(
+    cwd: string,
+    requested: string | null | undefined,
+    fallback: string | null,
+  ): Promise<string | null> {
+    if (!requested) return fallback;
+    const ref = assertRef(requested, 'base ref');
+    await assertRevision(cwd, ref, 'base ref');
+    return ref;
   }
 
   async fetch(taskId: string): Promise<{ output: string }> {
@@ -1834,6 +2199,320 @@ export class GitService {
 
     return local[0]?.name ?? remote[0]?.name ?? null;
   }
+}
+
+/** One textual side of a branch-diff file, plus how it has to be presented. */
+interface BranchDiffSide {
+  text: string;
+  binary: boolean;
+  tooLarge: boolean;
+}
+
+const EMPTY_BRANCH_SIDE: BranchDiffSide = { text: '', binary: false, tooLarge: false };
+
+/** Default base ref stored on the project row, or null when it has none. */
+function projectDefaultBaseRef(db: Db, projectId: string): string | null {
+  const row = db
+    .prepare('SELECT default_base_ref FROM projects WHERE id = ?')
+    .get(projectId) as { default_base_ref: string | null } | undefined;
+  return row?.default_base_ref ?? null;
+}
+
+/** Common ancestor of `base` and HEAD; null when the histories are unrelated. */
+async function readMergeBase(cwd: string, base: string): Promise<string | null> {
+  const raw = await gitReadOrNull(cwd, ['merge-base', base, 'HEAD']);
+  return raw?.trim() || null;
+}
+
+/** Maps a porcelain status entry onto the file status the branch diff shows. */
+function branchDiffStatus(file: GitFile): DiffFileStatus {
+  if (file.untracked || file.indexStatus === 'A') return 'added';
+  if (file.indexStatus === 'D' || file.worktreeStatus === 'D') return 'deleted';
+  if (file.indexStatus === 'R') return 'renamed';
+  return 'modified';
+}
+
+/** Joins name-status entries with line counts and the uncommitted flag. */
+function toBranchDiffFiles(
+  entries: readonly NameStatusEntry[],
+  stats: Numstat,
+  dirty: ReadonlySet<string>,
+): GitBranchDiffFile[] {
+  return entries.map((entry) => {
+    const stat = stats.get(entry.path);
+    return {
+      path: entry.path,
+      oldPath: entry.oldPath,
+      status: entry.status,
+      additions: stat?.additions ?? null,
+      deletions: stat?.deletions ?? null,
+      // Numstat reports dashes instead of counters for a binary file.
+      binary: stat !== undefined && stat.additions === null,
+      uncommitted:
+        dirty.has(entry.path) || (entry.oldPath !== null && dirty.has(entry.oldPath)),
+    };
+  });
+}
+
+/** Name-status and numstat of a revision range, with nothing uncommitted. */
+async function readBranchDiffEntries(cwd: string, range: string[]): Promise<GitBranchDiffFile[]> {
+  const options = { timeout: NUMSTAT_TIMEOUT_MS };
+  const [numstatRaw, nameStatusRaw] = await Promise.all([
+    gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', ...range], options),
+    gitRead(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', ...range], options),
+  ]);
+  return toBranchDiffFiles(
+    parseNameStatus(nameStatusRaw.stdout),
+    parseNumstat(numstatRaw.stdout),
+    new Set(),
+  );
+}
+
+/**
+ * NUL sniff of a file on disk: the same rule git uses to call a file binary.
+ * An unreadable path is not binary, it simply has nothing to count.
+ */
+async function isBinaryOnDisk(absolutePath: string): Promise<boolean> {
+  const handle = await open(absolutePath, 'r').catch(() => null);
+  if (handle === null) return false;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return false;
+    const head = await readFully(handle, Math.min(info.size, BINARY_CHECK_BYTES), 0);
+    return head.includes(0);
+  } catch {
+    return false;
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+/** Line count of a working-tree file: its whole content is added lines. */
+async function readDiskBranchFile(
+  cwd: string,
+  filePath: string,
+  countAllowed: boolean,
+): Promise<{ additions: number | null; deletions: number | null; binary: boolean }> {
+  const absolute = path.join(cwd, filePath);
+  if (await isBinaryOnDisk(absolute)) return { additions: null, deletions: null, binary: true };
+  if (!countAllowed) return { additions: null, deletions: null, binary: false };
+  const counted = await countLines(absolute);
+  if (!counted) return { additions: null, deletions: null, binary: false };
+  return { additions: counted.additions, deletions: 0, binary: false };
+}
+
+/**
+ * Unborn repository: no commit exists, so every entry of the status is the
+ * change set and the working tree is the only text there is.
+ */
+async function branchDiffStatusFiles(
+  cwd: string,
+  statusFiles: readonly GitFile[],
+): Promise<GitBranchDiffFile[]> {
+  const files: GitBranchDiffFile[] = [];
+  const untracked: string[] = [];
+  let budget = MAX_COUNTED_UNTRACKED;
+
+  for (const file of statusFiles) {
+    if (!file.staged && !file.unstaged && !file.untracked) continue;
+    if (isUntrackedDir(file)) {
+      await addListed(cwd, file.path, untracked);
+      continue;
+    }
+    if (file.untracked) {
+      untracked.push(file.path);
+      continue;
+    }
+    const stats = await readDiskBranchFile(cwd, file.path, budget > 0);
+    if (budget > 0) budget -= 1;
+    files.push({
+      path: file.path,
+      oldPath: file.oldPath,
+      status: branchDiffStatus(file),
+      additions: stats.additions,
+      deletions: stats.deletions,
+      binary: stats.binary,
+      uncommitted: true,
+    });
+  }
+
+  for (const target of untracked) {
+    const stats = await readDiskBranchFile(cwd, target, budget > 0);
+    if (budget > 0) budget -= 1;
+    files.push({
+      path: target,
+      oldPath: null,
+      status: 'added',
+      additions: stats.additions,
+      deletions: stats.deletions,
+      binary: stats.binary,
+      uncommitted: true,
+    });
+  }
+
+  return files;
+}
+
+/**
+ * Untracked files are missing from `git diff`, so the working mode adds them
+ * from the status: a new file has no old side and counts its lines like the
+ * status panel does.
+ */
+async function appendBranchDiffUntracked(
+  cwd: string,
+  files: GitBranchDiffFile[],
+  statusFiles: readonly GitFile[],
+): Promise<void> {
+  const present = new Set(files.map((file) => file.path));
+  const untracked: string[] = [];
+  for (const file of statusFiles) {
+    if (!file.untracked) continue;
+    if (isUntrackedDir(file)) {
+      await addListed(cwd, file.path, untracked);
+      continue;
+    }
+    untracked.push(file.path);
+  }
+
+  let budget = MAX_COUNTED_UNTRACKED;
+  for (const target of untracked) {
+    if (present.has(target)) continue;
+    present.add(target);
+    const stats = await readDiskBranchFile(cwd, target, budget > 0);
+    if (budget > 0) budget -= 1;
+    files.push({
+      path: target,
+      oldPath: null,
+      status: 'added',
+      additions: stats.additions,
+      deletions: stats.deletions,
+      binary: stats.binary,
+      uncommitted: true,
+    });
+  }
+}
+
+/**
+ * How the local base branch relates to its remote-tracking ref, read from the
+ * refs on disk. Remote refs, hashes and the current branch's own push upstream
+ * have no answer here and return null.
+ */
+async function readBaseRemoteStatus(
+  cwd: string,
+  base: string,
+  branches: GitBranches,
+): Promise<BranchDiffRemoteStatus | null> {
+  if (base === branches.current) return null;
+  const local = branches.local.find((branch) => branch.name === base);
+  if (!local) return null;
+  const fallback = `origin/${base}`;
+  const hasFallback = branches.remote.some((branch) => branch.name === fallback);
+  const remoteRef = local.upstream ?? (hasFallback ? fallback : null);
+  if (!remoteRef) return null;
+  if (local.gone || !(await revisionExists(cwd, remoteRef))) {
+    return { remoteRef, remoteAhead: 0, remoteBehind: 0, gone: true };
+  }
+  const { stdout } = await gitRead(
+    cwd,
+    ['rev-list', '--left-right', '--count', `${base}...${remoteRef}`],
+    { timeout: LOG_TIMEOUT_MS },
+  );
+  const [remoteBehindRaw, remoteAheadRaw] = stdout.trim().split(/\s+/);
+  return {
+    remoteRef,
+    remoteAhead: Number(remoteAheadRaw ?? 0),
+    remoteBehind: Number(remoteBehindRaw ?? 0),
+    gone: false,
+  };
+}
+
+/** Status of one path inside a revision range; a path without a record is new. */
+async function readBranchDiffFileStatus(
+  cwd: string,
+  range: string[],
+  filePath: string,
+  oldPath: string | null,
+): Promise<{ status: DiffFileStatus; oldPath: string | null }> {
+  const targets = oldPath && oldPath !== filePath ? [filePath, oldPath] : [filePath];
+  const { stdout } = await gitRead(cwd, [
+    'diff',
+    '--name-status',
+    '-z',
+    '-M',
+    '--no-color',
+    ...range,
+    '--',
+    ...targets,
+  ]);
+  const entries = parseNameStatus(stdout);
+  const entry = entries.find((candidate) => candidate.path === filePath) ?? entries[0];
+  if (!entry) return { status: 'added', oldPath };
+  return { status: entry.status, oldPath: entry.oldPath ?? oldPath };
+}
+
+/** Decides whether blob or file bytes are text the editor can show. */
+function branchDiffSideFromBytes(bytes: Buffer): BranchDiffSide {
+  if (bytes.includes(0)) return { text: '', binary: true, tooLarge: false };
+  try {
+    return { text: decodeUtf8Normalized(bytes).text, binary: false, tooLarge: false };
+  } catch {
+    // Not decodable UTF-8: nothing textual to show, treated like a binary file.
+    return { text: '', binary: true, tooLarge: false };
+  }
+}
+
+/** Old side of a branch-diff file: a blob of a revision, empty when absent. */
+async function readBranchDiffBlob(cwd: string, spec: string): Promise<BranchDiffSide> {
+  const bytes = await showBlob(cwd, spec);
+  if (bytes === null) return EMPTY_BRANCH_SIDE;
+  if (bytes.length > MAX_DIFF_EDIT_BYTES) return { text: '', binary: false, tooLarge: true };
+  return branchDiffSideFromBytes(bytes);
+}
+
+/** New side of a branch-diff file: the working-tree file, or nothing if gone. */
+async function readBranchDiffWorktreeSide(cwd: string, filePath: string): Promise<BranchDiffSide> {
+  const absolute = await resolveInsideWorkspace(cwd, filePath);
+  const info = await lstat(absolute).catch(() => null);
+  // A deleted file or a non-regular path has no new side to show.
+  if (!info?.isFile()) return EMPTY_BRANCH_SIDE;
+  if (info.size > MAX_DIFF_EDIT_BYTES) return { text: '', binary: false, tooLarge: true };
+  const bytes = await readFile(absolute).catch(() => null);
+  if (bytes === null) return EMPTY_BRANCH_SIDE;
+  return branchDiffSideFromBytes(bytes);
+}
+
+/**
+ * Matches of untracked files, which `git diff` never carries. Returns true when
+ * the match cap was reached, so the caller reports the list truncated.
+ */
+async function collectUntrackedSearchMatches(
+  cwd: string,
+  needle: string,
+  matches: GitBranchDiffSearchMatch[],
+): Promise<boolean> {
+  const { status } = await readStatusResult(cwd, { maxFiles: Infinity });
+  const targets: string[] = [];
+  for (const file of status.files) {
+    if (!file.untracked) continue;
+    if (isUntrackedDir(file)) {
+      await addListed(cwd, file.path, targets);
+      continue;
+    }
+    targets.push(file.path);
+  }
+
+  for (const target of targets) {
+    const buffer = await readUntrackedTextBuffer(path.join(cwd, target));
+    if (buffer === null) continue;
+    const lines = buffer.toString('utf8').split(/\r?\n/);
+    for (let index = 0; index < lines.length; index += 1) {
+      const text = lines[index] ?? '';
+      if (!text.toLowerCase().includes(needle)) continue;
+      if (matches.length >= MAX_BRANCH_DIFF_SEARCH_MATCHES) return true;
+      matches.push({ path: target, line: index + 1, text });
+    }
+  }
+  return false;
 }
 
 function toPublicBranch(record: BranchRecord): GitBranch {

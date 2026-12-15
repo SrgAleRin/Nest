@@ -311,7 +311,7 @@ export async function readOriginalDiffEditText(
  * only failure that means "nothing to show". A missing git binary or workspace
  * keeps its own code and still reaches the caller.
  */
-async function showBlob(cwd: string, spec: string): Promise<Buffer | null> {
+export async function showBlob(cwd: string, spec: string): Promise<Buffer | null> {
   try {
     return await gitReadBuffer(cwd, ['show', spec]);
   } catch (error) {

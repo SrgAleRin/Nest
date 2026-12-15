@@ -400,6 +400,92 @@ export const GitCompareDiffSchema = z.object({
 });
 export type GitCompareDiff = z.infer<typeof GitCompareDiffSchema>;
 
+/**
+ * How a local base branch relates to its remote-tracking ref, read from the
+ * refs already on disk (no network). `remoteAhead` counts commits the remote
+ * has that the local branch does not; `remoteBehind` counts the local commits
+ * the remote has not seen yet. `gone` means the configured upstream no longer
+ * exists.
+ */
+export const BranchDiffRemoteStatusSchema = z.object({
+  remoteRef: z.string(),
+  remoteAhead: z.number().int().nonnegative(),
+  remoteBehind: z.number().int().nonnegative(),
+  gone: z.boolean(),
+});
+export type BranchDiffRemoteStatus = z.infer<typeof BranchDiffRemoteStatusSchema>;
+
+/** One changed path of the branch diff: committed, staged, unstaged or untracked. */
+export const GitBranchDiffFileSchema = z.object({
+  path: z.string(),
+  /** Source path of a rename; null for every other kind of change. */
+  oldPath: z.string().nullable(),
+  status: DiffFileStatusSchema,
+  /** Lines added/deleted; null for binary or uncounted files. */
+  additions: z.number().int().nonnegative().nullable(),
+  deletions: z.number().int().nonnegative().nullable(),
+  binary: z.boolean(),
+  /** The file also has local changes beyond HEAD (staged, unstaged or untracked). */
+  uncommitted: z.boolean(),
+});
+export type GitBranchDiffFile = z.infer<typeof GitBranchDiffFileSchema>;
+
+/** Everything the Branch Diff tab shows for one task and one base (or commit). */
+export const GitBranchDiffSummarySchema = z.object({
+  /** Base the summary was computed against; null for an unborn branch. */
+  base: z.string().nullable(),
+  /** Default base hint for the UI when the caller did not pass one. */
+  resolvedBaseName: z.string().nullable(),
+  baseRemoteStatus: BranchDiffRemoteStatusSchema.nullable(),
+  /** Current branch name, or `HEAD` in a detached checkout. */
+  headLabel: z.string(),
+  mergeBase: z.string().nullable(),
+  ahead: z.number().int().nonnegative(),
+  behind: z.number().int().nonnegative(),
+  commits: z.array(GitCommitSchema),
+  commitsTruncated: z.boolean(),
+  /** Changed files that also carry staged, unstaged or untracked edits. */
+  uncommittedCount: z.number().int().nonnegative(),
+  files: z.array(GitBranchDiffFileSchema),
+  totalFiles: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+export type GitBranchDiffSummary = z.infer<typeof GitBranchDiffSummarySchema>;
+
+/** Both textual sides of one file of the branch diff. */
+export const GitBranchDiffFileContentSchema = z.object({
+  path: z.string(),
+  oldPath: z.string().nullable(),
+  status: DiffFileStatusSchema,
+  /** Base side of the file; empty for an added or untracked file. */
+  oldText: z.string(),
+  /** HEAD/worktree side; empty for a deleted file. */
+  newText: z.string(),
+  binary: z.boolean(),
+  /** A side exceeds the editor size cap, so the UI falls back to a patch view. */
+  tooLarge: z.boolean(),
+  /** Revision the old side was read from; null when there is no base. */
+  fromRef: z.string().nullable(),
+  /** Commit the new side was read from; null means the working tree. */
+  toRef: z.string().nullable(),
+});
+export type GitBranchDiffFileContent = z.infer<typeof GitBranchDiffFileContentSchema>;
+
+/** One changed line matching a search query in the branch diff. */
+export const GitBranchDiffSearchMatchSchema = z.object({
+  path: z.string(),
+  line: z.number().int().nonnegative(),
+  text: z.string(),
+});
+export type GitBranchDiffSearchMatch = z.infer<typeof GitBranchDiffSearchMatchSchema>;
+
+export const GitBranchDiffSearchResultSchema = z.object({
+  matches: z.array(GitBranchDiffSearchMatchSchema),
+  /** More matches exist past the capped list. */
+  truncated: z.boolean(),
+});
+export type GitBranchDiffSearchResult = z.infer<typeof GitBranchDiffSearchResultSchema>;
+
 export const GitCompareSchema = z.object({
   base: z.string(),
   head: z.string(),

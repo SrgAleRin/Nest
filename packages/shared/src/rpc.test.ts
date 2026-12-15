@@ -266,3 +266,69 @@ describe('git.discardAll params', () => {
     expect(() => rpcMethods['git.discardAll'].result.parse({ skippedConflicts: 0 })).toThrow();
   });
 });
+
+describe('branch diff params', () => {
+  const taskId = 'task-1';
+  const baseSummary = {
+    base: 'main',
+    resolvedBaseName: 'main',
+    baseRemoteStatus: null,
+    headLabel: 'feature',
+    mergeBase: null,
+    ahead: 0,
+    behind: 0,
+    commits: [],
+    commitsTruncated: false,
+    uncommittedCount: 0,
+    files: [],
+    totalFiles: 0,
+    truncated: false,
+  };
+
+  it('accepts a bare taskId for the summary and rejects a blank base', () => {
+    expect(rpcMethods['git.branchDiffSummary'].params.parse({ taskId })).toEqual({ taskId });
+    expect(
+      rpcMethods['git.branchDiffSummary'].params.parse({ taskId, base: null }).base,
+    ).toBeNull();
+    expect(() =>
+      rpcMethods['git.branchDiffSummary'].params.parse({ taskId, base: '' }),
+    ).toThrow();
+  });
+
+  it('requires base and path for one file, with an optional oldPath', () => {
+    const params = rpcMethods['git.branchDiffFile'].params;
+    expect(params.parse({ taskId, base: 'main', path: 'src/a.ts' })).toEqual({
+      taskId,
+      base: 'main',
+      path: 'src/a.ts',
+    });
+    expect(params.parse({ taskId, base: 'main', path: 'b.ts', oldPath: 'a.ts' }).oldPath).toBe(
+      'a.ts',
+    );
+    // An unborn branch has no base side, so null and an omitted base both pass.
+    expect(params.parse({ taskId, base: null, path: 'a.ts' })).toEqual({
+      taskId,
+      base: null,
+      path: 'a.ts',
+    });
+    expect(params.parse({ taskId, path: 'a.ts' }).base).toBeUndefined();
+    expect(() => params.parse({ taskId, base: 'main' })).toThrow();
+    expect(() => params.parse({ taskId, base: 'main', path: '' })).toThrow();
+  });
+
+  it('requires a non-empty search query', () => {
+    const params = rpcMethods['git.branchDiffSearch'].params;
+    expect(params.parse({ taskId, base: 'main', query: 'needle' }).query).toBe('needle');
+    expect(params.parse({ taskId, base: null, query: 'needle' }).base).toBeNull();
+    expect(() => params.parse({ taskId, base: 'main', query: '' })).toThrow();
+    expect(() => params.parse({ taskId, base: 'main' })).toThrow();
+  });
+
+  it('parses a complete summary and rejects a missing field', () => {
+    const result = rpcMethods['git.branchDiffSummary'].result;
+    expect(result.parse(baseSummary).base).toBe('main');
+    expect(() => result.parse({ ...baseSummary, files: [{ path: 'a.ts' }] })).toThrow();
+    const { base: _base, ...incomplete } = baseSummary;
+    expect(() => result.parse(incomplete)).toThrow();
+  });
+});

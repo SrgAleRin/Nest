@@ -25,6 +25,9 @@ import {
   DiffHunkSchema,
   DiffModeSchema,
   GitBranchesSchema,
+  GitBranchDiffFileContentSchema,
+  GitBranchDiffSearchResultSchema,
+  GitBranchDiffSummarySchema,
   GitCommitDetailSchema,
   GitCommitDiffSchema,
   GitCommitSummarySchema,
@@ -384,6 +387,48 @@ export const rpcMethods = {
       path: z.string().min(1).max(4096).optional(),
     }),
     result: GitCompareDiffSchema,
+  },
+
+  /**
+   * Everything the Branch Diff tab shows for one task: committed, staged,
+   * unstaged and untracked work against a base, or one commit of the branch.
+   */
+  'git.branchDiffSummary': {
+    params: z.object({
+      taskId: id,
+      /**
+       * Base ref; core picks the task or project default when omitted and
+       * reports the only status of an unborn branch when null.
+       */
+      base: z.string().min(1).max(250).nullable().optional(),
+      /** Show one commit instead of the whole branch when set. */
+      commitHash: z.string().min(1).max(250).optional(),
+    }),
+    result: GitBranchDiffSummarySchema,
+  },
+
+  'git.branchDiffFile': {
+    params: z.object({
+      taskId: id,
+      /** Null for an unborn branch, which has no base side at all. */
+      base: z.string().min(1).max(250).nullable().optional(),
+      path: z.string().min(1).max(4096),
+      /** Source path of a renamed file, so its base side is read too. */
+      oldPath: z.string().min(1).max(4096).nullable().optional(),
+      commitHash: z.string().min(1).max(250).optional(),
+    }),
+    result: GitBranchDiffFileContentSchema,
+  },
+
+  'git.branchDiffSearch': {
+    params: z.object({
+      taskId: id,
+      /** Null for an unborn branch: only staged and untracked text is searched. */
+      base: z.string().min(1).max(250).nullable().optional(),
+      query: z.string().min(1).max(200),
+      commitHash: z.string().min(1).max(250).optional(),
+    }),
+    result: GitBranchDiffSearchResultSchema,
   },
   'git.fetch': { params: z.object({ taskId: id }), result: z.object({ output: z.string() }) },
   'git.pull': { params: z.object({ taskId: id }), result: z.object({ output: z.string() }) },

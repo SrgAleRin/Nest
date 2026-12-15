@@ -735,6 +735,16 @@ export function createMockClient(): NestClient {
   const mockDigest = (value: string): string =>
     Array.from({ length: 8 }, (_, index) => mockHash(`${index}:${value}`).slice(5)).join('');
 
+  /**
+   * Base of the branch-diff answers: an explicit null means an unborn branch,
+   * which has no base side at all, while a missing value falls back to the
+   * fixture default.
+   */
+  const mockBranchDiffBase = (value: unknown): string | null => {
+    if (value === null) return null;
+    return value === undefined ? 'origin/main' : String(value);
+  };
+
   const conflictSnapshot = (taskId: string, path: string): ConflictSnapshot => {
     const file = conflictFiles.get(path);
     const indexEntries: ConflictIndexEntry[] =
@@ -2184,6 +2194,75 @@ export function createMockClient(): NestClient {
           mergeBase: commits[1]!.hash,
           files: path ? diff.files.filter((file) => file.path === path) : diff.files,
         };
+      }
+      case 'git.branchDiffSummary': {
+        const base = mockBranchDiffBase(params.base);
+        const commitHash = params.commitHash ? String(params.commitHash) : null;
+        const commit = commitHash
+          ? (commits.find((candidate) => candidate.hash === commitHash) ?? commits[0]!)
+          : null;
+        const allFiles = diff.files.map((file) => ({
+          path: file.path,
+          oldPath: file.oldPath,
+          status: file.status,
+          additions: file.binary ? null : file.additions,
+          deletions: file.binary ? null : file.deletions,
+          binary: file.binary === true,
+          // The fixture opens with work that is not committed yet.
+          uncommitted: true,
+        }));
+        // A selected commit narrows the file list only; the branch metadata
+        // (commit picker, ahead/behind) stays the same as the whole-branch view.
+        const files = commit ? allFiles.slice(0, 1) : allFiles;
+        return {
+          base,
+          resolvedBaseName: 'origin/main',
+          baseRemoteStatus: null,
+          headLabel: branches.current ?? 'HEAD',
+          mergeBase: commits[1]!.hash,
+          ahead: 2,
+          behind: 0,
+          commits: commits.slice(0, 2),
+          commitsTruncated: false,
+          uncommittedCount: commit ? 0 : files.filter((file) => file.uncommitted).length,
+          files,
+          totalFiles: files.length,
+          truncated: false,
+        };
+      }
+      case 'git.branchDiffFile': {
+        const path = String(params.path);
+        const commitHash = params.commitHash ? String(params.commitHash) : null;
+        const base = mockBranchDiffBase(params.base);
+        const fixture = diff.files.find((file) => file.path === path);
+        const newText = mockFileContent[path] ?? `// ${path}\n`;
+        const oldText = commitHash || base === null ? '' : (mockBaselineText[path] ?? '');
+        return {
+          path,
+          oldPath: params.oldPath ? String(params.oldPath) : (fixture?.oldPath ?? null),
+          status: base === null && !commitHash ? 'added' : (fixture?.status ?? 'added'),
+          oldText: fixture?.binary ? '' : oldText,
+          newText: fixture?.binary ? '' : newText,
+          binary: fixture?.binary === true,
+          tooLarge: false,
+          fromRef: commitHash ?? (base === null ? null : commits[1]!.hash),
+          toRef: commitHash,
+        };
+      }
+      case 'git.branchDiffSearch': {
+        const query = String(params.query).toLowerCase();
+        const matches: Array<{ path: string; line: number; text: string }> = [];
+        for (const file of diff.files) {
+          for (const hunk of file.hunks) {
+            for (const line of hunk.lines) {
+              if (line.type !== 'add' && line.type !== 'del') continue;
+              const text = line.text;
+              if (!text.toLowerCase().includes(query)) continue;
+              matches.push({ path: file.path, line: line.newLine ?? line.oldLine ?? 0, text });
+            }
+          }
+        }
+        return { matches: matches.slice(0, 200), truncated: matches.length > 200 };
       }
       case 'git.fetch':
         return { output: 'Fetched origin (mock)' };
