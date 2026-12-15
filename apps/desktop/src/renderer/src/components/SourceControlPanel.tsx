@@ -951,59 +951,6 @@ export function SourceControlPanel({
         onCopyBranch={copyBranch}
       />
 
-      {sequencer.operation !== null ? (
-        <SequenceBanner
-          operation={sequencer.operation}
-          conflicts={sequencer.conflicts}
-          busy={sequencer.busy}
-          onContinue={sequencer.continueSequence}
-          onAbort={sequencer.abortSequence}
-          {...(onOpenConflict ? { onOpenConflict } : {})}
-          onResolveAllWithAgent={resolveAllConflictsWithAgent}
-        />
-      ) : null}
-
-      {snapshot?.status.error ? (
-        <div className="source-control-note warn" role="status">
-          Could not read the git status: {snapshot.status.error}{' '}
-          <button
-            type="button"
-            className="link-btn"
-            onClick={() => void store.requestStatus(task.id)}
-            disabled={busy || snapshot.status.loading}
-          >
-            Retry
-          </button>
-        </div>
-      ) : null}
-
-      {panelNote ? (
-        <div
-          className={`source-control-note ${panelNote.tone} source-control-failure`}
-          role="status"
-          data-testid="panel-note"
-        >
-          <span>{panelNote.text}</span>
-          {panelNote.detail ? (
-            <details className="source-control-reason">
-              <summary>Reason</summary>
-              <pre>{panelNote.detail}</pre>
-            </details>
-          ) : null}
-          {panelNote.actions.map((action) => (
-            <button
-              key={action.id}
-              type="button"
-              className="link-btn"
-              disabled={busy}
-              onClick={action.run}
-            >
-              {action.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-
       <ChangeToolbar
         filter={memory.filter}
         view={memory.view}
@@ -1027,25 +974,84 @@ export function SourceControlPanel({
         countsOmitted={status.countsOmitted}
       />
 
-      <div className="change-list-scroll" ref={changeScrollRef}>
-        <ChangeList
-          sections={visible}
-          filter={memory.filter}
-          view={memory.view}
-          selection={memory.selection}
-          busy={busy}
-          stale={stale}
-          hasHead={hasHead === true}
-          stagedPaths={stagedPaths}
-          onOpen={openSelection}
-          onOpenConflict={openConflict}
-          onStage={stage}
-          onUnstage={unstage}
-          onDiscard={discard}
-          onClearSelection={() => taskId && store.updateMemory(taskId, { selection: null })}
-          onResolveAllConflicts={resolveAllConflictsWithAgent}
-          scrollRef={changeScrollRef}
-        />
+      <div className="change-list-area">
+        {sequencer.operation !== null || snapshot?.status.error || panelNote ? (
+          <div className="panel-notices source-control-notices">
+            {sequencer.operation !== null ? (
+              <SequenceBanner
+                operation={sequencer.operation}
+                conflicts={sequencer.conflicts}
+                busy={sequencer.busy}
+                onContinue={sequencer.continueSequence}
+                onAbort={sequencer.abortSequence}
+                {...(onOpenConflict ? { onOpenConflict } : {})}
+                onResolveAllWithAgent={resolveAllConflictsWithAgent}
+              />
+            ) : null}
+
+            {snapshot?.status.error ? (
+              <div className="source-control-note warn" role="status">
+                Could not read the git status: {snapshot.status.error}{' '}
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => void store.requestStatus(task.id)}
+                  disabled={busy || snapshot.status.loading}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : null}
+
+            {panelNote ? (
+              <div
+                className={`source-control-note ${panelNote.tone} source-control-failure`}
+                role="status"
+                data-testid="panel-note"
+              >
+                <span>{panelNote.text}</span>
+                {panelNote.detail ? (
+                  <details className="source-control-reason">
+                    <summary>Reason</summary>
+                    <pre>{panelNote.detail}</pre>
+                  </details>
+                ) : null}
+                {panelNote.actions.map((action) => (
+                  <button
+                    key={action.id}
+                    type="button"
+                    className="link-btn"
+                    disabled={busy}
+                    onClick={action.run}
+                  >
+                    {action.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="change-list-scroll" ref={changeScrollRef}>
+          <ChangeList
+            sections={visible}
+            filter={memory.filter}
+            view={memory.view}
+            selection={memory.selection}
+            busy={busy}
+            stale={stale}
+            hasHead={hasHead === true}
+            stagedPaths={stagedPaths}
+            onOpen={openSelection}
+            onOpenConflict={openConflict}
+            onStage={stage}
+            onUnstage={unstage}
+            onDiscard={discard}
+            onClearSelection={() => taskId && store.updateMemory(taskId, { selection: null })}
+            onResolveAllConflicts={resolveAllConflictsWithAgent}
+            scrollRef={changeScrollRef}
+          />
+        </div>
       </div>
 
       <SourceControlWorkbenchBar

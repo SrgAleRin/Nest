@@ -633,6 +633,13 @@ export function BranchDiffPanel({
       (error: unknown) => onNotify('error', errorMessage(error)),
     );
   }, [client, onNotify, selectedFilePath]);
+  const copyName = useCallback((): void => {
+    if (selectedFilePath === null) return;
+    void client.invoke('clipboard.write', { text: basename(selectedFilePath) }).then(
+      () => onNotify('info', 'File name copied'),
+      (error: unknown) => onNotify('error', errorMessage(error)),
+    );
+  }, [client, onNotify, selectedFilePath]);
 
   const remoteNotice = describeBranchRemoteNotice(summary?.baseRemoteStatus ?? null);
   const localNames = branches?.local.map((branch) => branch.name) ?? [];
@@ -699,6 +706,7 @@ export function BranchDiffPanel({
       onRevealHandled={(nonce) =>
         setRevealTarget((current) => (current?.nonce === nonce ? null : current))
       }
+      onCopyName={copyName}
       onCopyPath={copyPath}
       onToggleTree={layout.toggleTree}
       onResizeStart={(event) => startTreeDrag(event, layout)}
@@ -797,6 +805,7 @@ export interface BranchDiffViewProps {
   revealTarget: { nonce: number; path: string } | null;
   /** Called once the tree has positioned the reveal target. */
   onRevealHandled: (nonce: number) => void;
+  onCopyName: () => void;
   onCopyPath: () => void;
   onToggleTree: () => void;
   onResizeStart: (event: ReactPointerEvent<HTMLDivElement>) => void;
@@ -849,6 +858,7 @@ export function BranchDiffView({
   onSelectFile,
   revealTarget,
   onRevealHandled,
+  onCopyName,
   onCopyPath,
   onToggleTree,
   onResizeStart,
@@ -956,6 +966,15 @@ export function BranchDiffView({
           },
     [fileContent, snapshotKey],
   );
+  const copyFileText = useCallback(
+    (text: string, label: string) => {
+      void client
+        .invoke('clipboard.write', { text })
+        .then(() => onNotify('info', `${label} copied`))
+        .catch((error: unknown) => onNotify('error', errorMessage(error)));
+    },
+    [client, onNotify],
+  );
 
   const openFileDisabled =
     selectedFile === null || selectedFile.status === 'deleted' || onOpenFile === undefined;
@@ -1040,7 +1059,15 @@ export function BranchDiffView({
             <div className="branch-diff-patch">
               {rows.map((row) => (
                 <div key={row.key} className="diff-row">
-                  {renderCompareRow(row, NO_HIGHLIGHTS, showWhitespace)}
+                  {renderCompareRow(
+                    row,
+                    NO_HIGHLIGHTS,
+                    showWhitespace,
+                    undefined,
+                    undefined,
+                    undefined,
+                    copyFileText,
+                  )}
                 </div>
               ))}
             </div>
@@ -1369,6 +1396,16 @@ export function BranchDiffView({
                     </span>
                   ))}
                 </nav>
+                <button
+                  type="button"
+                  className="icon-btn tiny"
+                  data-testid="branch-diff-copy-name"
+                  aria-label="Copy file name"
+                  title="Copy file name"
+                  onClick={onCopyName}
+                >
+                  <CopyIcon size={12} />
+                </button>
                 <button
                   type="button"
                   className="icon-btn tiny"

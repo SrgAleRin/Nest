@@ -341,6 +341,21 @@ describe('BranchesPanel tree and list', () => {
 });
 
 describe('BranchesPanel interactions', () => {
+  it('floats the sequencer banner and the note over the list instead of above it', () => {
+    const html = markup(BranchesPanelView(view({ operation: 'merge', conflicts: [], note: 'Nope' })));
+    const area = html.indexOf('class="branch-list-area"');
+    const notices = html.indexOf('class="panel-notices branch-notices"');
+    const list = html.indexOf('class="branch-list-scroll"');
+    expect(area).toBeGreaterThan(-1);
+    // Both live inside the list region, the notices before the scroller, and the
+    // toolbar stays above the region.
+    expect(notices).toBeGreaterThan(area);
+    expect(list).toBeGreaterThan(notices);
+    expect(html.indexOf('data-testid="branches-toolbar"')).toBeLessThan(area);
+    // Nothing to say: no layer at all.
+    expect(markup(BranchesPanelView(view()))).not.toContain('panel-notices');
+  });
+
   it('selects a branch instead of checking it out', () => {
     const handlers = actions();
     const tree = BranchesPanelView(view({ actions: handlers }));

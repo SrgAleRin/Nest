@@ -636,24 +636,6 @@ export function BranchesPanelView({
         </div>
       </div>
 
-      {operation !== null ? (
-        <SequenceBanner
-          operation={operation}
-          conflicts={conflicts}
-          busy={sequencerBusy}
-          onContinue={actions.onContinueSequence}
-          onAbort={actions.onAbortSequence}
-          {...(onOpenConflict ? { onOpenConflict } : {})}
-          {...(onResolveAllWithAgent ? { onResolveAllWithAgent } : {})}
-        />
-      ) : null}
-
-      {note !== null ? (
-        <div className="source-control-note error" role="status" data-testid="branches-note">
-          {note}
-        </div>
-      ) : null}
-
       {newBranch !== null ? (
         <form
           className="branches-new-form"
@@ -699,142 +681,166 @@ export function BranchesPanelView({
         </form>
       ) : null}
 
-      {branchesError !== null ? (
-        <ErrorState title="Branches unavailable" onRetry={actions.onRefresh}>
-          {branchesError}
-        </ErrorState>
-      ) : null}
+      <div className="branch-list-area">
+        {operation !== null || note !== null ? (
+          <div className="panel-notices branch-notices">
+            {operation !== null ? (
+              <SequenceBanner
+                operation={operation}
+                conflicts={conflicts}
+                busy={sequencerBusy}
+                onContinue={actions.onContinueSequence}
+                onAbort={actions.onAbortSequence}
+                {...(onOpenConflict ? { onOpenConflict } : {})}
+                {...(onResolveAllWithAgent ? { onResolveAllWithAgent } : {})}
+              />
+            ) : null}
 
-      {branches === null && branchesError === null ? (
-        <div className="panel-empty">Loading branches…</div>
-      ) : null}
-
-      {branches !== null ? (
-        <div className="branch-list-scroll">
-          <BranchSection
-            testId="branches-local-section"
-            label="Local"
-            count={local.length}
-            open={localOpen}
-            onToggle={actions.onToggleLocal}
-          >
-            {local.length === 0 ? (
-              <div className="panel-empty">
-                {filter.trim() === '' ? 'No local branches' : `No local branch matches “${filter}”`}
+            {note !== null ? (
+              <div className="source-control-note error" role="status" data-testid="branches-note">
+                {note}
               </div>
-            ) : view === 'tree' ? (
-              <BranchTreeView nodes={tree} depth={0} section="local" context={rowContext} />
-            ) : (
-              flat.map((branch) => (
-                <BranchRow
-                  key={`branch:${branch.name}`}
-                  branch={branch}
-                  label={branch.name}
-                  depth={0}
-                  context={rowContext}
-                />
-              ))
-            )}
-          </BranchSection>
+            ) : null}
+          </div>
+        ) : null}
 
-          <BranchSection
-            testId="branches-remote-section"
-            label="Remote"
-            count={remote.length}
-            open={remoteShown}
-            onToggle={actions.onToggleRemote}
-          >
-            {remote.length === 0 ? (
-              <div className="panel-empty">
-                {branches.remotes.length === 0
-                  ? 'This repository has no remotes'
-                  : 'No remote branch matches the filter'}
-              </div>
-            ) : view === 'tree' ? (
-              <BranchTreeView nodes={remoteTree} depth={0} section="remote" context={rowContext} />
-            ) : (
-              flatRemote.map((branch) => (
-                <BranchRow
-                  key={`branch:${branch.name}`}
-                  branch={branch}
-                  label={branch.name}
-                  depth={0}
-                  context={rowContext}
-                />
-              ))
-            )}
-          </BranchSection>
+        {branchesError !== null ? (
+          <ErrorState title="Branches unavailable" onRetry={actions.onRefresh}>
+            {branchesError}
+          </ErrorState>
+        ) : null}
 
-          {selectedBranch !== null ? (
-            <div className="branch-commits" data-testid="branch-commits-section">
-              <div className="branch-commits-head">
-                <span className="section-label branch-commits-name" title={selectedBranch.name}>
-                  {selectedBranch.name}
-                </span>
-                <span className="branch-commits-actions">
-                  <button
-                    type="button"
-                    className="mini-btn subtle"
-                    data-testid="branch-commits-graph"
-                    title={`Show ${selectedBranch.name} in the commit graph`}
-                    onClick={actions.onOpenSelectedInGraph}
-                  >
-                    Open in Graph
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn tiny"
-                    data-testid="branch-commits-copy"
-                    title={`Copy ${selectedBranch.name}`}
-                    aria-label={`Copy branch name ${selectedBranch.name}`}
-                    onClick={actions.onCopySelectedName}
-                  >
-                    <CopyIcon size={11} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn tiny"
-                    data-testid="branch-commits-close"
-                    title="Close the commit list of this branch"
-                    aria-label="Close branch commits"
-                    onClick={actions.onClearSelection}
-                  >
-                    ×
-                  </button>
-                </span>
-              </div>
+        {branches === null && branchesError === null ? (
+          <div className="panel-empty">Loading branches…</div>
+        ) : null}
 
-              {commits.error !== null ? (
-                <div className="source-control-note warn" role="status">
-                  The commits of {selectedBranch.name} could not be read: {commits.error}
+        {branches !== null ? (
+          <div className="branch-list-scroll">
+            <BranchSection
+              testId="branches-local-section"
+              label="Local"
+              count={local.length}
+              open={localOpen}
+              onToggle={actions.onToggleLocal}
+            >
+              {local.length === 0 ? (
+                <div className="panel-empty">
+                  {filter.trim() === '' ? 'No local branches' : `No local branch matches “${filter}”`}
                 </div>
-              ) : commits.loading && commits.data === null ? (
-                <div className="panel-empty">Loading commits…</div>
-              ) : commits.data === null || commits.data.commits.length === 0 ? (
-                <div className="panel-empty">No commits on {selectedBranch.name}</div>
+              ) : view === 'tree' ? (
+                <BranchTreeView nodes={tree} depth={0} section="local" context={rowContext} />
               ) : (
-                <div className="commit-list branch-commits-list">
-                  {commits.data.commits.map((commit) => (
-                    <BranchCommitRow
-                      key={commit.hash}
-                      commit={commit}
-                      status={status}
-                      operation={operation}
-                      busy={busy}
-                      actions={actions}
-                    />
-                  ))}
-                </div>
+                flat.map((branch) => (
+                  <BranchRow
+                    key={`branch:${branch.name}`}
+                    branch={branch}
+                    label={branch.name}
+                    depth={0}
+                    context={rowContext}
+                  />
+                ))
               )}
-              {commits.data?.hasMore ? (
-                <div className="commit-more">
-                  Showing the newest {BRANCH_COMMITS_LIMIT} commits; open the graph for the rest
+            </BranchSection>
+
+            <BranchSection
+              testId="branches-remote-section"
+              label="Remote"
+              count={remote.length}
+              open={remoteShown}
+              onToggle={actions.onToggleRemote}
+            >
+              {remote.length === 0 ? (
+                <div className="panel-empty">
+                  {branches.remotes.length === 0
+                    ? 'This repository has no remotes'
+                    : 'No remote branch matches the filter'}
                 </div>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+              ) : view === 'tree' ? (
+                <BranchTreeView nodes={remoteTree} depth={0} section="remote" context={rowContext} />
+              ) : (
+                flatRemote.map((branch) => (
+                  <BranchRow
+                    key={`branch:${branch.name}`}
+                    branch={branch}
+                    label={branch.name}
+                    depth={0}
+                    context={rowContext}
+                  />
+                ))
+              )}
+            </BranchSection>
+
+            {selectedBranch !== null ? (
+              <div className="branch-commits" data-testid="branch-commits-section">
+                <div className="branch-commits-head">
+                  <span className="section-label branch-commits-name" title={selectedBranch.name}>
+                    {selectedBranch.name}
+                  </span>
+                  <span className="branch-commits-actions">
+                    <button
+                      type="button"
+                      className="mini-btn subtle"
+                      data-testid="branch-commits-graph"
+                      title={`Show ${selectedBranch.name} in the commit graph`}
+                      onClick={actions.onOpenSelectedInGraph}
+                    >
+                      Open in Graph
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn tiny"
+                      data-testid="branch-commits-copy"
+                      title={`Copy ${selectedBranch.name}`}
+                      aria-label={`Copy branch name ${selectedBranch.name}`}
+                      onClick={actions.onCopySelectedName}
+                    >
+                      <CopyIcon size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn tiny"
+                      data-testid="branch-commits-close"
+                      title="Close the commit list of this branch"
+                      aria-label="Close branch commits"
+                      onClick={actions.onClearSelection}
+                    >
+                      ×
+                    </button>
+                  </span>
+                </div>
+
+                {commits.error !== null ? (
+                  <div className="source-control-note warn" role="status">
+                    The commits of {selectedBranch.name} could not be read: {commits.error}
+                  </div>
+                ) : commits.loading && commits.data === null ? (
+                  <div className="panel-empty">Loading commits…</div>
+                ) : commits.data === null || commits.data.commits.length === 0 ? (
+                  <div className="panel-empty">No commits on {selectedBranch.name}</div>
+                ) : (
+                  <div className="commit-list branch-commits-list">
+                    {commits.data.commits.map((commit) => (
+                      <BranchCommitRow
+                        key={commit.hash}
+                        commit={commit}
+                        status={status}
+                        operation={operation}
+                        busy={busy}
+                        actions={actions}
+                      />
+                    ))}
+                  </div>
+                )}
+                {commits.data?.hasMore ? (
+                  <div className="commit-more">
+                    Showing the newest {BRANCH_COMMITS_LIMIT} commits; open the graph for the rest
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

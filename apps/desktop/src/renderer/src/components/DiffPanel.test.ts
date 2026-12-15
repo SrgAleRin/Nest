@@ -238,6 +238,58 @@ describe('DiffFileHeader file note action', () => {
   });
 });
 
+describe('DiffFileHeader copy actions', () => {
+  const file: DiffFile = {
+    path: 'src/app.ts',
+    oldPath: null,
+    status: 'modified',
+    staged: false,
+    hunks: [],
+    additions: 2,
+    deletions: 1,
+    raw: '',
+    binary: false,
+    modeChanged: false,
+  };
+
+  it('renders no copy buttons when the handlers are absent', () => {
+    const html = renderToStaticMarkup(createElement(DiffFileHeader, { file, mode: 'both' }));
+    expect(html).not.toContain('data-testid="diff-copy-name"');
+    expect(html).not.toContain('data-testid="diff-copy-path"');
+  });
+
+  it('renders both copy buttons with the name and the path labels', () => {
+    const html = renderToStaticMarkup(
+      createElement(DiffFileHeader, {
+        file,
+        mode: 'both',
+        onCopyName: () => undefined,
+        onCopyPath: () => undefined,
+      }),
+    );
+    expect(html).toContain('data-testid="diff-copy-name"');
+    expect(html).toContain('data-testid="diff-copy-path"');
+    expect(html).toContain('data-path="src/app.ts"');
+    expect(html).toContain('aria-label="Copy file name app.ts"');
+    expect(html).toContain('aria-label="Copy file path src/app.ts"');
+    expect(html).toContain('title="Copy file name (app.ts)"');
+    expect(html).toContain('title="Copy file path (src/app.ts)"');
+  });
+
+  it('passes copy actions to a compared file row only when a copy callback is given', () => {
+    const row: DiffRow = { kind: 'file', key: 'file:0', file };
+    const without = renderToStaticMarkup(renderCompareRow(row, new Map(), false, null));
+    expect(without).not.toContain('data-testid="diff-copy-name"');
+    expect(without).not.toContain('data-testid="diff-copy-path"');
+
+    const withCopy = renderToStaticMarkup(
+      renderCompareRow(row, new Map(), false, null, undefined, undefined, () => undefined),
+    );
+    expect(withCopy).toContain('data-testid="diff-copy-name"');
+    expect(withCopy).toContain('data-testid="diff-copy-path"');
+  });
+});
+
 describe('buildRows file-scoped notes', () => {
   const hunk: DiffHunk = {
     header: '@@ -1,1 +1,2 @@',

@@ -1847,6 +1847,7 @@ code,
 }
 
 .source-control-head {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -1957,6 +1958,18 @@ code,
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: calc(10px * var(--text-scale)) var(--mono);
+}
+
+/* The stale note covers the note line of the header instead of adding a row:
+   reading git again must not move the panel. */
+.source-control-stale-note {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 7px;
+  z-index: 1;
+  padding: 1px 0;
+  background: var(--surface-sunken);
 }
 
 /* ---------- in-panel confirmation ---------- */
@@ -2175,6 +2188,16 @@ code,
   overflow-y: auto;
   overflow-x: hidden;
   padding: 6px 8px;
+}
+
+/* Only the change list scrolls; the floating notices sit over its bottom edge. */
+.change-list-area {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
 }
 
 .change-list {
@@ -3838,6 +3861,12 @@ code,
   border-top: 1px solid var(--border-soft);
   background: var(--surface-input);
   font: calc(12px * var(--text-scale)) var(--mono);
+  /* The path is text: it can be selected and copied by hand; the copy buttons stay. */
+  user-select: text;
+}
+
+.diff-file-head button {
+  user-select: none;
 }
 
 .diff-file-head-sticky {
@@ -8180,6 +8209,31 @@ code,
   background: color-mix(in srgb, var(--blue) 8%, transparent);
 }
 
+/* The list region owns the notices: the unread bar and the hidden-workspace
+   banner float over its bottom edge, so a session that starts or stops waiting
+   never moves a card. */
+.sidebar-notice-area {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Above a focused card and its inline picker; context menus are portalled. */
+.sidebar-notices {
+  z-index: 7;
+}
+
+/* Opaque over the cards: a translucent notice would show rows through it. */
+.sidebar-notices > .ws-unread-sessions {
+  background: color-mix(in srgb, var(--blue) 14%, var(--panel));
+}
+
+.sidebar-notices > .ws-hidden-banner {
+  background: color-mix(in srgb, var(--amber) 12%, var(--panel));
+}
+
 .ws-attention-bar {
   display: flex;
   align-items: center;
@@ -11632,6 +11686,16 @@ button.status-plugin-item:hover {
   padding: 4px 0 10px;
 }
 
+/* The list region owns the floating notices, so the toolbar and the list never
+   move when a notice appears or leaves. */
+.branch-list-area {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .branch-tree-section + .branch-tree-section {
   margin-top: 4px;
 }
@@ -12397,4 +12461,58 @@ button.status-plugin-item:hover {
 .branch-diff-body > .panel-loading {
   margin: auto;
   padding: 16px;
+}
+
+/* ---------- floating panel notices ---------- */
+
+/*
+ * A notice that comes and goes on its own must never move the panel. It floats
+ * over the bottom edge of the list region instead of taking a row in it, so
+ * the toolbar, the list and the commit block keep their place.
+ */
+.panel-notices {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 6px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: calc(100% - 12px);
+  overflow-y: auto;
+  /* The layer only catches the pointer where a notice actually is. */
+  pointer-events: none;
+}
+
+.panel-notices > * {
+  flex: 0 0 auto;
+  margin: 0;
+  pointer-events: auto;
+  border-radius: 6px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.panel-notices > .sequence-banner {
+  border: 1px solid color-mix(in srgb, var(--amber) 40%, transparent);
+  background: color-mix(in srgb, var(--amber) 10%, var(--panel));
+}
+
+.panel-notices > .source-control-note {
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--amber) 40%, transparent);
+  background: color-mix(in srgb, var(--amber) 10%, var(--panel));
+}
+
+.panel-notices > .source-control-failure {
+  border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
+  border-left: 2px solid currentColor;
+  background: color-mix(in srgb, var(--red) 10%, var(--panel));
+}
+
+.panel-notices > .source-control-failure.warn {
+  border-color: color-mix(in srgb, var(--amber) 40%, transparent);
+  border-left: 2px solid currentColor;
+  background: color-mix(in srgb, var(--amber) 10%, var(--panel));
 }

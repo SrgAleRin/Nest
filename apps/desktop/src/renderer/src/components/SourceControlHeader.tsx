@@ -184,7 +184,7 @@ export function SourceControlHeader({
       </div>
 
       {stale ? (
-        <div className="source-control-note warn" role="status">
+        <div className="source-control-note warn source-control-stale-note" role="status">
           Showing the last snapshot: git reported changes and it is being read again.
         </div>
       ) : null}

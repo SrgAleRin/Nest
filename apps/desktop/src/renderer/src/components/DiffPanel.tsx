@@ -34,6 +34,7 @@ import { Button, EmptyState, ErrorState } from '@nest/ui';
 import {
   CheckIcon,
   ChevronIcon,
+  CopyIcon,
   FileTextIcon,
   PlusIcon,
   RefreshIcon,
@@ -104,7 +105,7 @@ import {
   type NotesCounts,
   type NotesFilterTab,
 } from '../commentPlacement';
-import { diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
+import { basename, diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
 import {
   askCommitContext,
   askDiffLineText,
@@ -1711,6 +1712,22 @@ function WorkingDiffPanel({
     },
     [onOpenFile],
   );
+  const copyFileText = useCallback(
+    (text: string, label: string) => {
+      void client
+        .invoke('clipboard.write', { text })
+        .then(() => onNotify('info', `${label} copied`))
+        .catch((error: unknown) => onNotify('error', errorMessage(error)));
+    },
+    [client, onNotify],
+  );
+  const copyActionsOf = useCallback(
+    (file: DiffFile) => ({
+      onCopyName: () => copyFileText(basename(file.path), 'File name'),
+      onCopyPath: () => copyFileText(file.path, 'File path'),
+    }),
+    [copyFileText],
+  );
 
   function renderRow(row: DiffRow) {
     switch (row.kind) {
@@ -1735,6 +1752,7 @@ function WorkingDiffPanel({
                     }
                   : undefined
               }
+              {...copyActionsOf(row.file)}
             />
             {unsupported === undefined ? null : (
               <div className="diff-unsupported-note" role="status">
@@ -2027,6 +2045,7 @@ function WorkingDiffPanel({
           onAddNote={() => openComposerForFile(inPlace.file)}
           onUndoFile={() => openFileUndo(inPlace.file)}
           undoPermission={undoPermissionOf(inPlace.file)}
+          {...copyActionsOf(inPlace.file)}
         />
       ) : unsupportedNotice !== null && unsupportedNotice.key === targetFileKey ? (
         <div className="diff-unsupported-note" role="status">
@@ -2208,6 +2227,7 @@ function WorkingDiffPanel({
                   mode={mode}
                   sticky
                   onOpenFile={openDiffFile(stickyFile, firstDiffLine(stickyFile))}
+                  {...copyActionsOf(stickyFile)}
                 />
               ) : null}
             </>
@@ -2592,6 +2612,8 @@ export function DiffFileHeader({
   onUndoFile,
   undoPermission,
   editToggle,
+  onCopyName,
+  onCopyPath,
 }: {
   file: DiffFile;
   mode: DiffMode;
@@ -2613,11 +2635,16 @@ export function DiffFileHeader({
    * that says whether its in-place editor or the plain diff is drawn.
    */
   editToggle?: { expanded: boolean; onToggle: () => void } | undefined;
+  /** Copies the file name; absent in a header that has no clipboard. */
+  onCopyName?: (() => void) | undefined;
+  /** Copies the repo-relative path; absent in a header that has no clipboard. */
+  onCopyPath?: (() => void) | undefined;
 }) {
   // `both` mixes sides, so the row says which one it is; in the single-side
   // modes the mode switch above already does.
   const badge = fileSideBadge(file, mode);
   const action = onStage ? fileStageAction(file, mode) : null;
+  const fileName = basename(file.path);
   return (
     <header className={`diff-file-head ${sticky ? 'diff-file-head-sticky' : ''}`}>
       <span className={`git-letter ${diffStatusTone(file.status)}`}>
@@ -2629,6 +2656,32 @@ export function DiffFileHeader({
       >
         {file.path}
       </span>
+      {onCopyName ? (
+        <button
+          type="button"
+          className="icon-btn tiny"
+          data-testid="diff-copy-name"
+          data-path={file.path}
+          title={`Copy file name (${fileName})`}
+          aria-label={`Copy file name ${fileName}`}
+          onClick={onCopyName}
+        >
+          <CopyIcon size={12} />
+        </button>
+      ) : null}
+      {onCopyPath ? (
+        <button
+          type="button"
+          className="icon-btn tiny"
+          data-testid="diff-copy-path"
+          data-path={file.path}
+          title={`Copy file path (${file.path})`}
+          aria-label={`Copy file path ${file.path}`}
+          onClick={onCopyPath}
+        >
+          <CopyIcon size={12} />
+        </button>
+      ) : null}
       {file.oldPath && file.oldPath !== file.path ? (
         <span className="commit-old-path" title={file.oldPath}>
           ← {file.oldPath}
@@ -3597,6 +3650,15 @@ function HistoryDiffPanel({
   });
   const virtualItems = virtualizer.getVirtualItems();
   useInitialDiffScroll(diff ? view.current : null, rows, firstChange, virtualizer);
+  const copyFileText = useCallback(
+    (text: string, label: string) => {
+      void client
+        .invoke('clipboard.write', { text })
+        .then(() => onNotify('info', `${label} copied`))
+        .catch((error: unknown) => onNotify('error', errorMessage(error)));
+    },
+    [client, onNotify],
+  );
 
   if (!task) {
     return <EmptyState title="No workspace selected">Select a task to read a commit.</EmptyState>;
@@ -3791,6 +3853,7 @@ function HistoryDiffPanel({
                                   ...(line !== undefined && line !== null ? { line } : {}),
                                 })
                       : undefined,
+                    copyFileText,
                   )}
                 </div>
               );
@@ -3962,6 +4025,15 @@ function CompareDiffPanel({
   });
   const virtualItems = virtualizer.getVirtualItems();
   useInitialDiffScroll(diff ? view.current : null, rows, firstChange, virtualizer);
+  const copyFileText = useCallback(
+    (text: string, label: string) => {
+      void client
+        .invoke('clipboard.write', { text })
+        .then(() => onNotify('info', `${label} copied`))
+        .catch((error: unknown) => onNotify('error', errorMessage(error)));
+    },
+    [client, onNotify],
+  );
 
   if (!task) {
     return (
@@ -4065,6 +4137,7 @@ function CompareDiffPanel({
                                   ...(line !== undefined && line !== null ? { line } : {}),
                                 })
                       : undefined,
+                    copyFileText,
                   )}
                 </div>
               );
@@ -4127,6 +4200,7 @@ export function renderCompareRow(
   ask?: HistoryAskTargets | null,
   hunkFiles?: Map<DiffHunk, DiffFile>,
   openFileFor?: (file: DiffFile, line?: number | null) => (() => void) | undefined,
+  copyText?: (text: string, label: string) => void,
 ) {
   switch (row.kind) {
     case 'file':
@@ -4136,6 +4210,12 @@ export function renderCompareRow(
           mode="base"
           onOpenFile={openFileFor?.(row.file, firstDiffLine(row.file))}
           onAskAgent={ask ? () => ask.onFile(row.file) : undefined}
+          {...(copyText
+            ? {
+                onCopyName: () => copyText(basename(row.file.path), 'File name'),
+                onCopyPath: () => copyText(row.file.path, 'File path'),
+              }
+            : {})}
         />
       );
     case 'empty':

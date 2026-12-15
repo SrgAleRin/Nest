@@ -194,6 +194,8 @@ describe('source control head markup', () => {
     expect(broken).toContain('Branches could not be read');
     expect(broken).toContain('>Retry<');
     expect(render({ stale: true })).toContain('Showing the last snapshot');
+    expect(render({ stale: true })).toContain('source-control-stale-note');
+    expect(render({})).not.toContain('source-control-stale-note');
   });
 
   it('offers a copy of the current branch only when the panel can copy', () => {

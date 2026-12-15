@@ -1523,6 +1523,31 @@ export function Sidebar(props: SidebarProps) {
     </section>
   );
 
+  const hiddenBanner = plan.isSelectedTaskHidden && selectedTask ? (
+    <div className="ws-hidden-banner" role="status">
+      <span>
+        {plan.selectedTaskHiddenReason === 'search'
+          ? 'Current workspace is hidden by search'
+          : plan.selectedTaskHiddenReason === 'filters'
+            ? 'Current workspace is hidden by filters'
+            : 'Current workspace is hidden by search and filters'}
+      </span>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        onClick={() =>
+          revealTask(
+            selectedTask,
+            plan.selectedTaskHiddenReason === 'search' ||
+              plan.selectedTaskHiddenReason === 'both',
+          )
+        }
+      >
+        Reveal
+      </button>
+    </div>
+  ) : null;
+
   const rail = (
     <aside className="sidebar sidebar-rail" aria-label="Workspaces collapsed">
       <button
@@ -1611,8 +1636,10 @@ export function Sidebar(props: SidebarProps) {
       )}
 
       {archiveOpen ? (
-        <>
-          {unreadSection}
+        <div className="sidebar-notice-area">
+          {unreadSection ? (
+            <div className="panel-notices sidebar-notices">{unreadSection}</div>
+          ) : null}
           <ArchivedTasksDrawer
             tasks={archivedTasks}
             projects={projects}
@@ -1621,7 +1648,7 @@ export function Sidebar(props: SidebarProps) {
             onDelete={props.onDeleteTask}
             onCleanUpAll={() => props.onCleanUpArchived(archivedTasks)}
           />
-        </>
+        </div>
       ) : (
         <>
           <SidebarToolbar
@@ -1637,76 +1664,60 @@ export function Sidebar(props: SidebarProps) {
             counts={plan.counts}
           />
 
-          {unreadSection}
-
-          {plan.isSelectedTaskHidden && selectedTask ? (
-            <div className="ws-hidden-banner" role="status">
-              <span>
-                {plan.selectedTaskHiddenReason === 'search'
-                  ? 'Current workspace is hidden by search'
-                  : plan.selectedTaskHiddenReason === 'filters'
-                    ? 'Current workspace is hidden by filters'
-                    : 'Current workspace is hidden by search and filters'}
-              </span>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() =>
-                  revealTask(
-                    selectedTask,
-                    plan.selectedTaskHiddenReason === 'search' ||
-                      plan.selectedTaskHiddenReason === 'both',
-                  )
-                }
-              >
-                Reveal
-              </button>
-            </div>
-          ) : null}
-
-          <div
-            className="sidebar-scroll"
-            ref={scrollRef}
-            role="listbox"
-            aria-label="Workspaces"
-            tabIndex={0}
-            onKeyDown={onListKeyDown}
-          >
-            {rows.length === 0 ? (
-              <p className="sidebar-empty">
-                {projects.length === 0
-                  ? 'No projects yet. Add a git repository to start.'
-                  : 'No workspace matches the current search and filters.'}
-              </p>
-            ) : (
-              <div className="sidebar-rows" style={{ height: `${virtualizer.getTotalSize()}px` }}>
-                {virtualizer.getVirtualItems().map((virtualRow) => {
-                  const row = rows[virtualRow.index];
-                  if (!row) return null;
-                  return (
-                    <div
-                      key={virtualRow.key}
-                      ref={virtualizer.measureElement}
-                      data-index={virtualRow.index}
-                      data-row-key={row.key}
-                      className={[
-                        'ws-virtual-row',
-                        focusedKey === row.key ||
-                        (row.kind === 'workspace-card' && row.item.task.id === editingNotesTaskId)
-                          ? 'ws-virtual-row-raised'
-                          : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
-                      style={{ transform: `translateY(${virtualRow.start}px)` }}
-                      tabIndex={-1}
-                    >
-                      {renderRow(row, virtualRow.index)}
-                    </div>
-                  );
-                })}
+          <div className="sidebar-notice-area">
+            {unreadSection || hiddenBanner ? (
+              <div className="panel-notices sidebar-notices">
+                {unreadSection}
+                {hiddenBanner}
               </div>
-            )}
+            ) : null}
+            <div
+              className="sidebar-scroll"
+              ref={scrollRef}
+              role="listbox"
+              aria-label="Workspaces"
+              tabIndex={0}
+              onKeyDown={onListKeyDown}
+            >
+              {rows.length === 0 ? (
+                <p className="sidebar-empty">
+                  {projects.length === 0
+                    ? 'No projects yet. Add a git repository to start.'
+                    : 'No workspace matches the current search and filters.'}
+                </p>
+              ) : (
+                <div
+                  className="sidebar-rows"
+                  style={{ height: `${virtualizer.getTotalSize()}px` }}
+                >
+                  {virtualizer.getVirtualItems().map((virtualRow) => {
+                    const row = rows[virtualRow.index];
+                    if (!row) return null;
+                    return (
+                      <div
+                        key={virtualRow.key}
+                        ref={virtualizer.measureElement}
+                        data-index={virtualRow.index}
+                        data-row-key={row.key}
+                        className={[
+                          'ws-virtual-row',
+                          focusedKey === row.key ||
+                          (row.kind === 'workspace-card' && row.item.task.id === editingNotesTaskId)
+                            ? 'ws-virtual-row-raised'
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                        style={{ transform: `translateY(${virtualRow.start}px)` }}
+                        tabIndex={-1}
+                      >
+                        {renderRow(row, virtualRow.index)}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
 
           {effectiveMultiSelection.ids.length > 0 ? (

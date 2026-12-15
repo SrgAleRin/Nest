@@ -193,6 +193,7 @@ function props(patch: Partial<BranchDiffViewProps> = {}): BranchDiffViewProps {
     onSelectFile: noop,
     revealTarget: null,
     onRevealHandled: noop,
+    onCopyName: noop,
     onCopyPath: noop,
     onToggleTree: noop,
     onResizeStart: noop,
@@ -388,6 +389,18 @@ describe('branch diff file header', () => {
     expect(header).toContain('data-testid="branch-diff-copy-path"');
     expect(header).toContain('>ADDED</span>');
     expect(header).toContain('<em>+30</em>');
+  });
+
+  it('draws the file name copy button before the copy path button', () => {
+    const html = render({ selectedFile: added, fileContent: null, fileLoading: true });
+    const header = html.slice(
+      html.indexOf('data-testid="branch-diff-file-header"'),
+      html.indexOf('data-testid="branch-diff-body"'),
+    );
+    const nameIndex = header.indexOf('data-testid="branch-diff-copy-name"');
+    const pathIndex = header.indexOf('data-testid="branch-diff-copy-path"');
+    expect(nameIndex).toBeGreaterThanOrEqual(0);
+    expect(pathIndex).toBeGreaterThan(nameIndex);
   });
 
   it('marks a rename with its old path', () => {
