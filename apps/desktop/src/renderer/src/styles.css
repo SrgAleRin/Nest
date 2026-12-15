@@ -12393,6 +12393,8 @@ button.status-plugin-item:hover {
 }
 
 .branch-diff-body > .empty-state,
-.branch-diff-body > .error-state {
+.branch-diff-body > .error-state,
+.branch-diff-body > .panel-loading {
   margin: auto;
+  padding: 16px;
 }

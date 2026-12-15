@@ -33,6 +33,7 @@ import { shouldAutoFocusTerminal } from './terminalFocus';
 import {
   createCenterTabsStore,
   forgetTaskViews,
+  type BranchDiffTarget,
   type CenterSurface,
   type CompareDiffTarget,
   type FilePreviewTarget,
@@ -447,6 +448,15 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     centerTabs.openBranchDiff(selectedTaskId);
     showCenterTool();
   }, [centerTabs, selectedTaskId, showCenterTool]);
+
+  /** Persists base, commit or file changes made inside the `Branch Diff` tab. */
+  const updateBranchDiff = useCallback(
+    (partial: Partial<BranchDiffTarget>) => {
+      if (!selectedTaskId) return;
+      centerTabs.updateBranchDiff(selectedTaskId, partial);
+    },
+    [centerTabs, selectedTaskId],
+  );
 
   /** The git graph, optionally focused on a range, a ref or one commit. */
   const openGraph = useCallback(
@@ -1174,6 +1184,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           }}
           onBackToGraph={backToGraph}
           onOpenHistoryDiff={openHistoryDiff}
+          onUpdateBranchDiff={updateBranchDiff}
           onOpenFile={openFileFromDiff}
           onOpenConversation={(taskId, conversation) => void openConversation(taskId, conversation)}
           onOpenDiff={openWholeDiff}
