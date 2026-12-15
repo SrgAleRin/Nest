@@ -37,6 +37,7 @@ export type AskAgentKind =
   | 'hunk'
   | 'history-lines'
   | 'workspace-file'
+  | 'branch-diff-file'
   | 'review-comments'
   | 'terminal-selection';
 
@@ -60,6 +61,32 @@ export type AskFileSummaryInput = Pick<
   AskFileContext,
   'path' | 'oldPath' | 'status' | 'additions' | 'deletions'
 >;
+
+/**
+ * One file of a branch diff: the comparison between two refs of the workspace,
+ * whole or with the selected lines of its head side.
+ *
+ * The comparison is not a checked-out state of this workspace, so it is
+ * read-only context whatever the intent: the agent reads the refs with git
+ * instead of trusting a patch the prompt does not carry.
+ */
+export interface AskBranchDiffFileContext {
+  path: string;
+  /** Previous path of a rename, `null` for every other status. */
+  oldPath: string | null;
+  status: DiffFileStatus;
+  additions: number | null;
+  deletions: number | null;
+  /** Base ref the comparison starts from (side A). */
+  base: string;
+  /** How the compared head is labelled (side B), e.g. a branch name or `working tree`. */
+  headLabel: string;
+  /** 1-based line range selected in the diff editor; `null` for the whole file. */
+  startLine: number | null;
+  endLine: number | null;
+  /** Selected text of the head side; `null` when the whole file was asked about. */
+  excerpt: string | null;
+}
 
 /** One commit the prompt names by its Git object ref. */
 export interface AskCommitContext {
@@ -138,6 +165,7 @@ export type AskAgentTarget =
       lines: AskHistoryLinesContext;
     }
   | { kind: 'workspace-file'; file: AskWorkspaceFileContext }
+  | { kind: 'branch-diff-file'; file: AskBranchDiffFileContext }
   | { kind: 'review-comments'; comments: AskReviewCommentContext[] }
   | { kind: 'terminal-selection'; selection: AskTerminalSelectionContext };
 
@@ -277,6 +305,26 @@ export function askFileContext(file: AskFileSummaryInput): AskFileContext {
 }
 
 /**
+ * Builds the context of one branch-diff file from its summary and, when the
+ * user asked about specific lines, the selection the diff editor reported.
+ */
+export function askBranchDiffFileContext(
+  file: AskFileSummaryInput,
+  refs: { base: string; headLabel: string },
+  selection: { startLine: number; endLine: number; excerpt: string } | null = null,
+): AskBranchDiffFileContext {
+  const summary = askFileContext(file);
+  return {
+    ...summary,
+    base: refs.base,
+    headLabel: refs.headLabel,
+    startLine: selection?.startLine ?? null,
+    endLine: selection?.endLine ?? null,
+    excerpt: selection?.excerpt ?? null,
+  };
+}
+
+/**
  * One commit as the prompt names it. `files` is a summary the caller already
  * loaded; a commit whose detail was never read still gets a prompt, it just
  * carries no file list.
@@ -349,7 +397,7 @@ function fileStat(file: AskFileContext): string {
 }
 
 /** `src/a.ts`, or `src/old.ts -> src/a.ts` when the commit renamed it. */
-export function askFilePath(file: AskFileContext): string {
+export function askFilePath(file: Pick<AskFileContext, 'path' | 'oldPath'>): string {
   return file.oldPath === null || file.oldPath === file.path
     ? file.path
     : `${file.oldPath} -> ${file.path}`;
@@ -478,6 +526,67 @@ function workspaceFilePrompt(
 }
 
 /**
+ * The prompt of one file of a branch diff: the comparison is read-only context
+ * and the workspace is not checked out at it. A line selection quotes the
+ * selected lines of the head side; the whole file carries no patch.
+ */
+function branchDiffFilePrompt(
+  file: AskBranchDiffFileContext,
+  intent: AskAgentIntent,
+  instruction: string,
+): string {
+  const base = sanitizeTerminalText(file.base);
+  const head = sanitizeTerminalText(file.headLabel);
+  const lines: string[] = [];
+
+  lines.push('You are helping with a file of a branch diff in a Nest workspace.');
+  lines.push('');
+  lines.push(
+    intent === 'question'
+      ? 'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.'
+      : 'Intent: carry out the task below in the current working tree.',
+  );
+  lines.push('');
+  lines.push('Rules:');
+  lines.push(
+    `- The comparison ${base} -> ${head} is read-only context; this workspace is not checked out at that comparison.`,
+  );
+  lines.push(
+    intent === 'question'
+      ? '- An answer in the chat is the whole deliverable: no file may be written.'
+      : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
+  );
+  lines.push('');
+
+  lines.push(`Comparison: ${base} -> ${head}`);
+  lines.push(`Path: ${sanitizeTerminalText(file.path)}`);
+  if (file.oldPath !== null && file.oldPath !== file.path) {
+    lines.push(`Old path: ${sanitizeTerminalText(file.oldPath)}`);
+  }
+  lines.push(`Status: ${file.status}`);
+  lines.push(`Changes: ${fileStat(file)}`);
+  if (file.startLine !== null) {
+    const endLine = file.endLine ?? file.startLine;
+    lines.push(`Lines: ${askLineRange(file.startLine, endLine)}`);
+    if (file.excerpt !== null && file.excerpt !== '') {
+      lines.push('Excerpt:');
+      lines.push(...fenced(file.excerpt));
+    }
+  } else {
+    lines.push(
+      'The patch is not included: read the diff with git or the file in the workspace if you need it.',
+    );
+  }
+  lines.push('');
+
+  const instructionText = sanitizeTerminalText(instruction).trim();
+  lines.push(intent === 'question' ? 'Question:' : 'Task:');
+  lines.push(instructionText.length === 0 ? '(none given)' : instructionText);
+
+  return lines.join('\n');
+}
+
+/**
  * One saved review comment formatted the same way `comments.send` formats it,
  * so the preview and the prompt delivered to the agent match byte for byte.
  */
@@ -583,6 +692,9 @@ export function askAgentPrompt(input: AskAgentPromptInput): string {
   // its own intro and rules.
   if (target.kind === 'workspace-file') {
     return workspaceFilePrompt(target.file, input.intent, input.instruction);
+  }
+  if (target.kind === 'branch-diff-file') {
+    return branchDiffFilePrompt(target.file, input.intent, input.instruction);
   }
   if (target.kind === 'review-comments') {
     return reviewCommentsPrompt(target.comments, input.intent, input.instruction);
@@ -694,6 +806,14 @@ export function askAgentTitle(target: AskAgentTarget): string {
       ? `Ask an agent about ${path}`
       : `Ask an agent about ${askLineLabel(startLine, endLine ?? startLine)} of ${path}`;
   }
+  if (target.kind === 'branch-diff-file') {
+    const { base, headLabel, startLine, endLine } = target.file;
+    const file = askFilePath(target.file);
+    const comparison = `${base} -> ${headLabel}`;
+    return startLine === null
+      ? `Ask an agent about ${file} (${comparison})`
+      : `Ask an agent about ${askLineLabel(startLine, endLine ?? startLine)} of ${file} (${comparison})`;
+  }
   if (target.kind === 'terminal-selection') {
     const label = sanitizeTerminalText(target.selection.sourceLabel).trim();
     return label.length === 0
@@ -721,6 +841,11 @@ export function askAgentTargetKey(target: AskAgentTarget): string {
     const { path, ref, startLine, endLine } = target.file;
     const range = startLine === null ? 'file' : askLineRange(startLine, endLine ?? startLine);
     return `workspace-file:${ref ?? 'worktree'}:${path}:${range}`;
+  }
+  if (target.kind === 'branch-diff-file') {
+    const { base, headLabel, path, startLine, endLine } = target.file;
+    const range = startLine === null ? 'file' : askLineRange(startLine, endLine ?? startLine);
+    return `branch-diff-file:${base}:${headLabel}:${path}:${range}`;
   }
   if (target.kind === 'terminal-selection') {
     const { sourceSessionId, excerpt } = target.selection;

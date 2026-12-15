@@ -319,13 +319,41 @@ describe('ask agent dialog wording', () => {
     expect(task).toContain('the file at this revision stays read-only context');
   });
 
+  it('calls a branch diff read-only context in its own words', () => {
+    const BRANCH_FILE: AskAgentTarget = {
+      kind: 'branch-diff-file',
+      file: {
+        path: 'src/app.ts',
+        oldPath: null,
+        status: 'modified',
+        additions: 3,
+        deletions: 1,
+        base: 'main',
+        headLabel: 'feature/retry',
+        startLine: null,
+        endLine: null,
+        excerpt: null,
+      },
+    };
+    const html = render({ state: drafted(BRANCH_FILE, 'question') });
+    expect(html).toContain('Ask an agent about src/app.ts (main -&gt; feature/retry)');
+    expect(html).toContain('What changed in this file between these branches, and why?');
+    expect(html).toContain('The branch diff is read-only context');
+
+    const task = render({ state: drafted(BRANCH_FILE, 'task') });
+    expect(task).toContain('Port this branch change to the current working tree.');
+    expect(task).toContain('the branch diff stays read-only context');
+  });
+
   it('keeps the commit wording for a history selection', () => {
     const question = render();
     expect(question).toContain('Which of these commits introduced the retry loop, and why?');
     expect(question).toContain('No file of the workspace is written by this request.');
 
     const task = render({ state: { ...state(), draft: { ...state().draft, intent: 'task' } } });
-    expect(task).toContain('Apply the renamed helper from this commit to the current working tree.');
+    expect(task).toContain(
+      'Apply the renamed helper from this commit to the current working tree.',
+    );
     expect(task).toContain('the selected history stays read-only context');
   });
 
