@@ -190,6 +190,16 @@
   height: 100%;
 }
 
+/*
+ * The app turns text selection off globally (`body { user-select: none }`) and the
+ * editor inherits it: in a read-only view nothing can be selected or copied by
+ * hand. The text of the editor is content, so it stays selectable; the gutters
+ * keep the inherited `none`, so a copied selection never carries line numbers.
+ */
+.diff-cm-editor .cm-content {
+  user-select: text;
+}
+
 .diff-cm-bar {
   display: flex;
   align-items: center;

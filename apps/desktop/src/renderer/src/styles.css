@@ -166,6 +166,9 @@ select {
 input,
 textarea,
 .diff-text,
+.diff-hunk-title,
+.code-text,
+.files-preview-path,
 .comment-body,
 .terminal-host {
   user-select: text;
