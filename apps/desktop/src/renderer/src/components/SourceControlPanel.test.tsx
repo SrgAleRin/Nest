@@ -16,7 +16,7 @@ import type { GitFileView } from '../state/gitSnapshot';
  * checked with `renderToStaticMarkup` and the handlers are called through the
  * element tree: `ChangeToolbar` and `SourceControlWorkbenchBar` hold no state,
  * so their props are the whole behaviour. The e2e specs match `Filter changes`,
- * `All changes · N`, `Open diff` and `Graph` by accessible name, so this file
+ * `All changes · N`, `Branch diff` and `Graph` by accessible name, so this file
  * pins the same contract plus the rule that the toolbar is one row.
  */
 
@@ -126,11 +126,12 @@ function noticeMarkup(patch: Partial<StatusLimitsNoticeProps> = {}): string {
 }
 
 function barTree(
-  hasSelection = false,
   onOpenBranches?: () => void,
+  onOpenBranchDiff?: () => void,
 ): {
   tree: unknown;
   onOpenDiff: ReturnType<typeof vi.fn>;
+  onOpenBranchDiff: (() => void) | undefined;
   onOpenGraph: ReturnType<typeof vi.fn>;
   onOpenCompare: ReturnType<typeof vi.fn>;
   onOpenBranches: (() => void) | undefined;
@@ -139,15 +140,16 @@ function barTree(
   const onOpenGraph = vi.fn();
   const onOpenCompare = vi.fn();
   const props: SourceControlWorkbenchBarProps = {
-    hasSelection,
     onOpenDiff,
     onOpenGraph,
     onOpenCompare,
     ...(onOpenBranches === undefined ? {} : { onOpenBranches }),
+    ...(onOpenBranchDiff === undefined ? {} : { onOpenBranchDiff }),
   };
   return {
     tree: SourceControlWorkbenchBar(props),
     onOpenDiff,
+    onOpenBranchDiff,
     onOpenGraph,
     onOpenCompare,
     onOpenBranches,
@@ -284,31 +286,37 @@ describe('source control workbench bar', () => {
   it('keeps the three shortcut names the e2e specs match', () => {
     const html = markup(barTree().tree);
     expect(html).toContain('class="sc-workbench-bar"');
-    expect(html).toContain('>Open diff<');
+    expect(html).toContain('>Branch diff<');
+    expect(html).toContain('data-testid="sc-open-branch-diff"');
+    expect(html).toContain('title="Review all changes in this branch vs base"');
+    expect(html).not.toContain('>Open diff<');
     expect(html).toContain('>Graph<');
     expect(html).toContain('>Compare<');
   });
 
   it('wires each shortcut to its own action', () => {
-    const bar = barTree();
-    clickable(bar.tree, 'Open diff')?.();
+    const onOpenBranchDiff = vi.fn();
+    const bar = barTree(undefined, onOpenBranchDiff);
+    clickable(bar.tree, 'Branch diff')?.();
     clickable(bar.tree, 'Graph')?.();
     clickable(bar.tree, 'Compare')?.();
-    expect(bar.onOpenDiff).toHaveBeenCalledTimes(1);
+    expect(onOpenBranchDiff).toHaveBeenCalledTimes(1);
+    expect(bar.onOpenDiff).not.toHaveBeenCalled();
     expect(bar.onOpenGraph).toHaveBeenCalledTimes(1);
     expect(bar.onOpenCompare).toHaveBeenCalledTimes(1);
   });
 
-  it('names the patch a selected row opens', () => {
-    expect(markup(barTree(false).tree)).toContain('title="Open the worktree diff of this task"');
-    expect(markup(barTree(true).tree)).toContain('title="Open the patch of the selected file"');
+  it('falls back to the working diff when no branch diff action is wired', () => {
+    const bar = barTree();
+    clickable(bar.tree, 'Branch diff')?.();
+    expect(bar.onOpenDiff).toHaveBeenCalledTimes(1);
   });
 
   it('adds the Branches shortcut only when the panel has a subview to open', () => {
     expect(markup(barTree().tree)).not.toContain('sc-open-branches');
 
     const onOpenBranches = vi.fn();
-    const bar = barTree(false, onOpenBranches);
+    const bar = barTree(onOpenBranches);
     const html = markup(bar.tree);
     expect(html).toContain('data-testid="sc-open-branches"');
     expect(html).toContain('>Branches<');

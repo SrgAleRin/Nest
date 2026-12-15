@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type {
   CommentView,
+  GitBranchDiffFileContent,
+  GitBranchDiffSummary,
   GitCommit,
   GitCommitDiff,
   GitCommitSummary,
@@ -73,6 +75,38 @@ function commitDiff(hash = HASH): GitCommitDiff {
 
 function compareDiff(base = 'main', head = 'HEAD'): GitCompareDiff {
   return { base, head, mergeBase: null, files: [] };
+}
+
+function branchSummary(base = 'main'): GitBranchDiffSummary {
+  return {
+    base,
+    resolvedBaseName: base,
+    baseRemoteStatus: null,
+    headLabel: 'feature',
+    mergeBase: null,
+    ahead: 0,
+    behind: 0,
+    commits: [],
+    commitsTruncated: false,
+    uncommittedCount: 0,
+    files: [],
+    totalFiles: 0,
+    truncated: false,
+  };
+}
+
+function branchFile(path = 'a.ts'): GitBranchDiffFileContent {
+  return {
+    path,
+    oldPath: null,
+    status: 'modified',
+    oldText: 'old\n',
+    newText: 'new\n',
+    binary: false,
+    tooLarge: false,
+    fromRef: null,
+    toRef: null,
+  };
 }
 
 describe('working diff cache', () => {
@@ -176,6 +210,10 @@ describe('task invalidation', () => {
     cache.setWorking(OTHER_TASK, 'both', null, 1, { diff: diff(), comments: [] });
     cache.setCompareDiff(TASK, 'main', 'HEAD', null, 1, compareDiff());
     cache.setCompareDiff(OTHER_TASK, 'main', 'HEAD', null, 1, compareDiff());
+    cache.setBranchDiffSummary(TASK, 'main', null, 1, branchSummary());
+    cache.setBranchDiffSummary(OTHER_TASK, 'main', null, 1, branchSummary());
+    cache.setBranchDiffFile(TASK, 'main', 'a.ts', null, null, 1, branchFile());
+    cache.setBranchDiffFile(OTHER_TASK, 'main', 'a.ts', null, null, 1, branchFile());
     cache.setCommitSummary(TASK, HASH, summary());
     cache.setCommitDiff(TASK, HASH, 'a.ts', null, commitDiff());
 
@@ -185,6 +223,10 @@ describe('task invalidation', () => {
     expect(cache.getWorking(OTHER_TASK, 'both', null, 1)).not.toBeNull();
     expect(cache.getCompareDiff(TASK, 'main', 'HEAD', null, 1)).toBeNull();
     expect(cache.getCompareDiff(OTHER_TASK, 'main', 'HEAD', null, 1)).not.toBeNull();
+    expect(cache.getBranchDiffSummary(TASK, 'main', null, 1)).toBeNull();
+    expect(cache.getBranchDiffSummary(OTHER_TASK, 'main', null, 1)).not.toBeNull();
+    expect(cache.getBranchDiffFile(TASK, 'main', 'a.ts', null, null, 1)).toBeNull();
+    expect(cache.getBranchDiffFile(OTHER_TASK, 'main', 'a.ts', null, null, 1)).not.toBeNull();
     // Commit hashes are content-addressed, so a moved ref cannot change them.
     expect(cache.getCommitSummary(TASK, HASH)).not.toBeNull();
     expect(cache.getCommitDiff(TASK, HASH, 'a.ts', null)).not.toBeNull();
@@ -200,15 +242,23 @@ describe('task invalidation', () => {
     cache.setCommitSummary(OTHER_TASK, HASH, summary());
     cache.setCommitDiff(TASK, HASH, 'a.ts', null, commitDiff());
     cache.setCommitDiff(OTHER_TASK, HASH, 'a.ts', null, commitDiff());
+    cache.setBranchDiffSummary(TASK, 'main', null, 1, branchSummary());
+    cache.setBranchDiffSummary(OTHER_TASK, 'main', null, 1, branchSummary());
+    cache.setBranchDiffFile(TASK, 'main', 'a.ts', null, null, 1, branchFile());
+    cache.setBranchDiffFile(OTHER_TASK, 'main', 'a.ts', null, null, 1, branchFile());
 
     cache.clearTask(TASK);
 
     expect(cache.getWorking(TASK, 'both', null, 1)).toBeNull();
     expect(cache.getCompareDiff(TASK, 'main', 'HEAD', null, 1)).toBeNull();
+    expect(cache.getBranchDiffSummary(TASK, 'main', null, 1)).toBeNull();
+    expect(cache.getBranchDiffFile(TASK, 'main', 'a.ts', null, null, 1)).toBeNull();
     expect(cache.getCommitSummary(TASK, HASH)).toBeNull();
     expect(cache.getCommitDiff(TASK, HASH, 'a.ts', null)).toBeNull();
     expect(cache.getWorking(OTHER_TASK, 'both', null, 1)).not.toBeNull();
     expect(cache.getCompareDiff(OTHER_TASK, 'main', 'HEAD', null, 1)).not.toBeNull();
+    expect(cache.getBranchDiffSummary(OTHER_TASK, 'main', null, 1)).not.toBeNull();
+    expect(cache.getBranchDiffFile(OTHER_TASK, 'main', 'a.ts', null, null, 1)).not.toBeNull();
     expect(cache.getCommitSummary(OTHER_TASK, HASH)).not.toBeNull();
     expect(cache.getCommitDiff(OTHER_TASK, HASH, 'a.ts', null)).not.toBeNull();
   });
@@ -219,6 +269,8 @@ describe('task invalidation', () => {
     cache.setCommitSummary(TASK, HASH, summary());
     cache.setCommitDiff(TASK, HASH, 'a.ts', null, commitDiff());
     cache.setCompareDiff(TASK, 'main', 'HEAD', null, 1, compareDiff());
+    cache.setBranchDiffSummary(TASK, 'main', null, 1, branchSummary());
+    cache.setBranchDiffFile(TASK, 'main', 'a.ts', null, null, 1, branchFile());
 
     cache.clear();
 
@@ -226,6 +278,8 @@ describe('task invalidation', () => {
     expect(cache.getCommitSummary(TASK, HASH)).toBeNull();
     expect(cache.getCommitDiff(TASK, HASH, 'a.ts', null)).toBeNull();
     expect(cache.getCompareDiff(TASK, 'main', 'HEAD', null, 1)).toBeNull();
+    expect(cache.getBranchDiffSummary(TASK, 'main', null, 1)).toBeNull();
+    expect(cache.getBranchDiffFile(TASK, 'main', 'a.ts', null, null, 1)).toBeNull();
   });
 });
 
@@ -320,4 +374,78 @@ describe('compare diff cache', () => {
 
 it('exports the renderer singleton', () => {
   expect(diffCache).toBeDefined();
+});
+
+describe('branch diff cache', () => {
+  it('returns a cached summary for the matching version and base', () => {
+    const cache = createDiffCache();
+    const cached = branchSummary('main');
+    cache.setBranchDiffSummary(TASK, 'main', null, 3, cached);
+
+    expect(cache.getBranchDiffSummary(TASK, 'main', null, 3)).toBe(cached);
+    // Another base, another commit and another task are different entries.
+    expect(cache.getBranchDiffSummary(TASK, 'origin/main', null, 3)).toBeNull();
+    expect(cache.getBranchDiffSummary(TASK, 'main', HASH, 3)).toBeNull();
+    expect(cache.getBranchDiffSummary(OTHER_TASK, 'main', null, 3)).toBeNull();
+    // The null base is the auto-detected one and stays distinct from a name.
+    expect(cache.getBranchDiffSummary(TASK, null, null, 3)).toBeNull();
+  });
+
+  it('drops a summary read with another version so a moved base is reread', () => {
+    const cache = createDiffCache();
+    cache.setBranchDiffSummary(TASK, 'main', null, 1, branchSummary());
+
+    expect(cache.getBranchDiffSummary(TASK, 'main', null, 2)).toBeNull();
+    // The stale entry was dropped, not just skipped.
+    expect(cache.getBranchDiffSummary(TASK, 'main', null, 1)).toBeNull();
+
+    const fresh = branchSummary();
+    cache.setBranchDiffSummary(TASK, 'main', null, 2, fresh);
+    expect(cache.getBranchDiffSummary(TASK, 'main', null, 2)).toBe(fresh);
+  });
+
+  it('separates files by path, old path and commit', () => {
+    const cache = createDiffCache();
+    const whole = branchFile('a.ts');
+    const renamed = branchFile('a.ts');
+    const otherPath = branchFile('b.ts');
+    const commit = branchFile('a.ts');
+    cache.setBranchDiffFile(TASK, 'main', 'a.ts', null, null, 1, whole);
+    cache.setBranchDiffFile(TASK, 'main', 'a.ts', 'old-a.ts', null, 1, renamed);
+    cache.setBranchDiffFile(TASK, 'main', 'b.ts', null, null, 1, otherPath);
+    cache.setBranchDiffFile(TASK, 'main', 'a.ts', null, HASH, 1, commit);
+
+    expect(cache.getBranchDiffFile(TASK, 'main', 'a.ts', null, null, 1)).toBe(whole);
+    expect(cache.getBranchDiffFile(TASK, 'main', 'a.ts', 'old-a.ts', null, 1)).toBe(renamed);
+    expect(cache.getBranchDiffFile(TASK, 'main', 'b.ts', null, null, 1)).toBe(otherPath);
+    expect(cache.getBranchDiffFile(TASK, 'main', 'a.ts', null, HASH, 1)).toBe(commit);
+    expect(cache.getBranchDiffFile(TASK, 'main', 'a.ts', null, null, 2)).toBeNull();
+    expect(cache.getBranchDiffFile(OTHER_TASK, 'main', 'a.ts', null, null, 1)).toBeNull();
+  });
+
+  it('evicts the least recently used branch summary and file', () => {
+    const cache = createDiffCache({ maxBranchDiffSummaries: 2, maxBranchDiffFiles: 2 });
+    const first = branchSummary('main');
+    const second = branchSummary('dev');
+    const third = branchSummary('release');
+    cache.setBranchDiffSummary(TASK, first.base, null, 1, first);
+    cache.setBranchDiffSummary(TASK, second.base, null, 1, second);
+    const firstFile = branchFile('first.ts');
+    const secondFile = branchFile('second.ts');
+    const thirdFile = branchFile('third.ts');
+    cache.setBranchDiffFile(TASK, 'main', 'first.ts', null, null, 1, firstFile);
+    cache.setBranchDiffFile(TASK, 'main', 'second.ts', null, null, 1, secondFile);
+
+    // Reading the older entries makes them the most recently used ones.
+    expect(cache.getBranchDiffSummary(TASK, first.base, null, 1)).toBe(first);
+    expect(cache.getBranchDiffFile(TASK, 'main', 'first.ts', null, null, 1)).toBe(firstFile);
+    cache.setBranchDiffSummary(TASK, third.base, null, 1, third);
+    cache.setBranchDiffFile(TASK, 'main', 'third.ts', null, null, 1, thirdFile);
+
+    expect(cache.getBranchDiffSummary(TASK, second.base, null, 1)).toBeNull();
+    expect(cache.getBranchDiffSummary(TASK, first.base, null, 1)).toBe(first);
+    expect(cache.getBranchDiffFile(TASK, 'main', 'second.ts', null, null, 1)).toBeNull();
+    expect(cache.getBranchDiffFile(TASK, 'main', 'first.ts', null, null, 1)).toBe(firstFile);
+    expect(cache.getBranchDiffFile(TASK, 'main', 'third.ts', null, null, 1)).toBe(thirdFile);
+  });
 });

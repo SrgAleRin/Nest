@@ -72,6 +72,11 @@ interface SourceControlPanelProps {
   /** Opens or activates the center `Diff` tab; never resizes the panel. */
   onOpenDiff: () => void;
   /**
+   * Opens or activates the center `Branch Diff` tab: the whole branch against
+   * its base. Falls back to `onOpenDiff` when the workbench has no such tab.
+   */
+  onOpenBranchDiff?: () => void;
+  /**
    * Opens the center `Resolve Conflict` tab of one unmerged path. Optional so
    * the panel still works without the workbench: without it a conflict row
    * falls back to its unstaged patch.
@@ -261,9 +266,13 @@ export function StatusLimitsNotice({
 
 /** The workbench shortcuts under the list; the panel width never changes. */
 export interface SourceControlWorkbenchBarProps {
-  /** A row of the list is selected: `Open diff` opens that file's patch. */
-  hasSelection: boolean;
   onOpenDiff: () => void;
+  /**
+   * `Branch diff`: the whole branch against its base in the center. Optional so
+   * standalone mounts keep working; without it the first button falls back to
+   * `onOpenDiff`.
+   */
+  onOpenBranchDiff?: () => void;
   onOpenGraph: () => void;
   onOpenCompare: () => void;
   /** Opens the `Branches` subview; omitted when the panel has none. */
@@ -271,13 +280,13 @@ export interface SourceControlWorkbenchBarProps {
 }
 
 /**
- * `Open diff`, `Graph`, `Compare` and `Branches` as four equal quiet buttons
+ * `Branch diff`, `Graph`, `Compare` and `Branches` as four equal quiet buttons
  * above the commit block: each one opens a center surface or a subview instead
  * of widening the panel.
  */
 export function SourceControlWorkbenchBar({
-  hasSelection,
   onOpenDiff,
+  onOpenBranchDiff,
   onOpenGraph,
   onOpenCompare,
   onOpenBranches,
@@ -287,15 +296,12 @@ export function SourceControlWorkbenchBar({
       <button
         type="button"
         className="sc-nav-btn"
-        title={
-          hasSelection
-            ? 'Open the patch of the selected file'
-            : 'Open the worktree diff of this task'
-        }
-        onClick={onOpenDiff}
+        data-testid="sc-open-branch-diff"
+        title="Review all changes in this branch vs base"
+        onClick={onOpenBranchDiff ?? onOpenDiff}
       >
         <DiffSplitIcon size={12} />
-        <span>Open diff</span>
+        <span>Branch diff</span>
       </button>
       <button
         type="button"
@@ -362,6 +368,7 @@ export function SourceControlPanel({
   onNotify,
   onOpenPatch,
   onOpenDiff,
+  onOpenBranchDiff,
   onOpenConflict,
   onOpenGraph,
   onInspectBranch,
@@ -1042,8 +1049,8 @@ export function SourceControlPanel({
       </div>
 
       <SourceControlWorkbenchBar
-        hasSelection={memory.selection !== null}
         onOpenDiff={onOpenDiff}
+        {...(onOpenBranchDiff ? { onOpenBranchDiff } : {})}
         onOpenGraph={openGraph}
         onOpenCompare={onOpenCompare}
         {...(onOpenBranches ? { onOpenBranches } : {})}

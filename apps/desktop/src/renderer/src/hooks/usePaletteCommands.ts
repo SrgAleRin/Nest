@@ -67,6 +67,8 @@ export interface PaletteCommandDeps {
   archiveTask: (task: Task) => Promise<void>;
   setupTask: (task: Task) => Promise<void>;
   openWholeDiff: () => void;
+  /** `Branch diff`: the whole branch against its base, in the center. */
+  openBranchDiff: () => void;
   openGraph: (focus?: GraphFocus) => void;
   inspectBranch: () => void;
   /** Commands the active plugins contribute; they run in the sandbox host. */
@@ -116,6 +118,7 @@ export function usePaletteCommands({
   archiveTask,
   setupTask,
   openWholeDiff,
+  openBranchDiff,
   openGraph,
   inspectBranch,
   pluginCommands,
@@ -366,6 +369,14 @@ export function usePaletteCommands({
         run: openWholeDiff,
       });
       paletteCommands.push({
+        id: 'center:branch-diff',
+        title: 'Show branch diff',
+        detail: currentBranch ?? selectedTask.branch,
+        keywords: 'branch diff changes pull request review center',
+        kind: 'action',
+        run: openBranchDiff,
+      });
+      paletteCommands.push({
         id: 'center:graph',
         title: 'Show Git graph (all branches)',
         detail: currentBranch ?? selectedTask.branch,
@@ -501,6 +512,7 @@ export function usePaletteCommands({
     leftLayout,
     notify,
     onRunPluginCommand,
+    openBranchDiff,
     openGraph,
     openNewTask,
     openWholeDiff,

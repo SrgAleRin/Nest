@@ -109,6 +109,11 @@ export interface RightPanelProps {
   onOpenWorkingDiff: () => void;
   /** `Open diff`: the whole patch, dropping the file the list remembered. */
   onOpenWholeDiff: () => void;
+  /**
+   * `Branch diff`: the whole branch against its base in the center workbench.
+   * Optional so a panel mounted without the branch tab still compiles.
+   */
+  onOpenBranchDiff?: () => void;
   /** Opens (or switches to) the git graph in the center. */
   onOpenGraph: (focus?: GraphFocus) => void;
   /** Opens a read-only comparison of two revisions in the center patch. */
@@ -368,6 +373,7 @@ export function RightPanel(props: RightPanelProps) {
             onActivateSurface={props.onActivateSurface}
             onOpenPatch={props.onOpenWorkingDiff}
             onOpenDiff={props.onOpenWholeDiff}
+            {...(props.onOpenBranchDiff ? { onOpenBranchDiff: props.onOpenBranchDiff } : {})}
             onOpenConflict={props.onOpenConflict}
             onOpenGraph={() => props.onOpenGraph()}
             onOpenHistory={() => props.onOpenGraph({ scope: 'head' })}

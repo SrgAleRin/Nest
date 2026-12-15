@@ -1,6 +1,8 @@
 import type {
   CommentView,
   DiffMode,
+  GitBranchDiffFileContent,
+  GitBranchDiffSummary,
   GitCommitDiff,
   GitCommitSummary,
   GitCompareDiff,
@@ -14,12 +16,14 @@ export interface WorkingDiffCacheEntry {
   comments: CommentView[];
 }
 
-/** Size limits of the four caches; tests lower them to exercise eviction. */
+/** Size limits of the caches; tests lower them to exercise eviction. */
 export interface DiffCacheOptions {
   maxWorkingEntries?: number;
   maxCommitSummaries?: number;
   maxCommitDiffs?: number;
   maxCompareDiffs?: number;
+  maxBranchDiffSummaries?: number;
+  maxBranchDiffFiles?: number;
 }
 
 /**
@@ -29,7 +33,9 @@ export interface DiffCacheOptions {
  * versioned by the panel's `refreshKey`: a read with another version misses and
  * drops the stale entry. Commit summaries and commit diffs are keyed by the
  * full commit hash, which is content-addressed, so they stay valid across
- * refreshes and are only dropped when the whole task goes away.
+ * refreshes and are only dropped when the whole task goes away. Branch diff
+ * entries depend on the base, the commit and the working tree, so they are
+ * versioned like the compare diffs.
  */
 export interface DiffCache {
   /** The cached working diff and notes, only when they belong to `version`. */
@@ -82,6 +88,41 @@ export interface DiffCache {
     version: number,
     diff: GitCompareDiff,
   ): void;
+  /**
+   * The branch diff summary of one task, base and commit. `base` and
+   * `commitHash` are null for the auto-detected base and the whole branch work.
+   */
+  getBranchDiffSummary(
+    taskId: string,
+    base: string | null,
+    commitHash: string | null,
+    version: number,
+  ): GitBranchDiffSummary | null;
+  setBranchDiffSummary(
+    taskId: string,
+    base: string | null,
+    commitHash: string | null,
+    version: number,
+    summary: GitBranchDiffSummary,
+  ): void;
+  /** Both sides of one branch diff file, for the read-only diff editor. */
+  getBranchDiffFile(
+    taskId: string,
+    base: string | null,
+    path: string,
+    oldPath: string | null,
+    commitHash: string | null,
+    version: number,
+  ): GitBranchDiffFileContent | null;
+  setBranchDiffFile(
+    taskId: string,
+    base: string | null,
+    path: string,
+    oldPath: string | null,
+    commitHash: string | null,
+    version: number,
+    content: GitBranchDiffFileContent,
+  ): void;
   /** Drops every entry of every task; meant for tests. */
   clear(): void;
 }
@@ -90,6 +131,8 @@ const DEFAULT_MAX_WORKING_ENTRIES = 40;
 const DEFAULT_MAX_COMMIT_SUMMARIES = 30;
 const DEFAULT_MAX_COMMIT_DIFFS = 40;
 const DEFAULT_MAX_COMPARE_DIFFS = 30;
+const DEFAULT_MAX_BRANCH_DIFF_SUMMARIES = 20;
+const DEFAULT_MAX_BRANCH_DIFF_FILES = 40;
 
 /** One key per task, mode and path, so no diff can leak into another. */
 export function workingDiffKey(taskId: string, mode: DiffMode, path: string | null): string {
@@ -111,6 +154,24 @@ function commitDiffKey(
 
 function compareDiffKey(taskId: string, base: string, head: string, path: string | null): string {
   return JSON.stringify([taskId, base, head, path]);
+}
+
+function branchDiffSummaryKey(
+  taskId: string,
+  base: string | null,
+  commitHash: string | null,
+): string {
+  return JSON.stringify([taskId, base, commitHash]);
+}
+
+function branchDiffFileKey(
+  taskId: string,
+  base: string | null,
+  path: string,
+  oldPath: string | null,
+  commitHash: string | null,
+): string {
+  return JSON.stringify([taskId, base, path, oldPath, commitHash]);
 }
 
 interface TaskEntry<T> {
@@ -181,6 +242,12 @@ export function createDiffCache(options: DiffCacheOptions = {}): DiffCache {
   const compareDiffs = createLru<VersionedEntry<GitCompareDiff>>(
     options.maxCompareDiffs ?? DEFAULT_MAX_COMPARE_DIFFS,
   );
+  const branchDiffSummaries = createLru<VersionedEntry<GitBranchDiffSummary>>(
+    options.maxBranchDiffSummaries ?? DEFAULT_MAX_BRANCH_DIFF_SUMMARIES,
+  );
+  const branchDiffFiles = createLru<VersionedEntry<GitBranchDiffFileContent>>(
+    options.maxBranchDiffFiles ?? DEFAULT_MAX_BRANCH_DIFF_FILES,
+  );
 
   return {
     getWorking(taskId, mode, path, version) {
@@ -210,10 +277,14 @@ export function createDiffCache(options: DiffCacheOptions = {}): DiffCache {
     invalidateTask(taskId) {
       working.deleteWhere((entry) => entry.taskId === taskId);
       compareDiffs.deleteWhere((entry) => entry.taskId === taskId);
+      branchDiffSummaries.deleteWhere((entry) => entry.taskId === taskId);
+      branchDiffFiles.deleteWhere((entry) => entry.taskId === taskId);
     },
     clearTask(taskId) {
       working.deleteWhere((entry) => entry.taskId === taskId);
       compareDiffs.deleteWhere((entry) => entry.taskId === taskId);
+      branchDiffSummaries.deleteWhere((entry) => entry.taskId === taskId);
+      branchDiffFiles.deleteWhere((entry) => entry.taskId === taskId);
       commitSummaries.deleteWhere((entry) => entry.taskId === taskId);
       commitDiffs.deleteWhere((entry) => entry.taskId === taskId);
     },
@@ -248,11 +319,47 @@ export function createDiffCache(options: DiffCacheOptions = {}): DiffCache {
         value: diff,
       });
     },
+    getBranchDiffSummary(taskId, base, commitHash, version) {
+      const key = branchDiffSummaryKey(taskId, base, commitHash);
+      const entry = branchDiffSummaries.get(key);
+      if (entry === undefined) return null;
+      if (entry.version !== version) {
+        branchDiffSummaries.delete(key);
+        return null;
+      }
+      return entry.value;
+    },
+    setBranchDiffSummary(taskId, base, commitHash, version, summary) {
+      branchDiffSummaries.set(branchDiffSummaryKey(taskId, base, commitHash), {
+        taskId,
+        version,
+        value: summary,
+      });
+    },
+    getBranchDiffFile(taskId, base, path, oldPath, commitHash, version) {
+      const key = branchDiffFileKey(taskId, base, path, oldPath, commitHash);
+      const entry = branchDiffFiles.get(key);
+      if (entry === undefined) return null;
+      if (entry.version !== version) {
+        branchDiffFiles.delete(key);
+        return null;
+      }
+      return entry.value;
+    },
+    setBranchDiffFile(taskId, base, path, oldPath, commitHash, version, content) {
+      branchDiffFiles.set(branchDiffFileKey(taskId, base, path, oldPath, commitHash), {
+        taskId,
+        version,
+        value: content,
+      });
+    },
     clear() {
       working.clear();
       commitSummaries.clear();
       commitDiffs.clear();
       compareDiffs.clear();
+      branchDiffSummaries.clear();
+      branchDiffFiles.clear();
     },
   };
 }

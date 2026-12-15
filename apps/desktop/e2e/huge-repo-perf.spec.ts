@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { ElectronApplication } from 'playwright';
-import { addProject, launchNest, openRightPanel, removeTempRoot } from './helpers';
+import { addProject, launchNest, openPanelMenu, openRightPanel, removeTempRoot } from './helpers';
 
 /**
  * Visual / E2E performance smoke test against a repository with thousands of
@@ -116,10 +116,11 @@ test('stays responsive on a 3000-file repo: virtualized tree, exact badge, diff 
   });
   await snap('02-single-file-diff.png');
 
-  // Clear filter and click "Open diff" (whole-tree diff): must hit diff guard cleanly!
+  // Clear filter and pick "Open diff" from the `⋯` menu (whole-tree diff): must hit diff guard cleanly!
   await page.locator('.change-filter').fill('');
   await expect(page.locator('[data-testid="change-count"]')).toHaveText('All changes · 3000');
-  await page.getByRole('button', { name: 'Open diff' }).click();
+  const wholeDiffMenu = await openPanelMenu(page);
+  await wholeDiffMenu.getByRole('menuitem', { name: 'Open diff' }).click();
   const diffTruncated = page.locator('[data-testid="diff-truncated"]');
   await expect(diffTruncated).toBeVisible({ timeout: 15_000 });
   await expect(diffTruncated).toContainText('Too many changed files (3000)');

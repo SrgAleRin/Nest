@@ -441,6 +441,13 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     openWorkingDiff();
   }, [gitStore, openWorkingDiff, selectedTaskId]);
 
+  /** `Branch diff`: the whole branch against its base, in the center workbench. */
+  const openBranchDiff = useCallback(() => {
+    if (!selectedTaskId) return;
+    centerTabs.openBranchDiff(selectedTaskId);
+    showCenterTool();
+  }, [centerTabs, selectedTaskId, showCenterTool]);
+
   /** The git graph, optionally focused on a range, a ref or one commit. */
   const openGraph = useCallback(
     (focus?: GraphFocus) => {
@@ -656,6 +663,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     archiveTask,
     setupTask,
     openWholeDiff,
+    openBranchDiff,
     openGraph,
     inspectBranch,
     pluginCommands: pluginSnapshot.commands,
@@ -1196,6 +1204,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onOpenPanel={rightLayout.openPanel}
           onOpenWorkingDiff={openWorkingDiff}
           onOpenWholeDiff={openWholeDiff}
+          onOpenBranchDiff={openBranchDiff}
           onOpenGraph={openGraph}
           onOpenCompareDiff={openCompareDiff}
           onOpenFile={openFilePreview}

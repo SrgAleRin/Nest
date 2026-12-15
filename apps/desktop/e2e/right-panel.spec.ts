@@ -581,9 +581,12 @@ test('keeps the draft and the selection of each task across A → B → A', asyn
     await expect(centerTab(page, 'diff')).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('.diff-target-label')).toHaveText('second.txt · unstaged side');
 
-    // `Open diff` is the whole patch of the task: it drops the single-file
-    // filter without resizing the column.
-    await page.getByRole('button', { name: 'Open diff' }).click();
+    // `Open diff` in the `⋯` menu is still the whole patch of the task: it drops
+    // the single-file filter without resizing the column. The workbench bar's
+    // first button opens the `Branch Diff` tab instead.
+    await expect(page.getByTestId('sc-open-branch-diff')).toHaveText(/Branch diff/);
+    const wholeDiffMenu = await openPanelMenu(page);
+    await wholeDiffMenu.getByRole('menuitem', { name: 'Open diff' }).click();
     await expect(page.locator('.diff-target-bar')).toHaveCount(0);
     await expect(
       page.locator('.center .diff-file-head .diff-path', { hasText: 'second.txt' }),
