@@ -11942,3 +11942,457 @@ button.status-plugin-item:hover {
   color: var(--dim);
   font-size: calc(11.5px * var(--sidebar-scale));
 }
+
+/* ---------- branch diff ---------- */
+
+/*
+ * The `Branch Diff` tab: the changed files of the branch on the left, the
+ * selected file's diff on the right. The sidebar is sized by the layout hook
+ * and folded away by its collapse button; the diff takes every pixel the tree
+ * leaves, exactly like the Bitbucket PR review the tab is modelled on.
+ */
+.branch-diff-panel {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  background: var(--bg);
+}
+
+.branch-diff-sidebar {
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-soft);
+  background: var(--panel);
+}
+
+.branch-diff-sidebar-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.branch-diff-scope {
+  width: 100%;
+  padding: 3px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  outline: none;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(11.5px * var(--text-scale)) var(--mono);
+}
+
+.branch-diff-scope:focus {
+  border-color: var(--blue);
+}
+
+.branch-diff-base-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.branch-diff-base-row .compare-picker {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.branch-diff-refresh {
+  flex: 0 0 auto;
+  padding: 4px 6px;
+}
+
+.branch-diff-remote-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 6px;
+  border: 1px solid color-mix(in srgb, var(--amber) 40%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  color: var(--text);
+  font-size: calc(10.5px * var(--text-scale));
+}
+
+.branch-diff-remote-note.tone-info {
+  border-color: color-mix(in srgb, var(--blue) 35%, var(--border));
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+}
+
+.branch-diff-remote-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.branch-diff-remote-label {
+  color: var(--amber);
+  font: calc(11px * var(--text-scale)) var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.branch-diff-remote-note.tone-info .branch-diff-remote-label {
+  color: var(--blue);
+}
+
+.branch-diff-remote-detail {
+  color: var(--muted);
+  font-size: calc(10px * var(--text-scale));
+  line-height: 1.35;
+}
+
+.branch-diff-remote-note .mini-btn {
+  align-self: flex-start;
+  min-height: 22px;
+  padding: 2px 7px;
+  font-size: calc(10.5px * var(--text-scale));
+}
+
+.branch-diff-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.branch-diff-filter,
+.branch-diff-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  outline: none;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(11.5px * var(--text-scale)) var(--mono);
+}
+
+.branch-diff-filter:focus,
+.branch-diff-search-input:focus {
+  border-color: var(--blue);
+}
+
+.branch-diff-filter::placeholder,
+.branch-diff-search-input::placeholder {
+  color: var(--dim);
+}
+
+.branch-diff-toolbar .mini-btn {
+  flex: 0 0 auto;
+  min-height: 24px;
+  padding: 3px 7px;
+  font-size: calc(10.5px * var(--text-scale));
+}
+
+.branch-diff-search {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.branch-diff-search-results {
+  display: flex;
+  flex-direction: column;
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+
+.branch-diff-search-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.branch-diff-search-row:last-child {
+  border-bottom: 0;
+}
+
+.branch-diff-search-row:hover,
+.branch-diff-search-row:focus-visible {
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+  outline: none;
+}
+
+.branch-diff-search-path {
+  overflow: hidden;
+  color: var(--blue);
+  font: calc(10px * var(--text-scale)) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-diff-search-text {
+  overflow: hidden;
+  color: var(--muted);
+  font: calc(10.5px * var(--text-scale)) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-diff-search-empty,
+.branch-diff-search-hint {
+  padding: 4px 6px;
+  color: var(--dim);
+  font-size: calc(10.5px * var(--text-scale));
+}
+
+.branch-diff-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--dim);
+  font-size: calc(10.5px * var(--text-scale));
+}
+
+.branch-diff-tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  outline: none;
+}
+
+.branch-diff-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 8px 3px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(11.5px * var(--text-scale));
+  text-align: left;
+  cursor: pointer;
+}
+
+.branch-diff-row:hover {
+  background: color-mix(in srgb, var(--surface-hover) 70%, transparent);
+}
+
+.branch-diff-row.active {
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+  box-shadow: inset 2px 0 0 var(--blue);
+}
+
+.branch-diff-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-diff-dot {
+  flex: 0 0 auto;
+  color: var(--amber);
+  font-size: calc(11px * var(--text-scale));
+  line-height: 1;
+}
+
+.branch-diff-tree .panel-empty {
+  padding: 10px;
+}
+
+.branch-diff-resizer {
+  position: relative;
+  z-index: 3;
+  flex: 0 0 5px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.branch-diff-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--border);
+}
+
+.branch-diff-resizer:hover::after,
+.branch-diff-resizer:active::after,
+.branch-diff-resizer:focus-visible::after {
+  background: var(--blue);
+}
+
+.branch-diff-resizer:focus-visible {
+  outline: none;
+}
+
+.branch-diff-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.branch-diff-file-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--panel);
+}
+
+.branch-diff-file-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.branch-diff-tree-toggle {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+}
+
+.branch-diff-breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  color: var(--muted);
+  font: calc(11.5px * var(--text-scale)) var(--mono);
+}
+
+.branch-diff-crumb {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.branch-diff-sep {
+  padding: 0 4px;
+  color: var(--dim);
+}
+
+.branch-diff-crumb-last {
+  color: var(--text);
+}
+
+.branch-diff-breadcrumbs.muted {
+  color: var(--dim);
+}
+
+.branch-diff-status {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font: calc(9.5px * var(--text-scale)) var(--mono);
+  letter-spacing: 0.04em;
+}
+
+.branch-diff-old-path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  font: calc(10.5px * var(--text-scale)) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-diff-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.branch-diff-actions .mini-btn {
+  min-height: 24px;
+  padding: 3px 7px;
+  font-size: calc(10.5px * var(--text-scale));
+}
+
+.branch-diff-actions .mini-btn.primary {
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--border));
+}
+
+.branch-diff-ask {
+  font-weight: 600;
+}
+
+.branch-diff-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--panel) 70%, var(--surface-input));
+}
+
+.branch-diff-editor {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+}
+
+.branch-diff-editor .diff-cm-editor {
+  flex: 1;
+  min-width: 0;
+}
+
+.branch-diff-fallback {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.branch-diff-fallback-note {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: calc(11px * var(--text-scale));
+}
+
+.branch-diff-patch {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.branch-diff-body > .empty-state,
+.branch-diff-body > .error-state {
+  margin: auto;
+}

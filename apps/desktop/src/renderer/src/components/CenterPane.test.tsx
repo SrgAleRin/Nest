@@ -11,6 +11,7 @@ import {
 import { consumeFindRequest, harnessSubtitle } from './TerminalPane';
 import {
   EMPTY_CENTER_STATE,
+  openBranchDiff,
   openConflict,
   openFilePreview,
   openGraph,
@@ -162,7 +163,7 @@ function classAfter(html: string, marker: string): string {
 /** The class list of one layer, without parsing the whole document. */
 function layerClass(
   html: string,
-  name: 'terminal' | 'diff' | 'graph' | 'file' | 'conflict',
+  name: 'terminal' | 'diff' | 'branch-diff' | 'graph' | 'file' | 'conflict',
 ): string {
   const match = new RegExp(`<div class="([^"]*)" data-testid="center-${name}-layer"`).exec(html);
   return match?.[1] ?? '';
@@ -239,6 +240,21 @@ describe('center layers', () => {
     expect(
       layerClass(render(openConflict(EMPTY_CENTER_STATE, 'src/server.ts'), null), 'conflict'),
     ).toBe('');
+  });
+
+  it('shows the branch diff in the center without unmounting the terminal', () => {
+    const html = render(openBranchDiff(EMPTY_CENTER_STATE), task);
+
+    expect(layerClass(html, 'branch-diff')).toContain('is-active');
+    expect(layerClass(html, 'terminal')).toContain('is-hidden');
+    expect(html).toContain('data-testid="center-branch-diff-layer"');
+    expect(html).toContain('data-testid="branch-diff-panel"');
+    expect(html).toContain('terminal-body');
+    // Without a task the layer still exists and asks for a workspace, like the
+    // patch does; it never disappears under the open tab.
+    const empty = render(openBranchDiff(EMPTY_CENTER_STATE), null);
+    expect(layerClass(empty, 'branch-diff')).toContain('is-active');
+    expect(empty).toContain('No workspace selected');
   });
 
   it('shows the tool tabs of the open surfaces only', () => {

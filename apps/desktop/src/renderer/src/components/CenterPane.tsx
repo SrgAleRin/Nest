@@ -14,6 +14,7 @@ import { AskAgentDialog } from './AskAgentDialog';
 import { useAskAgent } from './useAskAgent';
 import type { ConfirmRequest } from '../confirm';
 import type { Notify } from '../hooks/useAppBootstrap';
+import { BranchDiffPanel } from './BranchDiffPanel';
 import { DiffPanel } from './DiffPanel';
 import { FilePreviewPanel } from './FilePreviewPanel';
 import { GitGraphPanel, type GraphActions } from './GitGraphPanel';
@@ -30,6 +31,7 @@ import {
 } from '../state/askAgent';
 import { sessionLabels } from '../sessionLabels';
 import type {
+  BranchDiffTarget,
   CenterSurface,
   CenterTabId,
   FilePreviewTarget,
@@ -126,6 +128,11 @@ export interface CenterPaneProps {
   onBackToGraph?: () => void;
   /** File-to-file navigation inside a historical commit diff. */
   onOpenHistoryDiff?: (target: HistoryDiffTarget) => void;
+  /**
+   * Stores what the `Branch Diff` tab compares: its base, commit and selected
+   * file. Optional, so the layer still renders on its own.
+   */
+  onUpdateBranchDiff?: (partial: Partial<BranchDiffTarget>) => void;
   /** Opens a file from a diff view and positions the Files tree on it. */
   onOpenFile?: (target: FilePreviewTarget) => void;
   /**
@@ -562,6 +569,33 @@ export function CenterPane(props: CenterPaneProps) {
               onBackToGraph={props.onBackToGraph}
               onOpenHistoryDiff={props.onOpenHistoryDiff}
               onOpenFile={props.onOpenFile}
+              askAgent={{
+                harnesses: props.harnesses,
+                newSessionDefault: props.newSessionDefault,
+                onSelectSession: props.onSelectSession,
+                onStartSession: props.onStart,
+                onActivateSurface: props.onActivateSurface,
+              }}
+            />
+          </div>
+        ) : null}
+
+        {center.branchDiffOpen ? (
+          <div
+            className={centerLayerClass(surface, 'branch-diff')}
+            data-testid="center-branch-diff-layer"
+          >
+            <BranchDiffPanel
+              client={props.client}
+              task={task}
+              sessions={props.sessions}
+              selectedSessionId={props.selectedSessionId}
+              refreshKey={props.refreshKey}
+              target={center.branchDiffTarget}
+              onUpdateTarget={props.onUpdateBranchDiff ?? (() => undefined)}
+              onOpenFile={props.onOpenFile}
+              onGitChanged={props.onGitChanged}
+              onNotify={props.onNotify}
               askAgent={{
                 harnesses: props.harnesses,
                 newSessionDefault: props.newSessionDefault,
