@@ -546,7 +546,7 @@ export function NewTabControl({
   );
 }
 
-/** The tool tabs of the workbench: `Diff`, `Graph`, `File` and the conflict editor. */
+/** The tool tabs of the workbench: `Diff`, `Branch Diff`, `Graph`, `File` and the conflict editor. */
 export interface CenterToolTabsProps {
   open: Record<CenterTabId, boolean>;
   active: CenterSurface;
@@ -558,6 +558,11 @@ export interface CenterToolTabsProps {
 
 const TOOL_TABS: readonly { id: CenterTabId; label: string; title: string }[] = [
   { id: 'diff', label: 'Diff', title: 'The patch of this task in the center' },
+  {
+    id: 'branch-diff',
+    label: 'Branch Diff',
+    title: 'All changes in the current branch vs base',
+  },
   { id: 'graph', label: 'Graph', title: 'Every branch of this repository, read-only' },
   { id: 'file', label: 'File', title: 'Read-only preview of the selected file' },
   {

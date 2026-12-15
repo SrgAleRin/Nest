@@ -13,6 +13,7 @@ import {
   askAgentTargetKey,
   askAgentTitle,
   askCommitContext,
+  askBranchDiffFileContext,
   askFileContext,
   askHunkContext,
   askHunkRanges,
@@ -25,6 +26,7 @@ import {
   type AskAgentState,
   type AskAgentTarget,
   type AskFileContext,
+  type AskBranchDiffFileContext,
   type AskCommitContext,
   type AskTerminalSelectionContext,
 } from './askAgent';
@@ -416,7 +418,12 @@ describe('ask agent about lines of a historical diff', () => {
   };
 
   function historyLinesTarget(
-    patch: Partial<{ side: 'old' | 'new'; startLine: number; endLine: number; excerpt: string }> = {},
+    patch: Partial<{
+      side: 'old' | 'new';
+      startLine: number;
+      endLine: number;
+      excerpt: string;
+    }> = {},
   ): AskAgentTarget {
     return {
       kind: 'history-lines',
@@ -584,6 +591,157 @@ describe('ask agent about a workspace file', () => {
     expect(askAgentTargetKey(workspaceFile({ startLine: 2, endLine: 3 }))).not.toBe(
       askAgentTargetKey(workspaceFile({ ref: 'abc123', startLine: 2, endLine: 3 })),
     );
+  });
+});
+
+describe('ask agent about a branch-diff file', () => {
+  function branchFile(patch: Partial<AskBranchDiffFileContext> = {}): AskBranchDiffFileContext {
+    return {
+      ...askBranchDiffFileContext(diffFile(), { base: 'main', headLabel: 'feature/retry' }),
+      ...patch,
+    };
+  }
+
+  function target(patch: Partial<AskBranchDiffFileContext> = {}): AskAgentTarget {
+    return { kind: 'branch-diff-file', file: branchFile(patch) };
+  }
+
+  it('names the comparison, the file, its status and its counts without a patch', () => {
+    const prompt = askAgentPrompt({
+      target: target(),
+      intent: 'question',
+      instruction: 'What changed here?',
+    });
+
+    expect(prompt).toContain('You are helping with a file of a branch diff in a Nest workspace.');
+    expect(prompt).toContain('Comparison: main -> feature/retry');
+    expect(prompt).toContain('Path: src/server.ts');
+    expect(prompt).toContain('Status: modified');
+    expect(prompt).toContain('Changes: +3 -1');
+    expect(prompt).toContain('The patch is not included');
+    expect(prompt).not.toContain('Excerpt:');
+    expect(prompt).not.toContain('@@');
+    expect(prompt).toContain('Question:\nWhat changed here?');
+    // A branch diff is not history of a commit, so no commit wording leaks in.
+    expect(prompt).not.toContain('Commit:');
+    expect(prompt).not.toContain('You are helping with the history');
+  });
+
+  it('sends the selected lines of the head side', () => {
+    const prompt = askAgentPrompt({
+      target: target({ startLine: 12, endLine: 14, excerpt: 'one\ntwo\nthree' }),
+      intent: 'question',
+      instruction: 'Why three lines?',
+    });
+
+    expect(prompt).toContain('Comparison: main -> feature/retry');
+    expect(prompt).toContain('Lines: 12..14');
+    expect(prompt).toContain('Excerpt:');
+    expect(prompt).toContain('three');
+    expect(prompt).not.toContain('The patch is not included');
+    expect(prompt).not.toContain('Lines: 12..12');
+  });
+
+  it('writes a single selected line as one number', () => {
+    const prompt = askAgentPrompt({
+      target: target({ startLine: 7, endLine: 7, excerpt: 'const x = 1;' }),
+      intent: 'question',
+      instruction: '',
+    });
+    expect(prompt).toContain('Lines: 7');
+    expect(prompt).not.toContain('Lines: 7..7');
+  });
+
+  it('keeps the comparison read-only for both intents', () => {
+    const question = askAgentPrompt({
+      target: target(),
+      intent: 'question',
+      instruction: 'Explain it.',
+    });
+    expect(question).toContain('Do NOT edit, create, delete or rename any file');
+    expect(question).toContain('read-only context');
+    expect(question).toContain('not checked out at that comparison');
+
+    const task = askAgentPrompt({
+      target: target(),
+      intent: 'task',
+      instruction: 'Port it.',
+    });
+    expect(task).toContain('Intent: carry out the task below in the current working tree.');
+    expect(task).toContain('Only the current working tree may change');
+    expect(task).toContain('read-only context');
+    expect(task).toContain('Task:\nPort it.');
+    expect(task).not.toContain('Do NOT edit');
+  });
+
+  it('shows a rename as old path -> path', () => {
+    const prompt = askAgentPrompt({
+      target: target({ oldPath: 'src/old.ts', path: 'src/new.ts', status: 'renamed' }),
+      intent: 'question',
+      instruction: '',
+    });
+    expect(prompt).toContain('Old path: src/old.ts');
+    expect(prompt).toContain('Status: renamed');
+  });
+
+  it('titles and keys a whole file and a line selection differently', () => {
+    expect(askAgentTitle(target())).toBe(
+      'Ask an agent about src/server.ts (main -> feature/retry)',
+    );
+    expect(askAgentTitle(target({ startLine: 12, endLine: 14 }))).toBe(
+      'Ask an agent about lines 12..14 of src/server.ts (main -> feature/retry)',
+    );
+    expect(askAgentTitle(target({ startLine: 12, endLine: 12 }))).toBe(
+      'Ask an agent about line 12 of src/server.ts (main -> feature/retry)',
+    );
+
+    expect(askAgentTargetKey(target())).toBe(
+      'branch-diff-file:main:feature/retry:src/server.ts:file',
+    );
+    expect(askAgentTargetKey(target({ startLine: 12, endLine: 14 }))).toBe(
+      'branch-diff-file:main:feature/retry:src/server.ts:12..14',
+    );
+    // Another comparison of the same file is another selection.
+    expect(askAgentTargetKey(target())).not.toBe(
+      askAgentTargetKey({ kind: 'branch-diff-file', file: branchFile({ headLabel: 'main' }) }),
+    );
+  });
+
+  it('builds the context from a file summary and an optional selection', () => {
+    const whole = askBranchDiffFileContext(diffFile(), { base: 'main', headLabel: 'HEAD' });
+    expect(whole).toEqual({
+      path: 'src/server.ts',
+      oldPath: null,
+      status: 'modified',
+      additions: 3,
+      deletions: 1,
+      base: 'main',
+      headLabel: 'HEAD',
+      startLine: null,
+      endLine: null,
+      excerpt: null,
+    });
+
+    const lines = askBranchDiffFileContext(
+      diffFile({ oldPath: 'src/a.ts', status: 'renamed' }),
+      { base: 'main', headLabel: 'HEAD' },
+      { startLine: 4, endLine: 6, excerpt: 'a\nb\nc' },
+    );
+    expect(lines.oldPath).toBe('src/a.ts');
+    expect(lines.startLine).toBe(4);
+    expect(lines.endLine).toBe(6);
+    expect(lines.excerpt).toBe('a\nb\nc');
+  });
+
+  it('opens on a question with the remembered session', () => {
+    const opened = openAskAgent({
+      target: target({ startLine: 1, endLine: 2, excerpt: 'a\nb' }),
+      sessions: [session({ id: 'agent-1' })],
+      taskId: 'task-a',
+      selectedSessionId: 'agent-1',
+    });
+    expect(opened.draft.intent).toBe('question');
+    expect(opened.draft.sessionId).toBe('agent-1');
   });
 });
 

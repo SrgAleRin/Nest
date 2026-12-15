@@ -76,6 +76,11 @@ export function askAgentPlaceholder(target: AskAgentTarget, intent: AskAgentInte
       ? 'What does this file do, and where would the retry loop fit?'
       : 'Add the retry loop to this file.';
   }
+  if (target.kind === 'branch-diff-file') {
+    return intent === 'question'
+      ? 'What changed in this file between these branches, and why?'
+      : 'Port this branch change to the current working tree.';
+  }
   if (target.kind === 'terminal-selection') {
     return intent === 'question'
       ? 'What caused this output, and what does this error mean?'
@@ -107,6 +112,11 @@ export function askAgentFooterNote(target: AskAgentTarget, intent: AskAgentInten
     return historical
       ? 'The agent may edit the current working tree; the file at this revision stays read-only context.'
       : 'The agent may edit this file in the current working tree; this request makes no commit.';
+  }
+  if (target.kind === 'branch-diff-file') {
+    return intent === 'question'
+      ? 'The agent answers in the chat. The branch diff is read-only context; no file of the workspace is written by this request.'
+      : 'The agent may edit the current working tree; the branch diff stays read-only context.';
   }
   if (target.kind === 'terminal-selection') {
     return intent === 'question'

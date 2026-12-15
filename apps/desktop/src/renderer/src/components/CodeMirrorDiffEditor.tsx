@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode, RefObject } from 'react';
-import { Annotation, Compartment, EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
 import {
   EditorView,
@@ -24,9 +24,19 @@ import type {
   DiffCommentComposerState,
   DiffCommentsCallbacks,
 } from '../diffEditor/commentsExtension';
+import { diffEditorEscapeAction } from '../diffEditor/escape';
+import {
+  externalDiffEntry,
+  externalSnapshotNeedsScroll,
+  externalSyncAnnotation,
+  isExternalSync,
+} from '../diffEditor/externalSnapshot';
 import { getLoadedDiffLanguage, loadDiffLanguage } from '../diffEditor/languages';
+import { lineSelectionOf, type CodeMirrorLineSelection } from '../diffEditor/selection';
 import { diffEditorTheme, diffHighlightStyle } from '../diffEditor/theme';
 import { errorCode, errorMessage, shortPath } from '../utils';
+
+export type { CodeMirrorLineSelection } from '../diffEditor/selection';
 
 /**
  * The in-place diff editor: one `EditorView` over the working file, with the
@@ -39,6 +49,11 @@ import { errorCode, errorMessage, shortPath } from '../utils';
  * itself is created once per `(taskId, path, mode)` and kept across re-reads:
  * rebuilding it would throw away undo history and the cursor while the user is
  * editing.
+ *
+ * The same editor draws a diff the caller already read (`externalSnapshot`, a
+ * branch diff for one): the two sides reach the view through the same
+ * compartments, but nothing is read from git, nothing is drafted and the bar
+ * with Save/Discard is hidden, because there is no file behind it to write.
  */
 
 /** What the overview strip and the change buttons need, recomputed per update. */
@@ -59,6 +74,8 @@ export interface CodeMirrorDiffHandle {
   scrollToLine(lineNumber: number): void;
   /** 1-based line number of the editor cursor, or `null` when unmounted. */
   currentLine(): number | null;
+  /** The main selection as a line range; `null` while it is empty. */
+  currentSelection(): CodeMirrorLineSelection | null;
   /** `Ctrl+S`: writes the draft, honouring `expectedHash`. */
   save(): Promise<void>;
   focus(): void;
@@ -71,9 +88,6 @@ const UNSUPPORTED_CODES = new Set([
   'diff_edit_conflict',
   'diff_edit_unavailable',
 ]);
-
-/** Marks a transaction the editor itself dispatched to follow the store. */
-const syncAnnotation = Annotation.define<boolean>();
 
 /** Read-only adds nothing to the bar: the editor cannot produce a draft anyway. */
 function readOnlyExtension(readOnly: boolean): Extension[] {
@@ -171,6 +185,19 @@ function scrollToFirstChunk(view: EditorView): boolean {
   return true;
 }
 
+/**
+ * A diff the caller already read (a branch diff, for one), drawn by the same
+ * editor as the in-place working diff but never written back anywhere.
+ */
+export interface ExternalDiffSnapshot {
+  /** Baseline text (side A). */
+  oldText: string;
+  /** Current/target text (side B). */
+  newText: string;
+  /** Optional identity key (e.g. `${base}:${head}:${path}`) to reset initial scroll on file switch. */
+  cacheKey?: string;
+}
+
 export interface CodeMirrorDiffEditorProps {
   client: NestClient;
   taskId: string;
@@ -180,6 +207,17 @@ export interface CodeMirrorDiffEditorProps {
   /** Bumped by the watcher and every git operation; re-reads the file. */
   refreshKey: number;
   readOnly?: boolean;
+  /**
+   * Draws an already-read pair of sides instead of the working file: no
+   * `git.readDiffEdit`, no draft, no save bar and no comment gutter. The
+   * editor still reconfigures the same view, so switching snapshots keeps the
+   * scroll position and the grammar.
+   */
+  externalSnapshot?: ExternalDiffSnapshot;
+  /** Hides the bar with the path, the status and Save/Discard. */
+  hideBar?: boolean;
+  /** Called with the selected line range, `null` while the selection is empty. */
+  onSelectionChange?: (selection: CodeMirrorLineSelection | null) => void;
   wordWrap?: boolean;
   showWhitespace?: boolean;
   collapseUnchanged?: boolean;
@@ -219,7 +257,10 @@ export function CodeMirrorDiffEditor({
   oldPath = null,
   mode,
   refreshKey,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
+  externalSnapshot,
+  hideBar: hideBarProp,
+  onSelectionChange,
   wordWrap = false,
   showWhitespace = false,
   collapseUnchanged = true,
@@ -236,15 +277,37 @@ export function CodeMirrorDiffEditor({
   onUnsupported,
   onChunksChange,
 }: CodeMirrorDiffEditorProps) {
+  /** A snapshot from the caller is read-only context, never an editable file. */
+  const external = externalSnapshot !== undefined;
+  /** Read-only in every mode that must not write the buffer back to a draft. */
+  const readOnly = readOnlyProp || external;
+  const hideBar = hideBarProp ?? external;
+  /**
+   * The external snapshot in the entry shape the editor already speaks: side A
+   * is the baseline, side B is the document. It is never registered in
+   * `diffDrafts`, so a branch diff cannot leave a draft behind, cannot be saved
+   * over the worktree and does not share the working file's identity.
+   */
+  const externalEntry = useMemo(
+    () => (externalSnapshot === undefined ? null : externalDiffEntry(externalSnapshot)),
+    [externalSnapshot],
+  );
   /**
    * One entry only: in `All files` mode every open file mounts its own editor,
-   * and a keystroke in one of them must not re-render the rest.
+   * and a keystroke in one of them must not re-render the rest. An external
+   * snapshot has no entry to subscribe to.
    */
   const subscribeEntry = useMemo(
-    () => (listener: () => void) => diffDrafts.subscribeEntry(taskId, path, mode, listener),
-    [taskId, path, mode],
+    () =>
+      external
+        ? () => () => {}
+        : (listener: () => void) => diffDrafts.subscribeEntry(taskId, path, mode, listener),
+    [external, taskId, path, mode],
   );
-  const entry = useSyncExternalStore(subscribeEntry, () => diffDrafts.getEntry(taskId, path, mode));
+  const entry = useSyncExternalStore(
+    subscribeEntry,
+    () => externalEntry ?? diffDrafts.getEntry(taskId, path, mode),
+  );
   /**
    * The entry holds the worktree as of the current git version: no re-read is
    * needed and its text is safe to show. A dirty draft is not covered here; the
@@ -252,7 +315,7 @@ export function CodeMirrorDiffEditor({
    */
   const upToDate = diffDraftIsCurrent(entry, refreshKey);
   /** A dirty draft is the user's own text, whatever git did in the meantime. */
-  const ready = entry.fileHash !== null && (entry.dirty || upToDate);
+  const ready = external || (entry.fileHash !== null && (entry.dirty || upToDate));
   /**
    * Whether an `EditorView` may exist for this file. It goes up once and never
    * back down while this mount lives: a watcher tick marks the clean entry
@@ -298,14 +361,21 @@ export function CodeMirrorDiffEditor({
     extra: [],
   });
   const [discard, setDiscard] = useState(false);
+  /** The update listener outlives renders, so it reads the mode from a ref. */
+  const externalRef = useRef(external);
+  externalRef.current = external;
+  const externalKey = externalSnapshot?.cacheKey ?? null;
+  /** The snapshot identity whose first change is already in view. */
+  const scrolledKeyRef = useRef<string | null>(externalKey);
 
   const saveRef = useRef<(overwrite: boolean) => Promise<void>>(async () => {});
   const chunksListenerRef = useRef(onChunksChange);
   const savedListenerRef = useRef(onSaved);
   const openAtLineRef = useRef(onOpenAtLine);
   const unsupportedRef = useRef(onUnsupported);
+  const selectionListenerRef = useRef(onSelectionChange);
   /** Line numbers of a note must match the disk, so a dirty file has no `+`. */
-  const canComment = !entry.dirty && !readOnly;
+  const canComment = !external && !entry.dirty && !readOnly;
   /**
    * The widgets of the comment extension read their handlers from here, so a
    * re-render of the panel never rebuilds the DOM of a thread the user is
@@ -322,6 +392,7 @@ export function CodeMirrorDiffEditor({
     savedListenerRef.current = onSaved;
     openAtLineRef.current = onOpenAtLine;
     unsupportedRef.current = onUnsupported;
+    selectionListenerRef.current = onSelectionChange;
   });
 
   // Compartments keep undo history, selection and scroll position while the
@@ -395,6 +466,8 @@ export function CodeMirrorDiffEditor({
 
   const save = useCallback(
     async (overwrite = false): Promise<void> => {
+      // An external snapshot has no file behind it to write.
+      if (external) return;
       const current = diffDrafts.getEntry(taskId, path, mode);
       if (current.fileHash === null || current.saving) return;
       if (!current.dirty && !overwrite) return;
@@ -431,7 +504,7 @@ export function CodeMirrorDiffEditor({
           );
       }
     },
-    [client, taskId, path, oldPath, mode, refreshKey],
+    [client, external, taskId, path, oldPath, mode, refreshKey],
   );
 
   useEffect(() => {
@@ -464,6 +537,11 @@ export function CodeMirrorDiffEditor({
         if (view === null) return null;
         return view.state.doc.lineAt(view.state.selection.main.head).number;
       },
+      currentSelection() {
+        const view = viewRef.current;
+        if (view === null) return null;
+        return lineSelectionOf(view.state);
+      },
       save: () => saveRef.current(false),
       focus() {
         viewRef.current?.focus();
@@ -488,6 +566,8 @@ export function CodeMirrorDiffEditor({
    * git has not touched costs no IPC at all.
    */
   useEffect(() => {
+    // The caller already read both sides: there is nothing to read or draft.
+    if (external) return;
     let active = true;
     const current = diffDrafts.getEntry(taskId, path, mode);
     // The entry is already the worktree at this version: switching back to a
@@ -524,7 +604,7 @@ export function CodeMirrorDiffEditor({
     return () => {
       active = false;
     };
-  }, [client, taskId, path, oldPath, mode, refreshKey]);
+  }, [client, external, taskId, path, oldPath, mode, refreshKey]);
 
   // The view itself: created once the file is known, destroyed with the editor
   // or when another file, task or mode takes its place.
@@ -534,13 +614,30 @@ export function CodeMirrorDiffEditor({
     if (host === null) return;
 
     initialScrolledRef.current = embedded;
-    const initial = diffDrafts.getEntry(taskId, path, mode);
+    scrolledKeyRef.current = externalKey;
+    const initial = externalEntry ?? diffDrafts.getEntry(taskId, path, mode);
     originalRef.current = initial.originalText;
     mergeOptionsRef.current = { collapseUnchanged, readOnly };
     appliedRef.current = { readOnly, wordWrap, showWhitespace, extra };
     // A grammar that a previous editor already imported is put in the state
     // itself: mounting with highlighting beats a reconfigure one frame later.
     const initialLang = getLoadedDiffLanguage(path);
+
+    /**
+     * The one `Escape` rule of this editor, shared by the view handler and the
+     * host guard so the two can never disagree: the search panel closes first,
+     * an editable draft keeps the tab open, and a read-only snapshot lets the
+     * key bubble up to `CenterPane`, which then closes the Branch Diff tab.
+     */
+    const applyEscape = (event: KeyboardEvent, view: EditorView): boolean => {
+      if (event.key !== 'Escape') return false;
+      const action = diffEditorEscapeAction(externalRef.current, searchPanelOpen(view.state));
+      if (action === 'pass') return false;
+      if (action === 'close-search-and-stop') closeSearchPanel(view);
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    };
 
     const state = EditorState.create({
       doc: initial.draftText,
@@ -584,11 +681,12 @@ export function CodeMirrorDiffEditor({
           indentWithTab,
         ]),
         EditorView.updateListener.of((update) => {
-          const ownSync = update.transactions.some(
-            (tr) => tr.docChanged && tr.annotation(syncAnnotation) === true,
-          );
-          if (update.docChanged && !ownSync) {
+          const ownSync = update.transactions.some(isExternalSync);
+          if (update.docChanged && !ownSync && !externalRef.current) {
             diffDrafts.setDraftText(taskId, path, mode, update.state.doc.toString());
+          }
+          if (update.docChanged || update.selectionSet) {
+            selectionListenerRef.current?.(lineSelectionOf(update.state));
           }
           const changed =
             update.docChanged ||
@@ -597,17 +695,7 @@ export function CodeMirrorDiffEditor({
           if (changed) publishChunks(update.view);
         }),
         EditorView.domEventHandlers({
-          // `CenterPane` closes the Diff tab on a document-level Escape, and the
-          // editor has to win the key first: the search panel closes, the tab
-          // does not. Both the default and the propagation are stopped because
-          // the panel listens on `document` and checks `defaultPrevented`.
-          keydown: (event, view) => {
-            if (event.key !== 'Escape') return false;
-            if (searchPanelOpen(view.state)) closeSearchPanel(view);
-            event.preventDefault();
-            event.stopPropagation();
-            return true;
-          },
+          keydown: (event, view) => applyEscape(event, view),
         }),
       ],
     });
@@ -618,11 +706,14 @@ export function CodeMirrorDiffEditor({
     // `CenterPane` closes the Diff tab from a bubble-phase listener on
     // `document`. CodeMirror's own handlers (the search panel among them) run
     // on the way up, so a listener on the host sees the key after they had
-    // their chance and stops it before it can reach the document.
+    // their chance and stops it before it can reach the document. A read-only
+    // external snapshot passes the key through when its search panel is closed,
+    // which is what closes a Branch Diff tab; a composer or edit box inside the
+    // editor still sees the key first and cancels itself.
     const onHostKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
+      const view = viewRef.current;
+      if (view === null) return;
+      applyEscape(event, view);
     };
     host.addEventListener('keydown', onHostKeyDown);
 
@@ -639,6 +730,10 @@ export function CodeMirrorDiffEditor({
     return () => {
       active = false;
       host.removeEventListener('keydown', onHostKeyDown);
+      // A line selection of this view must not outlive it: without this the
+      // `Ask Agent` pill of the previous file would stay on screen when the
+      // view is destroyed for another file.
+      selectionListenerRef.current?.(null);
       view.destroy();
       viewRef.current = null;
     };
@@ -665,7 +760,7 @@ export function CodeMirrorDiffEditor({
     if (view.state.doc.toString() === entry.draftText) return;
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: entry.draftText },
-      annotations: syncAnnotation.of(true),
+      annotations: externalSyncAnnotation.of(true),
     });
   }, [entry.draftText]);
 
@@ -692,6 +787,34 @@ export function CodeMirrorDiffEditor({
       ),
     });
   }, [entry.originalText, collapseUnchanged, readOnly, mergeCompartment]);
+
+  /**
+   * Another snapshot of the same file (the base or the head ref moved): put the
+   * first change back at the top of the view instead of leaving the user at a
+   * scroll position that belonged to the previous comparison.
+   *
+   * Declared after the document and baseline effects on purpose: effects run in
+   * declaration order, so by the time this one scrolls, the view already holds
+   * the new side B and the new side A, and `publishChunks` reports the chunks
+   * of the new comparison rather than the previous one. A new file recreates
+   * the view and the mount effect sets `scrolledKeyRef`, so this only fires for
+   * another comparison of the same view.
+   */
+  useEffect(() => {
+    if (!externalSnapshotNeedsScroll(scrolledKeyRef.current, externalKey, embedded)) return;
+    scrolledKeyRef.current = externalKey;
+    const view = viewRef.current;
+    if (view === null) return;
+    initialScrolledRef.current = false;
+    publishChunks(view);
+    if (!initialScrolledRef.current) {
+      // The new comparison has no change to land on: drop the selection that
+      // belonged to the previous one instead of leaving a stale line range for
+      // `Ask Agent`.
+      view.dispatch({ selection: { anchor: 0 } });
+      selectionListenerRef.current?.(null);
+    }
+  }, [embedded, externalKey, publishChunks]);
 
   useEffect(() => {
     if (appliedRef.current.readOnly === readOnly) return;
@@ -753,71 +876,73 @@ export function CodeMirrorDiffEditor({
         viewRef.current?.focus();
       }}
     >
-      <div className="diff-cm-bar">
-        {showPath ? (
-          <span className="diff-cm-path" title={path}>
-            {shortPath(path)}
-          </span>
-        ) : null}
-        <span role="status" className="diff-cm-status">
-          {mounted ? status : entry.error === null ? '' : 'Not editable'}
-        </span>
-        <div className="diff-cm-actions">
-          {!discard && onOpenAtLine !== undefined && mounted ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              title="Open file at cursor line and reveal in Files"
-              onClick={() => onOpenAtLine(handle.currentLine() ?? 1)}
-            >
-              Open at line
-            </Button>
+      {hideBar ? null : (
+        <div className="diff-cm-bar">
+          {showPath ? (
+            <span className="diff-cm-path" title={path}>
+              {shortPath(path)}
+            </span>
           ) : null}
-          {discard ? (
-            <>
-              <span role="status">Discard unsaved changes?</span>
-              <button
-                ref={keepEditingRef}
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setDiscard(false)}
-              >
-                Keep editing
-              </button>
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={() => {
-                  setDiscard(false);
-                  diffDrafts.discardDraft(taskId, path, mode);
-                }}
-              >
-                Discard draft
-              </Button>
-            </>
-          ) : (
-            <>
+          <span role="status" className="diff-cm-status">
+            {mounted ? status : entry.error === null ? '' : 'Not editable'}
+          </span>
+          <div className="diff-cm-actions">
+            {!discard && onOpenAtLine !== undefined && mounted ? (
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!dirty || saving}
-                onClick={() => setDiscard(true)}
+                title="Open file at cursor line and reveal in Files"
+                onClick={() => onOpenAtLine(handle.currentLine() ?? 1)}
               >
-                Discard
+                Open at line
               </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={!dirty || saving}
-                title="Save file (Ctrl+S)"
-                onClick={() => void save(false)}
-              >
-                Save
-              </Button>
-            </>
-          )}
+            ) : null}
+            {discard ? (
+              <>
+                <span role="status">Discard unsaved changes?</span>
+                <button
+                  ref={keepEditingRef}
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setDiscard(false)}
+                >
+                  Keep editing
+                </button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    setDiscard(false);
+                    diffDrafts.discardDraft(taskId, path, mode);
+                  }}
+                >
+                  Discard draft
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={!dirty || saving}
+                  onClick={() => setDiscard(true)}
+                >
+                  Discard
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!dirty || saving}
+                  title="Save file (Ctrl+S)"
+                  onClick={() => void save(false)}
+                >
+                  Save
+                </Button>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      )}
       {conflict ? (
         <div role="alert" className="diff-cm-banner">
           <span>The file changed on disk while you had unsaved edits.</span>

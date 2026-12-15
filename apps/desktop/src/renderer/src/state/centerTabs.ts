@@ -20,7 +20,7 @@ import {
 export type CenterSurface = 'terminal' | CenterTabId;
 
 /** A tool tab of the center, which the user can close. */
-export type CenterTabId = 'diff' | 'graph' | 'file' | 'conflict';
+export type CenterTabId = 'diff' | 'branch-diff' | 'graph' | 'file' | 'conflict';
 
 /** What the graph reads, mirroring the `scope` of `git.log`. */
 export type GraphScope = 'all' | 'branches' | 'head' | 'ref';
@@ -63,6 +63,25 @@ export interface ConflictTarget {
   path: string;
 }
 
+/** What the `Branch Diff` tab compares: the base, an optional commit and a file. */
+export interface BranchDiffTarget {
+  /** Base ref; `null` = the task's auto-detected base branch. */
+  base: string | null;
+  /** `true` once the user picked a base, so the auto-seed never overwrites it. */
+  baseTouched: boolean;
+  /** One commit of the branch, or `null` for the whole branch work (merge-base → working tree). */
+  commitHash: string | null;
+  /** The file selected in the file tree. */
+  selectedPath: string | null;
+}
+
+export const EMPTY_BRANCH_DIFF_TARGET: BranchDiffTarget = {
+  base: null,
+  baseTouched: false,
+  commitHash: null,
+  selectedPath: null,
+};
+
 export interface TaskCenterState {
   /** The surface on screen; always a surface that is open. */
   active: CenterSurface;
@@ -92,6 +111,9 @@ export interface TaskCenterState {
   fileTarget: FilePreviewTarget | null;
   /** The path the `Resolve Conflict` tab edits; `null` closes that tab. */
   conflictTarget: ConflictTarget | null;
+  branchDiffOpen: boolean;
+  /** What the `Branch Diff` tab shows; kept while the tab is closed. */
+  branchDiffTarget: BranchDiffTarget;
 }
 
 export const EMPTY_CENTER_STATE: TaskCenterState = {
@@ -108,6 +130,8 @@ export const EMPTY_CENTER_STATE: TaskCenterState = {
   selectionAnchorHash: null,
   fileTarget: null,
   conflictTarget: null,
+  branchDiffOpen: false,
+  branchDiffTarget: EMPTY_BRANCH_DIFF_TARGET,
 };
 
 export type CenterTabsMap = Readonly<Record<string, TaskCenterState>>;
@@ -269,6 +293,38 @@ export function openConflict(state: TaskCenterState, path: string): TaskCenterSt
 }
 
 /**
+ * Opens the `Branch Diff` tab on the branch work, or retargets the open one.
+ * `partial` is merged into the current target, so opening without arguments
+ * keeps the base and file the user had chosen.
+ */
+export function openBranchDiff(
+  state: TaskCenterState,
+  partial: Partial<BranchDiffTarget> = {},
+): TaskCenterState {
+  const branchDiffTarget = mergeBranchDiffTarget(state.branchDiffTarget, partial);
+  const next: TaskCenterState = {
+    ...state,
+    active: 'branch-diff',
+    branchDiffOpen: true,
+    branchDiffTarget,
+  };
+  return sameCenterState(state, next) ? state : next;
+}
+
+/**
+ * Updates what the `Branch Diff` tab compares without moving the center: the
+ * base picker, the commit selector and the file tree all land here.
+ */
+export function updateBranchDiff(
+  state: TaskCenterState,
+  partial: Partial<BranchDiffTarget>,
+): TaskCenterState {
+  const branchDiffTarget = mergeBranchDiffTarget(state.branchDiffTarget, partial);
+  if (branchDiffTarget === state.branchDiffTarget) return state;
+  return { ...state, branchDiffTarget };
+}
+
+/**
  * Closing the active tool returns to the terminals. Only the closed tab's
  * payload is dropped.
  */
@@ -304,6 +360,16 @@ export function closeCenterTab(state: TaskCenterState, tab: CenterTabId): TaskCe
       diffReturnToGraph: false,
     };
   }
+  if (tab === 'branch-diff') {
+    if (!state.branchDiffOpen) return state;
+    // The target stays on the task: reopening the tab continues on the base
+    // and file the user picked instead of starting over.
+    return {
+      ...state,
+      active: state.active === 'branch-diff' ? 'terminal' : state.active,
+      branchDiffOpen: false,
+    };
+  }
   if (!state.graphOpen) return state;
   return {
     ...state,
@@ -327,6 +393,7 @@ export function activateCenterSurface(
 ): TaskCenterState {
   if (state.active === surface) return state;
   if (surface === 'diff' && !state.diffOpen) return state;
+  if (surface === 'branch-diff' && !state.branchDiffOpen) return state;
   if (surface === 'graph' && !state.graphOpen) return state;
   if (surface === 'file' && !state.fileTarget) return state;
   if (surface === 'conflict' && !state.conflictTarget) return state;
@@ -398,6 +465,8 @@ function sameCenterState(left: TaskCenterState, right: TaskCenterState): boolean
   return (
     left.active === right.active &&
     left.diffOpen === right.diffOpen &&
+    left.branchDiffOpen === right.branchDiffOpen &&
+    sameBranchDiffTarget(left.branchDiffTarget, right.branchDiffTarget) &&
     sameCompareTarget(left.compareTarget, right.compareTarget) &&
     sameHistoryTarget(left.historyTarget, right.historyTarget) &&
     left.diffReturnToGraph === right.diffReturnToGraph &&
@@ -433,6 +502,33 @@ function sameHistoryTarget(
   );
 }
 
+function sameBranchDiffTarget(left: BranchDiffTarget, right: BranchDiffTarget): boolean {
+  return (
+    left.base === right.base &&
+    left.baseTouched === right.baseTouched &&
+    left.commitHash === right.commitHash &&
+    left.selectedPath === right.selectedPath
+  );
+}
+
+/**
+ * Merges a partial target over the current one. A field left out of `partial`
+ * keeps its value, so `{ base: null }` clears the base while `{}` changes
+ * nothing; an unchanged target keeps its object identity for the no-op check.
+ */
+function mergeBranchDiffTarget(
+  current: BranchDiffTarget,
+  partial: Partial<BranchDiffTarget>,
+): BranchDiffTarget {
+  const next: BranchDiffTarget = {
+    base: partial.base !== undefined ? partial.base : current.base,
+    baseTouched: partial.baseTouched !== undefined ? partial.baseTouched : current.baseTouched,
+    commitHash: partial.commitHash !== undefined ? partial.commitHash : current.commitHash,
+    selectedPath: partial.selectedPath !== undefined ? partial.selectedPath : current.selectedPath,
+  };
+  return sameBranchDiffTarget(current, next) ? current : next;
+}
+
 function sameConflictTarget(left: ConflictTarget | null, right: ConflictTarget | null): boolean {
   if (left === right) return true;
   if (left === null || right === null) return false;
@@ -447,6 +543,10 @@ export interface CenterTabsStore {
   /** A task's state, or the shared default when it was never touched. */
   getTask(taskId: string | null): TaskCenterState;
   openWorkingDiff(taskId: string): void;
+  /** Opens the `Branch Diff` tab, merging `partial` into the task's target. */
+  openBranchDiff(taskId: string, partial?: Partial<BranchDiffTarget>): void;
+  /** Retargets the `Branch Diff` tab without changing the active surface. */
+  updateBranchDiff(taskId: string, partial: Partial<BranchDiffTarget>): void;
   openCompareDiff(taskId: string, target: CompareDiffTarget): void;
   openHistoryDiff(
     taskId: string,
@@ -506,6 +606,12 @@ export function createCenterTabsStore(): CenterTabsStore {
     },
     openWorkingDiff(taskId) {
       apply(taskId, openWorkingDiff);
+    },
+    openBranchDiff(taskId, partial) {
+      apply(taskId, (current) => openBranchDiff(current, partial));
+    },
+    updateBranchDiff(taskId, partial) {
+      apply(taskId, (current) => updateBranchDiff(current, partial));
     },
     openCompareDiff(taskId, target) {
       apply(taskId, (current) => openCompareDiff(current, target));

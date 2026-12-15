@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  EMPTY_BRANCH_DIFF_TARGET,
   EMPTY_CENTER_STATE,
   activateCenterSurface,
   backToGraph,
@@ -7,11 +8,13 @@ import {
   createCenterTabsStore,
   forgetTaskCenter,
   forgetTaskViews,
+  openBranchDiff,
   openCompareDiff,
   openConflict,
   openGraph,
   openHistoryDiff,
   openWorkingDiff,
+  updateBranchDiff,
   type CenterTabsStore,
 } from './centerTabs';
 
@@ -165,6 +168,99 @@ describe('center tabs', () => {
       expect(closeCenterTab(EMPTY_CENTER_STATE, 'graph')).toBe(EMPTY_CENTER_STATE);
       expect(closeCenterTab(EMPTY_CENTER_STATE, 'diff')).toBe(EMPTY_CENTER_STATE);
       expect(closeCenterTab(EMPTY_CENTER_STATE, 'conflict')).toBe(EMPTY_CENTER_STATE);
+      expect(closeCenterTab(EMPTY_CENTER_STATE, 'branch-diff')).toBe(EMPTY_CENTER_STATE);
+    });
+
+    it('opens the branch diff tab and merges the requested target', () => {
+      const opened = openBranchDiff(EMPTY_CENTER_STATE, { base: 'main', baseTouched: true });
+      expect(opened.active).toBe('branch-diff');
+      expect(opened.branchDiffOpen).toBe(true);
+      expect(opened.branchDiffTarget).toEqual({
+        base: 'main',
+        baseTouched: true,
+        commitHash: null,
+        selectedPath: null,
+      });
+
+      // Opening without a target keeps what the user already chose.
+      expect(openBranchDiff(opened)).toBe(opened);
+
+      // Retargeting the open tab moves only the fields it names.
+      const retargeted = openBranchDiff(opened, { selectedPath: 'src/a.ts' });
+      expect(retargeted.branchDiffTarget).toEqual({
+        base: 'main',
+        baseTouched: true,
+        commitHash: null,
+        selectedPath: 'src/a.ts',
+      });
+
+      // An explicit `null` clears a field, so the commit selector can go back
+      // to the whole branch work.
+      const committed = openBranchDiff(opened, { commitHash: 'abc123' });
+      expect(committed.branchDiffTarget.commitHash).toBe('abc123');
+      expect(
+        openBranchDiff(committed, { commitHash: null }).branchDiffTarget.commitHash,
+      ).toBeNull();
+    });
+
+    it('updates the branch diff target without changing the active surface', () => {
+      const opened = openBranchDiff(EMPTY_CENTER_STATE, { base: 'main' });
+      const onTerminal = activateCenterSurface(opened, 'terminal');
+
+      const updated = updateBranchDiff(onTerminal, { selectedPath: 'src/app.ts' });
+      expect(updated.active).toBe('terminal');
+      expect(updated.branchDiffTarget).toEqual({
+        base: 'main',
+        baseTouched: false,
+        commitHash: null,
+        selectedPath: 'src/app.ts',
+      });
+
+      // Writing the same values again is not a change.
+      expect(updateBranchDiff(updated, { selectedPath: 'src/app.ts' })).toBe(updated);
+      expect(updateBranchDiff(updated, {})).toBe(updated);
+    });
+
+    it('closes the branch diff tab and remembers its target', () => {
+      const opened = openBranchDiff(openWorkingDiff(EMPTY_CENTER_STATE), {
+        base: 'origin/main',
+        baseTouched: true,
+        selectedPath: 'src/a.ts',
+      });
+
+      const closed = closeCenterTab(opened, 'branch-diff');
+      expect(closed.active).toBe('terminal');
+      expect(closed.branchDiffOpen).toBe(false);
+      // The other tabs keep their payload and their open state.
+      expect(closed.diffOpen).toBe(true);
+      // The chosen base and file stay on the task for the next open.
+      expect(closed.branchDiffTarget).toEqual({
+        base: 'origin/main',
+        baseTouched: true,
+        commitHash: null,
+        selectedPath: 'src/a.ts',
+      });
+      expect(openBranchDiff(closed)).toMatchObject({
+        active: 'branch-diff',
+        branchDiffOpen: true,
+      });
+
+      // Closing it from another surface keeps that surface.
+      const elsewhere = closeCenterTab({ ...opened, active: 'diff' }, 'branch-diff');
+      expect(elsewhere.active).toBe('diff');
+      expect(elsewhere.branchDiffOpen).toBe(false);
+    });
+
+    it('activates the branch diff surface only while the tab is open', () => {
+      expect(activateCenterSurface(EMPTY_CENTER_STATE, 'branch-diff')).toBe(EMPTY_CENTER_STATE);
+
+      const opened = openBranchDiff(EMPTY_CENTER_STATE);
+      const onTerminal = activateCenterSurface(opened, 'terminal');
+      expect(onTerminal.active).toBe('terminal');
+      expect(activateCenterSurface(onTerminal, 'branch-diff').active).toBe('branch-diff');
+
+      const closed = closeCenterTab(opened, 'branch-diff');
+      expect(activateCenterSurface(closed, 'branch-diff')).toBe(closed);
     });
 
     it('opens a historical diff from the graph and returns to it', () => {
@@ -313,6 +409,8 @@ describe('center tabs', () => {
         selectionAnchorHash: null,
         fileTarget: null,
         conflictTarget: null,
+        branchDiffOpen: false,
+        branchDiffTarget: EMPTY_BRANCH_DIFF_TARGET,
       });
       expect(store.getTask('b').graphRef).toBe('nest/b');
       expect(store.getTask('b').diffOpen).toBe(false);
@@ -369,6 +467,50 @@ describe('center tabs', () => {
       store.closeCenterTab('a', 'conflict');
       expect(store.getTask('a')).toMatchObject({ active: 'terminal', conflictTarget: null });
       expect(store.getTask('b')).toMatchObject({ conflictTarget: { path: 'src/b.ts' } });
+    });
+
+    it('keeps one branch diff target per task', () => {
+      const store = makeStore();
+      store.openBranchDiff('a', { base: 'main', baseTouched: true });
+      store.openBranchDiff('b');
+      store.updateBranchDiff('a', { commitHash: 'abc123', selectedPath: 'src/a.ts' });
+
+      expect(store.getTask('a')).toMatchObject({
+        active: 'branch-diff',
+        branchDiffOpen: true,
+        branchDiffTarget: {
+          base: 'main',
+          baseTouched: true,
+          commitHash: 'abc123',
+          selectedPath: 'src/a.ts',
+        },
+      });
+      // Task B opens on the defaults and never sees task A's choices.
+      expect(store.getTask('b')).toMatchObject({
+        active: 'branch-diff',
+        branchDiffOpen: true,
+        branchDiffTarget: EMPTY_BRANCH_DIFF_TARGET,
+      });
+
+      store.closeCenterTab('a', 'branch-diff');
+      expect(store.getTask('a')).toMatchObject({ active: 'terminal', branchDiffOpen: false });
+      expect(store.getTask('a').branchDiffTarget.base).toBe('main');
+      expect(store.getTask('b').branchDiffOpen).toBe(true);
+    });
+
+    it('does not notify when the branch diff target does not change', () => {
+      const store = makeStore();
+      store.openBranchDiff('a', { base: 'main' });
+      let changes = 0;
+      store.subscribe(() => {
+        changes += 1;
+      });
+
+      store.updateBranchDiff('a', { base: 'main' });
+      store.updateBranchDiff('a', {});
+      expect(changes).toBe(0);
+      store.updateBranchDiff('a', { selectedPath: 'src/a.ts' });
+      expect(changes).toBe(1);
     });
 
     it('keeps the graph selection of each task apart', () => {
