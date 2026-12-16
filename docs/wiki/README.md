@@ -35,6 +35,7 @@ repository exists only after the wiki has one page:
 
    It clones the wiki repository, replaces its content with this folder (pages and images), commits and
    pushes to `master`.
+
 3. Check <https://github.com/SrgAleRin/Nest/wiki>: `Home` must be the landing page.
 
 The publisher needs Git credentials; on Windows the Credential Manager entry of `gh` works after
