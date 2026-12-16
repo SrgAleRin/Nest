@@ -106,6 +106,7 @@ function branches(patch: Partial<GitBranches> = {}): GitBranches {
     detached: false,
     unborn: false,
     baseRef: 'origin/main',
+    branchOrigin: { base: 'origin/main', source: 'default' },
     remotes: [{ name: 'origin', fetchUrl: 'D:/bare/origin.git', pushUrl: 'D:/bare/origin.git' }],
     local: [
       // The current branch is checked out in this very worktree: git reports the
@@ -342,7 +343,9 @@ describe('BranchesPanel tree and list', () => {
 
 describe('BranchesPanel interactions', () => {
   it('floats the sequencer banner and the note over the list instead of above it', () => {
-    const html = markup(BranchesPanelView(view({ operation: 'merge', conflicts: [], note: 'Nope' })));
+    const html = markup(
+      BranchesPanelView(view({ operation: 'merge', conflicts: [], note: 'Nope' })),
+    );
     const area = html.indexOf('class="branch-list-area"');
     const notices = html.indexOf('class="panel-notices branch-notices"');
     const list = html.indexOf('class="branch-list-scroll"');

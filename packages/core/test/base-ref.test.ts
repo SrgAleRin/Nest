@@ -142,6 +142,35 @@ describe('project default base', () => {
   });
 });
 
+describe('project base check', () => {
+  it('compares the stored default with the checked-out branch', async () => {
+    const repo = localRepo('project-check');
+    const db = openDatabase(path.join(tempRoot, 'project-check.db'));
+    migrate(db);
+    const projects = new ProjectService(db);
+    const { project } = await projects.add(repo);
+    expect(await projects.baseCheck(project.id)).toEqual({
+      defaultBaseRef: 'main',
+      mainBranch: 'main',
+      matches: true,
+    });
+
+    git(['checkout', '-b', 'feature'], repo);
+    expect(await projects.baseCheck(project.id)).toEqual({
+      defaultBaseRef: 'main',
+      mainBranch: 'feature',
+      matches: false,
+    });
+
+    projects.update(project.id, { defaultBaseRef: 'feature' });
+    expect((await projects.baseCheck(project.id)).matches).toBe(true);
+
+    projects.update(project.id, { defaultBaseRef: null });
+    expect((await projects.baseCheck(project.id)).matches).toBe(true);
+    db.close();
+  });
+});
+
 describe('tasks.create base ref', () => {
   let core: Core | null = null;
   let projectId = '';

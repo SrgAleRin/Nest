@@ -1,10 +1,12 @@
 import type {
+  BaseRefSource,
   BranchDiffRemoteStatus,
   DiffFile,
   GitBranchDiffFile,
   GitBranchDiffFileContent,
   GitBranchDiffSearchResult,
   GitBranchDiffSummary,
+  NestClient,
 } from '@nest/shared';
 import { shortHash } from './utils';
 
@@ -142,6 +144,33 @@ export function describeBranchRemoteNotice(
 
 function countOf(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+/** Short label of where the branch diff base came from, shown beside the picker. */
+export function branchBaseSourceLabel(source: BaseRefSource): string {
+  switch (source) {
+    case 'manual':
+      return 'manual';
+    case 'task':
+      return 'task base';
+    case 'explicit':
+      return 'picked';
+    case 'reflog':
+    case 'upstream':
+    case 'topology':
+    case 'default':
+      return 'from git';
+  }
+}
+
+/** Saves the picked base for the task and returns the target patch the tab applies. */
+export async function saveBranchDiffBase(
+  client: NestClient,
+  taskId: string,
+  base: string | null,
+): Promise<{ base: string | null; baseTouched: boolean }> {
+  const next = await client.invoke('git.setBranchDiffBase', { taskId, base });
+  return { base: next.base, baseTouched: next.base !== null };
 }
 
 /**

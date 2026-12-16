@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { HarnessProfile, NestClient, Project, TaskProgressStep } from '@nest/shared';
-import { NewTaskDialog } from './NewTaskDialog';
+import type {
+  HarnessProfile,
+  NestClient,
+  Project,
+  ProjectBaseCheck,
+  TaskProgressStep,
+} from '@nest/shared';
+import { NewTaskBaseMismatch, NewTaskDialog } from './NewTaskDialog';
 
 /**
  * The dialog as markup: the separate folder name, branch name and worktree
@@ -12,9 +18,13 @@ import { NewTaskDialog } from './NewTaskDialog';
  */
 
 // The dialog only talks to the client from effects and handlers, and static
-// markup runs neither.
+// markup runs neither. `projects.baseCheck` answers anyway, so the stub stays a
+// full client once the notice gets a DOM-based test.
 const client = {
-  invoke: () => new Promise(() => {}),
+  invoke: (method: string) =>
+    method === 'projects.baseCheck'
+      ? Promise.resolve({ defaultBaseRef: 'origin/main', mainBranch: 'main', matches: true })
+      : new Promise(() => {}),
   on: () => () => {},
 } as unknown as NestClient;
 
@@ -189,5 +199,35 @@ describe('new task dialog', () => {
   it('marks the form busy only while a creation runs', () => {
     expect(renderBusy('worktree')).toContain('aria-busy="true"');
     expect(render()).toContain('aria-busy="false"');
+  });
+});
+
+/**
+ * The renderer tests run in a node environment: no DOM, so the effect that
+ * reads `projects.baseCheck` never runs in static markup. The notice is checked
+ * as markup of the component the dialog places under the base branch field.
+ */
+describe('new task dialog base mismatch', () => {
+  const mismatch: ProjectBaseCheck = {
+    defaultBaseRef: 'origin/main',
+    mainBranch: 'develop',
+    matches: false,
+  };
+
+  it('warns that the project default differs from the main checkout branch', () => {
+    const markup = renderToStaticMarkup(<NewTaskBaseMismatch check={mismatch} />);
+
+    expect(markup).toContain('data-testid="new-task-base-mismatch"');
+    expect(markup).toContain('role="status"');
+    expect(markup).toContain('Project default <code>origin/main</code>');
+    expect(markup).toContain('branch <code>develop</code>.');
+  });
+
+  it('stays quiet when the project default matches the main checkout', () => {
+    expect(
+      renderToStaticMarkup(<NewTaskBaseMismatch check={{ ...mismatch, matches: true }} />),
+    ).toBe('');
+    expect(renderToStaticMarkup(<NewTaskBaseMismatch check={null} />)).toBe('');
+    expect(render()).not.toContain('new-task-base-mismatch');
   });
 });

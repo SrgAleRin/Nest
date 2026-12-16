@@ -272,6 +272,7 @@ describe('branch diff params', () => {
   const baseSummary = {
     base: 'main',
     resolvedBaseName: 'main',
+    baseSource: 'topology' as const,
     baseRemoteStatus: null,
     headLabel: 'feature',
     mergeBase: null,
@@ -290,9 +291,7 @@ describe('branch diff params', () => {
     expect(
       rpcMethods['git.branchDiffSummary'].params.parse({ taskId, base: null }).base,
     ).toBeNull();
-    expect(() =>
-      rpcMethods['git.branchDiffSummary'].params.parse({ taskId, base: '' }),
-    ).toThrow();
+    expect(() => rpcMethods['git.branchDiffSummary'].params.parse({ taskId, base: '' })).toThrow();
   });
 
   it('requires base and path for one file, with an optional oldPath', () => {
@@ -329,6 +328,41 @@ describe('branch diff params', () => {
     expect(result.parse(baseSummary).base).toBe('main');
     expect(() => result.parse({ ...baseSummary, files: [{ path: 'a.ts' }] })).toThrow();
     const { base: _base, ...incomplete } = baseSummary;
+    expect(() => result.parse(incomplete)).toThrow();
+  });
+
+  it('accepts a null or non-empty base for setBranchDiffBase', () => {
+    const params = rpcMethods['git.setBranchDiffBase'].params;
+    expect(params.parse({ taskId, base: null })).toEqual({ taskId, base: null });
+    expect(params.parse({ taskId, base: 'develop' })).toEqual({ taskId, base: 'develop' });
+  });
+
+  it('rejects an empty base and a missing taskId', () => {
+    const params = rpcMethods['git.setBranchDiffBase'].params;
+    expect(() => params.parse({ taskId, base: '' })).toThrow();
+    expect(() => params.parse({ base: 'main' })).toThrow();
+  });
+
+  it('parses a null or named base and rejects an empty one', () => {
+    const result = rpcMethods['git.setBranchDiffBase'].result;
+    expect(result.parse({ base: null })).toEqual({ base: null });
+    expect(result.parse({ base: 'develop' })).toEqual({ base: 'develop' });
+    expect(() => result.parse({ base: '' })).toThrow();
+  });
+});
+
+describe('projects.baseCheck params', () => {
+  it('accepts a projectId and rejects an empty one', () => {
+    const params = rpcMethods['projects.baseCheck'].params;
+    expect(params.parse({ projectId })).toEqual({ projectId });
+    expect(() => params.parse({ projectId: '' })).toThrow();
+  });
+
+  it('parses a result and rejects one without matches', () => {
+    const result = rpcMethods['projects.baseCheck'].result;
+    const check = { defaultBaseRef: 'origin/main', mainBranch: 'develop', matches: false };
+    expect(result.parse(check)).toEqual(check);
+    const { matches: _matches, ...incomplete } = check;
     expect(() => result.parse(incomplete)).toThrow();
   });
 });

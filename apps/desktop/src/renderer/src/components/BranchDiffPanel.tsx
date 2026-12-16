@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from 'react';
 import type {
+  BaseRefSource,
   DiffFile,
   DiffFileStatus,
   DiffHunk,
@@ -26,6 +27,7 @@ import type {
 import { EmptyState, ErrorState } from '@nest/ui';
 import {
   adjacentBranchDiffFile,
+  branchBaseSourceLabel,
   branchDiffAskLabel,
   branchDiffCacheKey,
   branchDiffHeadLabel,
@@ -37,6 +39,7 @@ import {
   describeBranchRemoteNotice,
   filterBranchDiffFiles,
   pickInitialBranchDiffFile,
+  saveBranchDiffBase,
   type BranchDiffRemoteNotice,
 } from '../branchDiff';
 import {
@@ -202,6 +205,23 @@ export function BranchDiffPanel({
 
   /** A manual reload drops the cached answers of the task and re-asks git. */
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  /** Saves the picked base for this task; null clears it back to the git default. */
+  const applyBasePick = useCallback(
+    (base: string | null): void => {
+      if (taskId === null) return;
+      void saveBranchDiffBase(client, taskId, base).then(
+        (patch) => {
+          cache.clearTask(taskId);
+          applyTarget(patch);
+          setReloadNonce((nonce) => nonce + 1);
+        },
+        (error: unknown) => onNotify('error', errorMessage(error)),
+      );
+    },
+    [applyTarget, cache, client, onNotify, taskId],
+  );
+
   const refreshAll = useCallback((): void => {
     if (taskId !== null) cache.clearTask(taskId);
     setReloadNonce((nonce) => nonce + 1);
@@ -673,6 +693,7 @@ export function BranchDiffPanel({
       branchesRemote={remoteNames}
       pickerValue={pickerValue}
       pickerExtra={pickerExtra}
+      baseSource={summary?.baseSource ?? null}
       remoteNotice={remoteNotice}
       filter={filter}
       searchOpen={searchOpen}
@@ -693,7 +714,8 @@ export function BranchDiffPanel({
       onNotify={onNotify}
       onOpenFile={onOpenFile}
       onPickScope={(commitHash) => applyTarget({ commitHash })}
-      onPickBase={(base) => applyTarget({ base, baseTouched: true })}
+      onPickBase={(base) => applyBasePick(base)}
+      onResetBase={() => applyBasePick(null)}
       onFetch={fetchRemote}
       onRefresh={refreshAll}
       onFilterChange={setFilter}
@@ -772,6 +794,8 @@ export interface BranchDiffViewProps {
   pickerValue: string;
   /** Refs that are no longer in the branch list but stay pickable. */
   pickerExtra: readonly string[];
+  /** Where the shown base came from, or `null` before the summary arrives. */
+  baseSource: BaseRefSource | null;
   remoteNotice: BranchDiffRemoteNotice | null;
   filter: string;
   searchOpen: boolean;
@@ -793,6 +817,7 @@ export interface BranchDiffViewProps {
   onOpenFile?: (target: FilePreviewTarget) => void;
   onPickScope: (commitHash: string | null) => void;
   onPickBase: (base: string) => void;
+  onResetBase: () => void;
   onFetch: () => void;
   onRefresh: () => void;
   onFilterChange: (value: string) => void;
@@ -827,6 +852,7 @@ export function BranchDiffView({
   branchesRemote,
   pickerValue,
   pickerExtra,
+  baseSource,
   remoteNotice,
   filter,
   searchOpen,
@@ -848,6 +874,7 @@ export function BranchDiffView({
   onOpenFile,
   onPickScope,
   onPickBase,
+  onResetBase,
   onFetch,
   onRefresh,
   onFilterChange,
@@ -1147,6 +1174,26 @@ export function BranchDiffView({
                   extra={pickerExtra}
                   onPick={onPickBase}
                 />
+                {baseSource !== null ? (
+                  <span
+                    className="branch-diff-base-source"
+                    data-testid="branch-diff-base-source"
+                    title={baseSource}
+                  >
+                    {branchBaseSourceLabel(baseSource)}
+                  </span>
+                ) : null}
+                {baseSource === 'manual' || baseSource === 'explicit' ? (
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    data-testid="branch-diff-reset-base"
+                    title="Use the base git resolves for this branch"
+                    onClick={onResetBase}
+                  >
+                    Auto
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="mini-btn"

@@ -339,7 +339,9 @@ describe('rebase', () => {
     expect((await failure(core!.git.rebase(box.taskId, 'main'))).code).toBe('detached_head');
 
     git(['checkout', 'feature'], box.repo);
-    expect((await failure(core!.git.rebase(box.taskId, 'no-such-branch'))).code).toBe('ref_missing');
+    expect((await failure(core!.git.rebase(box.taskId, 'no-such-branch'))).code).toBe(
+      'ref_missing',
+    );
   });
 });
 
@@ -528,25 +530,73 @@ describe('resolveBranchDiffBase', () => {
     // `origin/feature` is the branch itself, so the base is the repository
     // default; comparing with the push upstream would always show nothing.
     expect(summary.base).toBe('origin/main');
+    expect(summary.baseSource).toBe('topology');
     expect(summary.ahead).toBe(1);
     expect(summary.files.map((file) => file.path)).toEqual(['feature.txt']);
   });
 
-  it('prefers the task base ref, then the project default', async () => {
+  it('prefers the task base ref; the project default never wins over git', async () => {
     const box = await sandbox('branch-diff-base-task');
-    git(['checkout', '-b', 'feature'], box.repo);
+    git(['branch', 'develop', 'main'], box.repo);
+    git(['checkout', '-b', 'feature', 'develop'], box.repo);
 
     const task = await core!.tasks.create({
       projectId: box.projectId,
       title: 'Base priority',
       baseRef: 'main',
     });
-    expect((await core!.git.branchDiffSummary(task.id)).base).toBe('main');
+    const fromTask = await core!.git.branchDiffSummary(task.id);
+    expect(fromTask.base).toBe('main');
+    expect(fromTask.baseSource).toBe('task');
 
-    // A checkout task has no base ref of its own, so the project default wins.
+    // A checkout task has no base ref of its own, so git decides: `feature` was
+    // cut from `develop`, and the project default cannot override that.
+    core!.projects.update(box.projectId, { defaultBaseRef: 'main' });
+    const checkout = await core!.git.branchDiffSummary(box.taskId);
+    expect(checkout.base).toBe('develop');
+    expect(checkout.baseSource).toBe('reflog');
+    expect(checkout.base).not.toBe('main');
+  });
+
+  it('prefers a saved override over the git-resolved base', async () => {
+    const box = await sandbox('branch-diff-base-manual');
     git(['branch', 'develop', 'main'], box.repo);
-    core!.projects.update(box.projectId, { defaultBaseRef: 'develop' });
-    expect((await core!.git.branchDiffSummary(box.taskId)).base).toBe('develop');
+    git(['checkout', '-b', 'feature', 'develop'], box.repo);
+
+    expect(await core!.git.setBranchDiffBase(box.taskId, 'develop')).toEqual({ base: 'develop' });
+    const manual = await core!.git.branchDiffSummary(box.taskId);
+    expect(manual.base).toBe('develop');
+    expect(manual.baseSource).toBe('manual');
+
+    const explicit = await core!.git.branchDiffSummary(box.taskId, { base: 'main' });
+    expect(explicit.base).toBe('main');
+    expect(explicit.baseSource).toBe('explicit');
+
+    expect(await core!.git.setBranchDiffBase(box.taskId, null)).toEqual({ base: null });
+    const fromGit = await core!.git.branchDiffSummary(box.taskId);
+    expect(fromGit.base).toBe('develop');
+    expect(fromGit.baseSource).toBe('reflog');
+
+    await expect(core!.git.setBranchDiffBase(box.taskId, 'nope')).rejects.toMatchObject({
+      code: 'ref_missing',
+    });
+  });
+
+  it('reports the repository default in baseRef and the resolved branch origin', async () => {
+    const box = await pushedSandbox('branch-diff-base-branches');
+    core!.projects.update(box.projectId, { defaultBaseRef: null });
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'feature.txt'), 'feature\n', 'utf8');
+    commit(box.repo, 'feature work');
+    git(['push', '-u', 'origin', 'feature'], box.repo);
+
+    const branches = await core!.git.branches(box.taskId);
+
+    expect(branches.local.find((branch) => branch.name === 'feature')?.upstream).toBe(
+      'origin/feature',
+    );
+    expect(branches.baseRef).toBe('origin/main');
+    expect(branches.branchOrigin.base).toBe('origin/main');
   });
 
   it('falls back to the only local branch when nothing else resolves', async () => {
@@ -749,9 +799,7 @@ describe('branchDiffSummary', () => {
 
     expect(summary.files.map((file) => file.path)).toEqual(['base.txt']);
     expect(summary.uncommittedCount).toBe(1);
-    expect(summary.uncommittedCount).toBe(
-      summary.files.filter((file) => file.uncommitted).length,
-    );
+    expect(summary.uncommittedCount).toBe(summary.files.filter((file) => file.uncommitted).length);
     expect(summary.totalFiles).toBe(1);
   });
 

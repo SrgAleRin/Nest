@@ -113,6 +113,7 @@ const BRANCHES: GitBranches = {
   detached: false,
   unborn: false,
   baseRef: 'origin/main',
+  branchOrigin: { base: 'origin/main', source: 'default' },
   remotes: [],
   local: [
     {

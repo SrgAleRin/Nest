@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { BranchDiffRemoteStatus, GitBranchDiffFile } from '@nest/shared';
+import type { BranchDiffRemoteStatus, GitBranchDiffFile, NestClient } from '@nest/shared';
 import {
   adjacentBranchDiffFile,
+  branchBaseSourceLabel,
   branchDiffAskLabel,
   branchDiffCacheKey,
   branchDiffPatchPlan,
@@ -14,6 +15,7 @@ import {
   describeBranchRemoteNotice,
   filterBranchDiffFiles,
   pickInitialBranchDiffFile,
+  saveBranchDiffBase,
 } from './branchDiff';
 
 function file(path: string, patch: Partial<GitBranchDiffFile> = {}): GitBranchDiffFile {
@@ -133,6 +135,62 @@ describe('describeBranchRemoteNotice', () => {
     expect(notice?.label).toBe('Upstream gone');
     expect(notice?.detail).toContain('no longer exists');
     expect(notice?.switchTarget).toBe(null);
+  });
+});
+
+describe('branchBaseSourceLabel', () => {
+  it('names a manual override and a base recorded on the task', () => {
+    expect(branchBaseSourceLabel('manual')).toBe('manual');
+    expect(branchBaseSourceLabel('task')).toBe('task base');
+  });
+
+  it('names a base the caller picked explicitly', () => {
+    expect(branchBaseSourceLabel('explicit')).toBe('picked');
+  });
+
+  it('groups every base git resolved under one label', () => {
+    expect(branchBaseSourceLabel('reflog')).toBe('from git');
+    expect(branchBaseSourceLabel('upstream')).toBe('from git');
+    expect(branchBaseSourceLabel('topology')).toBe('from git');
+    expect(branchBaseSourceLabel('default')).toBe('from git');
+  });
+});
+
+describe('saveBranchDiffBase', () => {
+  function stubClient(
+    invoke: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  ): NestClient {
+    return { invoke, on: () => () => undefined } as unknown as NestClient;
+  }
+
+  it('saves a picked base and marks the target as touched', async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const client = stubClient(async (method, params) => {
+      calls.push({ method, params });
+      return { base: 'develop' };
+    });
+    await expect(saveBranchDiffBase(client, 'task-a', 'develop')).resolves.toEqual({
+      base: 'develop',
+      baseTouched: true,
+    });
+    expect(calls).toEqual([
+      { method: 'git.setBranchDiffBase', params: { taskId: 'task-a', base: 'develop' } },
+    ]);
+  });
+
+  it('clears the saved base without marking the target as touched', async () => {
+    const client = stubClient(async () => ({ base: null }));
+    await expect(saveBranchDiffBase(client, 'task-a', null)).resolves.toEqual({
+      base: null,
+      baseTouched: false,
+    });
+  });
+
+  it('passes a rejected invoke through', async () => {
+    const client = stubClient(async () => {
+      throw new Error('ref_missing');
+    });
+    await expect(saveBranchDiffBase(client, 'task-a', 'gone')).rejects.toThrow('ref_missing');
   });
 });
 

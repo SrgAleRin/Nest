@@ -12072,6 +12072,22 @@ button.status-plugin-item:hover {
   min-width: 0;
 }
 
+.branch-diff-base-source {
+  flex: 0 0 auto;
+  align-self: flex-end;
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--dim);
+  font: calc(10.5px * var(--text-scale)) var(--mono);
+  white-space: nowrap;
+}
+
+.project-base-mismatch {
+  color: var(--amber);
+  font-size: calc(11px * var(--text-scale));
+}
+
 .branch-diff-refresh {
   flex: 0 0 auto;
   padding: 4px 6px;

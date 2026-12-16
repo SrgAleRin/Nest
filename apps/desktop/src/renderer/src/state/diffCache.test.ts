@@ -81,6 +81,7 @@ function branchSummary(base = 'main'): GitBranchDiffSummary {
   return {
     base,
     resolvedBaseName: base,
+    baseSource: 'topology',
     baseRemoteStatus: null,
     headLabel: 'feature',
     mergeBase: null,

@@ -1364,6 +1364,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
 
       {projectSettingsTarget ? (
         <ProjectSettingsDialog
+          client={client}
           project={projectSettingsTarget}
           busy={projectSettingsBusy}
           error={projectSettingsError}

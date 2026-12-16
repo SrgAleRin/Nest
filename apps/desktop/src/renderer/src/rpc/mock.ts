@@ -949,6 +949,8 @@ export function createMockClient(): NestClient {
     detached: false,
     unborn: false,
     baseRef: 'origin/main',
+    // Same fixture data as `baseRef`: the mock checkout is cut from the default base.
+    branchOrigin: { base: 'origin/main', source: 'topology' },
     remotes: [
       {
         name: 'origin',
@@ -1639,6 +1641,19 @@ export function createMockClient(): NestClient {
         emit({ type: 'project:updated', project: { ...project } });
         return { ...project };
       }
+      case 'projects.baseCheck': {
+        const project = projects.find((candidate) => candidate.id === params.projectId);
+        if (!project) return { defaultBaseRef: null, mainBranch: null, matches: true };
+        const mainBranch = 'main';
+        return {
+          defaultBaseRef: project.defaultBaseRef,
+          mainBranch,
+          matches:
+            project.defaultBaseRef === null ||
+            project.defaultBaseRef === mainBranch ||
+            project.defaultBaseRef === `origin/${mainBranch}`,
+        };
+      }
       case 'projects.reorder': {
         (params.projectIds as string[]).forEach((projectId, index) => {
           const project = projects.find((candidate) => candidate.id === projectId);
@@ -2217,6 +2232,7 @@ export function createMockClient(): NestClient {
         return {
           base,
           resolvedBaseName: 'origin/main',
+          baseSource: params.base === undefined ? ('topology' as const) : ('explicit' as const),
           baseRemoteStatus: null,
           headLabel: branches.current ?? 'HEAD',
           mergeBase: commits[1]!.hash,
@@ -2230,6 +2246,8 @@ export function createMockClient(): NestClient {
           truncated: false,
         };
       }
+      case 'git.setBranchDiffBase':
+        return { base: params.base ? String(params.base) : null };
       case 'git.branchDiffFile': {
         const path = String(params.path);
         const commitHash = params.commitHash ? String(params.commitHash) : null;

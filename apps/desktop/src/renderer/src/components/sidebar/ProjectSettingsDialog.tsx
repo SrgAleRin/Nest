@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { Project } from '@nest/shared';
+import type { ReactElement } from 'react';
+import type { NestClient, Project, ProjectBaseCheck } from '@nest/shared';
 
 export interface ProjectSettingsPatch {
   name: string;
@@ -9,12 +10,56 @@ export interface ProjectSettingsPatch {
 
 interface ProjectSettingsDialogProps {
   project: Project;
+  /**
+   * Used to read the project base check on open. Optional: a caller that does
+   * not pass it gets the dialog without the mismatch marker.
+   */
+  client?: NestClient;
   /** The save is running: the buttons say so and cannot repeat. */
   busy?: boolean;
   /** Why the last save failed, shown inside the dialog. */
   error?: string | null;
   onSave: (patch: ProjectSettingsPatch) => void;
   onCancel: () => void;
+}
+
+interface ProjectBaseMismatchProps {
+  /** Result of `projects.baseCheck`; null until it arrives or when there is no client. */
+  check: ProjectBaseCheck | null;
+  busy?: boolean;
+  /** Puts the main checkout branch into the default base ref input. */
+  onUseMain: (branch: string) => void;
+}
+
+/**
+ * Marker inside the "Default base ref" field when the stored base does not name
+ * the branch the main checkout is on. It only draws the notice: the dialog owns
+ * the input state and the lookup, so nothing is submitted from here.
+ */
+export function ProjectBaseMismatch({
+  check,
+  busy = false,
+  onUseMain,
+}: ProjectBaseMismatchProps): ReactElement | null {
+  if (check === null || check.matches || check.mainBranch === null) return null;
+  const mainBranch = check.mainBranch;
+  return (
+    <>
+      <span className="project-base-mismatch" data-testid="project-base-mismatch" role="status">
+        Main checkout is on <code>{mainBranch}</code>, not{' '}
+        <code>{check.defaultBaseRef ?? '—'}</code>.
+      </span>
+      <button
+        type="button"
+        className="mini-btn"
+        data-testid="project-base-use-main"
+        disabled={busy}
+        onClick={() => onUseMain(mainBranch)}
+      >
+        Use {mainBranch}
+      </button>
+    </>
+  );
 }
 
 /**
@@ -24,6 +69,7 @@ interface ProjectSettingsDialogProps {
  */
 export function ProjectSettingsDialog({
   project,
+  client,
   busy = false,
   error = null,
   onSave,
@@ -37,11 +83,31 @@ export function ProjectSettingsDialog({
   const [name, setName] = useState(project.name);
   const [defaultBaseRef, setDefaultBaseRef] = useState(project.defaultBaseRef ?? '');
   const [setupScript, setSetupScript] = useState(project.setupScript ?? '');
+  const [baseCheck, setBaseCheck] = useState<ProjectBaseCheck | null>(null);
 
   useEffect(() => {
     nameRef.current?.focus();
     nameRef.current?.select();
   }, []);
+
+  // A failed check only hides the marker: the dialog stays usable, and callers
+  // that do not pass a client never ask for one.
+  useEffect(() => {
+    if (!client) {
+      setBaseCheck(null);
+      return;
+    }
+    let cancelled = false;
+    void client.invoke('projects.baseCheck', { projectId: project.id }).then(
+      (result) => {
+        if (!cancelled) setBaseCheck(result);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [client, project.id]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent): void {
@@ -118,6 +184,7 @@ export function ProjectSettingsDialog({
             onChange={(event) => setDefaultBaseRef(event.target.value)}
           />
           <em>New worktrees branch from this ref. Leave empty to use the resolved default.</em>
+          <ProjectBaseMismatch check={baseCheck} busy={busy} onUseMain={setDefaultBaseRef} />
         </label>
 
         <label className="field" htmlFor={setupId}>

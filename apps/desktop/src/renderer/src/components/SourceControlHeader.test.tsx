@@ -55,6 +55,7 @@ function branches(patch: Partial<GitBranches> = {}): GitBranches {
     detached: false,
     unborn: false,
     baseRef: 'origin/main',
+    branchOrigin: { base: 'origin/main', source: 'default' },
     remotes: [{ name: 'origin', fetchUrl: 'D:/bare/origin.git', pushUrl: 'D:/bare/origin.git' }],
     local: [],
     remote: [],

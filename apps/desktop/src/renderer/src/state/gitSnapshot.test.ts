@@ -47,6 +47,7 @@ function branches(current: string): GitBranches {
     detached: false,
     unborn: false,
     baseRef: 'main',
+    branchOrigin: { base: 'main', source: 'default' },
     remotes: [],
     local: [],
     remote: [],

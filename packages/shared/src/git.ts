@@ -366,14 +366,41 @@ export const GitRemoteSchema = z.object({
 });
 export type GitRemote = z.infer<typeof GitRemoteSchema>;
 
+/**
+ * Where the base ref of a branch diff came from, in order of trust: a base the
+ * user saved for the task, the base recorded when the task was created, the
+ * branch reflog, a configured upstream, the closest ancestor branch found by
+ * topology, and the repository default. `explicit` only appears in a diff
+ * summary whose caller passed a base in the request.
+ */
+export const BaseRefSourceSchema = z.enum([
+  'manual',
+  'task',
+  'reflog',
+  'upstream',
+  'topology',
+  'default',
+  'explicit',
+]);
+export type BaseRefSource = z.infer<typeof BaseRefSourceSchema>;
+
+/** The branch the current checkout was cut from, resolved from git. */
+export const BranchOriginSchema = z.object({
+  base: z.string().nullable(),
+  source: BaseRefSourceSchema,
+});
+export type BranchOrigin = z.infer<typeof BranchOriginSchema>;
+
 export const GitBranchesSchema = z.object({
   /** Current branch, null in detached HEAD. */
   current: z.string().nullable(),
   detached: z.boolean(),
   /** Repository has no commits yet. */
   unborn: z.boolean(),
-  /** Ref the current branch is compared against by default. */
+  /** Repository default base ref: origin/HEAD, origin/main|master or the first branch. */
   baseRef: z.string().nullable(),
+  /** Branch the current checkout was cut from, resolved from git rather than settings. */
+  branchOrigin: BranchOriginSchema,
   remotes: z.array(GitRemoteSchema),
   local: z.array(GitBranchSchema),
   remote: z.array(GitBranchSchema),
@@ -436,6 +463,8 @@ export const GitBranchDiffSummarySchema = z.object({
   base: z.string().nullable(),
   /** Default base hint for the UI when the caller did not pass one. */
   resolvedBaseName: z.string().nullable(),
+  /** Where `base` came from; `explicit` when the caller passed a base. */
+  baseSource: BaseRefSourceSchema,
   baseRemoteStatus: BranchDiffRemoteStatusSchema.nullable(),
   /** Current branch name, or `HEAD` in a detached checkout. */
   headLabel: z.string(),

@@ -31,6 +31,7 @@ function branches(overrides: Partial<GitBranches> = {}): GitBranches {
     detached: false,
     unborn: false,
     baseRef: 'main',
+    branchOrigin: { base: 'main', source: 'default' },
     remotes: [
       { name: 'origin', fetchUrl: 'git@example.com:a/b.git', pushUrl: 'git@example.com:a/b.git' },
     ],

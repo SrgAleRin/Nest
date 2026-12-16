@@ -7,6 +7,7 @@ import {
   CommentBulkActionSchema,
   CommentScopeSchema,
   HarnessProfileSchema,
+  ProjectBaseCheckSchema,
   ProjectDiscoveryResultSchema,
   ProjectImportResultSchema,
   ProjectRootSchema,
@@ -162,6 +163,7 @@ export const rpcMethods = {
     }),
     result: ProjectSchema,
   },
+  'projects.baseCheck': { params: z.object({ projectId: id }), result: ProjectBaseCheckSchema },
   'projects.reorder': {
     params: z.object({ projectIds: z.array(id) }),
     result: z.void(),
@@ -405,6 +407,12 @@ export const rpcMethods = {
       commitHash: z.string().min(1).max(250).optional(),
     }),
     result: GitBranchDiffSummarySchema,
+  },
+
+  /** Save or clear the base the user picked for this task's branch diff. */
+  'git.setBranchDiffBase': {
+    params: z.object({ taskId: id, base: z.string().min(1).max(250).nullable() }),
+    result: z.object({ base: z.string().min(1).nullable() }),
   },
 
   'git.branchDiffFile': {

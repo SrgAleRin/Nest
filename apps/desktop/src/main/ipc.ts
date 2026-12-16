@@ -106,6 +106,8 @@ export function registerIpc(context: IpcContext): void {
     'projects.update': ({ projectId, name, setupScript, defaultBaseRef, hidden }) =>
       core.projects.update(projectId, { name, setupScript, defaultBaseRef, hidden }),
 
+    'projects.baseCheck': ({ projectId }) => core.projects.baseCheck(projectId),
+
     'projects.reorder': ({ projectIds }) => core.projects.reorder(projectIds),
 
     'projects.discover': ({ path }) => core.projects.discover(path),
@@ -231,6 +233,8 @@ export function registerIpc(context: IpcContext): void {
 
     'git.branchDiffSummary': ({ taskId, base, commitHash }) =>
       core.git.branchDiffSummary(taskId, { base, commitHash }),
+
+    'git.setBranchDiffBase': ({ taskId, base }) => core.git.setBranchDiffBase(taskId, base),
 
     'git.branchDiffFile': ({ taskId, base, path, oldPath, commitHash }) =>
       core.git.branchDiffFile(taskId, { base, path, oldPath, commitHash }),

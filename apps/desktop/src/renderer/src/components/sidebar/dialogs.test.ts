@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { GitFile, GitStatus, Project, Task } from '@nest/shared';
+import { createElement, isValidElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { GitFile, GitStatus, NestClient, Project, ProjectBaseCheck, Task } from '@nest/shared';
 import { readDeleteStatus, summarizeDeleteRisk } from './DeleteTaskDialog';
 import { filterArchivedTasks } from './ArchivedTasksDrawer';
+import { ProjectBaseMismatch, ProjectSettingsDialog } from './ProjectSettingsDialog';
 
 function project(overrides: Partial<Project> = {}): Project {
   return {
@@ -206,5 +210,114 @@ describe('filterArchivedTasks', () => {
 
   it('ignores a task whose project is missing from the list', () => {
     expect(filterArchivedTasks([archived[0]!], [], 'nest')).toEqual([archived[0]]);
+  });
+});
+
+/**
+ * The renderer tests run in a node environment: no DOM, so effects of the
+ * dialog never run and the base check cannot arrive in static markup. The
+ * marker is therefore checked as markup and as the handler its button carries,
+ * the way `BranchDiffView` is checked for the git panel.
+ */
+const mismatch: ProjectBaseCheck = {
+  defaultBaseRef: 'origin/main',
+  mainBranch: 'develop',
+  matches: false,
+};
+
+/** A client whose base check answers with the given result. */
+function baseCheckClient(check: ProjectBaseCheck): NestClient {
+  return {
+    invoke: (method: string) =>
+      method === 'projects.baseCheck' ? Promise.resolve(check) : Promise.resolve(undefined),
+    on: () => () => {},
+  } as unknown as NestClient;
+}
+
+/** The element carrying a `data-testid`, found in a rendered tree without a DOM. */
+function byTestId(node: ReactNode, testId: string): ReactElement<Record<string, unknown>> | null {
+  if (Array.isArray(node)) {
+    for (const child of node as ReactNode[]) {
+      const found = byTestId(child, testId);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!isValidElement(node)) return null;
+  const props = node.props as Record<string, unknown>;
+  if (props['data-testid'] === testId) return node as ReactElement<Record<string, unknown>>;
+  return byTestId(props['children'] as ReactNode, testId);
+}
+
+describe('ProjectSettingsDialog base mismatch', () => {
+  it('marks a main checkout branch that differs from the default base ref', () => {
+    const markup = renderToStaticMarkup(
+      createElement(ProjectBaseMismatch, {
+        check: mismatch,
+        busy: false,
+        onUseMain: () => undefined,
+      }),
+    );
+
+    expect(markup).toContain('data-testid="project-base-mismatch"');
+    expect(markup).toContain('role="status"');
+    expect(markup).toContain('Main checkout is on <code>develop</code>');
+    expect(markup).toContain('<code>origin/main</code>');
+    expect(markup).toContain('data-testid="project-base-use-main"');
+    expect(markup).toContain('Use develop');
+    expect(markup).not.toContain('disabled');
+  });
+
+  it('fills the default base ref input with the main checkout branch when used', () => {
+    const setDefaultBaseRef = vi.fn();
+    const tree = ProjectBaseMismatch({
+      check: mismatch,
+      busy: false,
+      onUseMain: setDefaultBaseRef,
+    });
+    const button = byTestId(tree, 'project-base-use-main');
+
+    expect(button).not.toBeNull();
+    (button?.props['onClick'] as () => void)();
+    expect(setDefaultBaseRef).toHaveBeenCalledWith('develop');
+  });
+
+  it('disables the button while a save runs', () => {
+    const markup = renderToStaticMarkup(
+      createElement(ProjectBaseMismatch, {
+        check: mismatch,
+        busy: true,
+        onUseMain: () => undefined,
+      }),
+    );
+
+    expect(markup).toContain('data-testid="project-base-use-main"');
+    expect(markup).toContain('disabled=""');
+  });
+
+  it('renders no marker when the default base ref names the main checkout branch', () => {
+    const markup = renderToStaticMarkup(
+      createElement(ProjectBaseMismatch, {
+        check: { ...mismatch, matches: true },
+        busy: false,
+        onUseMain: () => undefined,
+      }),
+    );
+
+    expect(markup).toBe('');
+  });
+
+  it('leaves the dialog usable with a client and without an answered check', () => {
+    const markup = renderToStaticMarkup(
+      createElement(ProjectSettingsDialog, {
+        project: project(),
+        client: baseCheckClient(mismatch),
+        onSave: () => undefined,
+        onCancel: () => undefined,
+      }),
+    );
+
+    expect(markup).toContain('Default base ref');
+    expect(markup).not.toContain('project-base-mismatch');
   });
 });

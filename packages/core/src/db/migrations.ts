@@ -424,4 +424,13 @@ export const migrations: Migration[] = [
         ADD COLUMN scope TEXT NOT NULL DEFAULT 'line' CHECK (scope IN ('line', 'file'));
     `,
   },
+  {
+    id: 24,
+    name: 'task_base_override',
+    sql: `
+      -- Base the user picked for this task's branch diff; NULL keeps the
+      -- base resolved from git for the branch.
+      ALTER TABLE tasks ADD COLUMN base_override TEXT;
+    `,
+  },
 ];

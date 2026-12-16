@@ -8,7 +8,9 @@ import {
   MAX_DIFF_EDIT_BYTES,
 } from '@nest/shared';
 import type {
+  BaseRefSource,
   BranchDiffRemoteStatus,
+  BranchOrigin,
   ConflictReadResult,
   ConflictSaveResult,
   ConflictSnapshotRef,
@@ -71,6 +73,7 @@ import { assertRef } from '../git/refs.js';
 import { resolveInsideWorkspace } from '../paths.js';
 import { sidesFor } from '../git/sides.js';
 import { parseStatus, type StatusFile } from '../git/status.js';
+import { resolveBranchOrigin } from '../git/branch-origin.js';
 import { readConflict, saveConflict, stageConflict, detectOperation } from '../git/conflicts.js';
 import { analyzeDrop, recoveryRefName, restoreCommand, runDropRebase } from '../git/drop.js';
 import type { TaskService } from './tasks.js';
@@ -434,15 +437,12 @@ export class GitService {
   }
 
   /**
-   * Ref the task base mode compares against: the recorded branch point of a
-   * worktree task, else the compare default. A checkout on its own base branch
-   * would otherwise diff against itself, so HEAD is used and labelled instead.
+   * Ref the task base mode compares against: the base resolved for the branch
+   * (saved override, recorded task base, then git). A checkout on its own base
+   * branch would otherwise diff against itself, so HEAD is used and labelled
+   * instead.
    */
   private async resolveDiffBase(cwd: string, task: Task): Promise<string> {
-    if (task.baseRef) {
-      await assertRevision(cwd, task.baseRef, 'task base ref');
-      return task.baseRef;
-    }
     if (!(await hasHead(cwd))) {
       throw new NestError(
         'no_head',
@@ -450,8 +450,13 @@ export class GitService {
       );
     }
     const branches = await this.branches(task.id);
-    const base = branches.baseRef;
-    return !base || base === branches.current ? 'HEAD' : base;
+    const origin = await this.resolveTaskBranchOrigin(
+      cwd,
+      task,
+      branches,
+      await readOriginHead(cwd),
+    );
+    return !origin.base || origin.base === branches.current ? 'HEAD' : origin.base;
   }
 
   async stage(taskId: string, paths: string[]): Promise<GitStatus> {
@@ -866,13 +871,21 @@ export class GitService {
       .sort((a, b) => a.name.localeCompare(b.name));
 
     const current = currentRaw?.trim() || null;
-    const baseRef = await this.resolveCompareBase(cwd, current, local, remote);
+    const originHead = await readOriginHead(cwd);
+    const baseRef = this.resolveRepoDefaultBase(local, remote, originHead);
+    const branchOrigin = await this.resolveTaskBranchOrigin(
+      cwd,
+      task,
+      { current, local, remote },
+      originHead,
+    );
 
     return {
       current,
       detached: current === null,
       unborn: !headRaw || !headRaw.trim(),
       baseRef,
+      branchOrigin,
       remotes: parseRemotes(remotesRaw ?? ''),
       local,
       remote,
@@ -949,46 +962,66 @@ export class GitService {
   }
 
   /**
-   * Base ref the Branch Diff tab compares the current branch against. Unlike
-   * `resolveCompareBase`, the current branch's own push upstream is never a
-   * candidate: a branch already pushed to `origin/<branch>` must not be
-   * compared with itself. Returns null when the repository has no commit yet.
+   * Base ref the Branch Diff tab compares the current branch against. The chain
+   * is the saved override, the task's recorded base, then git (reflog, upstream,
+   * closest ancestor branch, repository default); a pushed branch is never
+   * compared with its own remote mirror. Returns `{ base: null, source:
+   * 'default' }` when the repository has no commit yet.
    */
   private async resolveBranchDiffBase(
     cwd: string,
     task: Task,
     branches: GitBranches,
-  ): Promise<string | null> {
-    if (branches.unborn) return null;
-    const current = branches.current;
-    // A candidate is usable when it resolves and is not the branch we diff.
-    const usable = async (candidate: string | null): Promise<string | null> => {
-      if (!candidate) return null;
-      const ref = assertRef(candidate, 'base ref');
-      if (ref === current) return null;
-      if (!(await revisionExists(cwd, ref))) return null;
-      return ref;
-    };
+    originHead: string | null,
+  ): Promise<BranchOrigin> {
+    if (branches.unborn) return { base: null, source: 'default' };
+    return this.resolveTaskBranchOrigin(cwd, task, branches, originHead);
+  }
 
-    const fromTask = await usable(task.baseRef);
-    if (fromTask) return fromTask;
-    const fromProject = await usable(projectDefaultBaseRef(this.db, task.projectId));
-    if (fromProject) return fromProject;
-    const originHead = await gitReadOrNull(cwd, [
-      'symbolic-ref',
-      '--short',
-      '-q',
-      'refs/remotes/origin/HEAD',
-    ]);
-    const fromOriginHead = await usable(originHead?.trim() || null);
-    if (fromOriginHead) return fromOriginHead;
-    for (const ref of ['origin/main', 'origin/master', 'main', 'master']) {
-      const resolved = await usable(ref);
-      if (resolved) return resolved;
+  /** Saved base ref for this task's branch diff, or null when the user has none. */
+  private readBaseOverride(taskId: string): string | null {
+    const row = this.db
+      .prepare('SELECT base_override AS base FROM tasks WHERE id = ?')
+      .get(taskId) as { base: string | null } | undefined;
+    return row?.base ?? null;
+  }
+
+  /**
+   * Saves (or clears, with null) the base the user picked for this task's
+   * branch diff. A non-null base has to resolve to a commit in the workspace.
+   */
+  async setBranchDiffBase(taskId: string, base: string | null): Promise<{ base: string | null }> {
+    this.assertNotRemoving(taskId);
+    const task = this.tasks.get(taskId);
+    if (base === null) {
+      this.db.prepare('UPDATE tasks SET base_override = NULL WHERE id = ?').run(taskId);
+      return { base: null };
     }
-    // A repository with a single branch can only be compared with itself: the
-    // tab then shows the uncommitted work of that branch.
-    return current;
+    const ref = assertRef(base, 'base ref');
+    await assertRevision(task.workspacePath, ref, 'base ref');
+    this.db.prepare('UPDATE tasks SET base_override = ? WHERE id = ?').run(ref, taskId);
+    return { base: ref };
+  }
+
+  /** Resolves the branch diff base from the saved override, task base and git. */
+  private resolveTaskBranchOrigin(
+    cwd: string,
+    task: Task,
+    branches: Pick<GitBranches, 'current' | 'local' | 'remote'>,
+    originHead: string | null,
+  ): Promise<BranchOrigin> {
+    const upstream =
+      branches.local.find((branch) => branch.name === branches.current)?.upstream ?? null;
+    return resolveBranchOrigin(cwd, {
+      branch: branches.current,
+      local: branches.local.map((branch) => branch.name),
+      remote: branches.remote.map((branch) => branch.name),
+      upstream,
+      manualBaseRef: this.readBaseOverride(task.id),
+      taskBaseRef: task.baseRef,
+      projectBaseRef: projectDefaultBaseRef(this.db, task.projectId),
+      originHead,
+    });
   }
 
   /**
@@ -1005,8 +1038,11 @@ export class GitService {
     const cwd = task.workspacePath;
     const branches = await this.branches(taskId);
     const headLabel = branches.current ?? 'HEAD';
-    const resolvedBaseName = await this.resolveBranchDiffBase(cwd, task, branches);
+    const originHead = await readOriginHead(cwd);
+    const resolved = await this.resolveBranchDiffBase(cwd, task, branches, originHead);
+    const resolvedBaseName = resolved.base;
     const base = await this.resolveBranchDiffRequestBase(cwd, request.base, resolvedBaseName);
+    const baseSource: BaseRefSource = request.base ? 'explicit' : resolved.source;
     const baseRemoteStatus = base ? await readBaseRemoteStatus(cwd, base, branches) : null;
 
     // Without HEAD there is nothing to compare against: the status alone tells
@@ -1020,6 +1056,7 @@ export class GitService {
       return {
         base: null,
         resolvedBaseName,
+        baseSource,
         baseRemoteStatus: null,
         headLabel,
         mergeBase: null,
@@ -1095,6 +1132,7 @@ export class GitService {
     return {
       base,
       resolvedBaseName,
+      baseSource,
       baseRemoteStatus,
       headLabel,
       mergeBase,
@@ -2167,23 +2205,17 @@ export class GitService {
     return checked.ref;
   }
 
-  /** Default ref for the compare panel: the upstream, then the remote default branch. */
-  private async resolveCompareBase(
-    cwd: string,
-    current: string | null,
+  /**
+   * Repository default base ref: `origin/HEAD`, then the well-known remote or
+   * local default branch, then the first branch. The branch's own push upstream
+   * is never a candidate.
+   */
+  private resolveRepoDefaultBase(
     local: GitBranch[],
     remote: GitBranch[],
-  ): Promise<string | null> {
-    const upstream = local.find((branch) => branch.name === current)?.upstream ?? null;
-    if (upstream) return upstream;
-
-    const originHead = await gitReadOrNull(cwd, [
-      'symbolic-ref',
-      '--short',
-      '-q',
-      'refs/remotes/origin/HEAD',
-    ]);
-    if (originHead?.trim()) return originHead.trim();
+    originHead: string | null,
+  ): string | null {
+    if (originHead) return originHead;
 
     const remoteDefault = remote.find(
       (branch) => branch.name === 'origin/main' || branch.name === 'origin/master',
@@ -2208,9 +2240,8 @@ const EMPTY_BRANCH_SIDE: BranchDiffSide = { text: '', binary: false, tooLarge: f
 
 /** Default base ref stored on the project row, or null when it has none. */
 function projectDefaultBaseRef(db: Db, projectId: string): string | null {
-  const row = db
-    .prepare('SELECT default_base_ref FROM projects WHERE id = ?')
-    .get(projectId) as { default_base_ref: string | null } | undefined;
+  const row = db.prepare('SELECT default_base_ref FROM projects WHERE id = ?').get(projectId) as
+    { default_base_ref: string | null } | undefined;
   return row?.default_base_ref ?? null;
 }
 
@@ -2244,8 +2275,7 @@ function toBranchDiffFiles(
       deletions: stat?.deletions ?? null,
       // Numstat reports dashes instead of counters for a binary file.
       binary: stat !== undefined && stat.additions === null,
-      uncommitted:
-        dirty.has(entry.path) || (entry.oldPath !== null && dirty.has(entry.oldPath)),
+      uncommitted: dirty.has(entry.path) || (entry.oldPath !== null && dirty.has(entry.oldPath)),
     };
   });
 }
@@ -2695,6 +2725,25 @@ function combineOutput(result: { stdout: string; stderr: string }): string {
 
 async function revisionExists(cwd: string, revision: string): Promise<boolean> {
   return Boolean(await gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', revision]));
+}
+
+/** `origin/HEAD` short name when that symbolic ref resolves to a commit, else null. */
+async function readOriginHead(cwd: string): Promise<string | null> {
+  const raw = await gitReadOrNull(cwd, [
+    'symbolic-ref',
+    '--short',
+    '-q',
+    'refs/remotes/origin/HEAD',
+  ]);
+  const name = raw?.trim() ?? '';
+  if (!name.startsWith('origin/')) return null;
+  const resolved = await gitReadOrNull(cwd, [
+    'rev-parse',
+    '--verify',
+    '-q',
+    'refs/remotes/origin/HEAD',
+  ]);
+  return resolved ? name : null;
 }
 
 /**

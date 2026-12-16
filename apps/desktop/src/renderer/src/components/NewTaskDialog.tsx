@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
 import type {
   HarnessProfile,
   NestClient,
   NewSessionDefault,
   Project,
+  ProjectBaseCheck,
   TaskProgressStep,
 } from '@nest/shared';
 import { Button } from '@nest/ui';
@@ -19,6 +21,26 @@ import {
 import { errorMessage } from '../utils';
 
 export type NewTaskLocation = 'worktree' | 'checkout';
+
+/**
+ * Tells the user that the project default base ref is not the branch the main
+ * checkout is on. The notice is informational: the base branch field keeps
+ * submitting whatever the user sees in it.
+ */
+export function NewTaskBaseMismatch({
+  check,
+}: {
+  /** Result of `projects.baseCheck`; null until it arrives. */
+  check: ProjectBaseCheck | null;
+}): ReactElement | null {
+  if (check === null || check.matches || check.mainBranch === null) return null;
+  return (
+    <em className="project-base-mismatch" data-testid="new-task-base-mismatch" role="status">
+      Project default <code>{check.defaultBaseRef ?? '—'}</code> differs from the main checkout
+      branch <code>{check.mainBranch}</code>.
+    </em>
+  );
+}
 
 export interface NewTaskSubmission {
   location: NewTaskLocation;
@@ -102,6 +124,7 @@ export function NewTaskDialog({
   const [harnessId, setHarnessId] = useState(() => defaultHarnessId(harnesses, newSessionDefault));
   const [preview, setPreview] = useState<TaskPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [baseCheck, setBaseCheck] = useState<ProjectBaseCheck | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -132,6 +155,21 @@ export function NewTaskDialog({
     if (harnessId && harnesses.some((harness) => harness.id === harnessId)) return;
     setHarnessId(defaultHarnessId(harnesses, newSessionDefault));
   }, [harnessId, harnesses, newSessionDefault]);
+
+  // Whether the project default base ref still names the branch the main
+  // checkout is on. A failed check only hides the notice.
+  useEffect(() => {
+    let cancelled = false;
+    void client.invoke('projects.baseCheck', { projectId: project.id }).then(
+      (result) => {
+        if (!cancelled) setBaseCheck(result);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [client, project.id]);
 
   // The effective branch, path and base come from core, so the dialog never
   // guesses what `tasks.create` will do (slug collisions included). The three
@@ -353,6 +391,7 @@ export function NewTaskDialog({
                   placeholder={`project default: ${project.defaultBaseRef ?? 'current branch'}`}
                   maxLength={250}
                 />
+                <NewTaskBaseMismatch check={baseCheck} />
               </label>
             )}
 

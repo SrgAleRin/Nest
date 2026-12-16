@@ -22,6 +22,20 @@ export const ProjectSchema = z.object({
 });
 export type Project = z.infer<typeof ProjectSchema>;
 
+/**
+ * Whether the project default base ref (used when creating new tasks) agrees
+ * with the branch checked out in the project's main checkout.
+ */
+export const ProjectBaseCheckSchema = z.object({
+  /** Project setting; null means new tasks follow the git-resolved default. */
+  defaultBaseRef: z.string().nullable(),
+  /** Main checkout branch; null when detached, unborn or unreadable. */
+  mainBranch: z.string().nullable(),
+  /** True when `defaultBaseRef` is null or names `mainBranch` or a remote-tracking ref of it. */
+  matches: z.boolean(),
+});
+export type ProjectBaseCheck = z.infer<typeof ProjectBaseCheckSchema>;
+
 export const TaskKindSchema = z.enum(['checkout', 'worktree']);
 export type TaskKind = z.infer<typeof TaskKindSchema>;
 

@@ -8,13 +8,14 @@ import {
   type NestEvent,
   type Project,
   type ProjectDiscoveryResult,
+  type ProjectBaseCheck,
   type ProjectImportResult,
   type ProjectRoot,
   type Task,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
-import { resolveDefaultBase } from '../git/base.js';
+import { currentBranch, resolveDefaultBase } from '../git/base.js';
 import {
   canonicalizeExistingDirectory,
   discoverProjects,
@@ -469,6 +470,20 @@ export class ProjectService {
     return resolved;
   }
 
+  /**
+   * Whether the project default base ref (the base new tasks branch from) still
+   * agrees with the branch checked out in the project's main checkout.
+   */
+  async baseCheck(projectId: string): Promise<ProjectBaseCheck> {
+    const project = this.get(projectId);
+    const mainBranch = await currentBranch(project.path);
+    return {
+      defaultBaseRef: project.defaultBaseRef,
+      mainBranch,
+      matches: baseMatches(project.defaultBaseRef, mainBranch),
+    };
+  }
+
   update(
     projectId: string,
     patch: {
@@ -524,6 +539,18 @@ export class ProjectService {
       throw error;
     }
   }
+}
+
+/**
+ * A project default names the main checkout branch directly (`main`) or through
+ * a remote-tracking ref (`origin/main`). A missing side, or a detached/unborn
+ * checkout, is never a mismatch.
+ */
+function baseMatches(defaultBaseRef: string | null, mainBranch: string | null): boolean {
+  if (defaultBaseRef === null || mainBranch === null) return true;
+  if (defaultBaseRef === mainBranch) return true;
+  const cut = defaultBaseRef.indexOf('/');
+  return cut > 0 && defaultBaseRef.slice(cut + 1) === mainBranch;
 }
 
 /** Empty or whitespace-only means "no override": the project falls back to HEAD. */
