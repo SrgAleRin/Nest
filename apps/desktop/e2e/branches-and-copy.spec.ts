@@ -256,6 +256,11 @@ test('merges into the current branch, deletes with -d and its -D fallback, rebas
     await expect
       .poll(() => git(['branch', '--show-current'], repo), { timeout: 30_000 })
       .toBe('feat/auth/login');
+    // git has switched before the panel has read the new snapshot, and the
+    // merge confirmation names the branch the panel believes is current.
+    await expect(branchRow(page, 'feat/auth/login')).toHaveAttribute('data-current', 'true', {
+      timeout: 30_000,
+    });
     // `feat/ui/header` is not part of this branch yet.
     expect(
       gitOrNull(['merge-base', '--is-ancestor', 'feat/ui/header', 'feat/auth/login'], repo),
