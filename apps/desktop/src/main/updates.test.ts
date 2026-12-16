@@ -217,7 +217,7 @@ describe('UpdateService', () => {
       await flush();
 
       await h.service.install();
-      expect(h.updater.installs).toEqual([[true, true]]);
+      expect(h.updater.installs).toEqual([[false, true]]);
     } finally {
       h.restoreEnv();
     }
@@ -529,7 +529,7 @@ describe('UpdateService', () => {
       expect(h.updater.installs).toHaveLength(0);
 
       h.scheduled[0]?.();
-      expect(h.updater.installs).toEqual([[true, true]]);
+      expect(h.updater.installs).toEqual([[false, true]]);
     } finally {
       h.restoreEnv();
     }
@@ -547,7 +547,7 @@ describe('UpdateService', () => {
       expect(h.scheduled).toHaveLength(1);
 
       h.scheduled[0]?.();
-      expect(h.updater.installs).toEqual([[true, true]]);
+      expect(h.updater.installs).toEqual([[false, true]]);
     } finally {
       h.restoreEnv();
     }
@@ -596,7 +596,7 @@ describe('UpdateService', () => {
       await h.service.install();
       expect(h.service.getStatus().state).toBe('installing');
       h.scheduled[0]?.();
-      expect(h.updater.installs).toEqual([[true, true]]);
+      expect(h.updater.installs).toEqual([[false, true]]);
     } finally {
       h.restoreEnv();
     }
@@ -611,7 +611,7 @@ describe('UpdateService', () => {
       await expect(h.service.install()).rejects.toMatchObject({ code: 'update_not_ready' });
 
       h.scheduled[0]?.();
-      expect(h.updater.installs).toEqual([[true, true]]);
+      expect(h.updater.installs).toEqual([[false, true]]);
     } finally {
       h.restoreEnv();
     }
@@ -649,7 +649,7 @@ describe('UpdateService', () => {
 
       // The pending install still runs after both changes.
       h.scheduled[0]?.();
-      expect(h.updater.installs).toEqual([[true, true]]);
+      expect(h.updater.installs).toEqual([[false, true]]);
     } finally {
       h.restoreEnv();
     }

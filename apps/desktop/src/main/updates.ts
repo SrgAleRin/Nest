@@ -12,11 +12,10 @@ const NO_FEED_MESSAGE = 'No update feed configured. Add one in Settings to check
 const SWITCHED_OFF_MESSAGE = 'Update checks are turned off in Settings.';
 const CHECKING_MESSAGE = 'Checking for updates…';
 /**
- * A silent NSIS install shows no window of its own, so Nest paints its own
- * "Installing…" indicator for a moment before the process quits. The delay is
- * long enough to read the indicator; it starts once the app has let go of
- * everything it holds, so nothing is closed while the installer is already
- * running.
+ * Nest paints its own "Installing…" indicator for a moment before the process
+ * quits and the NSIS progress window takes over. The delay is long enough to
+ * read the indicator; it starts once the app has let go of everything it holds,
+ * so nothing is closed while the installer is already running.
  */
 const INSTALL_PAINT_DELAY_MS = 800;
 
@@ -307,9 +306,11 @@ export class UpdateService {
         'Nest could not close its sessions before installing the update',
       );
     }
-    // Only this verified artifact is installed: run NSIS silently (`isSilent`)
-    // into the existing directory and relaunch Nest afterwards (`isForceRunAfter`).
-    this.schedule(() => this.updater.quitAndInstall(true, true), INSTALL_PAINT_DELAY_MS);
+    // Only this verified artifact is installed: run the NSIS installer into the
+    // existing directory. It is not silent (`isSilent` false) so its own
+    // progress window shows while files are copied; `build/installer.nsh` skips
+    // the wizard pages for an update and relaunches Nest (`isForceRunAfter`).
+    this.schedule(() => this.updater.quitAndInstall(false, true), INSTALL_PAINT_DELAY_MS);
   }
 
   private startRun(parsed: URL): void {

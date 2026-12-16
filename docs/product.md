@@ -406,8 +406,8 @@ The gear in the window header opens **Settings**:
   downloaded installer and gives the status `disabled`;
 - the update status: the current version, "up to date", downloading with a percentage, "ready", an error;
   the `Check now` and `Install and restart` buttons;
-- while an update is being installed a full-window indicator says so: the installer runs silently, so
-  there is no percentage and the window closes by itself when Nest restarts;
+- while an update is being installed a full-window indicator says so, then the installer window shows
+  the copying progress with a percentage, and Nest restarts by itself when it is done;
 - when an update is ready, an "Update ready" badge appears in the status bar and an install command in the
   command palette.
 

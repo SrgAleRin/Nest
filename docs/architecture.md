@@ -1792,13 +1792,16 @@ loopback during a local check.
   the installer, so that an artifact from a previous feed does not fire on exit;
 - contract: `updates.status` / `updates.check` / `updates.install` and the `updates:status` event; the
   renderer shows the status in Settings and an "Update ready" badge in the status bar;
-- `updates.install` publishes `installing` before it launches anything and starts the silent NSIS
-  installer only after a short delay, so the renderer can paint its own indicator: a silent install shows
-  no window and no percentage, and that overlay is the only feedback the user gets. `UpdateInstallOverlay`
-  covers the window with an indeterminate bar; it takes pointer input, and the keyboard shortcuts are
-  ignored while it is up, so nothing can start a session or change a task behind it. The status bar and
-  Settings say "Installing" and a second `updates.install` is refused. While the state is `installing` no
-  new check starts and a feed or switch change no longer resets the status or drops the installer;
+- `updates.install` publishes `installing` before it launches anything and starts the NSIS installer
+  only after a short delay, so the renderer can paint its own indicator while the old process quits:
+  `UpdateInstallOverlay` covers the window with an indeterminate bar, takes pointer input and makes the
+  keyboard shortcuts ignored while it is up, so nothing can start a session or change a task behind it.
+  The installer is launched non-silently (`quitAndInstall(false, true)`): the NSIS progress page shows the
+  real percentage while files are copied, and for an update `build/installer.nsh` skips the installation
+  mode, directory and finish pages that would otherwise wait for clicks — it reuses the existing install
+  mode (elevating for a per-machine install), relaunches Nest and exits. The status bar and Settings say
+  "Installing" and a second `updates.install` is refused. While the state is `installing` no new check
+  starts and a feed or switch change no longer resets the status or drops the installer;
 - the installer is launched only after the app has released everything it holds (PTY sessions, database,
   watches). `electron-updater` starts the installer first and quits the app afterwards, and the NSIS
   template kills a `Nest.exe` that is still running about a second after the installer started, so the

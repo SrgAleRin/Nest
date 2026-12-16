@@ -161,9 +161,10 @@ address is cancelled (or its events are ignored), the old installer is no longer
 a check of the new address starts immediately. The **Install and restart** button only works with the
 installer of the current feed; installing on app exit does not happen.
 
-The installer runs silently, so it shows no window and no percentage. After **Install and restart** a
-full-window indicator says that the update is being installed, and the window closes by itself when Nest
-restarts.
+After **Install and restart** a full-window indicator says that the update is being installed while the
+old process quits. The installer then shows its own progress page with the real percentage; the wizard
+pages are skipped for an update (see `apps/desktop/build/installer.nsh`), so it needs no clicks and
+exits by itself after relaunching Nest.
 
 ### Checking an update locally
 
@@ -188,8 +189,9 @@ Without `release/win-unpacked` the spec is skipped.
 ### Limitations
 
 - installing an update ends the PTY sessions: `quitAndInstall` restarts Nest;
-- the install shows no percentage: the NSIS installer runs silently, and the app shows an indeterminate
-  indicator until it quits;
+- the progress page belongs to the NSIS installer, not to Nest: while the old process is still closing
+  the app shows an indeterminate indicator, then the installer window takes over with the real
+  percentage;
 - an install whose release of sessions, database and watches does not finish in time is refused: the
   artifact stays ready and the message asks for a restart of Nest, because the installer must never
   start while the app still has something to close;

@@ -127,7 +127,7 @@ https://github.com/SrgAleRin/Nest/releases/latest/download/
 
 It can be overridden in **Settings → Updates** if you run your own update server.
 
-In packaged builds, checks run 20 seconds after start and then every 6 hours unless disabled in **Settings → Updates**. Updates download automatically, but are installed only when you choose **Install and restart**. The installer runs silently, so while it works a full-window indicator says that the update is being installed, and Nest restarts by itself when it is done.
+In packaged builds, checks run 20 seconds after start and then every 6 hours unless disabled in **Settings → Updates**. Updates download automatically, but are installed only when you choose **Install and restart**. The installer shows a progress bar while it copies the new files, and Nest restarts by itself when it is done.
 
 ## Data and privacy
 

@@ -34,9 +34,7 @@ describe('UpdateInstallOverlay', () => {
     expect(markup).toContain('update-install-overlay');
     expect(markup).toContain('role="progressbar"');
     expect(markup).toContain('Restarting to install…');
-    expect(markup).toContain(
-      'The installer runs in the background; this window closes in a moment.',
-    );
+    expect(markup).toContain('The installer window shows progress; Nest reopens when it is done.');
     expect(markup).not.toContain('aria-valuenow');
   });
 

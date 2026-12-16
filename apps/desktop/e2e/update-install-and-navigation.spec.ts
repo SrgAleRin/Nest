@@ -296,7 +296,7 @@ test('the installing overlay covers the window while an update is applied', asyn
     await expect(overlay).toBeVisible();
     await expect(overlay).toContainText('Installing Nest 0.25.0');
     await expect(overlay.locator('[role="progressbar"]')).toBeVisible();
-    await expect(overlay).toContainText('The installer runs in the background');
+    await expect(overlay).toContainText('The installer window shows progress');
     await expect(overlay.locator('button')).toHaveCount(0);
     await expect(page.locator('.status-update.installing')).toContainText('Installing update…');
   } finally {

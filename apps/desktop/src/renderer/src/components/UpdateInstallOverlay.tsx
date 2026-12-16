@@ -27,7 +27,7 @@ export function UpdateInstallOverlay({ status }: UpdateInstallOverlayProps) {
           {status.message ?? 'Nest will restart automatically.'}
         </p>
         <p className="update-install-note">
-          The installer runs in the background; this window closes in a moment.
+          The installer window shows progress; Nest reopens when it is done.
         </p>
       </div>
     </div>
