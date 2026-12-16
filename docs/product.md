@@ -476,8 +476,9 @@ Priorities: **P0** — no MVP without it, **P1** — right after the MVP, **P2**
 5. **No blocking loads.** Creating a worktree, fetch and git status run in the background.
 6. **Keyboard first.** `Ctrl+Shift+P` — the palette, `Ctrl+N` — a new task, `Ctrl+B` / `Ctrl+Shift+B` —
    the left panel, `Ctrl+W` — close the tab, `Ctrl+Tab`/`Ctrl+Shift+Tab` — switch tabs, `Ctrl+`` — focus
-   the terminal. While the terminal has focus, `Ctrl+N`, `Ctrl+B` and `Ctrl+W` stay with the shell
-   (history-next / backward-char / kill-word).
+   the terminal, `F6` / `Shift+F6` — the next / previous column. While the terminal has focus, `Ctrl+N`,
+   `Ctrl+B` and `Ctrl+W` stay with the shell (history-next / backward-char / kill-word). The complete
+   list is in [keyboard.md](keyboard.md).
 7. **Errors come with an action.** Not "Something went wrong" but the text + `Retry` / `Open terminal`.
 8. **Never hide the terminal.** Every panel goes around the terminal, not instead of it.
 9. **Minimal modals.** A modal only for creating a task and confirming a delete.

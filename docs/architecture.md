@@ -827,13 +827,27 @@ The other global shortcuts are described in `renderer/src/shortcuts.ts` by one p
   `Ctrl+Shift+B` everywhere);
 - `Ctrl+W` — close the active task tab;
 - `Ctrl+Tab` / `Ctrl+Shift+Tab` — next / previous task tab;
-- `Ctrl+`` — return the caret to the active terminal.
+- `Ctrl+`` — return the caret to the active terminal;
+- `F6` / `Shift+F6` — move the focus to the next / previous column (see below).
 
-`Ctrl+Tab`, `Ctrl+Shift+B` and `Ctrl+`` are not taken by the shell, so the xterm handler always returns
-`false`for them.`Ctrl+N`(history-next),`Ctrl+B`(backward-char / tmux prefix) and`Ctrl+W`(kill-word) stay with the
+`Ctrl+Tab`, `Ctrl+Shift+B`, `Ctrl+`` and `F6` are not taken by the shell, so the xterm handler always
+returns `false`for them.`Ctrl+N`(history-next),`Ctrl+B`(backward-char / tmux prefix) and`Ctrl+W`(kill-word) stay with the
 PTY while focus is inside the terminal: the global listener receives them only when focus is outside
 xterm, otherwise bash loses its bindings.
 While any modal is open (palette, Settings, new task), every shortcut except`Ctrl+Shift+P` is ignored.
+
+**Regions.** The three columns are keyboard regions: `F6` / `Shift+F6` cycle the focus through the
+left panel, the center and the right panel. Each column root carries `data-region`, the decision is
+the pure `nextRegion` of `renderer/src/regions.ts`, and the focus lands on the first element of
+`REGION_TARGETS` that exists inside the column (the selected card, the active layer, the selected
+tab; a collapsed panel focuses its rail button). A bare function key is what makes the cycle usable
+from inside a terminal or an editor, which keep their own `Ctrl` bindings.
+
+**Tab strips.** The right panel sections, the center session tabs and the center tool tabs are
+`role="tablist"` strips with a roving tabindex, so each is one tab stop and `←` / `→` / `Home` / `End`
+move inside it, wrapping and activating the tab they land on (`renderer/src/tablist.ts`).
+
+The complete list of keys, per panel and per dialog, is [keyboard.md](keyboard.md).
 
 ### 6.10 Loading, empty states and errors
 

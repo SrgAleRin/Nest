@@ -14,6 +14,7 @@ split is [language-policy.md](language-policy.md).
 | [roadmap.md](roadmap.md) | open work and current scope boundaries |
 | [release.md](release.md) | build, CI release, installer verification, update feed, clean Windows checklist |
 | [harness-compat.md](harness-compat.md) | supported CLI agents, resume, hooks, multi-line input, smoke test protocol |
+| [keyboard.md](keyboard.md) | every keyboard control: global shortcuts, the `F6` region cycle, tab strips, panels, dialogs |
 | [privacy.md](privacy.md) | what Nest stores and which network requests it makes |
 | [language-policy.md](language-policy.md) | the rule of record for languages in this repository |
 | [releases/](releases/) | bilingual release notes, one file per tag |

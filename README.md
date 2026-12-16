@@ -73,6 +73,8 @@ If an agent does not show up, check that the command is available in `where <com
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | next / previous tab |
 | ``Ctrl+` `` | focus the terminal |
 | `Ctrl+Shift+B` | show or hide the left panel |
+| `F6` / `Shift+F6` | move the focus to the next / previous column (left panel, centre, right panel) |
+| `←` `→` `Home` `End` on a tab strip | switch the right panel section, the session tab or the centre tool tab |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | copy / paste in the terminal |
 | `Ctrl+F` | search over the terminal output |
 | `Ctrl+Shift+A` | ask an agent about the terminal selection |
@@ -81,7 +83,7 @@ If an agent does not show up, check that the command is available in `where <com
 | `Alt+↑` / `Alt+↓` | move the focused workspace card up or down in the left panel |
 | `Ctrl`+click | open a `path:line` reference printed in the terminal at that line |
 
-`Ctrl+C` in the terminal stays the interrupt signal; it copies the selection only when there is one. `Ctrl+N`, `Ctrl+W` and `Ctrl+B` are left to the shell while the focus is inside a terminal.
+`Ctrl+C` in the terminal stays the interrupt signal; it copies the selection only when there is one. `Ctrl+N`, `Ctrl+W` and `Ctrl+B` are left to the shell while the focus is inside a terminal. Every keyboard control, per panel and per dialog, is in [docs/keyboard.md](docs/keyboard.md).
 
 ## How it works
 
