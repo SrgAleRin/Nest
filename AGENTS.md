@@ -99,8 +99,8 @@ Keep the expensive model for thinking; spend the cheap one on typing.
 
 - Coordinator: whatever agent and model the user opened this session with. It stays in place —
   plan, decomposition, diff review and judging evidence happen here, on that model.
-- Workers: `--agent pi --model Kodik/deepseek/deepseek-v4.1-flash-1017`. Only well-specified,
-  mechanical steps: renames, file moves, boilerplate, running and reading a known test command,
+- Workers: `--agent pi --model Kodik/deepseek/deepseek-v4.1-flash-1214`. Only well-specified,  
+  mechanical steps: renames, file moves, boilerplate, running and reading a known test command,  
   applying a change the coordinator already decided.
 
 Rules:
