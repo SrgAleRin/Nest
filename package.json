@@ -24,7 +24,8 @@
     "fake-harness": "node scripts/fake-harness.mjs",
     "db:reset": "pnpm --filter @nest/desktop db:reset",
     "seed": "pnpm --filter @nest/desktop seed",
-    "dist": "pnpm --filter @nest/desktop dist"
+    "dist": "pnpm --filter @nest/desktop dist",
+    "wiki:publish": "node scripts/publish-wiki.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
