@@ -49,6 +49,7 @@ import type {
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
 import { git, gitOrNull, gitRead, gitReadOrNull, type GitResult } from '../git/exec.js';
+import { gitReadTimeoutMs } from '../git/timeout.js';
 import {
   BRANCH_FORMAT,
   BRANCH_FORMAT_LEGACY,
@@ -78,8 +79,6 @@ const BINARY_CHECK_BYTES = 8000;
 const MAX_UNTRACKED_BYTES = 1024 * 1024;
 /** Counting untracked lines reads files; a huge untracked tree only needs a hint. */
 const MAX_COUNTED_UNTRACKED = 200;
-const NUMSTAT_TIMEOUT_MS = 20_000;
-const LOG_TIMEOUT_MS = 20_000;
 const REMOTE_TIMEOUT_MS = 60_000;
 const PULL_TIMEOUT_MS = 120_000;
 const DEFAULT_LOG_LIMIT = 50;
@@ -667,7 +666,7 @@ export class GitService {
           `--format=${LOG_FORMAT}`,
           '--',
         ],
-        { timeout: LOG_TIMEOUT_MS },
+        { timeout: gitReadTimeoutMs() },
       );
       const commits = parseLog(stdout);
       return { commits: commits.slice(0, limit), hasMore: commits.length > limit };
@@ -689,7 +688,7 @@ export class GitService {
         `--format=${LOG_FORMAT}`,
         '--',
       ],
-      { timeout: LOG_TIMEOUT_MS },
+      { timeout: gitReadTimeoutMs() },
     );
     const walked = parseLog(stdout);
     const capped = walked.length > scanWindow;
@@ -721,9 +720,9 @@ export class GitService {
     const commit = await readCommit(cwd, hash);
     const [from, to] = commitDiffRange(commit);
     const [raw, numstat] = await Promise.all([
-      gitRead(cwd, ['diff', '--raw', '-z', '-M', from, to, '--'], { timeout: LOG_TIMEOUT_MS }),
+      gitRead(cwd, ['diff', '--raw', '-z', '-M', from, to, '--'], { timeout: gitReadTimeoutMs() }),
       gitRead(cwd, ['diff', '--numstat', '-z', '-M', from, to, '--'], {
-        timeout: LOG_TIMEOUT_MS,
+        timeout: gitReadTimeoutMs(),
       }),
     ]);
 
@@ -768,7 +767,7 @@ export class GitService {
         `${hash}^{commit}`,
         '--',
       ],
-      { timeout: LOG_TIMEOUT_MS },
+      { timeout: gitReadTimeoutMs() },
     );
     return stdout;
   }
@@ -793,7 +792,7 @@ export class GitService {
       cwd,
       ['diff', '--no-ext-diff', ...DIFF_ARGS, '--unified=3', from, to, '--', ...paths],
       {
-        timeout: LOG_TIMEOUT_MS,
+        timeout: gitReadTimeoutMs(),
       },
     );
 
@@ -834,7 +833,7 @@ export class GitService {
         '--',
         ...(filePath ? [filePath] : []),
       ],
-      { timeout: LOG_TIMEOUT_MS },
+      { timeout: gitReadTimeoutMs() },
     );
 
     return {
@@ -898,7 +897,7 @@ export class GitService {
     const counts = await gitRead(
       cwd,
       ['rev-list', '--left-right', '--count', `${base}...${head}`],
-      { timeout: LOG_TIMEOUT_MS },
+      { timeout: gitReadTimeoutMs() },
     );
     const [behindRaw, aheadRaw] = counts.stdout.trim().split(/\s+/);
     const mergeBaseRaw = await gitReadOrNull(cwd, ['merge-base', base, head]);
@@ -913,7 +912,7 @@ export class GitService {
         `${base}..${head}`,
         '--',
       ],
-      { timeout: LOG_TIMEOUT_MS },
+      { timeout: gitReadTimeoutMs() },
     );
     const allCommits = parseLog(logRaw.stdout);
     const commits = allCommits.slice(0, MAX_COMPARE_COMMITS);
@@ -923,10 +922,10 @@ export class GitService {
     const diffBase = mergeBaseRaw?.trim() || base;
     const [numstatRaw, nameStatusRaw] = await Promise.all([
       gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', diffBase, head], {
-        timeout: NUMSTAT_TIMEOUT_MS,
+        timeout: gitReadTimeoutMs(),
       }),
       gitRead(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', diffBase, head], {
-        timeout: NUMSTAT_TIMEOUT_MS,
+        timeout: gitReadTimeoutMs(),
       }),
     ]);
 
@@ -1040,7 +1039,7 @@ export class GitService {
     const mergeBase = await readMergeBase(cwd, base);
     const [counts, logRaw] = await Promise.all([
       gitRead(cwd, ['rev-list', '--left-right', '--count', `${base}...HEAD`], {
-        timeout: LOG_TIMEOUT_MS,
+        timeout: gitReadTimeoutMs(),
       }),
       gitRead(
         cwd,
@@ -1052,7 +1051,7 @@ export class GitService {
           `${base}..HEAD`,
           '--',
         ],
-        { timeout: LOG_TIMEOUT_MS },
+        { timeout: gitReadTimeoutMs() },
       ),
     ]);
     const [behindRaw, aheadRaw] = counts.stdout.split(/\s+/);
@@ -1066,15 +1065,12 @@ export class GitService {
       uncommittedCount = 0;
     } else {
       const diffFrom = mergeBase ?? base;
+      const options = { timeout: gitReadTimeoutMs() };
       const [numstatRaw, nameStatusRaw, statusRead] = await Promise.all([
         // A single revision compares it with the working tree including the
         // index, so committed, staged and unstaged work arrive as one diff.
-        gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', diffFrom], {
-          timeout: NUMSTAT_TIMEOUT_MS,
-        }),
-        gitRead(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', diffFrom], {
-          timeout: NUMSTAT_TIMEOUT_MS,
-        }),
+        gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', diffFrom], options),
+        gitRead(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', diffFrom], options),
         readStatusResult(cwd, { maxFiles: Infinity }),
       ]);
       const statusFiles = statusRead.status.files;
@@ -1221,7 +1217,7 @@ export class GitService {
     const { stdout } = await gitRead(
       cwd,
       ['diff', '--no-color', '--no-ext-diff', '-M', '-U0', ...range],
-      { timeout: NUMSTAT_TIMEOUT_MS },
+      { timeout: gitReadTimeoutMs() },
     );
     const matches: GitBranchDiffSearchMatch[] = [];
     let truncated = false;
@@ -2256,7 +2252,7 @@ function toBranchDiffFiles(
 
 /** Name-status and numstat of a revision range, with nothing uncommitted. */
 async function readBranchDiffEntries(cwd: string, range: string[]): Promise<GitBranchDiffFile[]> {
-  const options = { timeout: NUMSTAT_TIMEOUT_MS };
+  const options = { timeout: gitReadTimeoutMs() };
   const [numstatRaw, nameStatusRaw] = await Promise.all([
     gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', ...range], options),
     gitRead(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', ...range], options),
@@ -2415,7 +2411,7 @@ async function readBaseRemoteStatus(
   const { stdout } = await gitRead(
     cwd,
     ['rev-list', '--left-right', '--count', `${base}...${remoteRef}`],
-    { timeout: LOG_TIMEOUT_MS },
+    { timeout: gitReadTimeoutMs() },
   );
   const [remoteBehindRaw, remoteAheadRaw] = stdout.trim().split(/\s+/);
   return {
@@ -2801,7 +2797,7 @@ async function readCommit(cwd: string, hash: string): Promise<GitCommit> {
     cwd,
     ['log', '-1', '--no-color', `--format=${LOG_FORMAT}`, ref, '--'],
     {
-      timeout: LOG_TIMEOUT_MS,
+      timeout: gitReadTimeoutMs(),
     },
   );
   const commit = parseLog(metaRaw.stdout)[0];
@@ -2998,14 +2994,14 @@ async function readBranchRefs(cwd: string): Promise<GitResult> {
   const format = `--format=${BRANCH_FORMAT}`;
   try {
     return await gitRead(cwd, ['for-each-ref', format, 'refs/heads', 'refs/remotes'], {
-      timeout: LOG_TIMEOUT_MS,
+      timeout: gitReadTimeoutMs(),
     });
   } catch (error) {
     try {
       return await gitRead(
         cwd,
         ['for-each-ref', `--format=${BRANCH_FORMAT_LEGACY}`, 'refs/heads', 'refs/remotes'],
-        { timeout: LOG_TIMEOUT_MS },
+        { timeout: gitReadTimeoutMs() },
       );
     } catch {
       // Both reads failed, so the first one's failure is the real reason.
@@ -3299,7 +3295,7 @@ async function readNumstat(
   cwd: string,
   sides: { staged: boolean; unstaged: boolean },
 ): Promise<NumstatSides> {
-  const options = { timeout: NUMSTAT_TIMEOUT_MS };
+  const options = { timeout: gitReadTimeoutMs() };
   const [staged, unstaged] = await Promise.all([
     sides.staged
       ? gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', '--cached'], options)

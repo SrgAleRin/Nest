@@ -50,16 +50,31 @@ function outputText(value: string | Buffer | undefined): string {
 }
 
 /** Every git failure becomes a NestError with the command and its stderr. */
-function toGitError(args: string[], error: unknown): NestError {
+function toGitError(args: string[], error: unknown, timeout?: number): NestError {
   const err = error as NodeJS.ErrnoException & {
     stderr?: string | Buffer;
     stdout?: string | Buffer;
+    killed?: boolean;
   };
   if (err.code === 'ENOENT') {
     return new NestError('git_not_found', 'git is not installed or not on PATH');
   }
-  const details = (outputText(err.stderr) || outputText(err.stdout) || err.message || '').trim();
-  return new NestError('git_failed', `git ${args.join(' ')} failed`, details);
+  const details = (outputText(err.stderr) || outputText(err.stdout) || '').trim();
+  // A command killed by its own timeout has no stderr to report, so without
+  // this branch the caller only sees node's bare `Command failed: git ...`.
+  if (err.killed === true && timeout !== undefined) {
+    const limit = timeout % 1000 === 0 ? `${timeout / 1000}s` : `${timeout}ms`;
+    return new NestError(
+      'git_timeout',
+      `git ${args.join(' ')} timed out after ${limit}`,
+      details,
+    );
+  }
+  return new NestError(
+    'git_failed',
+    `git ${args.join(' ')} failed`,
+    details || (err.message ?? '').trim(),
+  );
 }
 
 /** execFile reports a missing workspace as ENOENT, like a missing executable. */
@@ -93,7 +108,7 @@ export async function git(
     const { stdout, stderr } = await process;
     return { stdout, stderr };
   } catch (error) {
-    throw toGitError(fullArgs, error);
+    throw toGitError(fullArgs, error, options.timeout);
   }
 }
 
@@ -135,7 +150,7 @@ export async function gitBuffer(
     })) as unknown as { stdout: Buffer };
     return result.stdout;
   } catch (error) {
-    throw toGitError(fullArgs, error);
+    throw toGitError(fullArgs, error, options.timeout);
   }
 }
 

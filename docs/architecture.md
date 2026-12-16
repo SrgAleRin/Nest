@@ -987,8 +987,10 @@ Rollback:
 | list worktrees    | `git worktree list --porcelain`                                                                                                                                                                                                                                                                                                                    |
 
 Every command goes through `node:child_process.execFile` with an argument array, `windowsHide: true`, a
-timeout and `maxBuffer`. Long ones (`fetch`, `status` on a huge repo, `diff`) must move to a worker
-thread or a child process so that main is not blocked.
+timeout and `maxBuffer`. Local reads use `gitReadTimeoutMs()` (60 s, overridden by
+`NEST_GIT_TIMEOUT_MS`) and a command killed by its timeout fails as `git_timeout` instead of the
+bare `Command failed: git ...` node reports. Long ones (`fetch`, `status` on a huge repo, `diff`)
+must move to a worker thread or a child process so that main is not blocked.
 
 Every ref/commit argument passes `assertRef` (`packages/core/src/git/refs.ts`): a character allowlist, no
 leading `-`, no `..`, `@{`, `//` or `.lock`. Paths for stage/discard are additionally checked for

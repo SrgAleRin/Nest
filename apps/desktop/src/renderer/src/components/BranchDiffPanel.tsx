@@ -1332,9 +1332,9 @@ export function BranchDiffView({
                         <span className="git-stat">
                           <em>+{file.additions}</em> <del>-{file.deletions}</del>
                         </span>
-                      ) : (
+                      ) : file.binary ? (
                         <span className="git-stat muted">bin</span>
-                      )}
+                      ) : null}
                     </button>
                   );
                 }}
@@ -1431,9 +1431,9 @@ export function BranchDiffView({
                   <span className="git-stat">
                     <em>+{selectedFile.additions}</em> <del>-{selectedFile.deletions}</del>
                   </span>
-                ) : (
+                ) : selectedFile.binary ? (
                   <span className="git-stat muted">bin</span>
-                )}
+                ) : null}
               </>
             )}
           </div>

@@ -296,6 +296,16 @@ describe('branch diff tree', () => {
     expect(summaryLine).toContain('<del>-4</del>');
   });
 
+  it('prints bin only for a file git called binary, not for any missing count', () => {
+    const uncounted = file('src/app.ts', { additions: null, deletions: null });
+    const html = render({
+      summary: summary({ files: [uncounted], totalFiles: 1 }),
+      visibleFiles: [uncounted],
+      selectedFile: uncounted,
+    });
+    expect(html).not.toContain('>bin</span>');
+  });
+
   it('lists the whole branch work and every commit of the scope selector', () => {
     const html = render({ selectedFile: selected });
     expect(html).toContain('All branch changes (2 commits, 1 uncommitted)');
