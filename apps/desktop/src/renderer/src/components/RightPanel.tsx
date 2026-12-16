@@ -38,6 +38,7 @@ import {
 
 import { rightPanelActions } from '../state/rightPanelState';
 import type { PluginRightTab, RightTab } from '../state/rightPanelState';
+import { activateTablistKey } from '../tablist';
 
 // Tab types moved to the per-task state store; re-exported so existing imports keep working.
 export type { BuiltInRightTab, PluginRightTab, RightTab } from '../state/rightPanelState';
@@ -158,7 +159,18 @@ export function RightPanel(props: RightPanelProps) {
   const taskId = props.task?.id ?? null;
   const subview = tab === 'compare' || tab === 'branches' ? tab : null;
   const railButtonRef = useRef<HTMLButtonElement | null>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const wasOpen = useRef(props.open);
+
+  /**
+   * `←` / `→` / `Home` / `End` walk the tab strip and switch the section, the
+   * way an automatic-activation tablist does: the column shows what the arrow
+   * landed on.
+   */
+  const onTabsKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const tabs = [...(tabsRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])];
+    activateTablistKey(event, tabs);
+  };
 
   /** Back from `Compare` to the change list; the section stays selected. */
   const backToList = useCallback(() => setTab('source-control'), [setTab]);
@@ -213,7 +225,7 @@ export function RightPanel(props: RightPanelProps) {
   // In a narrow window the rail stays behind the drawer: it is the opener the
   // focus returns to when the drawer closes.
   const rail = (
-    <aside className="right right-rail" aria-label="Right panel">
+    <aside className="right right-rail" aria-label="Right panel" data-region="right">
       <button
         ref={railButtonRef}
         type="button"
@@ -247,7 +259,11 @@ export function RightPanel(props: RightPanelProps) {
   const labelledBy = activePlugin ? pluginTabDomId(activePlugin.fullId) : `right-tab-${section}`;
 
   const panel = (
-    <aside className={`right ${props.drawer ? 'right-drawer' : ''}`} aria-label="Right panel">
+    <aside
+      className={`right ${props.drawer ? 'right-drawer' : ''}`}
+      aria-label="Right panel"
+      data-region="right"
+    >
       {props.drawer ? null : (
         <div
           className="right-resizer"
@@ -267,7 +283,13 @@ export function RightPanel(props: RightPanelProps) {
       )}
 
       <div className="right-head">
-        <div className="right-tabs" role="tablist" aria-label="Right panel sections">
+        <div
+          className="right-tabs"
+          ref={tabsRef}
+          role="tablist"
+          aria-label="Right panel sections"
+          onKeyDown={onTabsKeyDown}
+        >
           {RIGHT_SECTIONS.map((item) => {
             const selected = section === item.id;
             const count = item.id === 'source-control' ? props.changeCount : 0;
@@ -279,6 +301,9 @@ export function RightPanel(props: RightPanelProps) {
                 id={`right-tab-${item.id}`}
                 aria-selected={selected}
                 aria-controls="right-panel-body"
+                // Roving tabindex: the strip is one tab stop, the arrows move
+                // inside it.
+                tabIndex={selected ? 0 : -1}
                 aria-label={`${item.label}${count > 0 ? `, ${count}` : ''}`}
                 title={item.title}
                 className={`right-tab ${selected ? 'selected' : ''}`}
@@ -312,6 +337,7 @@ export function RightPanel(props: RightPanelProps) {
                 id={pluginTabDomId(item.fullId)}
                 aria-selected={selected}
                 aria-controls="right-panel-body"
+                tabIndex={selected ? 0 : -1}
                 aria-label={item.title}
                 title={`${item.title} · plugin ${item.extensionId}`}
                 className={`right-tab right-tab-plugin ${selected ? 'selected' : ''}`}

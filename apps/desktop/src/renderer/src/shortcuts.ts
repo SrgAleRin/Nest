@@ -6,7 +6,8 @@
  * `Ctrl+N` (history-next), `Ctrl+W` (kill-word) and `Ctrl+B` (readline `backward-char`,
  * tmux prefix) are sent to the PTY instead of being stolen. `Ctrl+Tab`, `Ctrl+``
  * and `Ctrl+Shift+B` are not shell bindings, so they work everywhere, like
- * `Ctrl+Shift+P`.
+ * `Ctrl+Shift+P`. `F6` is a function key no shell binds, so the region cycle
+ * works everywhere too.
  */
 
 export type Shortcut =
@@ -25,6 +26,8 @@ export type Shortcut =
   | 'tab-8'
   | 'tab-9'
   | 'focus-terminal'
+  | 'next-region'
+  | 'previous-region'
   | 'toggle-left-panel';
 
 export interface ShortcutEvent {
@@ -43,6 +46,12 @@ export interface ShortcutContext {
 
 /** The shortcut this key event triggers, or null when it belongs elsewhere. */
 export function resolveShortcut(event: ShortcutEvent, context: ShortcutContext): Shortcut | null {
+  // The region cycle needs no modifier: a bare function key is the only way to
+  // leave a terminal or an editor without giving up its own bindings. AltGr
+  // (ctrl + alt) never means it, and a modified F6 belongs to the window.
+  if (event.key === 'F6' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    return event.shiftKey ? 'previous-region' : 'next-region';
+  }
   if (event.altKey) return null;
   if (!(event.ctrlKey || event.metaKey)) return null;
 

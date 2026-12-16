@@ -62,6 +62,20 @@ describe('shortcuts', () => {
     expect(resolveShortcut(key({ key: 'x' }), away)).toBeNull();
   });
 
+  it('cycles the regions on a bare F6, from anywhere', () => {
+    expect(resolveShortcut(key({ key: 'F6', ctrlKey: false }), inTerminal)).toBe('next-region');
+    expect(resolveShortcut(key({ key: 'F6', ctrlKey: false }), away)).toBe('next-region');
+    expect(resolveShortcut(key({ key: 'F6', ctrlKey: false, shiftKey: true }), inTerminal)).toBe(
+      'previous-region',
+    );
+  });
+
+  it('leaves a modified F6 to the window and to the shell', () => {
+    expect(resolveShortcut(key({ key: 'F6' }), away)).toBeNull();
+    expect(resolveShortcut(key({ key: 'F6', metaKey: true }), away)).toBeNull();
+    expect(resolveShortcut(key({ key: 'F6', ctrlKey: false, altKey: true }), away)).toBeNull();
+  });
+
   it('matches physical key codes on non-Latin keyboard layouts', () => {
     expect(resolveShortcut(key({ key: '\u0417', code: 'KeyP', shiftKey: true }), inTerminal)).toBe(
       'palette',

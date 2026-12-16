@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DragEvent } from 'react';
+import type { DragEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { isLiveSessionStatus } from '@nest/shared';
 import type { HarnessProfile, Session } from '@nest/shared';
 import { ChevronDownIcon, CloseIcon, HarnessIcon, PlusIcon } from './Icons';
 import { hasOverflow, revealTab, scrollTabsBy } from '../tabScroll';
 import type { CenterSurface, CenterTabId } from '../state/centerTabs';
 import { moveSessionTab } from '../state/sessions';
+import { activateTablistKey } from '../tablist';
 import { basename } from '../utils';
 
 /**
@@ -260,10 +261,24 @@ export function SessionTabStrip({
   // starts the strip, and an empty box would only add a gap in front of it.
   if (sessions.length === 0) return null;
 
+  // The tab stop of the strip: the selected session, or the first tab while no
+  // session is selected yet, so the strip never drops out of the tab order.
+  const stopIndex = Math.max(
+    sessions.findIndex((session) => session.id === selectedSessionId),
+    0,
+  );
+
   return (
     <div
       className="terminal-tab-list"
       ref={tabListRef}
+      role="tablist"
+      aria-label="Sessions"
+      // `←` / `→` / `Home` / `End` walk the tabs and open the one they land on.
+      onKeyDown={(event) => {
+        const tabs = [...(tabListRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])];
+        activateTablistKey(event, tabs);
+      }}
       // Leaving the whole strip only clears the indicator: the drag itself is
       // still alive, because the pointer may come back over another tab. Only
       // `dragend` (or a drop) ends it.
@@ -302,7 +317,9 @@ export function SessionTabStrip({
             key={session.id}
             role="tab"
             aria-selected={selected}
-            tabIndex={0}
+            // Roving tabindex: one tab stop for the strip, the arrows move
+            // inside it.
+            tabIndex={index === stopIndex ? 0 : -1}
             data-session-id={session.id}
             data-drop-edge={drop ?? undefined}
             // A renaming tab must not drag: selecting the title with the mouse
@@ -580,14 +597,31 @@ export function CenterToolTabs({
   onClose,
 }: CenterToolTabsProps) {
   const tabs = TOOL_TABS.filter((tab) => open[tab.id]);
+  const listRef = useRef<HTMLDivElement>(null);
   if (tabs.length === 0) return null;
+  // The terminal may own the center while tool tabs are open, so the strip
+  // needs a tab stop of its own: the active tool, or the first one.
+  const stopIndex = Math.max(
+    tabs.findIndex((tab) => tab.id === active),
+    0,
+  );
   return (
-    <div className="center-tool-tabs" role="tablist" aria-label="Center tools">
-      {tabs.map((tab) => (
+    <div
+      className="center-tool-tabs"
+      ref={listRef}
+      role="tablist"
+      aria-label="Center tools"
+      // `←` / `→` / `Home` / `End` walk the tabs and show the one they land on.
+      onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
+        const items = [...(listRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])];
+        activateTablistKey(event, items);
+      }}
+    >
+      {tabs.map((tab, index) => (
         <div
           key={tab.id}
           role="tab"
-          tabIndex={0}
+          tabIndex={index === stopIndex ? 0 : -1}
           aria-selected={active === tab.id}
           data-testid={`center-${tab.id}-tab`}
           data-tool={tab.id}

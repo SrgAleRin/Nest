@@ -60,6 +60,14 @@ import {
 import { rightPanelActions, useTaskRightTab } from './state/rightPanelState';
 import { statusChangedCount } from './sourceControl';
 import { resolveShortcut } from './shortcuts';
+import {
+  REGION_ATTRIBUTE,
+  REGION_ORDER,
+  focusRegion,
+  nextRegion,
+  regionOf,
+  regionRoots,
+} from './regions';
 import { errorMessage, upsert } from './utils';
 import { parseFileReference } from './fileReference';
 import { resolveWorkspacePath } from './fileReferenceResolve';
@@ -366,6 +374,31 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     if (settingsOpen || newTaskProject) return;
     setPaletteOpen(true);
   }, [newTaskProject, settingsOpen]);
+
+  /**
+   * `F6` / `Shift+F6`: moves the focus to the next column, left to right.
+   *
+   * A collapsed panel still counts as a region: its rail button takes the
+   * focus, and Enter opens the column. The reading is done on the DOM, so no
+   * layout state has to be threaded through the shortcut table.
+   */
+  const cycleRegion = useCallback((step: 1 | -1) => {
+    const current = regionOf(
+      (document.activeElement as HTMLElement | null)
+        ?.closest(`[${REGION_ATTRIBUTE}]`)
+        ?.getAttribute(REGION_ATTRIBUTE) ?? null,
+    );
+    const roots = Object.fromEntries(
+      REGION_ORDER.map((region) => [region, regionRoots(document, region)]),
+    ) as Record<(typeof REGION_ORDER)[number], ParentNode[]>;
+    const target = nextRegion(
+      current,
+      REGION_ORDER.filter((region) => roots[region].length > 0),
+      step,
+    );
+    if (target === null) return;
+    focusRegion(roots[target], target);
+  }, []);
 
   const bumpGit = useCallback(() => {
     if (!selectedTaskId) return;
@@ -858,6 +891,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   const shortcutsRef = useRef({
     openPalette,
     focusTerminal,
+    cycleRegion,
     toggleLeftPanel: leftLayout.toggle,
     modalOpen: false,
     selectedProjectId: selectedProject?.id ?? null,
@@ -871,6 +905,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   shortcutsRef.current = {
     openPalette,
     focusTerminal,
+    cycleRegion,
     toggleLeftPanel: leftLayout.toggle,
     // Any dialog owns the keyboard while it is on screen, and so does the
     // update overlay: nothing may be started behind it.
@@ -946,6 +981,11 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         case 'focus-terminal':
           event.preventDefault();
           actions.focusTerminal();
+          return;
+        case 'next-region':
+        case 'previous-region':
+          event.preventDefault();
+          actions.cycleRegion(shortcut === 'next-region' ? 1 : -1);
           return;
         case 'tab-1':
         case 'tab-2':

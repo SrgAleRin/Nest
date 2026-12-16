@@ -205,6 +205,10 @@ export function resolveTerminalKeyAction(
   const key = event.key.toLowerCase();
   const isLetter = (letter: string, code: string): boolean => event.code === code || key === letter;
 
+  // The region cycle is a bare function key: no shell binds it, and stealing
+  // it is the only way out of a terminal that keeps its own Ctrl bindings.
+  if (!mod && event.key === 'F6') return 'pass-to-app';
+
   if (mod && event.shiftKey && isLetter('c', 'KeyC')) return 'copy';
   // Nothing selected means nothing to ask about: the key reaches the PTY.
   if (mod && event.shiftKey && isLetter('a', 'KeyA') && state.hasSelection) return 'ask-agent';

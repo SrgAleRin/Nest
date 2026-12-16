@@ -344,6 +344,22 @@ describe('resolveTerminalKeyAction', () => {
     );
   });
 
+  it('passes the region cycle and tab cycling to the app', () => {
+    expect(resolveTerminalKeyAction(keyEvent({ key: 'F6', ctrlKey: false }), idle)).toBe(
+      'pass-to-app',
+    );
+    expect(
+      resolveTerminalKeyAction(keyEvent({ key: 'F6', ctrlKey: false, shiftKey: true }), idle),
+    ).toBe('pass-to-app');
+    // A modified F6 is a different key: it belongs to the shell.
+    expect(resolveTerminalKeyAction(keyEvent({ key: 'F6', code: 'F6' }), idle)).toBe(
+      'pass-to-term',
+    );
+    expect(resolveTerminalKeyAction(keyEvent({ key: 'Tab', code: 'Tab' }), idle)).toBe(
+      'pass-to-app',
+    );
+  });
+
   it('closes the find bar on Escape only while it is open', () => {
     expect(
       resolveTerminalKeyAction(keyEvent({ key: 'Escape', ctrlKey: false }), {
@@ -611,9 +627,9 @@ describe('sameTerminalView', () => {
     const prev = viewProps();
 
     expect(sameTerminalView(prev, { ...prev, otherAgents: [session('agent-2')] })).toBe(false);
-    expect(
-      sameTerminalView(prev, { ...prev, displayNames: { 'agent-1': 'Claude #1' } }),
-    ).toBe(false);
+    expect(sameTerminalView(prev, { ...prev, displayNames: { 'agent-1': 'Claude #1' } })).toBe(
+      false,
+    );
   });
 
   it('re-renders when the view flips between active and inactive', () => {

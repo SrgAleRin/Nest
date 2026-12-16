@@ -1549,7 +1549,11 @@ export function Sidebar(props: SidebarProps) {
   ) : null;
 
   const rail = (
-    <aside className="sidebar sidebar-rail" aria-label="Workspaces collapsed">
+    <aside
+      className="sidebar sidebar-rail"
+      aria-label="Workspaces collapsed"
+      data-region="left"
+    >
       <button
         ref={railButtonRef}
         type="button"
@@ -1610,6 +1614,7 @@ export function Sidebar(props: SidebarProps) {
         .filter(Boolean)
         .join(' ')}
       aria-label="Workspaces"
+      data-region="left"
       data-text-size={view.textSize}
       onDragOver={onFolderDragOver}
       onDragLeave={(event) => {

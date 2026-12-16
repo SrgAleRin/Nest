@@ -403,7 +403,7 @@ export function CenterPane(props: CenterPaneProps) {
   };
 
   return (
-    <section className="center">
+    <section className="center" data-region="center">
       <div className="terminal-tabs">
         <div className="terminal-tabs-primary">
           <SessionTabStrip
