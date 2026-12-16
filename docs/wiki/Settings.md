@@ -15,7 +15,10 @@ The gear in the window header opens **Settings**. Unsaved edits preview live and
 ## Terminal
 
 - **Font**, **size** and **line height** of the terminal, with a live preview above the controls.
-- **Colour scheme**: a Windows Terminal–style scheme with a swatch preview, and per-colour overrides for background, foreground, cursor and selection.
+- **Colour scheme**: a Windows Terminal–style scheme list with swatch previews, and per-colour overrides for background, foreground, cursor and selection. Only the chrome colours are overridable: the sixteen ANSI slots of program output keep the scheme's meaning.
+
+![The terminal colour scheme picker](./images/19-terminal-schemes.png)
+
 - **Cursor** shape and blink, **scrollback** size.
 - **Shell command**: what the **Terminal** profile launches. Empty means auto-detected (`pwsh`, then `powershell.exe`, then `cmd.exe` on Windows).
 
@@ -39,8 +42,9 @@ Font, size, line height and change contrast of the diff editor, with the same li
 
 Install theme packs and sandboxed plugins from a local folder, review the permissions a plugin asks for, then enable, disable or remove it.
 
+- **Included with Nest**: packages that ship with the app, ready to install with one click after you review their permissions. Today that is **System Monitor** — a sandboxed plugin that adds a `Resources` panel and a status bar summary; see [System Monitor](./System-Monitor.md).
 - A **theme pack** only sets colours.
-- A **plugin** can draw right-panel tabs, status bar items and palette commands through the host API. It never gets the application window.
+- A **plugin** can draw right-panel tabs, status bar items and palette commands through the host API. It never gets the application window. A newly installed plugin asks for permission first and stays paused until you approve its capability list; when an update widens that list, it asks again.
 
 Run `pnpm validate:extension` on a package before installing it to check its manifest.
 
@@ -69,7 +73,10 @@ Next: [Usage, notifications and updates](./Usage-notifications-and-updates.md).
 ### Terminal
 
 - **Font**, **размер** и **высота строки** терминала с живым превью над контролами.
-- **Colour scheme**: схема в стиле Windows Terminal со свотчами и переопределением отдельных цветов — фона, текста, курсора и выделения.
+- **Colour scheme**: список схем в стиле Windows Terminal со свотчами и переопределением отдельных цветов — фона, текста, курсора и выделения. Переопределять можно только цвета оформления: шестнадцать ANSI-слотов вывода программ сохраняют смысл схемы.
+
+![Выбор цветовой схемы терминала](./images/19-terminal-schemes.png)
+
 - **Cursor**: форма и мигание, **scrollback**.
 - **Shell command**: что запускает профиль **Terminal**. Пусто — автоопределение (`pwsh`, затем `powershell.exe`, затем `cmd.exe` в Windows).
 
@@ -93,8 +100,9 @@ Next: [Usage, notifications and updates](./Usage-notifications-and-updates.md).
 
 Установка theme-паков и изолированных плагинов из локальной папки, проверка запрошенных разрешений, включение, выключение и удаление.
 
+- **Included with Nest**: пакеты, которые едут вместе с приложением, — ставятся в один клик после проверки разрешений. Сегодня это **System Monitor**: изолированный плагин, добавляющий панель `Resources` и сводку в статус-бар; см. [System Monitor](./System-Monitor.md).
 - **Theme pack** задаёт только цвета.
-- **Плагин** рисует вкладки правой панели, элементы статус-бара и команды палитры через API хоста. Доступ к окну приложения он не получает.
+- **Плагин** рисует вкладки правой панели, элементы статус-бара и команды палитры через API хоста. Доступ к окну приложения он не получает. Свежий плагин сначала спрашивает разрешения и остаётся на паузе, пока вы не одобрите список возможностей; если обновление расширяет список, он спрашивает снова.
 
 Перед установкой пакета запустите `pnpm validate:extension`, чтобы проверить манифест.
 

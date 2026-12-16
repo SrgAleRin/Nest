@@ -17,6 +17,7 @@ Nest is the desktop workspace for CLI agents: a real terminal, an isolated git w
 | [Conflicts](./Conflicts.md)                                              | Resolving a conflict in the centre or delegating it to an agent.                            |
 | [Command palette and keyboard](./Command-palette-and-keyboard.md)        | Every shortcut and the palette commands.                                                    |
 | [Settings](./Settings.md)                                                | Appearance, terminal, diff, harnesses, workspace and extensions.                            |
+| [System Monitor](./System-Monitor.md)                                    | The built-in plugin: Resources panel, CPU, memory, disk, processes, Nest footprint.         |
 | [Usage, notifications and updates](./Usage-notifications-and-updates.md) | Status bar pills, unread badges, toasts and auto-updates.                                   |
 | [Privacy and data](./Privacy-and-data.md)                                | What is stored locally, and what leaves the machine.                                        |
 
@@ -63,19 +64,20 @@ Nest — настольное приложение для параллельно
 
 ### С чего начать
 
-| Страница                                                                | Что внутри                                                                    |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| [Установка и первый запуск](./Installation-and-first-run.md)            | Установка на Windows, добавление репозитория и запуск первого агента.         |
-| [Воркспейсы и задачи](./Workspaces-and-tasks.md)                        | Проекты, main checkout, задачи в worktree, карточки, стадии и архивирование.  |
-| [Агенты и терминалы](./Agents-and-terminals.md)                         | Сессии, вкладки, стартовый экран, resume и сохранённые диалоги.               |
-| [Diff и комментарии](./Diff-and-comments.md)                            | Diff в центре, заметки к строкам и файлам, отправка агенту и Ask Agent.       |
-| [Source Control](./Source-Control.md)                                   | Stage, commit, push, discard и undo, операции с ветками.                      |
-| [Ветки, граф и файлы](./Branches-graph-and-files.md)                    | Вкладка Branches, Branch Diff и Compare, Git graph и просмотр файлов с blame. |
-| [Конфликты](./Conflicts.md)                                             | Разрешение конфликтов в центре или через агента.                              |
-| [Command palette и клавиатура](./Command-palette-and-keyboard.md)       | Все сочетания клавиш и команды палитры.                                       |
-| [Настройки](./Settings.md)                                              | Внешний вид, терминал, diff, агенты, workspace и расширения.                  |
-| [Квоты, уведомления и обновления](./Usage-notifications-and-updates.md) | Квоты в статус-баре, непрочитанные бейджи, тосты и автообновление.            |
-| [Приватность и данные](./Privacy-and-data.md)                           | Что хранится локально и что уходит в сеть.                                    |
+| Страница                                                                | Что внутри                                                                      |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [Установка и первый запуск](./Installation-and-first-run.md)            | Установка на Windows, добавление репозитория и запуск первого агента.           |
+| [Воркспейсы и задачи](./Workspaces-and-tasks.md)                        | Проекты, main checkout, задачи в worktree, карточки, стадии и архивирование.    |
+| [Агенты и терминалы](./Agents-and-terminals.md)                         | Сессии, вкладки, стартовый экран, resume и сохранённые диалоги.                 |
+| [Diff и комментарии](./Diff-and-comments.md)                            | Diff в центре, заметки к строкам и файлам, отправка агенту и Ask Agent.         |
+| [Source Control](./Source-Control.md)                                   | Stage, commit, push, discard и undo, операции с ветками.                        |
+| [Ветки, граф и файлы](./Branches-graph-and-files.md)                    | Вкладка Branches, Branch Diff и Compare, Git graph и просмотр файлов с blame.   |
+| [Конфликты](./Conflicts.md)                                             | Разрешение конфликтов в центре или через агента.                                |
+| [Command palette и клавиатура](./Command-palette-and-keyboard.md)       | Все сочетания клавиш и команды палитры.                                         |
+| [Настройки](./Settings.md)                                              | Внешний вид, терминал, diff, агенты, workspace и расширения.                    |
+| [System Monitor](./System-Monitor.md)                                   | Встроенный плагин: панель Resources, CPU, память, диск, процессы и расход Nest. |
+| [Квоты, уведомления и обновления](./Usage-notifications-and-updates.md) | Квоты в статус-баре, непрочитанные бейджи, тосты и автообновление.              |
+| [Приватность и данные](./Privacy-and-data.md)                           | Что хранится локально и что уходит в сеть.                                      |
 
 ### Как читать эту wiki
 

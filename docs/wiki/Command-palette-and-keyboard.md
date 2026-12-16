@@ -12,7 +12,8 @@ Every task, session and command is reachable from the keyboard. The palette is `
 - **agents** — `Start Claude Code`, `Start Codex` and the other installed profiles, plus stop and resume of the current session;
 - **panels and tools** — `Show Files panel`, `Show Source Control panel`, `Show Sessions panel`, `Show diff in the center`, `Show branch diff`, `Show Git graph (all branches)`, `Show Branches panel`, `Show Compare panel`, `Inspect branch…`;
 - **workspace commands** — `New task`, `Add project`, `Rescan worktrees`, `Refresh git status`, `Reveal workspace in Explorer`, `Pin workspace`, `Set workspace status: …`, `Rename workspace`, `Re-run task setup`, `Archive workspace`, `Send all open review comments`;
-- **app commands** — `Settings`, `Toggle left sidebar`, `Collapse/Expand right panel`, `Show archived workspaces`, `Install Nest <version> and restart` when an update is ready.
+- **app commands** — `Settings`, `Toggle left sidebar`, `Collapse/Expand right panel`, `Show archived workspaces`, `Install Nest <version> and restart` when an update is ready;
+- **plugin commands** — whatever an installed plugin registers through the host API, for example `System Monitor: Refresh now`.
 
 Type a few letters: a prefix match ranks first, then a substring, then a fuzzy subsequence (`stp` finds `Start palette`). `↑` `↓` move, `Enter` runs, `Esc` closes.
 
@@ -83,7 +84,8 @@ Next: [Settings](./Settings.md).
 - **агентам** — `Start Claude Code`, `Start Codex` и другие установленные профили, а также остановка и resume текущей сессии;
 - **панелям и инструментам** — `Show Files panel`, `Show Source Control panel`, `Show Sessions panel`, `Show diff in the center`, `Show branch diff`, `Show Git graph (all branches)`, `Show Branches panel`, `Show Compare panel`, `Inspect branch…`;
 - **командам воркспейса** — `New task`, `Add project`, `Rescan worktrees`, `Refresh git status`, `Reveal workspace in Explorer`, `Pin workspace`, `Set workspace status: …`, `Rename workspace`, `Re-run task setup`, `Archive workspace`, `Send all open review comments`;
-- **командам приложения** — `Settings`, `Toggle left sidebar`, `Collapse/Expand right panel`, `Show archived workspaces`, `Install Nest <version> and restart`, когда обновление готово.
+- **командам приложения** — `Settings`, `Toggle left sidebar`, `Collapse/Expand right panel`, `Show archived workspaces`, `Install Nest <version> and restart`, когда обновление готово;
+- **командам плагинов** — всё, что зарегистрировал установленный плагин через API хоста, например `System Monitor: Refresh now`.
 
 Наберите несколько букв: сначала идёт совпадение с начала, затем подстрока, затем нечёткая подпоследовательность (`stp` находит `Start palette`). `↑` `↓` двигают, `Enter` выполняет, `Esc` закрывает.
 

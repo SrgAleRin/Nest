@@ -5,38 +5,39 @@ split is [language-policy.md](language-policy.md).
 
 ## Public documentation — English
 
-| Document | What it covers |
-| --- | --- |
-| [`../README.md`](../README.md) | the product, install, first run, agents, shortcuts, settings, troubleshooting |
-| [`../README.ru.md`](../README.ru.md) | the Russian translation of the README |
-| [architecture.md](architecture.md) | decisions (ADR), layers, RPC contract, PTY, git, persistence, security, testing, delivery |
-| [product.md](product.md) | positioning, data model, user scenarios, screens, functional and non-functional requirements, UX rules |
-| [roadmap.md](roadmap.md) | open work and current scope boundaries |
-| [release.md](release.md) | build, CI release, installer verification, update feed, clean Windows checklist |
-| [harness-compat.md](harness-compat.md) | supported CLI agents, resume, hooks, multi-line input, smoke test protocol |
-| [keyboard.md](keyboard.md) | every keyboard control: global shortcuts, the `F6` region cycle, tab strips, panels, dialogs |
-| [privacy.md](privacy.md) | what Nest stores and which network requests it makes |
-| [language-policy.md](language-policy.md) | the rule of record for languages in this repository |
-| [releases/](releases/) | bilingual release notes, one file per tag |
+| Document                                 | What it covers                                                                                         |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| [`../README.md`](../README.md)           | the product, install, first run, agents, shortcuts, settings, troubleshooting                          |
+| [`../README.ru.md`](../README.ru.md)     | the Russian translation of the README                                                                  |
+| [architecture.md](architecture.md)       | decisions (ADR), layers, RPC contract, PTY, git, persistence, security, testing, delivery              |
+| [product.md](product.md)                 | positioning, data model, user scenarios, screens, functional and non-functional requirements, UX rules |
+| [roadmap.md](roadmap.md)                 | open work and current scope boundaries                                                                 |
+| [release.md](release.md)                 | build, CI release, installer verification, update feed, clean Windows checklist                        |
+| [harness-compat.md](harness-compat.md)   | supported CLI agents, resume, hooks, multi-line input, smoke test protocol                             |
+| [keyboard.md](keyboard.md)               | every keyboard control: global shortcuts, the `F6` region cycle, tab strips, panels, dialogs           |
+| [privacy.md](privacy.md)                 | what Nest stores and which network requests it makes                                                   |
+| [language-policy.md](language-policy.md) | the rule of record for languages in this repository                                                    |
+| [releases/](releases/)                   | bilingual release notes, one file per tag                                                              |
+| [wiki/](wiki/Home.md)                    | the illustrated user guide, published as the GitHub Wiki (English first, then Russian)                 |
 
 ## Internal documents — Russian
 
 Working papers: plans, audits and stage breakdowns. They are history, not product documentation, so
 they stay in the language they were written in.
 
-| Document | What it covers |
-| --- | --- |
-| [left-panel-plan.md](left-panel-plan.md) | the left workspace panel rework (ADR-012) |
-| [composite-projects-plan.md](composite-projects-plan.md) | composite project import and nested workspace navigation |
-| [right-panel-plan.md](right-panel-plan.md) | the right panel rework (ADR-011) |
-| [right-panel-review-plan.md](right-panel-review-plan.md) | the right panel review and the follow-up work plan |
-| [extensions-plan.md](extensions-plan.md) | proposed implementation of plugin packages, themes and the plugin API |
-| [merge-conflicts-plan.md](merge-conflicts-plan.md) | Source Control conflict resolution and agent delegation |
-| [git-graph-plan.md](git-graph-plan.md) | commit diffs, graph navigation, history actions and agent requests |
-| [diff-editor-plan.md](diff-editor-plan.md) | in-place diff editing on `@codemirror/merge` without a separate editor panel |
-| [worktree-ux-plan.md](worktree-ux-plan.md) | showing externally created worktrees, worktrees on an existing branch, background creation and deletion |
+| Document                                                             | What it covers                                                                                                                 |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| [left-panel-plan.md](left-panel-plan.md)                             | the left workspace panel rework (ADR-012)                                                                                      |
+| [composite-projects-plan.md](composite-projects-plan.md)             | composite project import and nested workspace navigation                                                                       |
+| [right-panel-plan.md](right-panel-plan.md)                           | the right panel rework (ADR-011)                                                                                               |
+| [right-panel-review-plan.md](right-panel-review-plan.md)             | the right panel review and the follow-up work plan                                                                             |
+| [extensions-plan.md](extensions-plan.md)                             | proposed implementation of plugin packages, themes and the plugin API                                                          |
+| [merge-conflicts-plan.md](merge-conflicts-plan.md)                   | Source Control conflict resolution and agent delegation                                                                        |
+| [git-graph-plan.md](git-graph-plan.md)                               | commit diffs, graph navigation, history actions and agent requests                                                             |
+| [diff-editor-plan.md](diff-editor-plan.md)                           | in-place diff editing on `@codemirror/merge` without a separate editor panel                                                   |
+| [worktree-ux-plan.md](worktree-ux-plan.md)                           | showing externally created worktrees, worktrees on an existing branch, background creation and deletion                        |
 | [branches-and-conflict-ux-plan.md](branches-and-conflict-ux-plan.md) | Source Control Branches subview (list/tree + branch operations), copy branch/commit metadata, direct agent conflict resolution |
-| [branch-diff-plan.md](branch-diff-plan.md) | center Branch Diff tab (file tree + CodeMirrorDiffEditor + Ask Agent) replacing Open diff in Source Control |
+| [branch-diff-plan.md](branch-diff-plan.md)                           | center Branch Diff tab (file tree + CodeMirrorDiffEditor + Ask Agent) replacing Open diff in Source Control                    |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.

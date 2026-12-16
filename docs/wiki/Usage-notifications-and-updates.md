@@ -7,15 +7,18 @@ Three things keep you informed while agents work in the background: the status b
 The right side of the status bar shows a pill for each provider present on this machine — Codex, GitHub Copilot and Claude. A pill carries the remaining quota of the main window (for example `100%`) and a colour tone; clicking it opens a popover with the windows and reset times.
 
 - The quota is read from the credentials your CLIs already store locally, over HTTPS and only for the provider being asked. Nest never asks for a separate login.
-- For Codex with a reseller provider (Tokenator, KodikRouter), the pill asks that provider's billing endpoint with the key already in your environment.
+- For Codex with a reseller provider (Tokenator, KodikRouter), the pill asks that provider's billing endpoint with the key already in your environment; Enterprise and Business accounts get a `Monthly` window instead of the rolling ones, and an account whose quota the HTTP endpoint does not expose is asked through the installed Codex CLI itself.
+- The Copilot pill is host-aware: a GitHub Enterprise host asks its own endpoint with `GH_ENTERPRISE_TOKEN`, or falls back to `gh api`, and a cached reading that belongs to another account is ignored instead of shown under the wrong name.
+- The Claude pill reads Anthropic's OAuth usage endpoint with the credentials the Claude CLI already stored; an expired token says so instead of showing a stale percentage.
 - Quotas refresh at launch, every five minutes while the window is visible, and on demand from the popover.
 - A provider that is not installed has no pill. Nothing is uploaded; see [Privacy and data](./Privacy-and-data.md).
+- Separate from the quota pills, **System Monitor** adds a `CPU … · RAM …` pill once you install it from **Settings → Extensions → Included with Nest**; see [System Monitor](./System-Monitor.md).
 
 ## Unread badges and notifications
 
 - An agent session that finishes writing while its tab is not focused becomes **unread**: the card gets an unread dot, the tab a badge, and the attention bar at the bottom of the sidebar lists every unread session with **Next →**.
 - The **Attention** quick filter narrows the sidebar to sessions that need a look (unread or failed).
-- A system toast appears when a background session exits or fails; clicking it brings Nest to the front.
+- A system toast appears when a background session exits or fails; clicking it brings Nest to the front. A session that moves to `needs_input` — an exact status only a hook protocol reports, today GitHub Copilot CLI — raises a toast only when you are not looking at Nest, so a visible window is not interrupted.
 - Closing the window does not stop the work: Nest hides in the tray and the terminals keep running. **Quit Nest** in the tray menu exits for real; live sessions then resume through harness resume on the next start.
 
 ## Updates
@@ -43,10 +46,30 @@ Next: [Privacy and data](./Privacy-and-data.md).
 Справа в статус-баре — пилюля для каждого провайдера, который есть на этой машине: Codex, GitHub Copilot и Claude. Пилюля показывает остаток квоты основного окна (например `100%`) и цветовой тон; клик открывает поповер с окнами и временем сброса.
 
 - Квота читается из учётных данных, которые CLI уже хранят локально, по HTTPS и только для того провайдера, о котором спрашивают. Отдельный логин Nest не просит.
-- Для Codex с провайдером-реселлером (Tokenator, KodikRouter) пилюля обращается к биллинг-эндпоинту провайдера с ключом из вашего окружения.
+- Для Codex с провайдером-реселлером (Tokenator, KodikRouter) пилюля обращается к биллинг-эндпоинту провайдера с ключом из вашего окружения; Enterprise- и Business-аккаунты получают окно `Monthly` вместо скользящих, а аккаунт, чью квоту HTTP-эндпоинт не отдаёт, опрашивается через установленный Codex CLI.
+- Пилюля Copilot учитывает хост: GitHub Enterprise спрашивает свой эндпоинт с `GH_ENTERPRISE_TOKEN` или откатывается к `gh api`, а закэшированный ответ другого аккаунта игнорируется вместо показа под чужим именем.
+- Пилюля Claude читает OAuth-эндпоинт Anthropic с учётными данными, которые уже сохранил Claude CLI; просроченный токен так и говорит вместо показа старого процента.
 - Квоты обновляются при запуске, каждые пять минут, пока окно видимо, и по требованию из поповера.
 - У неустановленного провайдера пилюли нет. Ничего не загружается; см. [Приватность и данные](./Privacy-and-data.md).
+- Отдельно от квот **System Monitor** добавляет пилюлю `CPU … · RAM …`, как только вы установите его из **Settings → Extensions → Included with Nest**; см. [System Monitor](./System-Monitor.md).
 
 ### Непрочитанное и уведомления
 
-- Сессия агента, которая писала, пока её вкладка была не в фокусе, становится **непрочитанной**: точка на карточке, бейдж на вкладке и полоса внимания внизу бо
+- Сессия агента, которая писала, пока её вкладка была не в фокусе, становится **непрочитанной**: точка на карточке, бейдж на вкладке и полоса внимания внизу боковой панели перечисляет все непрочитанные сессии с кнопкой **Next →**.
+- Быстрый фильтр **Attention** сужает боковую панель до сессий, которым нужен взгляд (непрочитанные или упавшие).
+- Системный тост появляется, когда фоновая сессия завершилась или упала; клик выводит Nest вперёд. Сессия, перешедшая в `needs_input` — точный статус, который сообщает только протокол хуков, сегодня GitHub Copilot CLI, — поднимает тост только когда вы не смотрите на Nest, чтобы не прерывать видимое окно.
+- Закрытие окна не останавливает работу: Nest прячется в трей, а терминалы продолжают жить. **Quit Nest** в меню трея выходит по-настоящему; живые сессии затем поднимаются через resume при следующем запуске.
+
+### Обновления
+
+Nest проверяет обновления только в packaged-сборках: через 20 секунд после запуска и затем каждые шесть часов, пока включён переключатель в **Settings → Updates & About**.
+
+- Встроенный фид — `https://github.com/SrgAleRin/Nest/releases/latest/download/`. **Update feed URL** заменяет его вашим статическим каталогом с `latest.yml`; публичный фид должен быть HTTPS.
+- Скачанное обновление показывает бейдж **Update ready** в статус-баре и команду `Install Nest <version> and restart` в палитре.
+- **Install and restart** запускает тихий установщик. Своего прогресса у него нет, поэтому Nest накрывает окно индикатором установки; окно закрывается само, и Nest стартует снова вместе с resume живых сессий.
+- Выключение автоматических проверок отменяет текущую проверку или загрузку и выбрасывает скачанный установщик. **Check now** запускает ручную проверку, пока переключатель включён.
+- **About** показывает текущую версию и пути Nest: userData, база, корень worktree.
+
+Сборки для разработки (`pnpm dev`) обновления не проверяют.
+
+Дальше: [Приватность и данные](./Privacy-and-data.md).

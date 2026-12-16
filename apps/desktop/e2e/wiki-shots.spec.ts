@@ -542,6 +542,26 @@ export function summary(items) {
     // 03 — the workspace panel on its own, for the tasks page.
     await shotOf(page, '.sidebar', '03-workspace-panel');
 
+    // 16 — selecting output in the terminal reveals the selection actions.
+    const screen = await page.locator('.terminal-view.active .xterm-screen').boundingBox();
+    if (!screen) throw new Error('the terminal screen is not rendered');
+    // Drag across the green test-result lines in the middle of the scrollback.
+    await page.mouse.move(screen.x + 8, screen.y + 150);
+    await page.mouse.down();
+    await page.mouse.move(screen.x + 330, screen.y + 195, { steps: 12 });
+    await page.mouse.up();
+    await expect(page.locator('.terminal-selection-actions')).toBeVisible({ timeout: 15_000 });
+    await shot(page, '16-terminal-selection');
+
+    // 16b — Ask Agent about the selected terminal output.
+    await page.locator('[data-testid="terminal-ask-agent-btn"]').click();
+    await expect(page.locator('[data-testid="ask-agent-dialog"]')).toBeVisible({
+      timeout: 30_000,
+    });
+    await page.waitForTimeout(400);
+    await shot(page, '16-terminal-ask-agent');
+    await page.locator('[data-testid="ask-agent-cancel"]').click();
+
     // 12 — the start screen of a workspace without sessions.
     await page.locator(`[data-testid="workspace-card"]`, { hasText: 'Search filters' }).click();
     await expect(page.locator('.start-screen')).toBeVisible({ timeout: 30_000 });
@@ -579,12 +599,26 @@ export function summary(items) {
     await page.waitForTimeout(600);
     await shot(page, '05-diff-comment');
 
+    // 17 — the review notes drawer: tabs by lifecycle and the bulk cleanup.
+    await page.locator('[data-testid="diff-file-note"][data-path="README.md"]').click();
+    const fileComposer = page.getByTestId('diff-file-composer');
+    await expect(fileComposer).toBeVisible();
+    await fileComposer
+      .locator('textarea')
+      .fill('The checkout summary link belongs in the setup section too.');
+    await page.getByRole('button', { name: 'Add comment' }).dispatchEvent('click');
+    await expect(page.locator('.comment-thread')).toHaveCount(2);
+    await page.getByTestId('diff-notes-toggle').click();
+    await expect(page.getByTestId('notes-drawer')).toBeVisible();
+    await page.waitForTimeout(400);
+    await shot(page, '17-notes-drawer');
+    await page.getByTestId('notes-drawer-close').click();
+
     // 07 — the Branches subview.
     await page.locator('#right-tab-source-control').click();
     await page.locator('[data-testid="sc-open-branches"]').click();
     await expect(page.locator('[data-testid="branches-panel"]')).toBeVisible({ timeout: 30_000 });
     await shot(page, '07-branches');
-    await shotOf(page, '[data-testid="branches-panel"]', '07-branches-panel');
     await page.getByRole('button', { name: '← Source Control' }).click();
 
     // 08 — the Git graph in the centre.
@@ -608,15 +642,45 @@ export function summary(items) {
     await shot(page, '09-files');
 
     // 10 — Settings.
+    const settings = page.locator('.settings-modal');
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await expect(page.locator('.settings-modal')).toBeVisible();
+    await expect(settings).toBeVisible();
     await page.waitForTimeout(600);
     await shot(page, '10-settings');
-    await page
-      .locator('.settings-modal')
-      .getByRole('button', { name: 'Cancel', exact: true })
-      .click();
-    await expect(page.locator('.settings-modal')).toHaveCount(0);
+
+    // 18 — the built-in System Monitor plugin, installed from Extensions.
+    await settings.getByRole('tab', { name: 'Extensions', exact: true }).click();
+    const offer = page.locator('.extensions-bundled-item').filter({ hasText: 'System Monitor' });
+    await expect(offer).toBeVisible({ timeout: 30_000 });
+    await offer.getByRole('button', { name: 'Install', exact: true }).click();
+    const monitorRow = page.locator('.extensions-item').filter({ hasText: 'System Monitor' });
+    await expect(monitorRow).toBeVisible({ timeout: 60_000 });
+    await monitorRow.getByRole('button', { name: 'Approve & Enable' }).click();
+    await expect(monitorRow.locator('.extensions-badge')).toHaveText('active', { timeout: 60_000 });
+    await shot(page, '18-system-monitor-settings');
+
+    // 19 — the terminal colour scheme picker with its swatch preview.
+    await settings.getByRole('tab', { name: 'Terminal', exact: true }).click();
+    const scheme = settings.getByRole('combobox', { name: 'Color scheme' });
+    await scheme.scrollIntoViewIfNeeded();
+    await scheme.click();
+    await expect(page.getByRole('listbox', { name: 'Terminal colour schemes' })).toBeVisible();
+    await page.waitForTimeout(400);
+    await shot(page, '19-terminal-schemes');
+    await page.keyboard.press('Escape');
+
+    await settings.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(settings).toHaveCount(0);
+
+    // 18b — the Resources panel the plugin draws, opened from the status bar.
+    const monitorPill = page.locator('.status-plugin-item').filter({ hasText: /CPU \d+%/ });
+    await expect(monitorPill).toHaveCount(1, { timeout: 60_000 });
+    await monitorPill.click();
+    const resources = page.locator('.right-body .plugin-panel');
+    await expect(resources).toContainText('System Resources', { timeout: 30_000 });
+    await page.waitForTimeout(2_500);
+    await shot(page, '18-system-monitor');
+    await page.locator('#right-tab-source-control').click();
 
     // 13 — the branch diff: the whole branch against its base.
     await page.locator('#right-tab-source-control').click();

@@ -12,7 +12,8 @@ Every card shows:
 - the **title** (rename in place with `F2` or a double click; the folder on disk is not renamed);
 - the **aggregated session status**: a dot, live agents and their state, and an unread dot when an agent wrote while you were away;
 - optional **workflow stage** — `Todo`, `In progress`, `In review`, `Done`, picked from the card menu or the `⋯` menu;
-- a note icon when the task has **notes** (a short text kept with the task).
+- a note icon when the task has **notes** (a short text kept with the task);
+- a `merged` chip when the task branch is already merged into its base, so a finished worktree is easy to spot.
 
 The `checkout` tag marks the **main checkout**: the repository itself. It is one per project, always first, and cannot be archived or deleted.
 
@@ -57,7 +58,10 @@ New worktrees go next to the repository by default. To place them elsewhere, set
 - **Workspace options** (the sliders button) sets grouping — `Project`, `Status`, `None` — sorting — `Agent Activity`, `Recent`, `Name`, `Manual` — density `Detailed`/`Compact` and which fields a card shows: branch, git changes, agent activity, notes, last activity, workflow status.
 - **Pinned** cards stay at the top in their own section. Pin from the card's `⋯` menu.
 - The quick filters above the list narrow it to `All`, `Active` or `Attention` (unread or failed sessions).
-- `Alt+↑` / `Alt+↓` move the focused card and switch sorting to `Manual`. The order is kept.
+- `Alt+↑` / `Alt+↓` move the focused card and switch sorting to `Manual`. The order is kept, a new worktree task always lands at the end, and the main checkout never moves from the top of its project.
+- **Multi-select** with `Ctrl`+click or a `Shift`+click range: the bulk bar shows `N selected` with **Archive** and **Clear**, so several finished workspaces can go at once. `Esc` drops the selection.
+- A project with more than five inactive worktrees folds them behind one `Show N more inactive…` row.
+- Merged worktrees are recognised: the project menu offers **Clean up N merged worktrees…** to archive all of them at once.
 - Drag a repository folder onto the sidebar to add it as a project.
 
 `F6` puts the keyboard focus on the selected card; there `↑` `↓` walk cards and groups, `→` expands a group, `Enter` opens a workspace and `F2` renames a task.
@@ -93,7 +97,8 @@ Next: [Agents and terminals](./Agents-and-terminals.md).
 - **название** (переименование на месте по `F2` или двойному клику; папка на диске не переименовывается);
 - **суммарный статус сессий**: точка, живые агенты и их состояние, а также точка непрочитанного, если агент писал, пока вас не было;
 - при желании — **стадия**: `Todo`, `In progress`, `In review`, `Done` из меню карточки или `⋯`;
-- значок заметки, если у задачи есть **notes** (короткий текст, живущий вместе с задачей).
+- значок заметки, если у задачи есть **notes** (короткий текст, живущий вместе с задачей);
+- чип `merged`, если ветка задачи уже влита в базу — так завершённый worktree легко заметить.
 
 Метка `checkout` означает **main checkout**: сам репозиторий. Он один на проект, всегда первый и не архивируется и не удаляется.
 
@@ -138,7 +143,10 @@ Main checkout — для быстрых правок и осмотра. Worktree
 - **Workspace options** (кнопка с ползунками) задаёт группировку — `Project`, `Status`, `None` — сортировку — `Agent Activity`, `Recent`, `Name`, `Manual` — плотность `Detailed`/`Compact` и набор полей карточки: ветка, изменения, активность агентов, заметки, последняя активность, стадия.
 - **Pinned** держит карточки наверху отдельной секцией. Закрепление — в меню `⋯`.
 - Быстрые фильтры над списком: `All`, `Active`, `Attention` (непрочитанные или упавшие сессии).
-- `Alt+↑` / `Alt+↓` двигают карточку с фокусом и переключают сортировку на `Manual`; порядок сохраняется.
+- `Alt+↑` / `Alt+↓` двигают карточку с фокусом и переключают сортировку на `Manual`; порядок сохраняется, новая задача в worktree всегда встаёт в конец, а main checkout никогда не уходит с первого места своего проекта.
+- **Мультивыделение** `Ctrl`+клик или диапазон `Shift`+клик: на панели массовых действий видно `N selected`, кнопки **Archive** и **Clear**, так что несколько завершённых воркспейсов можно убрать разом. `Esc` снимает выделение.
+- Проект с более чем пятью неактивными worktree сворачивает их в одну строку `Show N more inactive…`.
+- Влитые worktree распознаются: в меню проекта есть **Clean up N merged worktrees…**, чтобы архивировать их все сразу.
 - Папку с репозиториями можно перетащить в боковую панель, чтобы добавить её как проект.
 
 `F6` ставит клавиатурный фокус на выбранную карточку; дальше `↑` `↓` ходят по карточкам и группам, `→` раскрывает группу, `Enter` открывает воркспейс, `F2` переименовывает задачу.

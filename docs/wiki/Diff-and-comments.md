@@ -27,6 +27,8 @@ The file header carries **Copy file name** and **Copy file path**; the text in t
 
 The diff is an editor, not just a picture: a line can be changed right in the patch. `Ctrl+S` saves the edited patch to disk, `Ctrl+F` searches inside the file, and `Esc` closes the search or keeps an unsaved draft. A read-only view (a commit or a branch snapshot) does not accept edits.
 
+Unchanged regions collapse and expand on a click, so a long file shows its changes instead of the whole body; syntax highlighting follows the file type. An unsaved edit survives a refresh or a tab switch, and closing a tab with unsaved edits asks first.
+
 ## Comments for the agent
 
 ### Line and range notes
@@ -43,8 +45,14 @@ Click **Note** in the file header to write a note about the whole file. It is la
 
 ### Notes drawer and sending
 
-- **Notes** opens the drawer with every open note of the current view; from there you can jump to a note, send one, or **Send all notes** at once.
-- Sending writes `file:line` + the note text into the active agent session's terminal. The batch send reports how many notes went out.
+**Notes** opens the review notes drawer of the task. Notes no longer take height away from the code — they live in the drawer and stay drawn inline in the patch.
+
+![The review notes drawer](./images/17-notes-drawer.png)
+
+- **Tabs by lifecycle**: `Unsent`, `Sent`, `All open`, `Resolved`. A note sent through Ask Agent is marked **Sent** with a timestamp and stays tracked instead of disappearing.
+- Each card shows its anchor (`README.md · L3` or `Whole file`), the text and the actions: **Send**, **Open**, **Edit**, **Resolve**, **Delete**. **Open** on a note of another file selects that file and side in the diff and jumps to the note.
+- **Bulk cleanup** in the drawer: **Resolve changed (N)** marks notes whose code changed or was committed as resolved, **Clear resolved (N)** deletes them, **Delete stale (N)** drops the notes whose code is gone, and **Clear all (N)** removes every note of the task after a confirmation.
+- **Send all notes (N)** sends the whole review at once: Nest writes `file:line` + the note text into the active agent session's terminal and reports how many notes went out.
 - With no live session, Nest does not fail silently: it says why, copies the note to the clipboard and offers to start a session.
 - A note whose hunk left the current comparison (it was staged, committed or the mode changed) stays in a separate **Outside this patch** area with the reason, instead of disappearing.
 - Comments never block a commit. Sending to an agent is always an explicit action.
@@ -102,6 +110,8 @@ Diff показывает весь рабочий патч задачи в це�
 
 Diff — это редактор, а не картинка: строку можно править прямо в патче. `Ctrl+S` сохраняет отредактированный патч на диск, `Ctrl+F` ищет внутри файла, `Esc` закрывает поиск или оставляет несохранённый черновик. Read-only вид (коммит или снимок ветки) правок не принимает.
 
+Неизменённые области сворачиваются и разворачиваются по клику, поэтому длинный файл показывает изменения, а не всё тело целиком; подсветка синтаксиса следует типу файла. Несохранённая правка переживает обновление и переключение вкладок, а закрытие вкладки с несохранёнными правками спрашивает подтверждение.
+
 ### Комментарии для агента
 
 #### Заметки к строкам и диапазонам
@@ -118,8 +128,14 @@ Diff — это редактор, а не картинка: строку мож�
 
 #### Ящик заметок и отправка
 
-- **Notes** открывает ящик со всеми открытыми заметками текущего вида: отсюда можно перейти к заметке, отправить одну или **Send all notes** разом.
-- Отправка пишет в терминал активной сессии `file:line` и текст заметки. Пакетная отправка сообщает, сколько заметок ушло.
+**Notes** открывает ящик заметок ревью задачи. Заметки больше не отнимают высоту у кода — они живут в ящике и остаются нарисованными прямо в патче.
+
+![Ящик заметок ревью](./images/17-notes-drawer.png)
+
+- **Вкладки по жизненному циклу**: `Unsent`, `Sent`, `All open`, `Resolved`. Заметка, отправленная через Ask Agent, помечается **Sent** со временем и остаётся на учёте, а не исчезает.
+- Карточка показывает якорь (`README.md · L3` или `Whole file`), текст и действия: **Send**, **Open**, **Edit**, **Resolve**, **Delete**. **Open** у заметки другого файла выбирает тот файл и сторону в diff и переходит к заметке.
+- **Массовая уборка** в ящике: **Resolve changed (N)** помечает разрешёнными заметки, чей код изменился или закоммичен, **Clear resolved (N)** удаляет их, **Delete stale (N)** убирает заметки с пропавшим кодом, **Clear all (N)** удаляет все заметки задачи после подтверждения.
+- **Send all notes (N)** отправляет всё ревью разом: Nest пишет в терминал активной сессии `file:line` и текст заметки и сообщает, сколько заметок ушло.
 - Если живой сессии нет, Nest не молчит: он объясняет причину, копирует заметку в буфер обмена и предлагает запустить сессию.
 - Заметка, чей хунк ушёл из текущего сравнения (застейджен, закоммичен или сменился режим), остаётся в отдельной области **Outside this patch** с причиной, а не пропадает.
 - Комментарии не мешают коммиту. Отправка агенту — всегда явное действие.

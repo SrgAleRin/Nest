@@ -11,6 +11,9 @@ The **Source Control** tab on the right is the git panel of the current workspac
 - The main action depends on the branch state: **Publish branch** for a local branch with no upstream, **Push** / **Pull** otherwise (pull is fast-forward only; a diverged branch offers a fetch and a rebase instead of a silent merge).
 - **Refresh** re-reads the status. Opening the panel never runs network commands by itself.
 - The `⋯` menu opens the other views: **Open diff**, **Git graph (all branches)**, **History**, **Compare branches**, **Branches**, **Fetch from remote**, **Push**, **Publish branch**.
+- The branch button in the status bar does the same: a click opens the Git graph, a right click offers **Copy branch name**, **Open Branches** and **Open Git Graph**.
+
+The right column belongs to each workspace: the section you left open (`Files`, `Source Control`, `Sessions`, a plugin tab) and the subview inside it come back when you return to that task, instead of following the previous task.
 
 ## Changes
 
@@ -45,7 +48,7 @@ The draft message and **Amend** belong to the task: switching tasks does not mix
 - The copy buttons copy the branch name, a commit hash or a commit message.
 - Selecting a branch shows its last commits; one commit can be cherry-picked onto the current branch from there.
 
-You can compare branches from the **Compare** subview: pick a base and a head, and the difference opens as a read-only patch in the centre. **Switch here** is always a separate, explicit action; a branch checked out in another worktree cannot be switched to.
+You can compare branches from the **Compare** subview: both pickers are searchable — type to filter refs, `Enter` or a click picks one, `Esc` closes the list. The difference opens as a read-only patch in the centre. **Switch here** is always a separate, explicit action; a branch checked out in another worktree cannot be switched to.
 
 ### When a sequence stops on a conflict
 
@@ -68,6 +71,9 @@ Next: [Branches, graph and files](./Branches-graph-and-files.md).
 - Главное действие зависит от состояния ветки: **Publish branch** для локальной ветки без upstream, иначе **Push** / **Pull** (pull только fast-forward; разошедшаяся ветка предлагает fetch и rebase, а не молчаливый merge).
 - **Refresh** перечитывает статус. Открытие панели само по себе не запускает сетевых команд.
 - Меню `⋯` открывает остальные виды: **Open diff**, **Git graph (all branches)**, **History**, **Compare branches**, **Branches**, **Fetch from remote**, **Push**, **Publish branch**.
+- Кнопка ветки в статус-баре делает то же: клик открывает граф, правый клик предлагает **Copy branch name**, **Open Branches** и **Open Git Graph**.
+
+Правая колонка принадлежит каждому воркспейсу: раздел, который вы оставили открытым (`Files`, `Source Control`, `Sessions`, вкладка плагина), и подвкладка внутри него возвращаются, когда вы возвращаетесь к задаче, а не тянутся за предыдущей.
 
 ### Изменения
 
@@ -102,7 +108,7 @@ Next: [Branches, graph and files](./Branches-graph-and-files.md).
 - Кнопки копирования копируют имя ветки, хэш или сообщение коммита.
 - Для выбранной ветки видны её последние коммиты; из них можно сделать cherry-pick в текущую ветку.
 
-Сравнить ветки можно в подвкладке **Compare**: выберите базу и head, и разница откроется read-only патчем в центре. **Switch here** — всегда отдельное явное действие; на ветку, занятую другим worktree, переключиться нельзя.
+Сравнить ветки можно в подвкладке **Compare**: оба пикера ищут по вводу — наберите имя, чтобы отфильтровать ссылки, `Enter` или клик выбирает, `Esc` закрывает список. Разница откроется read-only патчем в центре. **Switch here** — всегда отдельное явное действие; на ветку, занятую другим worktree, переключиться нельзя.
 
 ### Если последовательность встала на конфликте
 
