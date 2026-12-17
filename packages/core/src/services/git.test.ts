@@ -834,6 +834,18 @@ describe('branchDiffSummary', () => {
       uncommitted: true,
     });
   });
+
+  it('reads the branch context once, without the wide branch list', async () => {
+    const box = await sandbox('branch-diff-context');
+    spawned.calls.length = 0;
+
+    await core!.git.branchDiffSummary(box.taskId);
+
+    expect(spawned.calls.filter((args) => args[0] === 'for-each-ref')).toHaveLength(1);
+    expect(spawned.calls.some((args) => args.some((arg) => arg.includes('%(worktreepath)')))).toBe(
+      false,
+    );
+  });
 });
 
 describe('branchDiffFile', () => {

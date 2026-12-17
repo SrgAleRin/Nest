@@ -73,7 +73,7 @@ import { assertRef } from '../git/refs.js';
 import { resolveInsideWorkspace } from '../paths.js';
 import { sidesFor } from '../git/sides.js';
 import { parseStatus, type StatusFile } from '../git/status.js';
-import { resolveBranchOrigin } from '../git/branch-origin.js';
+import { readBranchOriginRefs, resolveBranchOrigin } from '../git/branch-origin.js';
 import { readOriginHead } from '../git/base.js';
 import { readConflict, saveConflict, stageConflict, detectOperation } from '../git/conflicts.js';
 import { analyzeDrop, recoveryRefName, restoreCommand, runDropRebase } from '../git/drop.js';
@@ -440,52 +440,31 @@ export class GitService {
   /**
    * Ref the task base mode compares against: the base resolved for the branch
    * (recorded task base, then git). A checkout on its own base branch would
-   * otherwise diff against itself, so HEAD is used and labelled instead.
+   * otherwise diff against itself, so HEAD is used and labelled instead. The
+   * whole context comes from one ref read.
    */
   private async resolveDiffBase(cwd: string, task: Task): Promise<string> {
-    // Only the four inputs the origin resolution needs: no `git remote -v`, no
-    // worktree/subject columns, and one `origin/HEAD` read for the whole call.
-    const [headSha, currentRaw, originHead, refsRaw] = await Promise.all([
-      gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']),
-      gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']),
-      readOriginHead(cwd),
-      gitReadOrNull(cwd, [
-        'for-each-ref',
-        '--format=%(refname)%00%(upstream:short)',
-        'refs/heads',
-        'refs/remotes',
-      ]),
-    ]);
+    const refs = await readBranchOriginRefs(cwd);
+    const current = refs.current;
+    const headSha =
+      current === null
+        ? await gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD'])
+        : (refs.tips.get(current)?.tip ?? null);
     if (!headSha) {
       throw new NestError(
         'no_head',
         'Nothing is committed yet, so there is no base to compare against',
       );
     }
-    const current = currentRaw?.trim() || null;
-    const local: string[] = [];
-    const remote: string[] = [];
-    let currentUpstream: string | null = null;
-    for (const line of (refsRaw ?? '').split('\n')) {
-      if (!line) continue;
-      const [refname = '', upstream = ''] = line.split('\0');
-      if (refname.startsWith('refs/heads/')) {
-        const name = refname.slice('refs/heads/'.length);
-        local.push(name);
-        if (name === current && upstream) currentUpstream = upstream;
-      } else if (refname.startsWith('refs/remotes/')) {
-        const name = refname.slice('refs/remotes/'.length);
-        if (name && !name.endsWith('/HEAD')) remote.push(name);
-      }
-    }
     const origin = await resolveBranchOrigin(cwd, {
       branch: current,
-      local,
-      remote,
-      upstream: currentUpstream,
+      local: refs.local,
+      remote: refs.remote,
+      upstream: current === null ? null : (refs.upstreams.get(current) ?? null),
       taskBaseRef: task.baseRef,
       projectBaseRef: projectDefaultBaseRef(this.db, task.projectId),
-      originHead,
+      originHead: refs.originHead,
+      refs,
     });
     return !origin.base || origin.base === current ? 'HEAD' : origin.base;
   }
@@ -1030,20 +1009,40 @@ export class GitService {
     this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
     const cwd = task.workspacePath;
-    const branches = await this.branches(taskId);
-    const headLabel = branches.current ?? 'HEAD';
-    // `branches` already resolved the origin from the same `origin/HEAD` read.
-    const resolved: BranchOrigin = branches.unborn
+    const refs = await readBranchOriginRefs(cwd);
+    const current = refs.current;
+    const headSha =
+      current === null
+        ? await gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD'])
+        : (refs.tips.get(current)?.tip ?? null);
+    const unborn = !headSha;
+    const headLabel = current ?? 'HEAD';
+    const resolved: BranchOrigin = unborn
       ? { base: null, source: 'default' }
-      : branches.branchOrigin;
+      : await resolveBranchOrigin(cwd, {
+          branch: current,
+          local: refs.local,
+          remote: refs.remote,
+          upstream: current === null ? null : (refs.upstreams.get(current) ?? null),
+          taskBaseRef: task.baseRef,
+          projectBaseRef: projectDefaultBaseRef(this.db, task.projectId),
+          originHead: refs.originHead,
+          refs,
+        });
     const resolvedBaseName = resolved.base;
     const base = await this.resolveBranchDiffRequestBase(cwd, request.base, resolvedBaseName);
     const baseSource: BaseRefSource = request.base ? 'explicit' : resolved.source;
-    const baseRemoteStatus = base ? await readBaseRemoteStatus(cwd, base, branches) : null;
+    const baseRemoteStatus = base
+      ? await readBaseRemoteStatus(cwd, base, {
+          current,
+          local: refs.local.map((name) => ({ name, upstream: refs.upstreams.get(name) ?? null })),
+          remote: refs.remote.map((name) => ({ name })),
+        })
+      : null;
 
     // Without HEAD there is nothing to compare against: the status alone tells
     // which files the first commit will carry.
-    if (branches.unborn || !base) {
+    if (unborn || !base) {
       const files = await branchDiffStatusFiles(
         cwd,
         (await readStatusResult(cwd, { maxFiles: Infinity })).status.files,
@@ -1174,10 +1173,13 @@ export class GitService {
       const commitRange = commitDiffRange(commit);
       fromRef = commitRange[0];
       toRef = commit.hash;
-      const resolved = await readBranchDiffFileStatus(cwd, commitRange, filePath, oldPath);
+      const [resolved, blob] = await Promise.all([
+        readBranchDiffFileStatus(cwd, commitRange, filePath, oldPath),
+        readBranchDiffBlob(cwd, `${toRef}:${filePath}`),
+      ]);
       status = resolved.status;
       resolvedOldPath = resolved.oldPath;
-      newSide = await readBranchDiffBlob(cwd, `${toRef}:${filePath}`);
+      newSide = blob;
     } else if (request.base && (await hasHead(cwd))) {
       const base = assertRef(request.base, 'base ref');
       await assertRevision(cwd, base, 'base ref');
@@ -1185,10 +1187,13 @@ export class GitService {
       const diffFrom = mergeBase ?? base;
       fromRef = diffFrom;
       toRef = null;
-      const resolved = await readBranchDiffFileStatus(cwd, [diffFrom], filePath, oldPath);
+      const [resolved, worktree] = await Promise.all([
+        readBranchDiffFileStatus(cwd, [diffFrom], filePath, oldPath),
+        readBranchDiffWorktreeSide(cwd, filePath),
+      ]);
       status = resolved.status;
       resolvedOldPath = resolved.oldPath;
-      newSide = await readBranchDiffWorktreeSide(cwd, filePath);
+      newSide = worktree;
     } else {
       // No base side exists (an unborn branch): the file on disk is all there is.
       newSide = await readBranchDiffWorktreeSide(cwd, filePath);
@@ -2420,6 +2425,13 @@ async function appendBranchDiffUntracked(
   }
 }
 
+/** What the remote status of a base needs to know about the branches of the workspace. */
+interface BaseRemoteContext {
+  current: string | null;
+  local: ReadonlyArray<{ name: string; upstream: string | null }>;
+  remote: ReadonlyArray<{ name: string }>;
+}
+
 /**
  * How the local base branch relates to its remote-tracking ref, read from the
  * refs on disk. Remote refs, hashes and the current branch's own push upstream
@@ -2428,7 +2440,7 @@ async function appendBranchDiffUntracked(
 async function readBaseRemoteStatus(
   cwd: string,
   base: string,
-  branches: GitBranches,
+  branches: BaseRemoteContext,
 ): Promise<BranchDiffRemoteStatus | null> {
   if (base === branches.current) return null;
   const local = branches.local.find((branch) => branch.name === base);
@@ -2437,7 +2449,10 @@ async function readBaseRemoteStatus(
   const hasFallback = branches.remote.some((branch) => branch.name === fallback);
   const remoteRef = local.upstream ?? (hasFallback ? fallback : null);
   if (!remoteRef) return null;
-  if (local.gone || !(await revisionExists(cwd, remoteRef))) {
+  // A ref the fresh list has is there; anything else (a removed upstream, a
+  // local upstream) still has to be asked for.
+  const listed = branches.remote.some((branch) => branch.name === remoteRef);
+  if (!listed && !(await revisionExists(cwd, remoteRef))) {
     return { remoteRef, remoteAhead: 0, remoteBehind: 0, gone: true };
   }
   const { stdout } = await gitRead(
