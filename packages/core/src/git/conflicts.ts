@@ -23,6 +23,7 @@ import type {
 import { NestError } from '../errors.js';
 import { writeFileAtomically } from '../atomic-file.js';
 import { resolveInsideWorkspace } from '../paths.js';
+import { dominantEol, encodePreservingMixedEol, encodeRawLines, splitRawLines } from './eol.js';
 import { git, gitBuffer, gitRead, gitReadOrNull } from './exec.js';
 
 /**
@@ -602,7 +603,33 @@ export async function saveConflict(
   const state = await readState(cwd, taskId, filePath, { includeMarkerLength: false });
   assertFresh(expectedSnapshot, state.snapshot);
 
-  const bytes = encodeWithBomAndEol(content, state.snapshot.hasBom, state.snapshot.eol);
+  const working = state.working.bytes;
+  const bytes = (() => {
+    if (working === null) {
+      // Nothing to preserve: the current behaviour stays.
+      return encodeWithBomAndEol(content, state.snapshot.hasBom, state.snapshot.eol);
+    }
+    // `decodeUtf8Normalized` normalizes to LF, so it is only used to learn the
+    // BOM and the first ending and to tell a consistent file from a mixed one.
+    const { text, hasBom, eol } = decodeUtf8Normalized(working);
+    if (working.equals(encodeWithBomAndEol(text, hasBom, eol))) {
+      // One consistent ending: the whole file is written with it.
+      return encodeWithBomAndEol(content, hasBom, eol);
+    }
+    // Mixed endings: untouched lines keep their own terminator, new or edited
+    // lines get the dominant one. The raw bytes are decoded again because the
+    // normalized text has lost every terminator.
+    const rawText = new TextDecoder('utf-8', { fatal: true }).decode(working);
+    const withoutBom = hasBom && rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+    const rawLines = splitRawLines(withoutBom);
+    if (!working.equals(encodeRawLines(rawLines, hasBom))) {
+      throw new NestError(
+        'unsupported_encoding',
+        `${filePath} cannot be saved without rewriting bytes Nest did not read as text.`,
+      );
+    }
+    return encodePreservingMixedEol(rawLines, content, hasBom, dominantEol(rawLines, eol));
+  })();
   try {
     await writeFileAtomically(state.resolvedPath, bytes, state.working.mode);
   } catch (error) {

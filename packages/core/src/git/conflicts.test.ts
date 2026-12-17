@@ -662,6 +662,24 @@ describe('saveConflict', () => {
     expect(bytes.subarray(3).toString('utf8')).toBe('resolved\r\nsecond\r\n');
   });
 
+  it('keeps the line endings of untouched lines in a file with mixed endings', async () => {
+    const { repo, taskId } = await twoBlockMerge('save-mixed-eol');
+    // Planted by hand like the BOM/CRLF case: git writes LF markers, and what is
+    // asserted is the round trip of the bytes on save.
+    const planted = 'head\r\n<<<<<<< HEAD\r\nmain\n=======\nother\r\n>>>>>>> other\r\ntail\n';
+    writeFileSync(file(repo, 'src/app.txt'), planted);
+
+    const before = supported(await core.git.readConflict(taskId, 'src/app.txt'));
+    expect(before.snapshot.eol).toBe('crlf'); // the first ending in the file
+    expect(before.blocks).toHaveLength(1);
+
+    await core.git.saveConflict(taskId, 'src/app.txt', before.snapshot, 'head\nresolved\ntail\n');
+
+    // `head` keeps its CRLF and `tail` keeps its LF, while the new line gets the
+    // dominant ending (4 CRLF against 3 LF in the planted file).
+    expect(readBytes(repo, 'src/app.txt').toString('utf8')).toBe('head\r\nresolved\r\ntail\n');
+  });
+
   it('writes the file without touching the index', async () => {
     const { repo, taskId } = await twoBlockMerge('save-index');
     const before = supported(await core.git.readConflict(taskId, 'src/app.txt'));
