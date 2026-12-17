@@ -5,10 +5,12 @@ import {
   diffSideCounts,
   initialMode,
   isCurrentDiffAnswer,
+  isDirectoryTarget,
   isTypingTarget,
   missingTargetMessage,
   otherSideAction,
   pickTargetFile,
+  pickTargetFiles,
   restrictComments,
   targetLabel,
   type DiffRequest,
@@ -88,6 +90,51 @@ describe('pickTargetFile', () => {
 
   it('does not guess from another path of the same patch', () => {
     expect(pickTargetFile([diffFile({ path: 'src/a.ts' })], 'src/aa.ts')).toBeNull();
+  });
+});
+
+describe('pickTargetFiles', () => {
+  it('returns every file under a directory selection', () => {
+    const files = [
+      diffFile({ path: 'dir/a.cs' }),
+      diffFile({ path: 'dir/nested/b.cs' }),
+      diffFile({ path: 'dir2/c.cs' }),
+    ];
+    expect(pickTargetFiles(files, 'dir/').map((file) => file.path)).toEqual([
+      'dir/a.cs',
+      'dir/nested/b.cs',
+    ]);
+  });
+
+  it('returns no files for an empty directory selection', () => {
+    expect(pickTargetFiles([diffFile({ path: 'other/x.ts' })], 'dir/')).toEqual([]);
+  });
+
+  it('returns the exact file for a file selection and nothing when it is absent', () => {
+    const wanted = diffFile({ path: 'src/b.ts' });
+    expect(pickTargetFiles([diffFile({ path: 'src/a.ts' }), wanted], 'src/b.ts')).toEqual([wanted]);
+    expect(pickTargetFiles([diffFile({ path: 'src/a.ts' })], 'src/b.ts')).toEqual([]);
+    expect(pickTargetFiles([diffFile()], null)).toEqual([]);
+  });
+});
+
+describe('isDirectoryTarget', () => {
+  it('recognizes a directory selection by its trailing slash', () => {
+    expect(isDirectoryTarget('dir/')).toBe(true);
+    expect(isDirectoryTarget('src/a.ts')).toBe(false);
+  });
+});
+
+describe('restrictComments for a directory target', () => {
+  it('keeps notes inside the directory and moves the rest outside', () => {
+    const inside = comment({ id: 'in', filePath: 'dir/a.cs', placement: { kind: 'inline' } });
+    const outside = comment({ id: 'out', filePath: 'other/b.cs', placement: { kind: 'inline' } });
+    const notes = restrictComments([inside, outside], 'dir/');
+    expect(notes.find((item) => item.id === 'in')?.placement).toEqual({ kind: 'inline' });
+    expect(notes.find((item) => item.id === 'out')?.placement).toEqual({
+      kind: 'outside',
+      reason: 'file_not_in_diff',
+    });
   });
 });
 

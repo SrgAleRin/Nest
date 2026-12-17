@@ -63,10 +63,11 @@ import {
   diffSideCounts,
   initialMode,
   isCurrentDiffAnswer,
+  isDirectoryTarget,
   isTypingTarget,
   missingTargetMessage,
   otherSideAction,
-  pickTargetFile,
+  pickTargetFiles,
   restrictComments,
   targetLabel,
   type DiffRequest,
@@ -348,6 +349,8 @@ function WorkingDiffPanel({
 }) {
   const targetPath = target?.path ?? null;
   const targetSide = target?.mode ?? null;
+  /** An untracked tree opens as one `dir/` row: its diff shows the files inside. */
+  const directoryTarget = targetPath !== null && isDirectoryTarget(targetPath);
   /** Path and side of the open row; a change here opens its own view again. */
   const targetKey = targetPath === null ? '' : `${targetPath}\u0000${targetSide ?? ''}`;
 
@@ -604,7 +607,7 @@ function WorkingDiffPanel({
    */
   const editableMode: DiffEditMode | null = mode === 'staged' ? null : mode;
   /** `All files`: every eligible file gets its own in-place editor. */
-  const allFilesMode = targetPath === null;
+  const allFilesMode = targetPath === null || directoryTarget;
 
   const load = useCallback(
     async (wanted: DiffRequest, version: number, options?: { force?: boolean }) => {
@@ -736,21 +739,23 @@ function WorkingDiffPanel({
   useEffect(() => resetDiffComposerDrafts, []);
 
   /**
-   * The answer restricted to the selected file. A path-filtered diff contains
-   * that file only; if it does not, the rows stay empty and the panel says the
-   * file is not in this comparison instead of drawing another patch.
+   * The files the selection shows: the one selected file, or every file under a
+   * directory selection. A path-filtered diff contains only those; if it has
+   * none, the rows stay empty and the panel says the target is not in this
+   * comparison instead of drawing another patch.
    */
-  const targetFile = useMemo(
-    () => pickTargetFile(diff?.files ?? [], targetPath),
+  const targetFiles = useMemo(
+    () => pickTargetFiles(diff?.files ?? [], targetPath),
     [diff, targetPath],
   );
+  const targetFile = directoryTarget ? null : (targetFiles[0] ?? null);
   /** `loadedRequest === request`: the current diff really answers the wanted view. */
   const requestMatches = request !== null && loadedRequest === request;
   // `targetMissing` only means "not in this comparison" once the answer for
   // *this* request has landed; while a new file loads, `diff` still holds the
   // previous file, so reporting a miss would flash a false message.
   const targetMissing =
-    requestMatches && targetPath !== null && diff !== null && targetFile === null;
+    requestMatches && targetPath !== null && diff !== null && targetFiles.length === 0;
   /**
    * The open file has no change on this side: the other side is offered as an
    * explicit action, built from the store's own status, never switched into.
@@ -760,16 +765,16 @@ function WorkingDiffPanel({
     [statusFiles, target],
   );
   const shownDiff = useMemo<GitDiff | null>(() => {
-    if (!diff || targetPath === null) return diff;
+    if (!diff || targetPath === null || directoryTarget) return diff;
     // Switching to a single file that is still loading: draw nothing rather than
     // the previous file's rows under the new file's title.
     if (!requestMatches) return null;
-    const files = targetFile ? [targetFile] : [];
+    const files = targetFiles;
     if (files.length === diff.files.length && files[0] === diff.files[0]) {
       return diff;
     }
     return { ...diff, files };
-  }, [diff, targetPath, targetFile, requestMatches]);
+  }, [diff, targetPath, directoryTarget, requestMatches, targetFiles]);
 
   /**
    * One mount of the in-place editor: the task, the comparison and the file.
@@ -954,16 +959,16 @@ function WorkingDiffPanel({
         shownDiff,
         visibleInlineComments(placedComments),
         composer,
-        targetPath !== null,
+        targetPath !== null && !directoryTarget,
         inPlaceKeyOf,
         placedComments.filter((item) => item.placement.kind === 'file' && item.status === 'open'),
       ),
-    [shownDiff, placedComments, composer, targetPath, inPlaceKeyOf],
+    [shownDiff, placedComments, composer, targetPath, directoryTarget, inPlaceKeyOf],
   );
   const editableDraftPaths = useMemo(() => {
-    if (targetPath !== null) return new Set(inPlacePath === null ? [] : [inPlacePath]);
+    if (!allFilesMode) return new Set(inPlacePath === null ? [] : [inPlacePath]);
     return new Set(rows.flatMap((row) => (row.kind === 'file-editor' ? [row.file.path] : [])));
-  }, [inPlacePath, rows, targetPath]);
+  }, [allFilesMode, inPlacePath, rows]);
 
   /**
    * Rows that must stay mounted even when scrolled away: the editor holding the
@@ -2820,9 +2825,7 @@ export function CommentThread({
     <div className={`comment-thread ${comment.status === 'resolved' ? 'resolved' : ''}`}>
       <div className="comment-head">
         <span className={`comment-status ${comment.status}`}>{comment.status}</span>
-        <span className="comment-anchor">
-          {commentAnchorLabel(comment)}
-        </span>
+        <span className="comment-anchor">{commentAnchorLabel(comment)}</span>
         {sent !== null ? (
           <span className="comment-sent-badge" title={`Sent at ${comment.sentAt}`}>
             {sent}
@@ -2928,8 +2931,7 @@ function DiffNoteComposer({
           commentAnchorLabel(composer)
         ) : (
           <>
-            {commentAnchorLabel(composer)}{' '}
-            <span className="muted">({composer.side} line)</span>
+            {commentAnchorLabel(composer)} <span className="muted">({composer.side} line)</span>
           </>
         )}
       </div>

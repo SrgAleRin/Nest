@@ -43,6 +43,14 @@ export function isCurrentDiffAnswer(
 }
 
 /**
+ * True when the selected path names a directory (`dir/`): an untracked tree
+ * arrives as one such row, and its diff is built from the files inside it.
+ */
+export function isDirectoryTarget(path: string): boolean {
+  return path.endsWith('/');
+}
+
+/**
  * The file a selection points at, from the answer of a restricted diff. `null`
  * means the file is not in that comparison; the panel must say so rather than
  * show whatever else the answer contains.
@@ -50,6 +58,18 @@ export function isCurrentDiffAnswer(
 export function pickTargetFile(files: readonly DiffFile[], path: string | null): DiffFile | null {
   if (!path) return null;
   return files.find((file) => file.path === path) ?? null;
+}
+
+/**
+ * The files a selection shows: the exact file, or every file under a directory
+ * selection. Core answers a `dir/` request with the files inside it, so a
+ * directory target is complete as soon as that list is not empty.
+ */
+export function pickTargetFiles(files: readonly DiffFile[], path: string | null): DiffFile[] {
+  if (!path) return [];
+  if (isDirectoryTarget(path)) return files.filter((file) => file.path.startsWith(path));
+  const file = pickTargetFile(files, path);
+  return file ? [file] : [];
 }
 
 /** Head label of the single-file view: the file and the side it was opened on. */
@@ -115,9 +135,11 @@ export function restrictComments(
   path: string | null,
 ): CommentView[] {
   if (path === null) return [...comments];
+  const directory = isDirectoryTarget(path);
   return comments.map((comment) => {
     const onPatch = comment.placement.kind === 'inline' || comment.placement.kind === 'file';
-    return onPatch && comment.filePath !== path
+    const inScope = directory ? comment.filePath.startsWith(path) : comment.filePath === path;
+    return onPatch && !inScope
       ? { ...comment, placement: { kind: 'outside', reason: 'file_not_in_diff' } }
       : comment;
   });
