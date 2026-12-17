@@ -39,6 +39,7 @@ they stay in the language they were written in.
 | [branches-and-conflict-ux-plan.md](branches-and-conflict-ux-plan.md) | Source Control Branches subview (list/tree + branch operations), copy branch/commit metadata, direct agent conflict resolution |
 | [branch-diff-plan.md](branch-diff-plan.md)                           | center Branch Diff tab (file tree + CodeMirrorDiffEditor + Ask Agent) replacing Open diff in Source Control                    |
 | [branch-diff-fix-plan.md](branch-diff-fix-plan.md)                   | diagnosis and fix plan for the Branch Diff base detection and its per-tick git cost                                            |
+| [mixed-eol-diff-plan.md](mixed-eol-diff-plan.md)                     | diagnosis and fix plan for mixed-EOL files shown as fully rewritten in the diff                                                |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.
