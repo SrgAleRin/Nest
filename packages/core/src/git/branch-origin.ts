@@ -6,11 +6,95 @@ import { gitReadOrNull } from './exec.js';
  *
  * Pure git: no db, no electron, no network. Every signal comes from the local
  * repository, in order of how explicit it is: the base recorded on the task,
- * the branch's own reflog, its upstream, the commit graph, and finally the
- * repository default. Only a real branch (local or remote-tracking) is ever
- * returned: a reflog entry such as `Created from HEAD~1` names a commit, not a
- * branch, and is skipped.
+ * the trunk rule (a branch that is the repository trunk resolves to its remote
+ * mirror or to itself), the branch's own reflog, its upstream, the containment
+ * rule (a branch the trunk already contains resolves to the trunk), the commit
+ * graph, and finally the repository default. Only a real branch (local or
+ * remote-tracking) is ever returned: a reflog entry such as `Created from
+ * HEAD~1` names a commit, not a branch, and is skipped.
  */
+
+/** One ref of the repository as the origin resolution sees it. */
+export interface BranchOriginRef {
+  /** Tip commit of the ref. */
+  tip: string;
+  /** Committer date in unix seconds, or null when git reported none. */
+  committedAt: number | null;
+}
+
+/** Everything one `for-each-ref` pass tells about the branches of a repository. */
+export interface BranchOriginRefs {
+  /** Local branch names, in git order. */
+  local: string[];
+  /** Remote-tracking names, without any `<remote>/HEAD`. */
+  remote: string[];
+  /** Tip and committer date by short ref name (`main`, `origin/main`). */
+  tips: Map<string, BranchOriginRef>;
+  /** Configured upstream short name by local branch name; absent when there is none. */
+  upstreams: Map<string, string>;
+  /** Local branch `HEAD` points at; null when detached or unborn. */
+  current: string | null;
+  /** `origin/HEAD` short name when that symbolic ref resolves to a commit, else null. */
+  originHead: string | null;
+}
+
+/** Reads every branch ref of `repoPath` in one git process. */
+export async function readBranchOriginRefs(repoPath: string): Promise<BranchOriginRefs> {
+  const raw = await gitReadOrNull(repoPath, [
+    'for-each-ref',
+    '--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(symref)%00%(upstream:short)%00%(HEAD)',
+    'refs/heads',
+    'refs/remotes',
+  ]);
+  const refs: BranchOriginRefs = {
+    local: [],
+    remote: [],
+    tips: new Map(),
+    upstreams: new Map(),
+    current: null,
+    originHead: null,
+  };
+  if (raw === null) return refs;
+  const headsPrefix = 'refs/heads/';
+  const remotesPrefix = 'refs/remotes/';
+  for (const line of raw.split('\n')) {
+    if (!line) continue;
+    const fields = line.split('\0');
+    const refname = fields[0] ?? '';
+    const objectname = fields[1] ?? '';
+    const seconds = (fields[2] ?? '').trim();
+    const symref = fields[3] ?? '';
+    const upstream = fields[4] ?? '';
+    const head = fields[5] ?? '';
+    if (refname === 'refs/remotes/origin/HEAD') {
+      // Resolved symbolic ref; never a branch of its own.
+      if (objectname.length > 0 && symref.startsWith('refs/remotes/origin/')) {
+        refs.originHead = symref.slice(remotesPrefix.length);
+      }
+      continue;
+    }
+    const isLocal = refname.startsWith(headsPrefix);
+    const isRemote = !isLocal && refname.startsWith(remotesPrefix);
+    if (!isLocal && !isRemote) continue;
+    const name = isLocal ? refname.slice(headsPrefix.length) : refname.slice(remotesPrefix.length);
+    if (!name || name.endsWith('/HEAD')) continue;
+    if (isLocal) {
+      refs.local.push(name);
+      if (upstream.length > 0) refs.upstreams.set(name, upstream);
+      if (head === '*') refs.current = name;
+    } else {
+      refs.remote.push(name);
+    }
+    if (objectname.length > 0) {
+      const value = seconds.length > 0 ? Number(seconds) : Number.NaN;
+      refs.tips.set(name, {
+        tip: objectname,
+        committedAt: Number.isFinite(value) ? value : null,
+      });
+    }
+  }
+  return refs;
+}
 
 export interface BranchOriginInput {
   /** Branch being diffed, or null in a detached checkout. */
@@ -27,12 +111,61 @@ export interface BranchOriginInput {
   projectBaseRef?: string | null;
   /** `origin/HEAD` short name when that symbolic ref resolves, else null. */
   originHead?: string | null;
+  /** Refs the caller already read; without them the function reads them itself. */
+  refs?: BranchOriginRefs;
 }
 
 export interface BranchOriginResult {
   /** Resolved base ref, or null when the repository has no commit yet. */
   base: string | null;
   source: BaseRefSource;
+}
+
+/** Remote names seen in `input.remote`: `origin` for `origin/main`. */
+function remotePrefixes(input: BranchOriginInput): Set<string> {
+  const prefixes = new Set<string>();
+  for (const name of input.remote) {
+    const slash = name.indexOf('/');
+    if (slash > 0) prefixes.add(name.slice(0, slash));
+  }
+  return prefixes;
+}
+
+/** `origin/main` becomes `main` when `origin` is a known remote; any other name is unchanged. */
+function branchOfRef(name: string, prefixes: ReadonlySet<string>): string {
+  const slash = name.indexOf('/');
+  if (slash <= 0) return name;
+  const prefix = name.slice(0, slash);
+  return prefixes.has(prefix) ? name.slice(slash + 1) : name;
+}
+
+/**
+ * Branch the repository treats as its trunk, or null when the inputs do not
+ * show one: the branch of `origin/HEAD`, else the branch of `projectBaseRef`,
+ * else `main` or `master`. A detached HEAD has no trunk branch.
+ */
+function trunkBranch(input: BranchOriginInput): string | null {
+  if (input.branch === null) return null;
+  const prefixes = remotePrefixes(input);
+  if (input.originHead) return branchOfRef(input.originHead, prefixes);
+  if (input.projectBaseRef) return branchOfRef(input.projectBaseRef, prefixes);
+  return input.branch === 'main' || input.branch === 'master' ? input.branch : null;
+}
+
+/**
+ * Base of the trunk: its configured upstream when the repository has that
+ * branch, else its remote mirror (`origin/<branch>` first, then any
+ * `<remote>/<branch>`), else the branch itself.
+ */
+function trunkBase(input: BranchOriginInput, known: ReadonlySet<string>): string {
+  const branch = input.branch ?? '';
+  const upstream = input.upstream?.trim();
+  if (upstream && upstream !== branch && known.has(upstream)) return upstream;
+  const prefixes = remotePrefixes(input);
+  const mirror =
+    input.remote.find((name) => name === `origin/${branch}`) ??
+    input.remote.find((name) => name !== branch && branchOfRef(name, prefixes) === branch);
+  return mirror ?? branch;
 }
 
 /** Fixed preference order used both for the candidate shortlist and tie-breaks. */
@@ -135,30 +268,19 @@ export async function resolveBranchOrigin(
   // names it explicitly, so a worktree branch is resolved from the project's
   // main checkout too.
   const headRef = input.branch === null ? 'HEAD' : `refs/heads/${input.branch}`;
-  const headSha = await gitReadOrNull(repoPath, [
-    'rev-parse',
-    '--verify',
-    '-q',
-    `${headRef}^{commit}`,
-  ]);
-  if (!headSha) return { base: null, source: 'default' };
-
+  const refs = input.refs ?? (await readBranchOriginRefs(repoPath));
   const refTips = new Map<string, string>();
   const committedAt = new Map<string, number>();
-  const refs = await gitReadOrNull(repoPath, [
-    'for-each-ref',
-    '--format=%(refname:short)%00%(objectname)%00%(committerdate:unix)',
-    'refs/heads',
-    'refs/remotes',
-  ]);
-  for (const line of (refs ?? '').split('\n')) {
-    if (!line) continue;
-    const [name, tip, seconds] = line.split('\0');
-    if (!name || !tip) continue;
-    refTips.set(name, tip);
-    const value = Number(seconds ?? '');
-    if (!Number.isNaN(value)) committedAt.set(name, value);
+  for (const [name, ref] of refs.tips) {
+    refTips.set(name, ref.tip);
+    if (ref.committedAt !== null) committedAt.set(name, ref.committedAt);
   }
+  const knownTip = input.branch === null ? undefined : refs.tips.get(input.branch)?.tip;
+  const headSha =
+    knownTip !== undefined && knownTip.length > 0
+      ? knownTip
+      : await gitReadOrNull(repoPath, ['rev-parse', '--verify', '-q', `${headRef}^{commit}`]);
+  if (!headSha) return { base: null, source: 'default' };
 
   const cacheKey = [
     repoPath,
@@ -203,6 +325,11 @@ export async function resolveBranchOrigin(
   const fromTask = branchName(input.taskBaseRef);
   if (fromTask) return remember({ base: fromTask, source: 'task' });
 
+  const trunk = trunkBranch(input);
+  if (input.branch !== null && trunk === input.branch) {
+    return remember({ base: trunkBase(input, known), source: 'default' });
+  }
+
   if (input.branch !== null) {
     const reflog = await gitReadOrNull(repoPath, [
       'reflog',
@@ -226,6 +353,19 @@ export async function resolveBranchOrigin(
   if (input.branch !== null && input.upstream && !selfMirror(input.upstream, input.branch)) {
     const upstream = branchName(input.upstream);
     if (upstream) return remember({ base: upstream, source: 'upstream' });
+  }
+
+  if (input.branch !== null && trunk !== null && trunk !== input.branch) {
+    const trunkRefs = [input.originHead, input.projectBaseRef, trunk].filter(
+      (name): name is string =>
+        typeof name === 'string' && name.length > 0 && name !== input.branch && known.has(name),
+    );
+    for (const trunkRef of trunkRefs) {
+      // A trunk on the very same commit says nothing; the fork point is unknown.
+      if (refTips.get(trunkRef) === headSha) continue;
+      const mb = await gitReadOrNull(repoPath, ['merge-base', headRef, trunkRef]);
+      if (mb === headSha) return remember({ base: trunkRef, source: 'default' });
+    }
   }
 
   const localSet = new Set(input.local);

@@ -1,4 +1,8 @@
-import { resolveBranchOrigin } from './branch-origin.js';
+import {
+  readBranchOriginRefs,
+  resolveBranchOrigin,
+  type BranchOriginRefs,
+} from './branch-origin.js';
 import { gitOrNull, gitReadOrNull } from './exec.js';
 
 /**
@@ -83,37 +87,24 @@ interface BranchesContext {
   remotes: string[];
   upstreams: Map<string, string>;
   originHead: string | null;
+  refs: BranchOriginRefs;
 }
 
 /** Branch names, remotes, upstreams and origin/HEAD, read in one pass. */
 async function readBranchesContext(repoPath: string): Promise<BranchesContext> {
-  const [remotesRaw, refsRaw, originHead] = await Promise.all([
+  const [remotesRaw, refs] = await Promise.all([
     gitReadOrNull(repoPath, ['remote']),
-    gitReadOrNull(repoPath, [
-      'for-each-ref',
-      '--format=%(refname:short)%00%(upstream:short)',
-      'refs/heads',
-      'refs/remotes',
-    ]),
-    readOriginHead(repoPath),
+    readBranchOriginRefs(repoPath),
   ]);
-  const local: string[] = [];
-  const remote: string[] = [];
-  const upstreams = new Map<string, string>();
   const remotes = (remotesRaw ?? '').split('\n').filter((item) => item.length > 0);
-  for (const line of (refsRaw ?? '').split('\n')) {
-    if (!line) continue;
-    const [name, tracked] = line.split('\0');
-    if (!name || name.endsWith('/HEAD')) continue;
-    const slash = name.indexOf('/');
-    if (slash > 0 && remotes.includes(name.slice(0, slash))) {
-      remote.push(name);
-    } else {
-      local.push(name);
-      if (tracked) upstreams.set(name, tracked);
-    }
-  }
-  return { local, remote, remotes, upstreams, originHead };
+  return {
+    local: refs.local,
+    remote: refs.remote,
+    remotes,
+    upstreams: refs.upstreams,
+    originHead: refs.originHead,
+    refs,
+  };
 }
 
 /**
@@ -143,6 +134,7 @@ export async function branchesNotMatchingBase(
       upstream: context.upstreams.get(branch) ?? null,
       projectBaseRef: baseRef,
       originHead: context.originHead,
+      refs: context.refs,
     });
     if (origin.base === null || !sameBranchName(origin.base, baseRef, context.remotes)) {
       mismatched.push(branch);

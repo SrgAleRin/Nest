@@ -1094,7 +1094,8 @@ describe('base resolution spawn budget', () => {
     const summary = await core!.git.branchDiffSummary(box.taskId);
 
     expect(summary.headLabel).toBe('main');
-    expect(summary.base).toBe('main');
+    // The checkout sits on the trunk, so its base is the remote mirror.
+    expect(summary.base).toBe('origin/main');
     expect(originHeadReads()).toBeLessThanOrEqual(1);
   });
 });

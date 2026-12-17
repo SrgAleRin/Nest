@@ -3,7 +3,11 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { resolveBranchOrigin, type BranchOriginInput } from './branch-origin.js';
+import {
+  readBranchOriginRefs,
+  resolveBranchOrigin,
+  type BranchOriginInput,
+} from './branch-origin.js';
 import '../../test/gitEnv.js';
 
 // realpath expands Windows 8.3 names (RUNNER~1) so paths match git output.
@@ -265,6 +269,102 @@ describe('resolveBranchOrigin', () => {
     await expect(resolveBranchOrigin(repo, inputFor(repo))).resolves.toEqual({
       base: 'main',
       source: 'default',
+    });
+  });
+
+  it('resolves the trunk to its remote mirror, not to a branch merged into it', async () => {
+    const { repo } = withOrigin('trunk-mirror');
+    git(['checkout', '-b', 'stale'], repo);
+    commitFile(repo, 'stale.txt', 'stale work');
+    git(['checkout', 'main'], repo);
+    git(['merge', '--ff-only', 'stale'], repo);
+    commitFile(repo, 'main.txt', 'main work');
+    const input = inputFor(repo, { originHead: 'origin/main' });
+    expect(input.branch).toBe('main');
+
+    await expect(resolveBranchOrigin(repo, input)).resolves.toEqual({
+      base: 'origin/main',
+      source: 'default',
+    });
+  });
+
+  it('resolves the trunk to itself when no remote mirror exists', async () => {
+    const repo = localRepo('trunk-solo');
+    git(['checkout', '-b', 'stale'], repo);
+    commitFile(repo, 'stale.txt', 'stale work');
+    git(['checkout', 'main'], repo);
+    git(['merge', '--ff-only', 'stale'], repo);
+    commitFile(repo, 'main.txt', 'main work');
+
+    await expect(resolveBranchOrigin(repo, inputFor(repo))).resolves.toEqual({
+      base: 'main',
+      source: 'default',
+    });
+  });
+
+  it('resolves a branch the trunk already contains to the trunk', async () => {
+    const { repo } = withOrigin('contained');
+    git(['checkout', '-b', 'feature'], repo);
+    commitFile(repo, 'one.txt', 'feature one');
+    commitFile(repo, 'two.txt', 'feature two');
+    git(['branch', 'old', 'HEAD~1'], repo);
+    git(['checkout', 'main'], repo);
+    git(['merge', '--ff-only', 'feature'], repo);
+    commitFile(repo, 'main.txt', 'main work');
+    git(['push', 'origin', 'main'], repo);
+    removeLogs(repo);
+
+    await expect(
+      resolveBranchOrigin(repo, inputFor(repo, { branch: 'feature', originHead: 'origin/main' })),
+    ).resolves.toEqual({ base: 'origin/main', source: 'default' });
+  });
+
+  it('prefers the reflog over a trunk that contains the branch', async () => {
+    const repo = localRepo('contained-reflog');
+    git(['checkout', '-b', 'develop'], repo);
+    commitFile(repo, 'develop.txt', 'develop work');
+    git(['checkout', 'main'], repo);
+    git(['merge', '--ff-only', 'develop'], repo);
+    git(['checkout', '-b', 'feature', 'develop'], repo);
+    commitFile(repo, 'feature.txt', 'feature work');
+    git(['checkout', 'main'], repo);
+    git(['merge', '--ff-only', 'feature'], repo);
+    commitFile(repo, 'main.txt', 'main work');
+
+    await expect(resolveBranchOrigin(repo, inputFor(repo, { branch: 'feature' }))).resolves.toEqual(
+      { base: 'develop', source: 'reflog' },
+    );
+  });
+
+  it('reads the refs of a repository in one pass', async () => {
+    const { repo } = withOrigin('refs-table');
+    const refs = await readBranchOriginRefs(repo);
+
+    expect(refs.current).toBe('main');
+    expect(refs.local).toEqual(['main']);
+    expect(refs.remote).toEqual(['origin/main']);
+    expect(refs.originHead).toBe('origin/main');
+    expect(refs.upstreams.get('main')).toBe('origin/main');
+    expect(refs.tips.get('main')?.tip).toBe(git(['rev-parse', 'main'], repo));
+    expect(refs.tips.get('origin/main')?.tip).toBe(git(['rev-parse', 'origin/main'], repo));
+    expect(refs.tips.has('origin')).toBe(false);
+    expect(refs.tips.has('origin/HEAD')).toBe(false);
+  });
+
+  it('uses the refs the caller already read', async () => {
+    const repo = localRepo('refs-input');
+    commitFile(repo, 'main.txt', 'main work');
+    git(['branch', 'develop', 'main~1'], repo);
+    git(['checkout', 'develop'], repo);
+    commitFile(repo, 'develop.txt', 'develop work');
+    removeLogs(repo);
+    git(['checkout', '-b', 'feature', 'develop'], repo);
+    commitFile(repo, 'feature.txt', 'feature work');
+    const refs = await readBranchOriginRefs(repo);
+
+    await expect(resolveBranchOrigin(repo, { ...inputFor(repo), refs })).resolves.toEqual({
+      base: 'develop',
+      source: 'topology',
     });
   });
 });
