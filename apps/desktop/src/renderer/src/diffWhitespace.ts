@@ -10,12 +10,14 @@ export const DIFF_SHOW_WHITESPACE_STORAGE_KEY = 'nest.diff.showWhitespace';
 export type WhitespaceSegment =
   | { kind: 'text'; text: string }
   | { kind: 'space'; text: string }
-  | { kind: 'tab'; text: string };
+  | { kind: 'tab'; text: string }
+  | { kind: 'cr'; text: '\r' };
 
 /**
  * Splits a plain string into runs of non-whitespace text, individual space
- * runs, and individual tab characters so the plain diff renderer can draw
- * subtle markers for spaces and tabs without altering copy-pasted characters.
+ * runs, and individual tab and carriage return characters so the plain diff
+ * renderer can draw subtle markers for spaces, tabs and carriage returns
+ * without altering copy-pasted characters.
  */
 export function splitWhitespaceSegments(text: string): WhitespaceSegment[] {
   if (text.length === 0) return [];
@@ -29,6 +31,11 @@ export function splitWhitespaceSegments(text: string): WhitespaceSegment[] {
       cursor += 1;
       continue;
     }
+    if (ch === '\r') {
+      segments.push({ kind: 'cr', text: '\r' });
+      cursor += 1;
+      continue;
+    }
     if (ch === ' ') {
       segments.push({ kind: 'space', text: ' ' });
       cursor += 1;
@@ -37,7 +44,7 @@ export function splitWhitespaceSegments(text: string): WhitespaceSegment[] {
     let end = cursor + 1;
     while (end < text.length) {
       const next = text.charAt(end);
-      if (next === ' ' || next === '\t') break;
+      if (next === ' ' || next === '\t' || next === '\r') break;
       end += 1;
     }
     segments.push({ kind: 'text', text: text.slice(cursor, end) });

@@ -100,7 +100,9 @@ export function emptyDiffMessage(
   mode: DiffMode,
   counts: SideCounts,
   baseRef: string | null = null,
+  eolOnly = false,
 ): string {
+  if (eolOnly) return 'Only line endings changed — nothing to review';
   switch (mode) {
     case 'unstaged':
       return counts.staged > 0

@@ -113,6 +113,20 @@ describe('DiffLineContent whitespace display', () => {
     expect(html).toContain('<span class="diff-ws-space"> </span>');
   });
 
+  it('wraps a trailing carriage return in a whitespace marker span when showWhitespace is true', () => {
+    const crLine: DiffLine = { type: 'add', oldLine: null, newLine: 4, text: 'const x = 1\r' };
+
+    const shown = renderToStaticMarkup(
+      createElement(DiffLineContent, { line: crLine, tokens: null, showWhitespace: true }),
+    );
+    expect(shown).toContain('<span class="diff-ws-cr">\r</span>');
+
+    const hidden = renderToStaticMarkup(
+      createElement(DiffLineContent, { line: crLine, tokens: null, showWhitespace: false }),
+    );
+    expect(hidden).not.toContain('diff-ws-cr');
+  });
+
   it('renders a clickable line number button when onOpenLine is provided', () => {
     const without = renderToStaticMarkup(createElement(DiffLineContent, { line, tokens: null }));
     expect(without).not.toContain('data-testid="diff-line-open-file"');
@@ -773,7 +787,9 @@ describe('diff toolbar undo all', () => {
     });
     expect(undoAllTag(forbidden)).toContain('disabled=""');
 
-    const busy = head({ undoAll: { count: 2, disabled: false, busy: true, onRun: () => undefined } });
+    const busy = head({
+      undoAll: { count: 2, disabled: false, busy: true, onRun: () => undefined },
+    });
     expect(undoAllTag(busy)).toContain('disabled=""');
 
     const ready = head({

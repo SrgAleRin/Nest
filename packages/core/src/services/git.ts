@@ -125,7 +125,14 @@ function comparePaths(left: string, right: string): number {
   return PATH_COLLATOR.compare(left, right);
 }
 
-const DIFF_ARGS = ['--no-color', '-M', '--src-prefix=a/', '--dst-prefix=b/'];
+/**
+ * A line terminator is not content: a line that differs only by a trailing CR
+ * is not a change. Without it a file whose working copy mixes CRLF and LF is
+ * reported as fully rewritten, while the in-place editor, which normalizes to
+ * LF, reports no change at all.
+ */
+const EOL_INSENSITIVE = ['--ignore-cr-at-eol'];
+const DIFF_ARGS = ['--no-color', '-M', '--src-prefix=a/', '--dst-prefix=b/', ...EOL_INSENSITIVE];
 const FILE_DIFF_CONTEXT = 80;
 /** The well-known empty tree: the baseline of a root commit's own changes. */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -403,33 +410,64 @@ export class GitService {
       return { descriptor: descriptorFor(mode, baseRef), files: sortDiffFiles(files) };
     }
 
-    switch (mode) {
-      case 'staged':
-        return {
-          descriptor: descriptorFor('staged', null),
-          files: sortDiffFiles(await this.readDiff(cwd, [...args, '--cached', ...pathspec], true)),
-        };
+    const build = async (): Promise<GitDiff> => {
+      switch (mode) {
+        case 'staged':
+          return {
+            descriptor: descriptorFor('staged', null),
+            files: sortDiffFiles(
+              await this.readDiff(cwd, [...args, '--cached', ...pathspec], true),
+            ),
+          };
 
-      case 'base': {
-        const ref = baseRef ?? 'HEAD';
-        const files = await this.readDiff(cwd, [...args, ref, ...pathspec], false);
-        return workingResult(files, ref, await untrackedEntries(files));
-      }
+        case 'base': {
+          const ref = baseRef ?? 'HEAD';
+          const files = await this.readDiff(cwd, [...args, ref, ...pathspec], false);
+          return workingResult(files, ref, await untrackedEntries(files));
+        }
 
-      case 'unstaged': {
-        const files = await this.readDiff(cwd, [...args, ...pathspec], false);
-        return workingResult(files, null, await untrackedEntries(files));
-      }
+        case 'unstaged': {
+          const files = await this.readDiff(cwd, [...args, ...pathspec], false);
+          return workingResult(files, null, await untrackedEntries(files));
+        }
 
-      case 'both': {
-        const [unstaged, staged] = await Promise.all([
-          this.readDiff(cwd, [...args, ...pathspec], false),
-          this.readDiff(cwd, [...args, '--cached', ...pathspec], true),
-        ]);
-        const files = [...unstaged, ...staged];
-        return workingResult(files, null, await untrackedEntries(files));
+        case 'both': {
+          const [unstaged, staged] = await Promise.all([
+            this.readDiff(cwd, [...args, ...pathspec], false),
+            this.readDiff(cwd, [...args, '--cached', ...pathspec], true),
+          ]);
+          const files = [...unstaged, ...staged];
+          return workingResult(files, null, await untrackedEntries(files));
+        }
       }
+    };
+    const answer = await build();
+    // Only a single-file view that produced no entry can be an EOL-only change:
+    // an untracked file is already an addition above, and a whole-tree diff is a
+    // hot path that never pays for the probe.
+    if (
+      requestPath === undefined ||
+      answer.truncated === true ||
+      answer.files.some((file) => file.path === requestPath)
+    ) {
+      return answer;
     }
+    const differs = async (): Promise<boolean> => {
+      switch (mode) {
+        case 'staged':
+          return pathDiffersBytewise(cwd, ['--cached'], requestPath);
+        case 'unstaged':
+          return pathDiffersBytewise(cwd, [], requestPath);
+        case 'base':
+          return pathDiffersBytewise(cwd, [baseRef ?? 'HEAD'], requestPath);
+        case 'both':
+          return (
+            (await pathDiffersBytewise(cwd, [], requestPath)) ||
+            pathDiffersBytewise(cwd, ['--cached'], requestPath)
+          );
+      }
+    };
+    return (await differs()) ? { ...answer, eolOnly: true } : answer;
   }
 
   private async readDiff(cwd: string, args: string[], staged: boolean): Promise<DiffFile[]> {
@@ -736,7 +774,7 @@ export class GitService {
     const [from, to] = commitDiffRange(commit);
     const [raw, numstat] = await Promise.all([
       gitRead(cwd, ['diff', '--raw', '-z', '-M', from, to, '--'], { timeout: gitReadTimeoutMs() }),
-      gitRead(cwd, ['diff', '--numstat', '-z', '-M', from, to, '--'], {
+      gitRead(cwd, ['diff', '--numstat', '-z', '-M', ...EOL_INSENSITIVE, from, to, '--'], {
         timeout: gitReadTimeoutMs(),
       }),
     ]);
@@ -777,6 +815,7 @@ export class GitService {
         '--no-show-signature',
         '--no-ext-diff',
         format,
+        ...(format === '--numstat' ? EOL_INSENSITIVE : []),
         '-z',
         '-M',
         `${hash}^{commit}`,
@@ -843,6 +882,7 @@ export class GitService {
         '--unified=3',
         '--src-prefix=a/',
         '--dst-prefix=b/',
+        ...EOL_INSENSITIVE,
         from,
         head,
         '--',
@@ -944,9 +984,11 @@ export class GitService {
     // directly still tells the user which files differ.
     const diffBase = mergeBaseRaw?.trim() || base;
     const [numstatRaw, nameStatusRaw] = await Promise.all([
-      gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', diffBase, head], {
-        timeout: gitReadTimeoutMs(),
-      }),
+      gitRead(
+        cwd,
+        ['diff', '--numstat', '-z', '-M', '--no-color', ...EOL_INSENSITIVE, diffBase, head],
+        { timeout: gitReadTimeoutMs() },
+      ),
       gitRead(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', diffBase, head], {
         timeout: gitReadTimeoutMs(),
       }),
@@ -1101,7 +1143,11 @@ export class GitService {
       const [numstatRaw, nameStatusRaw, statusRead] = await Promise.all([
         // A single revision compares it with the working tree including the
         // index, so committed, staged and unstaged work arrive as one diff.
-        gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', diffFrom], options),
+        gitRead(
+          cwd,
+          ['diff', '--numstat', '-z', '-M', '--no-color', ...EOL_INSENSITIVE, diffFrom],
+          options,
+        ),
         gitRead(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', diffFrom], options),
         readStatusResult(cwd, { maxFiles: Infinity }),
       ]);
@@ -1255,7 +1301,7 @@ export class GitService {
 
     const { stdout } = await gitRead(
       cwd,
-      ['diff', '--no-color', '--no-ext-diff', '-M', '-U0', ...range],
+      ['diff', '--no-color', '--no-ext-diff', '-M', '-U0', ...EOL_INSENSITIVE, ...range],
       { timeout: gitReadTimeoutMs() },
     );
     const matches: GitBranchDiffSearchMatch[] = [];
@@ -2100,7 +2146,11 @@ export class GitService {
           'This change no longer matches the working file. Refresh the diff and try again.',
         );
       }
-      const input = buildChangePatch(filePath, hunk, change.start);
+      const input = buildChangePatch(
+        filePath,
+        keepWorktreeEndings(hunk, change.start),
+        change.start,
+      );
       if (input === null) {
         throw new NestError('change_not_discardable', 'This block cannot be undone on its own');
       }
@@ -2291,7 +2341,11 @@ function toBranchDiffFiles(
 async function readBranchDiffEntries(cwd: string, range: string[]): Promise<GitBranchDiffFile[]> {
   const options = { timeout: gitReadTimeoutMs() };
   const [numstatRaw, nameStatusRaw] = await Promise.all([
-    gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', ...range], options),
+    gitRead(
+      cwd,
+      ['diff', '--numstat', '-z', '-M', '--no-color', ...EOL_INSENSITIVE, ...range],
+      options,
+    ),
     gitRead(cwd, ['diff', '--name-status', '-z', '-M', '--no-color', ...range], options),
   ]);
   return toBranchDiffFiles(
@@ -2580,6 +2634,19 @@ function descriptorFor(mode: DiffMode, baseRef: string | null): DiffDescriptor {
     case 'unstaged':
       return { mode, baseRef: null, workspaceIncludesIndex: false, anchorSide: 'worktree' };
   }
+}
+
+/**
+ * Whether a path still differs when a trailing CR counts: an EOL-insensitive
+ * patch leaves no entry for a file whose only change is its line endings.
+ */
+async function pathDiffersBytewise(
+  cwd: string,
+  sideArgs: string[],
+  filePath: string,
+): Promise<boolean> {
+  const raw = await gitReadOrNull(cwd, ['diff', '--name-only', '-z', ...sideArgs, '--', filePath]);
+  return raw !== null && raw.split('\0').includes(filePath);
 }
 
 /** Records of a NUL-terminated git listing. */
@@ -3375,9 +3442,15 @@ async function readNumstat(
   const options = { timeout: gitReadTimeoutMs() };
   const [staged, unstaged] = await Promise.all([
     sides.staged
-      ? gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', '--cached'], options)
+      ? gitRead(
+          cwd,
+          ['diff', '--numstat', '-z', '-M', '--no-color', ...EOL_INSENSITIVE, '--cached'],
+          options,
+        )
       : null,
-    sides.unstaged ? gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color'], options) : null,
+    sides.unstaged
+      ? gitRead(cwd, ['diff', '--numstat', '-z', '-M', '--no-color', ...EOL_INSENSITIVE], options)
+      : null,
   ]);
   return {
     staged: staged ? parseNumstat(staged.stdout) : new Map(),
@@ -3538,6 +3611,50 @@ async function hasUnmergedEntry(cwd: string, filePath: string): Promise<boolean>
     filePath,
   ]);
   return stdout.length > 0;
+}
+
+/**
+ * The diff ignores a trailing CR, so the old side of its hunks is the index,
+ * which may hold LF for a file the worktree keeps as CRLF. Reverse-applying
+ * such a patch would rewrite the endings of the lines it restores, so a
+ * restored line inherits the CR of the working line it replaces.
+ *
+ * The rule is per block and per line: `buildChangePatch` undoes only the run of
+ * non-context lines it is pointed at, so a block whose working lines are LF
+ * keeps its restored lines LF even when another block of the same hunk is CRLF.
+ */
+function keepWorktreeEndings(hunk: DiffHunk, start: number): DiffHunk {
+  const lines = hunk.lines;
+  let from = start;
+  while (lines[from]?.type === 'meta') from += 1;
+  const first = lines[from];
+  if (!first || (first.type !== 'add' && first.type !== 'del')) return hunk;
+  let to = from;
+  while (to < lines.length && lines[to]?.type !== 'context') to += 1;
+
+  const dels: number[] = [];
+  const adds: string[] = [];
+  for (let index = from; index < to; index += 1) {
+    const line = lines[index];
+    if (line?.type === 'del') dels.push(index);
+    else if (line?.type === 'add') adds.push(line.text);
+  }
+
+  const paired = dels.length === adds.length;
+  const allCr = adds.length > 0 && adds.every((text) => text.endsWith('\r'));
+  // A block with as many working lines as restored ones pairs them up; any
+  // other shape inherits the CR only when every working line of it has one.
+  if (!paired && !allCr) return hunk;
+  let changed = false;
+  const next = lines.map((line, index) => {
+    const position = dels.indexOf(index);
+    if (position < 0 || line.text.endsWith('\r')) return line;
+    const inherit = paired ? adds[position]?.endsWith('\r') === true : allCr;
+    if (!inherit) return line;
+    changed = true;
+    return { ...line, text: `${line.text}\r` };
+  });
+  return changed ? { ...hunk, lines: next } : hunk;
 }
 
 /**

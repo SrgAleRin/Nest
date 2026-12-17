@@ -118,6 +118,15 @@ describe('diff side counts and empty states', () => {
     expect(emptyDiffMessage('staged', { staged: 0, unstaged: 0 })).toBe('No staged changes');
   });
 
+  it('says so when only line endings changed', () => {
+    expect(emptyDiffMessage('unstaged', { staged: 0, unstaged: 1 }, null, true)).toBe(
+      'Only line endings changed — nothing to review',
+    );
+    expect(emptyDiffMessage('unstaged', { staged: 0, unstaged: 1 }, null)).toBe(
+      'No unstaged changes',
+    );
+  });
+
   it('names the change set of a whole-tree diff the server refused to read', () => {
     const message = truncatedDiffMessage(61_000);
     expect(message).toContain('61000');

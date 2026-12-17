@@ -513,6 +513,18 @@
   pointer-events: none;
 }
 
+.diff-ws-cr {
+  position: relative;
+}
+
+.diff-ws-cr::before {
+  content: '␍';
+  position: absolute;
+  inset-inline-start: 0.05em;
+  color: color-mix(in srgb, var(--muted) 60%, transparent);
+  pointer-events: none;
+}
+
 .diff-open-file-btn {
   display: inline-flex;
   align-items: center;

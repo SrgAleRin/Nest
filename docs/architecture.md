@@ -978,8 +978,8 @@ Rollback:
 | base ref          | `git symbolic-ref refs/remotes/origin/HEAD` → fallback `origin/main`                                                                                                                                                                                                                                                                               |
 | branch origin     | `resolveBranchOrigin`: `tasks.base_ref` / trunk rule (the branch of `origin/HEAD`, else of the project default, else `main`/`master`, resolves to its upstream, its `<remote>/<branch>` mirror or itself) / `git reflog show --format=%gs refs/heads/<branch>` / upstream (never its own `<remote>/<branch>`) / containment rule (a branch the trunk already contains resolves to the trunk) / `git merge-base` per shortlisted branch + `git rev-list --count` per distinct fork point / repository default; the refs come from one `git for-each-ref` (`readBranchOriginRefs`) |
 | status            | `git status --porcelain=v1 --branch -z --untracked-files=all`                                                                                                                                                                                                                                                                                      |
-| numstat           | per side: `git diff --numstat -z -M --cached` (staged) and `git diff --numstat -z -M` (unstaged) → `stagedAdditions`/`unstagedAdditions`; `0` for untracked, `null` for binary                                                                                                                                                                     |
-| diff (unstaged)   | `git diff --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <path>`                                                                                                                                                                                                                                                                     |
+| numstat           | per side: `git diff --numstat -z -M --ignore-cr-at-eol --cached` (staged) and `git diff --numstat -z -M --ignore-cr-at-eol` (unstaged) → `stagedAdditions`/`unstagedAdditions`; `0` for untracked, `null` for binary; a file that differs only in line endings has no record, so its row carries no counts                                                                                                                                                                     |
+| diff (unstaged)   | `git diff --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ --ignore-cr-at-eol -- <path>`                                                                                                                                                                                                                                                                     |
 | staged diff       | `git diff --cached --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <path>`                                                                                                                                                                                                                                                            |
 | diff `both`       | both calls above, merged per file: a partially staged file appears twice with its own side (`staged`, `unstaged`)                                                                                                                                                                                                                                  |
 | diff `base`       | `git diff <base_ref>` where `base_ref` is the branch origin above (recorded task base or git-resolved; a base equal to the current branch is `HEAD`); the working side includes the index                                                                                                                                                                                                    |
@@ -1007,6 +1007,23 @@ timeout and `maxBuffer`. Local reads use `gitReadTimeoutMs()` (60 s, overridden 
 `NEST_GIT_TIMEOUT_MS`) and a command killed by its timeout fails as `git_timeout` instead of the
 bare `Command failed: git ...` node reports. Long ones (`fetch`, `status` on a huge repo, `diff`)
 must move to a worker thread or a child process so that main is not blocked.
+
+**A line terminator is not content.** Every patch and every `numstat` Nest renders or counts carries
+`--ignore-cr-at-eol`: a line that differs only by a trailing CR is not a change. Without it a file
+whose working copy mixes CRLF and LF (an editor or an agent that wrote some lines with another ending)
+is reported as fully rewritten, while the in-place editor and the Branch Diff content — both read as
+text and normalized to LF — report no change at all. Consequences of the rule:
+
+- a file that differs from its baseline only in line endings has no patch and no counts; `git status`
+  still reports it as modified, so a single-file `git.diff` answers `eolOnly: true` (one byte-exact
+  `git diff --name-only -z -- <path>` probe, never for a whole-tree diff) and the Diff panel says
+  "Only line endings changed — nothing to review" instead of an empty diff;
+- `Undo` of one block restores the line's content with the terminator of the working line it replaces
+  (`keepWorktreeEndings`), because the old side of an insensitive hunk comes from the index, which may
+  hold LF for a file the worktree keeps as CRLF;
+- `--name-status`, `--raw` and `--name-only` compare object ids, so they still list such a file;
+- Nest itself never rewrites the terminator of an untouched line: the in-place editor and the conflict
+  editor both encode through `packages/core/src/git/eol.ts`.
 
 Every ref/commit argument passes `assertRef` (`packages/core/src/git/refs.ts`): a character allowlist, no
 leading `-`, no `..`, `@{`, `//` or `.lock`. Paths for stage/discard are additionally checked for

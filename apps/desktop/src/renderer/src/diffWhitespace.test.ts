@@ -31,12 +31,28 @@ describe('splitWhitespaceSegments', () => {
     ]);
   });
 
+  it('marks a trailing carriage return', () => {
+    expect(splitWhitespaceSegments('const\r')).toEqual([
+      { kind: 'text', text: 'const' },
+      { kind: 'cr', text: '\r' },
+    ]);
+  });
+
   it('reconstructs the original text verbatim across all segments', () => {
     const sample = '\t  return foo(a,  b);\t ';
     const rebuilt = splitWhitespaceSegments(sample)
       .map((segment) => segment.text)
       .join('');
     expect(rebuilt).toBe(sample);
+  });
+
+  it('reconstructs mixed line endings without keeping carriage returns in text runs', () => {
+    const sample = 'a\r\nb\t c ';
+    const segments = splitWhitespaceSegments(sample);
+    expect(segments.map((segment) => segment.text).join('')).toBe(sample);
+    for (const segment of segments) {
+      if (segment.kind === 'text') expect(segment.text).not.toContain('\r');
+    }
   });
 });
 

@@ -2247,7 +2247,12 @@ function WorkingDiffPanel({
                     </div>
                   ) : (
                     <div className="panel-empty">
-                      {emptyDiffMessage(mode, counts, diff.descriptor.baseRef)}
+                      {emptyDiffMessage(
+                        mode,
+                        counts,
+                        diff.descriptor.baseRef,
+                        diff.eolOnly === true,
+                      )}
                     </div>
                   )
                 ) : null}
@@ -3017,6 +3022,13 @@ function renderVisibleWhitespace(text: string) {
     if (segment.kind === 'tab') {
       return (
         <span key={index} className="diff-ws-tab">
+          {segment.text}
+        </span>
+      );
+    }
+    if (segment.kind === 'cr') {
+      return (
+        <span key={index} className="diff-ws-cr">
           {segment.text}
         </span>
       );

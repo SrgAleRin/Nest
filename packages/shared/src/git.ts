@@ -200,6 +200,11 @@ export const GitDiffSchema = z.object({
   truncated: z.boolean().optional(),
   /** Changed files the refused whole-tree diff would have covered. */
   totalFiles: z.number().int().nonnegative().optional(),
+  /**
+   * The requested path differs from its baseline only in line endings, so the
+   * EOL-insensitive patch has no entry for it. Never set for a whole-tree diff.
+   */
+  eolOnly: z.boolean().optional(),
 });
 export type GitDiff = z.infer<typeof GitDiffSchema>;
 
