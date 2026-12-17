@@ -234,8 +234,6 @@ export function registerIpc(context: IpcContext): void {
     'git.branchDiffSummary': ({ taskId, base, commitHash }) =>
       core.git.branchDiffSummary(taskId, { base, commitHash }),
 
-    'git.setBranchDiffBase': ({ taskId, base }) => core.git.setBranchDiffBase(taskId, base),
-
     'git.branchDiffFile': ({ taskId, base, path, oldPath, commitHash }) =>
       core.git.branchDiffFile(taskId, { base, path, oldPath, commitHash }),
 

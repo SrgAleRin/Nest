@@ -558,30 +558,6 @@ describe('resolveBranchDiffBase', () => {
     expect(checkout.base).not.toBe('main');
   });
 
-  it('prefers a saved override over the git-resolved base', async () => {
-    const box = await sandbox('branch-diff-base-manual');
-    git(['branch', 'develop', 'main'], box.repo);
-    git(['checkout', '-b', 'feature', 'develop'], box.repo);
-
-    expect(await core!.git.setBranchDiffBase(box.taskId, 'develop')).toEqual({ base: 'develop' });
-    const manual = await core!.git.branchDiffSummary(box.taskId);
-    expect(manual.base).toBe('develop');
-    expect(manual.baseSource).toBe('manual');
-
-    const explicit = await core!.git.branchDiffSummary(box.taskId, { base: 'main' });
-    expect(explicit.base).toBe('main');
-    expect(explicit.baseSource).toBe('explicit');
-
-    expect(await core!.git.setBranchDiffBase(box.taskId, null)).toEqual({ base: null });
-    const fromGit = await core!.git.branchDiffSummary(box.taskId);
-    expect(fromGit.base).toBe('develop');
-    expect(fromGit.baseSource).toBe('reflog');
-
-    await expect(core!.git.setBranchDiffBase(box.taskId, 'nope')).rejects.toMatchObject({
-      code: 'ref_missing',
-    });
-  });
-
   it('reports the repository default in baseRef and the resolved branch origin', async () => {
     const box = await pushedSandbox('branch-diff-base-branches');
     core!.projects.update(box.projectId, { defaultBaseRef: null });

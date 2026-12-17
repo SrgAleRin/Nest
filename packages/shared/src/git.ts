@@ -367,14 +367,13 @@ export const GitRemoteSchema = z.object({
 export type GitRemote = z.infer<typeof GitRemoteSchema>;
 
 /**
- * Where the base ref of a branch diff came from, in order of trust: a base the
- * user saved for the task, the base recorded when the task was created, the
- * branch reflog, a configured upstream, the closest ancestor branch found by
- * topology, and the repository default. `explicit` only appears in a diff
- * summary whose caller passed a base in the request.
+ * Where the base ref of a branch diff came from, in order of trust: the base
+ * recorded when the task was created, the branch reflog, a configured upstream,
+ * the closest ancestor branch found by topology, and the repository default.
+ * `explicit` only appears in a diff summary whose caller passed a base in the
+ * request.
  */
 export const BaseRefSourceSchema = z.enum([
-  'manual',
   'task',
   'reflog',
   'upstream',

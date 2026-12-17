@@ -2232,7 +2232,7 @@ export function createMockClient(): NestClient {
         return {
           base,
           resolvedBaseName: 'origin/main',
-          baseSource: params.base === undefined ? ('topology' as const) : ('explicit' as const),
+          baseSource: params.base ? ('explicit' as const) : ('topology' as const),
           baseRemoteStatus: null,
           headLabel: branches.current ?? 'HEAD',
           mergeBase: commits[1]!.hash,
@@ -2246,8 +2246,6 @@ export function createMockClient(): NestClient {
           truncated: false,
         };
       }
-      case 'git.setBranchDiffBase':
-        return { base: params.base ? String(params.base) : null };
       case 'git.branchDiffFile': {
         const path = String(params.path);
         const commitHash = params.commitHash ? String(params.commitHash) : null;

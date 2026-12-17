@@ -20,7 +20,7 @@
 | ADR-012 | **Card-based left workspace panel** (implemented)            | instead of a session tree and a separate `Activity` block the sidebar is built from task cards following the Orca model: aggregated status, `Agent Activity` smart sorting, grouping/filters in `localStorage` and archive/pin/stage in SQLite, see §6.5.1 and the [plan](left-panel-plan.md)                            |
 | ADR-013 | **Extensions: data themes, sandboxed plugins** (implemented) | a theme pack carries colour values only and falls back to the built-in theme when it is missing; plugin code runs in its own hidden window on its own session partition, contributes declarative UI only, gets explicit capabilities with consent and per-plugin storage, see the [plan](extensions-plan.md)             |
 | ADR-014 | **Composite project folders** (implemented)                  | a project stays exactly one Git repository; a folder the user picked once is stored as a `project_roots` row and the sidebar tree derives its members from the registered project paths, so a grouping owns no project, task or file and removing it changes nothing on disk, see the [plan](composite-projects-plan.md) |
-| ADR-015 | **Diff base comes from git, not from settings** (implemented) | the branch diff and the base diff compare a branch against the branch it was cut from, resolved by git (saved override → `tasks.base_ref` → reflog → upstream → closest ancestor branch by merge-base → repository default); `projects.default_base_ref` still picks the base of new tasks only, and a marker shows when it disagrees with the main checkout branch |
+| ADR-015 | **Diff base comes from git, not from settings** (implemented) | the branch diff and the base diff compare a branch against the branch it was cut from, resolved by git (`tasks.base_ref` → reflog → upstream → closest ancestor branch by merge-base → repository default, never a commit hash); `projects.default_base_ref` still picks the base of new tasks only, and a marker shows when it disagrees with the main checkout branch |
 
 Tauri note: if an installer under 30 MB, a mobile client or a minimal runtime is needed later, we do a
 separate spike on Tauri 2 + `portable-pty` + `xterm`. It is not a one-button migration: the Node core
@@ -803,14 +803,14 @@ lazily for old rows through `ensureDefaultBase`) → the current branch. The def
 added is `origin/HEAD`, otherwise the current branch; `fetch` is not run.
 
 That project default is a creation setting only. Reading a diff resolves the branch's own origin from
-git (`packages/core/src/git/branch-origin.ts`, ADR-015): the base saved for the task
-(`tasks.base_override`, migration 24) → `tasks.base_ref` → the branch reflog (`branch: Created from
-…`) → a configured upstream that is not the branch's own remote mirror → the closest ancestor branch
-by `merge-base` (skipping descendants of HEAD and side branches already merged into it) → the
-repository default (`origin/HEAD`, `origin/main|master`, `main|master`). The result carries its
-source (`BaseRefSource`) and the Branch Diff tab shows it beside the picker, with an `Auto` button to
-clear a saved override. `projects.baseCheck` compares `default_base_ref` with the main checkout
-branch and both dialogs show a marker when they disagree.
+git (`packages/core/src/git/branch-origin.ts`, ADR-015): the recorded task base (`tasks.base_ref`) →
+the branch reflog (`branch: Created from …`) → a configured upstream that is not the branch's own
+remote mirror → the closest ancestor branch by `merge-base` (skipping descendants of HEAD and side
+branches already merged into it) → the repository default (`origin/HEAD`, `origin/main|master`,
+`main|master`). Only a real branch is ever returned: a reflog entry naming a commit (`HEAD~1`, a
+SHA) is skipped. The result carries its source (`BaseRefSource`); the Branch Diff tab shows it
+beside the picker, and a base picked by hand is a per-session choice. `projects.baseCheck` compares
+`default_base_ref` with the main checkout branch and both dialogs show a marker when they disagree.
 
 ### 6.9 Command palette
 
@@ -972,13 +972,13 @@ Rollback:
 | common dir        | `git rev-parse --git-common-dir`                                                                                                                                                                                                                                                                                                                   |
 | current branch    | `git rev-parse --abbrev-ref HEAD` (for the main checkout)                                                                                                                                                                                                                                                                                          |
 | base ref          | `git symbolic-ref refs/remotes/origin/HEAD` → fallback `origin/main`                                                                                                                                                                                                                                                                               |
-| branch origin     | `resolveBranchOrigin`: saved override / `tasks.base_ref` / `git reflog show --format=%gs refs/heads/<branch>` / upstream (never its own `<remote>/<branch>`) / `git merge-base` + `git rev-list --count` over local and remote refs / repository default |
+| branch origin     | `resolveBranchOrigin`: `tasks.base_ref` / `git reflog show --format=%gs refs/heads/<branch>` / upstream (never its own `<remote>/<branch>`) / `git merge-base` per shortlisted branch + `git rev-list --count` per distinct fork point / repository default |
 | status            | `git status --porcelain=v1 --branch -z --untracked-files=all`                                                                                                                                                                                                                                                                                      |
 | numstat           | per side: `git diff --numstat -z -M --cached` (staged) and `git diff --numstat -z -M` (unstaged) → `stagedAdditions`/`unstagedAdditions`; `0` for untracked, `null` for binary                                                                                                                                                                     |
 | diff (unstaged)   | `git diff --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <path>`                                                                                                                                                                                                                                                                     |
 | staged diff       | `git diff --cached --no-color -M --unified=3 --src-prefix=a/ --dst-prefix=b/ -- <path>`                                                                                                                                                                                                                                                            |
 | diff `both`       | both calls above, merged per file: a partially staged file appears twice with its own side (`staged`, `unstaged`)                                                                                                                                                                                                                                  |
-| diff `base`       | `git diff <base_ref>` where `base_ref` is the branch origin above (recorded task base, saved override, or git-resolved); the working side includes the index                                                                                                                                                                                        |
+| diff `base`       | `git diff <base_ref>` where `base_ref` is the branch origin above (recorded task base or git-resolved); the working side includes the index                                                                                                                                                                                                    |
 | untracked         | read the file and show it as added; binary ones as a placeholder, Nest counts the lines itself (1 MB and the first 200 files limit)                                                                                                                                                                                                                |
 | stage             | `git add -A -- <path>`                                                                                                                                                                                                                                                                                                                             |
 | unstage           | `git restore --staged -- <path>`; for rename/copy both paths are passed (the source only for rename)                                                                                                                                                                                                                                               |
@@ -1532,7 +1532,6 @@ CREATE TABLE tasks (
   branch          TEXT NOT NULL,
   workspace_path  TEXT NOT NULL,
   base_ref        TEXT,
-  base_override   TEXT,
   status          TEXT NOT NULL DEFAULT 'active'
                   CHECK (status IN ('active', 'archived')),
   workflow_status TEXT NOT NULL DEFAULT 'in_progress'

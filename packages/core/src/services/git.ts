@@ -438,9 +438,8 @@ export class GitService {
 
   /**
    * Ref the task base mode compares against: the base resolved for the branch
-   * (saved override, recorded task base, then git). A checkout on its own base
-   * branch would otherwise diff against itself, so HEAD is used and labelled
-   * instead.
+   * (recorded task base, then git). A checkout on its own base branch would
+   * otherwise diff against itself, so HEAD is used and labelled instead.
    */
   private async resolveDiffBase(cwd: string, task: Task): Promise<string> {
     if (!(await hasHead(cwd))) {
@@ -963,10 +962,10 @@ export class GitService {
 
   /**
    * Base ref the Branch Diff tab compares the current branch against. The chain
-   * is the saved override, the task's recorded base, then git (reflog, upstream,
-   * closest ancestor branch, repository default); a pushed branch is never
-   * compared with its own remote mirror. Returns `{ base: null, source:
-   * 'default' }` when the repository has no commit yet.
+   * is the task's recorded base, then git (reflog, upstream, closest ancestor
+   * branch, repository default); a pushed branch is never compared with its own
+   * remote mirror. Returns `{ base: null, source: 'default' }` when the
+   * repository has no commit yet.
    */
   private async resolveBranchDiffBase(
     cwd: string,
@@ -978,32 +977,7 @@ export class GitService {
     return this.resolveTaskBranchOrigin(cwd, task, branches, originHead);
   }
 
-  /** Saved base ref for this task's branch diff, or null when the user has none. */
-  private readBaseOverride(taskId: string): string | null {
-    const row = this.db
-      .prepare('SELECT base_override AS base FROM tasks WHERE id = ?')
-      .get(taskId) as { base: string | null } | undefined;
-    return row?.base ?? null;
-  }
-
-  /**
-   * Saves (or clears, with null) the base the user picked for this task's
-   * branch diff. A non-null base has to resolve to a commit in the workspace.
-   */
-  async setBranchDiffBase(taskId: string, base: string | null): Promise<{ base: string | null }> {
-    this.assertNotRemoving(taskId);
-    const task = this.tasks.get(taskId);
-    if (base === null) {
-      this.db.prepare('UPDATE tasks SET base_override = NULL WHERE id = ?').run(taskId);
-      return { base: null };
-    }
-    const ref = assertRef(base, 'base ref');
-    await assertRevision(task.workspacePath, ref, 'base ref');
-    this.db.prepare('UPDATE tasks SET base_override = ? WHERE id = ?').run(ref, taskId);
-    return { base: ref };
-  }
-
-  /** Resolves the branch diff base from the saved override, task base and git. */
+  /** Resolves the branch diff base from the task base and git. */
   private resolveTaskBranchOrigin(
     cwd: string,
     task: Task,
@@ -1017,7 +991,6 @@ export class GitService {
       local: branches.local.map((branch) => branch.name),
       remote: branches.remote.map((branch) => branch.name),
       upstream,
-      manualBaseRef: this.readBaseOverride(task.id),
       taskBaseRef: task.baseRef,
       projectBaseRef: projectDefaultBaseRef(this.db, task.projectId),
       originHead,

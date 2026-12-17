@@ -39,7 +39,6 @@ import {
   describeBranchRemoteNotice,
   filterBranchDiffFiles,
   pickInitialBranchDiffFile,
-  saveBranchDiffBase,
   type BranchDiffRemoteNotice,
 } from '../branchDiff';
 import {
@@ -205,22 +204,6 @@ export function BranchDiffPanel({
 
   /** A manual reload drops the cached answers of the task and re-asks git. */
   const [reloadNonce, setReloadNonce] = useState(0);
-
-  /** Saves the picked base for this task; null clears it back to the git default. */
-  const applyBasePick = useCallback(
-    (base: string | null): void => {
-      if (taskId === null) return;
-      void saveBranchDiffBase(client, taskId, base).then(
-        (patch) => {
-          cache.clearTask(taskId);
-          applyTarget(patch);
-          setReloadNonce((nonce) => nonce + 1);
-        },
-        (error: unknown) => onNotify('error', errorMessage(error)),
-      );
-    },
-    [applyTarget, cache, client, onNotify, taskId],
-  );
 
   const refreshAll = useCallback((): void => {
     if (taskId !== null) cache.clearTask(taskId);
@@ -714,8 +697,7 @@ export function BranchDiffPanel({
       onNotify={onNotify}
       onOpenFile={onOpenFile}
       onPickScope={(commitHash) => applyTarget({ commitHash })}
-      onPickBase={(base) => applyBasePick(base)}
-      onResetBase={() => applyBasePick(null)}
+      onPickBase={(base) => applyTarget({ base, baseTouched: true })}
       onFetch={fetchRemote}
       onRefresh={refreshAll}
       onFilterChange={setFilter}
@@ -817,7 +799,6 @@ export interface BranchDiffViewProps {
   onOpenFile?: (target: FilePreviewTarget) => void;
   onPickScope: (commitHash: string | null) => void;
   onPickBase: (base: string) => void;
-  onResetBase: () => void;
   onFetch: () => void;
   onRefresh: () => void;
   onFilterChange: (value: string) => void;
@@ -874,7 +855,6 @@ export function BranchDiffView({
   onOpenFile,
   onPickScope,
   onPickBase,
-  onResetBase,
   onFetch,
   onRefresh,
   onFilterChange,
@@ -1182,17 +1162,6 @@ export function BranchDiffView({
                   >
                     {branchBaseSourceLabel(baseSource)}
                   </span>
-                ) : null}
-                {baseSource === 'manual' || baseSource === 'explicit' ? (
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    data-testid="branch-diff-reset-base"
-                    title="Use the base git resolves for this branch"
-                    onClick={onResetBase}
-                  >
-                    Auto
-                  </button>
                 ) : null}
                 <button
                   type="button"

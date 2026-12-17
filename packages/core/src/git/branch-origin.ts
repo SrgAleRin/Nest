@@ -1,14 +1,15 @@
 import type { BaseRefSource } from '@nest/shared';
-import { gitOrNull, gitReadOrNull } from './exec.js';
-import { assertRef } from './refs.js';
+import { gitReadOrNull } from './exec.js';
 
 /**
  * Answers "from which branch was this branch cut?" for the branch diff base.
  *
  * Pure git: no db, no electron, no network. Every signal comes from the local
- * repository, in order of how explicit it is: the user's manual base, the base
- * recorded on the task, the branch's own reflog, its upstream, the commit
- * graph, and finally the repository default.
+ * repository, in order of how explicit it is: the base recorded on the task,
+ * the branch's own reflog, its upstream, the commit graph, and finally the
+ * repository default. Only a real branch (local or remote-tracking) is ever
+ * returned: a reflog entry such as `Created from HEAD~1` names a commit, not a
+ * branch, and is skipped.
  */
 
 export interface BranchOriginInput {
@@ -20,8 +21,6 @@ export interface BranchOriginInput {
   remote: string[];
   /** Upstream of `branch` as `%(upstream:short)` reports it, or null. */
   upstream?: string | null;
-  /** Base the user saved for this task; wins over everything else. */
-  manualBaseRef?: string | null;
   /** Base recorded on the task when its worktree was created. */
   taskBaseRef?: string | null;
   /** Project default base; a tie-break hint only, never a primary answer. */
@@ -39,8 +38,12 @@ export interface BranchOriginResult {
 /** Fixed preference order used both for the candidate shortlist and tie-breaks. */
 const PREFERRED_BASES = ['origin/main', 'origin/master', 'main', 'master'];
 
-/** Upper bound on candidates probed through the commit graph. */
-const MAX_CANDIDATES = 48;
+/**
+ * Upper bound on refs probed through the commit graph. Every candidate costs
+ * one `merge-base` process, so a repository with hundreds of stale branches
+ * still resolves in one short batch.
+ */
+const MAX_CANDIDATES = 24;
 
 /** Concurrent `merge-base`/`rev-list` probes. */
 const PROBE_CONCURRENCY = 8;
@@ -86,9 +89,13 @@ async function mapLimited<T, R>(
 
 /**
  * Narrows a long ref list so the graph probe stays cheap: every local branch,
- * the well-known base names, then the remaining remote branches by name.
+ * the well-known base names, then the most recently committed remote branches.
  */
-function shortlist(candidates: string[], input: BranchOriginInput): string[] {
+function shortlist(
+  candidates: string[],
+  input: BranchOriginInput,
+  committedAt: Map<string, number>,
+): string[] {
   if (candidates.length <= MAX_CANDIDATES) return candidates;
   const localSet = new Set(input.local);
   const local = candidates.filter((name) => localSet.has(name));
@@ -103,12 +110,24 @@ function shortlist(candidates: string[], input: BranchOriginInput): string[] {
     chosen.push(name);
     chosenSet.add(name);
   }
-  const rest = remote.filter((name) => !chosenSet.has(name)).sort((a, b) => a.localeCompare(b));
+  const rest = remote
+    .filter((name) => !chosenSet.has(name))
+    .sort(
+      (a, b) =>
+        (committedAt.get(b) ?? 0) - (committedAt.get(a) ?? 0) || a.localeCompare(b),
+    );
   for (const name of rest) {
     if (chosen.length >= MAX_CANDIDATES) break;
     chosen.push(name);
   }
   return chosen;
+}
+
+/** One candidate that survived the graph probe. */
+interface Probe {
+  name: string;
+  /** Commits between the fork point and HEAD; smaller is a closer ancestor. */
+  distance: number;
 }
 
 export async function resolveBranchOrigin(
@@ -119,17 +138,20 @@ export async function resolveBranchOrigin(
   if (!headSha) return { base: null, source: 'default' };
 
   const refTips = new Map<string, string>();
+  const committedAt = new Map<string, number>();
   const refs = await gitReadOrNull(repoPath, [
     'for-each-ref',
-    '--format=%(refname:short)%00%(objectname)',
+    '--format=%(refname:short)%00%(objectname)%00%(committerdate:unix)',
     'refs/heads',
     'refs/remotes',
   ]);
   for (const line of (refs ?? '').split('\n')) {
     if (!line) continue;
-    const separator = line.indexOf('\0');
-    if (separator <= 0) continue;
-    refTips.set(line.slice(0, separator), line.slice(separator + 1));
+    const [name, tip, seconds] = line.split('\0');
+    if (!name || !tip) continue;
+    refTips.set(name, tip);
+    const value = Number(seconds ?? '');
+    if (!Number.isNaN(value)) committedAt.set(name, value);
   }
 
   const cacheKey = [
@@ -137,7 +159,6 @@ export async function resolveBranchOrigin(
     headSha,
     input.branch ?? '',
     input.upstream ?? '',
-    input.manualBaseRef ?? '',
     input.taskBaseRef ?? '',
     input.projectBaseRef ?? '',
     input.originHead ?? '',
@@ -160,28 +181,21 @@ export async function resolveBranchOrigin(
     return result;
   };
 
-  const usable = async (candidate: string | null | undefined): Promise<string | null> => {
+  // Only a branch git actually has counts as a base: a commit hash or a rev
+  // expression (`HEAD~1`, a tag) from the reflog or from a task row is skipped.
+  const known = new Set<string>([...input.local, ...input.remote]);
+  if (input.originHead) known.add(input.originHead);
+  const branchName = (candidate: string | null | undefined): string | null => {
     if (!candidate) return null;
-    try {
-      assertRef(candidate, 'base ref');
-    } catch {
-      return null;
-    }
-    if (candidate === input.branch) return null;
-    const tip = await gitReadOrNull(repoPath, [
-      'rev-parse',
-      '--verify',
-      '-q',
-      `${candidate}^{commit}`,
-    ]);
-    return tip ? candidate : null;
+    const name = candidate.trim();
+    if (!name || !known.has(name)) return null;
+    if (name === input.branch) return null;
+    if (input.branch !== null && selfMirror(name, input.branch)) return null;
+    return name;
   };
 
-  const manual = await usable(input.manualBaseRef);
-  if (manual) return remember({ base: manual, source: 'manual' });
-
-  const taskBase = await usable(input.taskBaseRef);
-  if (taskBase) return remember({ base: taskBase, source: 'task' });
+  const fromTask = branchName(input.taskBaseRef);
+  if (fromTask) return remember({ base: fromTask, source: 'task' });
 
   if (input.branch !== null) {
     const reflog = await gitReadOrNull(repoPath, [
@@ -198,13 +212,13 @@ export async function resolveBranchOrigin(
     const match = oldest === undefined ? null : /^branch: Created from (.+)$/.exec(oldest);
     const created = match?.[1]?.trim();
     if (created && created !== 'HEAD') {
-      const fromReflog = await usable(created);
+      const fromReflog = branchName(created);
       if (fromReflog) return remember({ base: fromReflog, source: 'reflog' });
     }
   }
 
   if (input.branch !== null && input.upstream && !selfMirror(input.upstream, input.branch)) {
-    const upstream = await usable(input.upstream);
+    const upstream = branchName(input.upstream);
     if (upstream) return remember({ base: upstream, source: 'upstream' });
   }
 
@@ -214,38 +228,60 @@ export async function resolveBranchOrigin(
   for (const name of [...input.local, ...input.remote]) {
     if (seen.has(name)) continue;
     seen.add(name);
-    if (name === input.branch) continue;
-    if (input.branch !== null && selfMirror(name, input.branch)) continue;
+    if (branchName(name) === null) continue;
     const tip = refTips.get(name);
     if (!tip || tip === headSha) continue;
     candidates.push(name);
   }
 
-  const firstParentRaw = await gitReadOrNull(repoPath, ['rev-list', '--first-parent', 'HEAD']);
-  const firstParent = new Set((firstParentRaw ?? '').split('\n').filter((sha) => sha.length > 0));
-
   const probes = await mapLimited(
-    shortlist(candidates, input),
+    shortlist(candidates, input, committedAt),
     PROBE_CONCURRENCY,
-    async (name): Promise<{ name: string; distance: number } | null> => {
+    async (name): Promise<{ name: string; mb: string; tip: string } | null> => {
+      const tip = refTips.get(name);
+      if (tip === undefined) return null;
       const mb = await gitReadOrNull(repoPath, ['merge-base', 'HEAD', name]);
       if (!mb || mb === headSha) return null;
-      const tip = refTips.get(name);
-      if (tip !== undefined) {
-        // A branch already merged into HEAD on a side parent is behind us, not the fork point.
-        const merged = await gitOrNull(repoPath, ['merge-base', '--is-ancestor', tip, 'HEAD']);
-        if (merged !== null && !firstParent.has(tip)) return null;
-      }
-      const count = await gitReadOrNull(repoPath, ['rev-list', '--count', `${mb}..HEAD`]);
-      const distance = Number(count);
-      if (count === null || Number.isNaN(distance)) return null;
-      return { name, distance };
+      return { name, mb, tip };
     },
   );
-
-  const survivors = probes.filter(
-    (probe): probe is { name: string; distance: number } => probe !== null,
+  const merged = probes.filter(
+    (probe): probe is { name: string; mb: string; tip: string } => probe !== null,
   );
+
+  // A candidate whose tip is already an ancestor of HEAD is either the base
+  // that has not moved since the fork, or a side branch merged into this one.
+  // The first-parent chain of HEAD tells them apart: a base sits on it, a
+  // merged side branch only reaches us through a merge commit.
+  const unchanged = merged.filter((probe) => probe.mb === probe.tip);
+  const suspicious = unchanged.filter((probe) => preferenceIndex(probe.name, input) === 6);
+  const sideMerged = new Set<string>();
+  if (suspicious.length > 0) {
+    const chain = await gitReadOrNull(repoPath, [
+      'rev-list',
+      '--first-parent',
+      '--max-count=1000',
+      'HEAD',
+    ]);
+    const firstParent = new Set((chain ?? '').split('\n').filter((sha) => sha.length > 0));
+    for (const probe of suspicious) {
+      if (!firstParent.has(probe.tip)) sideMerged.add(probe.name);
+    }
+  }
+
+  const divergent = merged.filter((probe) => probe.mb !== probe.tip);
+  const graph = [...divergent, ...unchanged.filter((probe) => !sideMerged.has(probe.name))];
+  const distinctBases = [...new Set(graph.map((probe) => probe.mb))];
+  const distances = new Map<string, number>();
+  await mapLimited(distinctBases, PROBE_CONCURRENCY, async (mb) => {
+    const raw = await gitReadOrNull(repoPath, ['rev-list', '--count', `${mb}..HEAD`]);
+    const count = Number(raw ?? '');
+    if (raw !== null && !Number.isNaN(count)) distances.set(mb, count);
+  });
+
+  const survivors: Probe[] = graph
+    .map((probe) => ({ name: probe.name, distance: distances.get(probe.mb) }))
+    .filter((probe): probe is Probe => probe.distance !== undefined);
   survivors.sort((a, b) => {
     if (a.distance !== b.distance) return a.distance - b.distance;
     const prefA = preferenceIndex(a.name, input);
@@ -259,10 +295,10 @@ export async function resolveBranchOrigin(
   const winner = survivors[0];
   if (winner) return remember({ base: winner.name, source: 'topology' });
 
-  const originDefault = await usable(input.originHead);
-  if (originDefault) return remember({ base: originDefault, source: 'default' });
+  const fromOriginHead = branchName(input.originHead);
+  if (fromOriginHead) return remember({ base: fromOriginHead, source: 'default' });
   for (const name of PREFERRED_BASES) {
-    const picked = await usable(name);
+    const picked = branchName(name);
     if (picked) return remember({ base: picked, source: 'default' });
   }
   if (input.branch !== null) return remember({ base: input.branch, source: 'default' });

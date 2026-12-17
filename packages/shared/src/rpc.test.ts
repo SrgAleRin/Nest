@@ -330,25 +330,6 @@ describe('branch diff params', () => {
     const { base: _base, ...incomplete } = baseSummary;
     expect(() => result.parse(incomplete)).toThrow();
   });
-
-  it('accepts a null or non-empty base for setBranchDiffBase', () => {
-    const params = rpcMethods['git.setBranchDiffBase'].params;
-    expect(params.parse({ taskId, base: null })).toEqual({ taskId, base: null });
-    expect(params.parse({ taskId, base: 'develop' })).toEqual({ taskId, base: 'develop' });
-  });
-
-  it('rejects an empty base and a missing taskId', () => {
-    const params = rpcMethods['git.setBranchDiffBase'].params;
-    expect(() => params.parse({ taskId, base: '' })).toThrow();
-    expect(() => params.parse({ base: 'main' })).toThrow();
-  });
-
-  it('parses a null or named base and rejects an empty one', () => {
-    const result = rpcMethods['git.setBranchDiffBase'].result;
-    expect(result.parse({ base: null })).toEqual({ base: null });
-    expect(result.parse({ base: 'develop' })).toEqual({ base: 'develop' });
-    expect(() => result.parse({ base: '' })).toThrow();
-  });
 });
 
 describe('projects.baseCheck params', () => {

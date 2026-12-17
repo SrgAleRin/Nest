@@ -185,7 +185,6 @@ function props(patch: Partial<BranchDiffViewProps> = {}): BranchDiffViewProps {
     onOpenFile: noop,
     onPickScope: noop,
     onPickBase: noop,
-    onResetBase: noop,
     onFetch: noop,
     onRefresh: noop,
     onFilterChange: noop,
@@ -390,33 +389,23 @@ describe('branch diff remote notice', () => {
 describe('branch diff base source', () => {
   const selected = summary().files[0]!;
 
-  it('labels a manual, picked and git-resolved base', () => {
-    const manual = render({ selectedFile: selected, baseSource: 'manual' });
-    expect(tag(manual, 'branch-diff-base-source')).toContain('title="manual"');
-    expect(manual).toContain('>manual</span>');
+  it('labels a task, picked and git-resolved base', () => {
+    const task = render({ selectedFile: selected, baseSource: 'task' });
+    expect(tag(task, 'branch-diff-base-source')).toContain('title="task"');
+    expect(task).toContain('>task base</span>');
 
     const picked = render({ selectedFile: selected, baseSource: 'explicit' });
+    expect(tag(picked, 'branch-diff-base-source')).toContain('title="explicit"');
     expect(picked).toContain('>picked</span>');
 
     const git = render({ selectedFile: selected, baseSource: 'topology' });
+    expect(tag(git, 'branch-diff-base-source')).toContain('title="topology"');
     expect(git).toContain('>from git</span>');
   });
 
   it('draws no source label before the summary arrives', () => {
     const loading = render({ selectedFile: selected, baseSource: null });
     expect(loading).not.toContain('data-testid="branch-diff-base-source"');
-  });
-
-  it('offers Auto only for a base the user saved or picked', () => {
-    for (const baseSource of ['manual', 'explicit'] as const) {
-      const html = render({ selectedFile: selected, baseSource });
-      expect(tag(html, 'branch-diff-reset-base')).toContain('title="Use the base git resolves');
-      expect(html).toContain('>Auto</button>');
-    }
-    for (const baseSource of ['task', 'topology'] as const) {
-      const html = render({ selectedFile: selected, baseSource });
-      expect(html).not.toContain('data-testid="branch-diff-reset-base"');
-    }
   });
 });
 

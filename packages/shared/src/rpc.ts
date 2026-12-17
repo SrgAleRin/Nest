@@ -409,12 +409,6 @@ export const rpcMethods = {
     result: GitBranchDiffSummarySchema,
   },
 
-  /** Save or clear the base the user picked for this task's branch diff. */
-  'git.setBranchDiffBase': {
-    params: z.object({ taskId: id, base: z.string().min(1).max(250).nullable() }),
-    result: z.object({ base: z.string().min(1).nullable() }),
-  },
-
   'git.branchDiffFile': {
     params: z.object({
       taskId: id,

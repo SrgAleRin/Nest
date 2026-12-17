@@ -106,9 +106,6 @@ const projects = {
   baseCheck: vi.fn(),
 };
 
-/** Git operations; the router only forwards to it. */
-const git = { setBranchDiffBase: vi.fn() };
-
 /** Session tabs; the router only forwards the stored order and renames. */
 const sessions = { reorder: vi.fn(), rename: vi.fn() };
 
@@ -235,7 +232,6 @@ beforeEach(() => {
   projects.listRoots.mockReset();
   projects.removeRoot.mockReset();
   projects.baseCheck.mockReset();
-  git.setBranchDiffBase.mockReset();
   sessions.reorder.mockReset();
   sessions.rename.mockReset();
   tasksChanged.mockReset();
@@ -252,7 +248,7 @@ beforeEach(() => {
   plugins.notifySettingsChanged.mockReset();
   window = { webContents, isDestroyed: () => false };
   registerIpc({
-    core: { extensions, git, pluginStore, projects, sessions, usage, tasks } as unknown as Core,
+    core: { extensions, pluginStore, projects, sessions, usage, tasks } as unknown as Core,
     info: () => info,
     updates: {} as UpdateService,
     getWindow: () => window as never,
@@ -1118,37 +1114,7 @@ describe('nest:rpc task removal', () => {
   });
 });
 
-describe('nest:rpc base selection', () => {
-  it('forwards the picked branch diff base and returns it', async () => {
-    git.setBranchDiffBase.mockResolvedValue({ base: 'develop' });
-
-    await expect(
-      router()(event(windowFrame), 'git.setBranchDiffBase', { taskId: 'task-1', base: 'develop' }),
-    ).resolves.toEqual({ ok: true, data: { base: 'develop' } });
-
-    expect(git.setBranchDiffBase).toHaveBeenCalledTimes(1);
-    expect(git.setBranchDiffBase).toHaveBeenCalledWith('task-1', 'develop');
-  });
-
-  it('forwards a cleared branch diff base', async () => {
-    git.setBranchDiffBase.mockResolvedValue({ base: null });
-
-    await expect(
-      router()(event(windowFrame), 'git.setBranchDiffBase', { taskId: 'task-1', base: null }),
-    ).resolves.toEqual({ ok: true, data: { base: null } });
-
-    expect(git.setBranchDiffBase).toHaveBeenCalledTimes(1);
-    expect(git.setBranchDiffBase).toHaveBeenCalledWith('task-1', null);
-  });
-
-  it('reports an invalid branch diff base result', async () => {
-    git.setBranchDiffBase.mockResolvedValue({ base: 3 });
-
-    await expect(
-      router()(event(windowFrame), 'git.setBranchDiffBase', { taskId: 'task-1', base: 'develop' }),
-    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_result' } });
-  });
-
+describe('nest:rpc project base check', () => {
   it('checks the project base against the main checkout branch', async () => {
     const result = { defaultBaseRef: 'origin/main', mainBranch: 'develop', matches: false };
     projects.baseCheck.mockResolvedValue(result);

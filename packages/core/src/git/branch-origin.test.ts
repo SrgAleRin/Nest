@@ -104,7 +104,7 @@ describe('resolveBranchOrigin', () => {
     });
   });
 
-  it('uses the reflog, with manual and task bases beating it', async () => {
+  it('uses the reflog, with the task base beating it', async () => {
     const repo = localRepo('reflog');
     git(['branch', 'develop'], repo);
     git(['checkout', '-b', 'feature', 'develop'], repo);
@@ -115,18 +115,25 @@ describe('resolveBranchOrigin', () => {
       base: 'develop',
       source: 'reflog',
     });
-    await expect(resolveBranchOrigin(repo, { ...input, manualBaseRef: 'main' })).resolves.toEqual({
-      base: 'main',
-      source: 'manual',
-    });
     await expect(resolveBranchOrigin(repo, { ...input, taskBaseRef: 'main' })).resolves.toEqual({
       base: 'main',
       source: 'task',
     });
-    // Manual wins over task when both are saved.
-    await expect(
-      resolveBranchOrigin(repo, { ...input, manualBaseRef: 'develop', taskBaseRef: 'main' }),
-    ).resolves.toEqual({ base: 'develop', source: 'manual' });
+  });
+
+  it('never returns a commit when the reflog names a revision instead of a branch', async () => {
+    const repo = localRepo('reflog-rev');
+    commitFile(repo, 'main.txt', 'main work');
+    git(['checkout', '-b', 'feature', 'HEAD~1'], repo);
+    commitFile(repo, 'feature.txt', 'feature work');
+    expect(git(['reflog', 'show', '--format=%gs', 'refs/heads/feature'], repo)).toContain(
+      'Created from HEAD~1',
+    );
+
+    await expect(resolveBranchOrigin(repo, inputFor(repo))).resolves.toEqual({
+      base: 'main',
+      source: 'topology',
+    });
   });
 
   it('uses the upstream once the reflog is gone', async () => {
