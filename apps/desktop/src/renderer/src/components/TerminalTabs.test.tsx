@@ -46,11 +46,13 @@ function renderStrip(
   terminalActive?: boolean,
   onReorder?: (sessionIds: string[]) => void,
   rename?: { onRename?: (session: Session, title: string) => void; initialRenamingId?: string },
+  sendingIds?: ReadonlySet<string>,
 ): string {
   return renderToStaticMarkup(
     <SessionTabStrip
       sessions={sessions}
       selectedSessionId={selectedSessionId}
+      sendingIds={sendingIds}
       unread={{}}
       terminalActive={terminalActive}
       onSelect={noop}
@@ -106,6 +108,35 @@ describe('sessionTabLabels', () => {
 });
 
 describe('SessionTabStrip', () => {
+  it('marks only the tabs whose sessions are receiving a prompt', () => {
+    const sessions = [
+      session({ id: 'session-a', title: 'Terminal' }),
+      session({ id: 'session-b', title: 'pi' }),
+    ];
+    const html = renderStrip(
+      sessions,
+      'session-a',
+      true,
+      undefined,
+      undefined,
+      new Set(['session-b']),
+    );
+
+    expect(tabClass(html, 'session-a')).toBe('terminal-tab selected');
+    expect(tabClass(html, 'session-b')).toBe('terminal-tab is-sending');
+    expect(html.match(/class="terminal-tab-sending"/g)?.length ?? 0).toBe(1);
+    expect(html.match(/data-testid="terminal-tab-sending"/g)?.length ?? 0).toBe(1);
+    expect(html).toContain('sending prompt');
+  });
+
+  it('shows no sending marker without sending ids', () => {
+    const sessions = [session({ id: 'session-a', title: 'Terminal' })];
+    const html = renderStrip(sessions, 'session-a', true);
+    expect(html).not.toContain('terminal-tab-sending');
+    expect(html).not.toContain('is-sending');
+    expect(html).not.toContain('sending prompt');
+  });
+
   it('marks the selected tab only while the terminal surface is on screen', () => {
     const sessions = [session({ id: 'session-a', title: 'Terminal' })];
     const shown = renderStrip(sessions, 'session-a', true);

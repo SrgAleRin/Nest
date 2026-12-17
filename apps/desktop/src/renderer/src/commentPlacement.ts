@@ -7,6 +7,7 @@ import type {
   ReviewComment,
   Session,
 } from '@nest/shared';
+import { sessionSending } from './state/sessionSending';
 
 /**
  * Notes that are real but not on the patch the Diff panel is showing. Core
@@ -243,10 +244,15 @@ export interface SendAllOptions {
  */
 export async function sendAllOpenComments(options: SendAllOptions): Promise<void> {
   const { client, taskId, activeSession, onNotify } = options;
-  const result = await client.invoke('comments.sendAll', {
-    taskId,
-    ...(activeSession ? { sessionId: activeSession.id } : {}),
-  });
+  // Optimistically mark the target as sending until the IPC call resolves,
+  // even before core's `session:sending` event reaches the renderer.
+  const done = activeSession === null ? null : sessionSending.begin(activeSession.id);
+  const result = await client
+    .invoke('comments.sendAll', {
+      taskId,
+      ...(activeSession ? { sessionId: activeSession.id } : {}),
+    })
+    .finally(() => done?.());
   if (result.count === 0) {
     onNotify('info', 'No open review comments');
     return;

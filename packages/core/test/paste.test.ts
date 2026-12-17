@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { newId, nowIso } from '@nest/shared';
+import { newId, nowIso, type NestEvent } from '@nest/shared';
 import { migrate, openDatabase, type Db } from '../src/db/database.js';
 import { HarnessDiscovery } from '../src/harness/discovery.js';
 import {
@@ -75,6 +75,7 @@ interface Fixture {
   sessions: SessionService;
   taskId: string;
   ptys: FakePty[];
+  events: NestEvent[];
   close(): void;
 }
 
@@ -117,12 +118,15 @@ function createFixture(
     customCommand: process.env.NEST_NODE ?? 'node',
   });
   const ptys: FakePty[] = [];
+  const events: NestEvent[] = [];
   const sessions = new SessionService(
     db,
     tasks,
     harnesses,
     new HarnessDiscovery({ homeDir: root, env: {}, run: async () => '' }),
-    () => {},
+    (event) => {
+      events.push(event);
+    },
     {
       snapshotIntervalMs: 0,
       ...(options.pasteSubmitDelayMs === undefined
@@ -145,6 +149,7 @@ function createFixture(
     sessions,
     taskId,
     ptys,
+    events,
     close: () => {
       fixture.sessions.shutdownAll();
       db.close();
@@ -164,11 +169,12 @@ describe('multi-line paste', () => {
 
   it('scales the submit pause with the size of the pasted body', () => {
     // The floor clears the paste-burst window of codex and copilot on its own.
-    expect(pasteSubmitDelayMs(0, 300)).toBe(300);
-    expect(pasteSubmitDelayMs(7, 300)).toBe(301);
-    expect(pasteSubmitDelayMs(64 * 100, 300)).toBe(400);
+    expect(pasteSubmitDelayMs(0)).toBe(120);
+    expect(pasteSubmitDelayMs(0, 120)).toBe(120);
+    expect(pasteSubmitDelayMs(7, 120)).toBe(121);
+    expect(pasteSubmitDelayMs(128 * 100, 120)).toBe(220);
     // A very large prompt still submits, only a little later.
-    expect(pasteSubmitDelayMs(10 * 1024 * 1024, 300)).toBe(800);
+    expect(pasteSubmitDelayMs(10 * 1024 * 1024, 120)).toBe(400);
     // 0 keeps the write synchronous for tests.
     expect(pasteSubmitDelayMs(5000, 0)).toBe(0);
     expect(pasteSubmitDelayMs(5000, -1)).toBe(0);
@@ -176,9 +182,10 @@ describe('multi-line paste', () => {
 
   it('scales the echo wait and disables it without a pause', () => {
     // The echo wait bounds how long a silent or slow CLI can delay the Enter.
-    expect(pasteEchoWaitMs(0, 1200)).toBe(1200);
-    expect(pasteEchoWaitMs(32 * 10, 1200)).toBe(1210);
-    expect(pasteEchoWaitMs(10 * 1024 * 1024, 1200)).toBe(1800);
+    expect(pasteEchoWaitMs(0)).toBe(500);
+    expect(pasteEchoWaitMs(0, 500)).toBe(500);
+    expect(pasteEchoWaitMs(64 * 10, 500)).toBe(510);
+    expect(pasteEchoWaitMs(10 * 1024 * 1024, 500)).toBe(800);
     // No pause means the keypress is written synchronously, echo or not.
     expect(pasteEchoWaitMs(5000, 0)).toBe(0);
     expect(pasteEchoWaitMs(5000, -1)).toBe(0);
@@ -396,7 +403,7 @@ describe('multi-line paste', () => {
     fixture.sessions.writeText(closed.id, NOTE);
     fixture.sessions.close(closed.id);
 
-    // Long enough to outlast the default settle window (300 ms floor, the
+    // Long enough to outlast the default settle window (120 ms floor, the
     // quiet window and one poll), so a timer that was not cancelled would have
     // written its `\r` by now: only the bodies may be there.
     await sleep(500);
@@ -441,6 +448,77 @@ describe('multi-line paste', () => {
     await waitFor(() => pty.written.length === 2);
     await sleep(200);
     expect(pty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`, '\r']);
+  });
+
+  it('marks a session as sending while the async settle is in flight', async () => {
+    const fixture = createFixture({ pasteSubmitDelayMs: 30 });
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    const sending = (): NestEvent[] =>
+      fixture.events.filter((event) => event.type === 'session:sending');
+
+    expect(sending()).toEqual([]);
+    fixture.sessions.writeText(session.id, NOTE);
+    expect(sending()).toEqual([
+      { type: 'session:sending', sessionId: session.id, active: true },
+    ]);
+    await waitFor(() => pty.written.length === 2, 2000);
+    await waitFor(() => sending().length === 2, 2000);
+    expect(sending()).toEqual([
+      { type: 'session:sending', sessionId: session.id, active: true },
+      { type: 'session:sending', sessionId: session.id, active: false },
+    ]);
+  });
+
+  it('clears session:sending only after the last overlapping send settles', async () => {
+    const fixture = createFixture({ pasteSubmitDelayMs: 30 });
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    const sending = (): NestEvent[] =>
+      fixture.events.filter((event) => event.type === 'session:sending');
+
+    // The short body submits first; the large one keeps the second send pending.
+    fixture.sessions.writeText(session.id, NOTE);
+    fixture.sessions.writeText(session.id, 'x'.repeat(128 * 200));
+    expect(sending()).toEqual([
+      { type: 'session:sending', sessionId: session.id, active: true },
+    ]);
+
+    await waitFor(() => pty.written.length === 3, 2000);
+    // One send is done, the other is still pending: no `active: false` yet.
+    expect(sending()).toEqual([
+      { type: 'session:sending', sessionId: session.id, active: true },
+    ]);
+
+    await waitFor(() => pty.written.length === 4, 2000);
+    await waitFor(() => sending().length === 2, 2000);
+    expect(sending()).toEqual([
+      { type: 'session:sending', sessionId: session.id, active: true },
+      { type: 'session:sending', sessionId: session.id, active: false },
+    ]);
+  });
+
+  it('emits session:sending false when a session stops mid-send', async () => {
+    const fixture = createFixture({ pasteSubmitDelayMs: 30 });
+    const session = await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'fake' });
+    const pty = fixture.ptys[0];
+    if (!pty) throw new Error('the session did not spawn a PTY');
+    const sending = (): NestEvent[] =>
+      fixture.events.filter((event) => event.type === 'session:sending');
+
+    fixture.sessions.writeText(session.id, NOTE);
+    expect(sending()).toEqual([
+      { type: 'session:sending', sessionId: session.id, active: true },
+    ]);
+    fixture.sessions.stop(session.id);
+    expect(sending()).toEqual([
+      { type: 'session:sending', sessionId: session.id, active: true },
+      { type: 'session:sending', sessionId: session.id, active: false },
+    ]);
+    await sleep(100);
+    expect(pty.written).toEqual([`\x1b[200~${NOTE}\x1b[201~`]);
   });
 
   it('writes the fallback bytes for a harness without bracketed paste', async () => {

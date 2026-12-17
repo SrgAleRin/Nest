@@ -175,6 +175,11 @@ export interface AskAgentDraft {
   intent: AskAgentIntent;
   instruction: string;
   sessionId: string | null;
+  /**
+   * The prompt the user edited by hand, or `null` while the prompt follows
+   * `{ target, intent, instruction }` through `askAgentPrompt`.
+   */
+  customPrompt: string | null;
 }
 
 /** The composer of one request: the draft, the send in flight and a refusal. */
@@ -860,6 +865,24 @@ export function askAgentTargetKey(target: AskAgentTarget): string {
   return base;
 }
 
+/**
+ * The prompt the dialog shows and the send hands to the session: the user's
+ * edited text while it exists, else the one generated from the draft.
+ */
+export function askAgentEffectivePrompt(draft: AskAgentDraft): string {
+  return (
+    draft.customPrompt ??
+    askAgentPrompt({
+      target: draft.target,
+      intent: draft.intent,
+      instruction: draft.instruction,
+    })
+  );
+}
+
+/** Alias of `askAgentEffectivePrompt`, kept for callers that read it as a helper. */
+export const effectiveAskAgentPrompt = askAgentEffectivePrompt;
+
 /** Opens the dialog on one selection, with the remembered session pre-picked. */
 export function openAskAgent(input: {
   target: AskAgentTarget;
@@ -883,18 +906,30 @@ export function openAskAgent(input: {
       intent: input.target.kind === 'review-comments' ? 'task' : 'question',
       instruction: '',
       sessionId: picked?.id ?? null,
+      customPrompt: null,
     },
     sending: false,
     refusal: null,
   };
 }
 
-/** The state after one control of the dialog changed; a draft is never cleared. */
+/**
+ * The state after one control of the dialog changed; a draft is never cleared.
+ * Changing `intent` or `instruction` drops a hand-edited prompt so the
+ * generated one follows the template controls again.
+ */
 export function askAgentDraftChanged(
   state: AskAgentState,
-  patch: Partial<Pick<AskAgentDraft, 'intent' | 'instruction' | 'sessionId'>>,
+  patch: Partial<Pick<AskAgentDraft, 'intent' | 'instruction' | 'sessionId' | 'customPrompt'>>,
 ): AskAgentState {
-  return { ...state, draft: { ...state.draft, ...patch }, refusal: null };
+  const clearsCustom =
+    ('intent' in patch || 'instruction' in patch) && !('customPrompt' in patch);
+  const draft: AskAgentDraft = {
+    ...state.draft,
+    ...patch,
+    ...(clearsCustom ? { customPrompt: null } : {}),
+  };
+  return { ...state, draft, refusal: null };
 }
 
 /**

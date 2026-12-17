@@ -16,6 +16,7 @@ import {
   resolveViewTargets,
   sameTerminalView,
   selectableTerminalText,
+  shouldBlockTerminalInput,
   type TerminalContextMenuInput,
   type TerminalKeyEvent,
 } from './TerminalPane';
@@ -643,5 +644,35 @@ describe('sameTerminalView', () => {
     const prev = viewProps();
 
     expect(sameTerminalView(prev, { ...prev })).toBe(true);
+  });
+
+  it('re-renders when the sending flag toggles', () => {
+    const idle = viewProps({ sending: false });
+    const sending = viewProps({ sending: true });
+
+    expect(sameTerminalView(idle, sending)).toBe(false);
+    expect(sameTerminalView(sending, idle)).toBe(false);
+    // An omitted flag is the same as `false`.
+    const omitted = viewProps();
+    expect(sameTerminalView(omitted, { ...omitted, sending: false })).toBe(true);
+  });
+});
+
+describe('shouldBlockTerminalInput', () => {
+  it('blocks only shell input and paste while a prompt is sending', () => {
+    expect(shouldBlockTerminalInput('pass-to-term', true)).toBe(true);
+    expect(shouldBlockTerminalInput('paste', true)).toBe(true);
+
+    expect(shouldBlockTerminalInput('pass-to-app', true)).toBe(false);
+    expect(shouldBlockTerminalInput('copy', true)).toBe(false);
+    expect(shouldBlockTerminalInput('find', true)).toBe(false);
+    expect(shouldBlockTerminalInput('close-find', true)).toBe(false);
+    expect(shouldBlockTerminalInput('palette', true)).toBe(false);
+    expect(shouldBlockTerminalInput('ask-agent', true)).toBe(false);
+  });
+
+  it('blocks nothing when the session is not sending', () => {
+    expect(shouldBlockTerminalInput('pass-to-term', false)).toBe(false);
+    expect(shouldBlockTerminalInput('paste', false)).toBe(false);
   });
 });

@@ -228,7 +228,9 @@ test('task workflow: UI creation, staged review, note, commit, first push, resta
   await sendButton.click();
   const askDialog = page.getByTestId('ask-agent-dialog');
   await expect(askDialog).toBeVisible();
-  await expect(askDialog.getByTestId('ask-agent-preview')).toContainText('please fix this line');
+  await expect
+    .poll(() => askDialog.getByTestId('ask-agent-preview').inputValue())
+    .toContain('please fix this line');
   await askDialog.getByTestId('ask-agent-send-btn').click();
   // A send closes the composer: the toast action is the only route to the tab.
   await expect(askDialog).toHaveCount(0, { timeout: 30_000 });

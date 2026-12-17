@@ -844,6 +844,22 @@ code,
   color: var(--blue);
 }
 
+/* A tab whose session is receiving a prompt: an accent border and a spinner so
+   the target is clear even from Diff, Graph or another terminal tab. */
+.terminal-tab.is-sending {
+  border-color: color-mix(in srgb, var(--blue) 45%, transparent);
+}
+
+.terminal-tab-sending {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid color-mix(in srgb, var(--blue) 25%, transparent);
+  border-top-color: var(--blue);
+  border-radius: 50%;
+  animation: task-spin 0.9s linear infinite;
+}
+
 .terminal-tab-title {
   max-width: 160px;
   overflow: hidden;
@@ -1144,6 +1160,41 @@ code,
      display scale leave a sub-pixel drift at the last column must still have
      room on both edges, so no glyph is cut in half next to a panel border. */
   inset: 10px 14px 8px 14px;
+}
+
+/* While a prompt is pasting, only keyboard input is paused: scrolling,
+   selecting and switching tabs stay live. */
+.terminal-view.is-sending .terminal-host {
+  pointer-events: auto;
+}
+
+.terminal-sending-banner {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--blue) 45%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  color: var(--text);
+  font: calc(10px * var(--text-scale)) var(--mono);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  pointer-events: auto;
+}
+
+.terminal-sending-spinner {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid color-mix(in srgb, var(--blue) 25%, transparent);
+  border-top-color: var(--blue);
+  border-radius: 50%;
+  animation: task-spin 0.9s linear infinite;
 }
 
 .terminal-find {
@@ -6729,9 +6780,77 @@ code,
   gap: 4px;
 }
 
+/* Post-resolution comparison against Current, Incoming or Base. */
+.conflict-review {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.conflict-review-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.conflict-review-head .section-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.conflict-review-sides {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.conflict-review-side em {
+  color: var(--dim);
+  font-style: normal;
+  font-size: calc(10px * var(--text-scale));
+}
+
+.conflict-review-side.is-active {
+  border-color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 16%, var(--surface-input));
+  color: var(--text);
+}
+
+.conflict-review-match {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--green) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  color: var(--green);
+  font-size: calc(10px * var(--text-scale));
+  white-space: nowrap;
+}
+
+.conflict-review-editor {
+  height: 260px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--surface-input);
+  overflow: hidden;
+}
+
+.conflict-review-empty {
+  margin: 0;
+  color: var(--dim);
+  font-size: calc(11px * var(--text-scale));
+}
+
 .conflict-editor {
   flex: 1;
-  min-height: 200px;
+  min-height: 140px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -6745,7 +6864,7 @@ code,
 
 .conflict-editor-textarea {
   flex: 1;
-  min-height: 180px;
+  min-height: 120px;
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -7069,6 +7188,38 @@ code,
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* The prompt preview is the editable prompt itself: the header carries the
+   reset action while the text box takes the manual edits. */
+.ask-agent-prompt-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ask-agent-prompt-head .section-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.ask-agent-prompt-hint {
+  color: var(--dim);
+  font-size: calc(10.5px * var(--text-scale));
+}
+
+.ask-agent-prompt-editor {
+  width: 100%;
+  min-height: 150px;
+  max-height: 320px;
+  box-sizing: border-box;
+  resize: vertical;
+  color: var(--text);
+  outline: none;
+}
+
+.ask-agent-prompt-editor:focus {
+  border-color: var(--blue);
 }
 
 /* The session selector and the new-session control share one row, so starting

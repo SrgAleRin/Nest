@@ -304,10 +304,9 @@ export function CodeMirrorDiffEditor({
         : (listener: () => void) => diffDrafts.subscribeEntry(taskId, path, mode, listener),
     [external, taskId, path, mode],
   );
-  const entry = useSyncExternalStore(
-    subscribeEntry,
-    () => externalEntry ?? diffDrafts.getEntry(taskId, path, mode),
-  );
+  const readEntry = (): ReturnType<typeof diffDrafts.getEntry> =>
+    externalEntry ?? diffDrafts.getEntry(taskId, path, mode);
+  const entry = useSyncExternalStore(subscribeEntry, readEntry, readEntry);
   /**
    * The entry holds the worktree as of the current git version: no re-read is
    * needed and its text is safe to show. A dirty draft is not covered here; the

@@ -252,7 +252,9 @@ test('sends terminal text selection to same agent, another agent, and Ask Agent 
 
     const dialog = page.getByTestId('ask-agent-dialog');
     await expect(dialog).toBeVisible();
-    await expect(page.getByTestId('ask-agent-preview')).toContainText('Terminal output:');
+    await expect
+      .poll(() => page.getByTestId('ask-agent-preview').inputValue())
+      .toContain('Terminal output:');
     await page.getByTestId('ask-agent-instruction').fill('Explain this greeting line.');
     await maybeShot(page, '06-ask-agent-dialog-terminal-selection');
 

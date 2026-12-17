@@ -1050,6 +1050,13 @@ export type NestEvent =
    */
   | { type: 'session:reset'; sessionId: string }
   | { type: 'session:attention'; sessionId: string }
+  /**
+   * A prompt or note paste+submit is actively in flight for `sessionId`: the
+   * body has been written and Nest is waiting to write the submit keypress
+   * (or the quick paste is still settling). `active` turns true when the first
+   * send starts and false only once the last concurrent send settles.
+   */
+  | { type: 'session:sending'; sessionId: string; active: boolean }
   | { type: 'project:updated'; project: Project }
   | { type: 'task:updated'; task: Task }
   | {

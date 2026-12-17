@@ -15,6 +15,7 @@ import {
   pickDelegationSession,
 } from '../state/conflictDelegation';
 import { sessionLabels } from '../sessionLabels';
+import { sessionSending } from '../state/sessionSending';
 import type { CenterSurface } from '../state/centerTabs';
 import type { NoticeAction, Notify } from '../hooks/useAppBootstrap';
 import { errorMessage } from '../utils';
@@ -175,11 +176,16 @@ export interface ConflictDelegationDeliveryInput {
 export async function deliverConflictDelegation(
   input: ConflictDelegationDeliveryInput,
 ): Promise<string | null> {
+  // Optimistically mark the target as sending until the IPC call resolves,
+  // even before core's `session:sending` event reaches the renderer.
+  const done = sessionSending.begin(input.sessionId);
   try {
     const result = await input.client.invoke('git.conflict.delegate', input.params);
     if (!result.sent) return delegationFailureMessage(result.reason);
   } catch (error) {
     return errorMessage(error);
+  } finally {
+    done();
   }
   input.onClose();
   const action: NoticeAction = askAgentOpenAction({

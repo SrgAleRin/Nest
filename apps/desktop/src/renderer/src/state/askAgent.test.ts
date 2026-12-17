@@ -5,6 +5,7 @@ import {
   MAX_TERMINAL_SELECTION_CHARS,
   ROOT_COMMIT_LABEL,
   askAgentDraftChanged,
+  askAgentEffectivePrompt,
   askAgentFailureMessage,
   askAgentPrompt,
   askAgentRefused,
@@ -742,6 +743,51 @@ describe('ask agent about a branch-diff file', () => {
     });
     expect(opened.draft.intent).toBe('question');
     expect(opened.draft.sessionId).toBe('agent-1');
+  });
+});
+
+describe('ask agent custom prompt', () => {
+  const opened = (): AskAgentState =>
+    openAskAgent({
+      target: { kind: 'commits', commits: [commitContext()] },
+      sessions: [session({ id: 'agent-a' })],
+      taskId: 'task-a',
+      selectedSessionId: null,
+    });
+
+  it('starts with no custom prompt and follows intent and instruction', () => {
+    const initial = opened();
+    expect(initial.draft.customPrompt).toBeNull();
+    const drafted = askAgentDraftChanged(askAgentDraftChanged(initial, { intent: 'task' }), {
+      instruction: 'Do it.',
+    });
+    expect(drafted.draft.customPrompt).toBeNull();
+    expect(askAgentEffectivePrompt(drafted.draft)).toBe(
+      askAgentPrompt({ target: drafted.draft.target, intent: 'task', instruction: 'Do it.' }),
+    );
+  });
+
+  it('uses the hand-edited prompt while it exists and resets to generated', () => {
+    const custom = askAgentDraftChanged(opened(), { customPrompt: 'my own prompt' });
+    expect(custom.draft.customPrompt).toBe('my own prompt');
+    expect(askAgentEffectivePrompt(custom.draft)).toBe('my own prompt');
+
+    const reset = askAgentDraftChanged(custom, { customPrompt: null });
+    expect(reset.draft.customPrompt).toBeNull();
+    expect(askAgentEffectivePrompt(reset.draft)).toBe(
+      askAgentPrompt({ target: reset.draft.target, intent: 'question', instruction: '' }),
+    );
+  });
+
+  it('drops the hand-edited prompt when intent or instruction changes', () => {
+    const custom = askAgentDraftChanged(opened(), { customPrompt: 'my own prompt' });
+    const byIntent = askAgentDraftChanged(custom, { intent: 'task' });
+    expect(byIntent.draft.customPrompt).toBeNull();
+    const byInstruction = askAgentDraftChanged(custom, { instruction: 'Why?' });
+    expect(byInstruction.draft.customPrompt).toBeNull();
+    // Changing the session keeps the edited prompt.
+    const bySession = askAgentDraftChanged(custom, { sessionId: 'agent-a' });
+    expect(bySession.draft.customPrompt).toBe('my own prompt');
   });
 });
 

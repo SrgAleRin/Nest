@@ -51,6 +51,7 @@ import { GitSnapshotProvider, useGitSnapshotFor } from './state/GitSnapshotProvi
 import { applyOperationProgress, settleOperation } from './state/taskOperations';
 import { createTaskVersionStore } from './state/gitVersions';
 import { upsertSession } from './state/sessions';
+import { sessionSending, useSendingSessionIds } from './state/sessionSending';
 import { emitSessionReset, eventSessionData } from './state/terminalBus';
 import { sessionAttentionEffect, sessionEndEffect } from './notifications';
 import {
@@ -211,6 +212,9 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   const centerState = useSyncExternalStore(centerTabs.subscribe, () =>
     centerTabs.getTask(selectedTaskId),
   );
+  // Sessions that currently receive a prompt: their tab shows a spinner and
+  // their terminal pauses keystrokes until the paste settles.
+  const sendingSessionIds = useSendingSessionIds();
 
   const {
     setSessionTabs,
@@ -733,7 +737,11 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
             setUnread((prev) => (prev[event.sessionId] ? prev : { ...prev, [event.sessionId]: 1 }));
           }
           return;
+        case 'session:sending':
+          sessionSending.setServerSending(event.sessionId, event.active);
+          return;
         case 'session:reset':
+          sessionSending.clear(event.sessionId);
           emitSessionReset(event.sessionId);
           return;
         case 'session:status': {
@@ -743,6 +751,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           setSessionState((prev) => upsertSession(prev, session));
 
           const ended = session.status === 'exited' || session.status === 'failed';
+          if (ended) sessionSending.clear(session.id);
           const wasLive = previous !== undefined && isLiveSessionStatus(previous);
           // A session that just appeared or just finished changes what the saved
           // conversations list of its task shows, so the cached list is stale.
@@ -1198,6 +1207,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           sessions={selectedSessions}
           allSessions={sessions}
           selectedSessionId={selectedSessionId}
+          sendingSessionIds={sendingSessionIds}
           unread={unread}
           harnesses={visibleHarnesses}
           allHarnessesDisabled={allHarnessesDisabled}

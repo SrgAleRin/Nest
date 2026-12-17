@@ -231,6 +231,17 @@ export function resolveTerminalKeyAction(
 }
 
 /**
+ * Whether a classified key action must be held back while the session is
+ * receiving a prompt. Only keys that would reach the PTY (or paste into it)
+ * are paused: copy, find, the palette, ask-agent and every app shortcut keep
+ * working, and other terminal tabs are never affected.
+ */
+export function shouldBlockTerminalInput(action: TerminalKeyAction, sending: boolean): boolean {
+  if (!sending) return false;
+  return action === 'pass-to-term' || action === 'paste';
+}
+
+/**
  * The text a terminal selection action may carry: `null` for an empty or
  * whitespace-only selection (blank terminal rows are still a selection), and
  * the exact text xterm returned otherwise.
@@ -338,6 +349,8 @@ interface TerminalPaneProps {
   hasProjects: boolean;
   sessions: Session[];
   selectedSessionId: string | null;
+  /** Sessions currently receiving a prompt; their terminals pause input. */
+  sendingSessionIds?: ReadonlySet<string>;
   harnesses: HarnessProfile[];
   /** Every known profile is switched off in Settings. */
   allHarnessesDisabled: boolean;
@@ -511,6 +524,7 @@ export function TerminalPane(props: TerminalPaneProps) {
             terminalTheme={terminalTheme}
             active={session.id === activeSessionId}
             visible={visible}
+            sending={props.sendingSessionIds?.has(session.id) ?? false}
             findNonce={props.findNonce ?? 0}
             clearSelectionNonce={props.clearSelectionNonce ?? 0}
             canResume={props.resumableHarnesses.has(session.harnessId)}
@@ -762,6 +776,8 @@ interface TerminalViewProps {
   active: boolean;
   /** The terminal surface is the one on screen; a hidden layer never fits. */
   visible: boolean;
+  /** A prompt is being pasted and submitted into this session. */
+  sending?: boolean;
   /** Bumped by the strip's Find button; opens the find bar of the active view. */
   findNonce?: number;
   /** Bumped after a same-session quick paste; clears the highlight and focuses. */
@@ -795,6 +811,7 @@ function TerminalViewImpl({
   terminalTheme,
   active,
   visible,
+  sending = false,
   findNonce = 0,
   clearSelectionNonce = 0,
   canResume,
@@ -849,6 +866,18 @@ function TerminalViewImpl({
   visibleRef.current = visible;
 
   /**
+   * The session is receiving a prompt. Read through refs: the xterm effect
+   * mounts once per session, so the key handler and `sendInput` must always
+   * see the live value plus the per-send manual unlock.
+   */
+  const [unlocked, setUnlocked] = useState(false);
+  const unlockedRef = useRef(unlocked);
+  unlockedRef.current = unlocked;
+  const sendingRef = useRef(sending);
+  sendingRef.current = sending;
+  const previousSendingRef = useRef(sending);
+
+  /**
    * This view is the selected session of the selected task. The terminals of
    * other tasks are mounted but hidden, so they must never fit themselves and
    * resize a PTY nobody is looking at.
@@ -899,9 +928,12 @@ function TerminalViewImpl({
   const pasteClipboard = useCallback((): void => {
     const term = termRef.current;
     if (!term) return;
+    if (sendingRef.current && !unlockedRef.current) return;
     void client
       .invoke('clipboard.read', {})
       .then(({ text }) => {
+        // The guard may have changed while the clipboard was read.
+        if (sendingRef.current && !unlockedRef.current) return;
         if (text) term.paste(text);
       })
       .catch((error) => onErrorRef.current(`Paste: ${errorMessage(error)}`));
@@ -1125,6 +1157,9 @@ function TerminalViewImpl({
     let suppressedEnterCode: string | null = null;
 
     const sendInput = (data: string): void => {
+      // A prompt is mid-paste into this session: user keystrokes must not race
+      // it. The banner's Unlock lifts the guard for the rest of this send.
+      if (sendingRef.current && !unlockedRef.current) return;
       if (statusRef.current === 'exited' || statusRef.current === 'failed') {
         if (!warnedRef.current) {
           warnedRef.current = true;
@@ -1182,6 +1217,12 @@ function TerminalViewImpl({
         hasSelection: term.hasSelection(),
         findOpen: findOpenRef.current,
       });
+      // App shortcuts still work while a prompt is sending; only keys that
+      // would reach the PTY (or paste into it) are paused.
+      if (shouldBlockTerminalInput(action, sendingRef.current && !unlockedRef.current)) {
+        if (action === 'paste') event.preventDefault();
+        return false;
+      }
       switch (action) {
         case 'copy':
           event.preventDefault();
@@ -1471,9 +1512,22 @@ function TerminalViewImpl({
     }
   }, [session.status]);
 
+  // Each new send starts paused again, even after an explicit Unlock of the
+  // previous one; a send that never settles can always be dismissed with
+  // Unlock, so the terminal is never locked indefinitely.
+  useEffect(() => {
+    if (sending && !previousSendingRef.current) {
+      setUnlocked(false);
+      unlockedRef.current = false;
+    }
+    previousSendingRef.current = sending;
+  }, [sending]);
+
   return (
     <div
-      className={`terminal-view ${active ? 'active' : ''}`}
+      className={`terminal-view${active ? ' active' : ''}${
+        sending && !unlocked ? ' is-sending' : ''
+      }`}
       // The host is inset, so the padding around it must follow the terminal
       // palette instead of the app background.
       style={{ backgroundColor: terminalTheme.background }}
@@ -1530,6 +1584,25 @@ function TerminalViewImpl({
           });
         }}
       />
+      {sending && !unlocked ? (
+        <div
+          className="terminal-sending-banner"
+          data-testid="terminal-sending-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="terminal-sending-spinner" aria-hidden="true" />
+          <span>Sending prompt to this session… Input paused until paste settles.</span>
+          <button
+            type="button"
+            className="mini-btn"
+            data-testid="terminal-sending-unlock"
+            onClick={() => setUnlocked(true)}
+          >
+            Unlock
+          </button>
+        </div>
+      ) : null}
       {menu !== null ? (
         <ContextMenu
           anchor={menu.anchor}
@@ -1649,6 +1722,7 @@ export function sameTerminalView(prev: TerminalViewProps, next: TerminalViewProp
     prev.terminalTheme === next.terminalTheme &&
     prev.active === next.active &&
     prev.visible === next.visible &&
+    Boolean(prev.sending) === Boolean(next.sending) &&
     prev.findNonce === next.findNonce &&
     prev.clearSelectionNonce === next.clearSelectionNonce &&
     prev.canResume === next.canResume &&

@@ -1065,7 +1065,9 @@ test('keeps a note written on the staged side in the notes drawer and sends it f
     await card.getByRole('button', { name: 'Send', exact: true }).click();
     const askDialog = page.getByTestId('ask-agent-dialog');
     await expect(askDialog).toBeVisible({ timeout: 30_000 });
-    await expect(askDialog.getByTestId('ask-agent-preview')).toContainText('mixed.txt:41');
+    await expect
+      .poll(() => askDialog.getByTestId('ask-agent-preview').inputValue())
+      .toContain('mixed.txt:41');
     await askDialog.getByTestId('ask-agent-send-btn').click();
     // A send closes the composer, so the toast action is the route to the tab.
     await expect(askDialog).toHaveCount(0, { timeout: 30_000 });

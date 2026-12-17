@@ -87,6 +87,11 @@ export interface CenterPaneProps {
    */
   allSessions?: Session[];
   selectedSessionId: string | null;
+  /**
+   * Sessions currently receiving a prompt (`session:sending` or an optimistic
+   * send in flight). Optional: without it nothing is marked as sending.
+   */
+  sendingSessionIds?: ReadonlySet<string>;
   unread: Record<string, number>;
   harnesses: HarnessProfile[];
   allHarnessesDisabled: boolean;
@@ -409,6 +414,7 @@ export function CenterPane(props: CenterPaneProps) {
           <SessionTabStrip
             sessions={props.sessions}
             selectedSessionId={props.selectedSessionId}
+            sendingIds={props.sendingSessionIds}
             unread={props.unread}
             terminalActive={surface === 'terminal'}
             onSelect={selectSession}
@@ -525,6 +531,7 @@ export function CenterPane(props: CenterPaneProps) {
             sessions={props.sessions}
             allSessions={props.allSessions}
             selectedSessionId={props.selectedSessionId}
+            sendingSessionIds={props.sendingSessionIds}
             harnesses={props.harnesses}
             allHarnessesDisabled={props.allHarnessesDisabled}
             terminal={props.terminal}

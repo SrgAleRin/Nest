@@ -46,11 +46,17 @@ function splitTabLabel(label: string): [string, string] {
  * The tooltip of one tab: profile, status, the shortcut that reaches it and,
  * when the strip can rename, the gesture that does it.
  */
-function sessionTabTitle(session: Session, index: number, canRename: boolean): string {
+function sessionTabTitle(
+  session: Session,
+  index: number,
+  canRename: boolean,
+  sending = false,
+): string {
   const shortcut = index < 9 ? ` · Ctrl+${index + 1}` : '';
   const rename = canRename ? ' · Double-click to rename' : '';
   const status = session.status.replace(/_/g, ' ');
-  return `${session.harnessId} · ${status}${shortcut}${rename}`;
+  const sendingLabel = sending ? ' · sending prompt…' : '';
+  return `${session.harnessId} · ${status}${sendingLabel}${shortcut}${rename}`;
 }
 
 /**
@@ -125,6 +131,8 @@ function TabRenameInput({ session, onCommit, onCancel }: TabRenameInputProps) {
 export interface SessionTabStripProps {
   sessions: Session[];
   selectedSessionId: string | null;
+  /** Sessions currently receiving a prompt; their tabs show a spinner. */
+  sendingIds?: ReadonlySet<string>;
   unread: Record<string, number>;
   /**
    * The terminal surface is on screen. A session tab under `Diff` or `Graph` is
@@ -168,6 +176,7 @@ function dropEdge(event: DragEvent<HTMLElement>): 'before' | 'after' {
 export function SessionTabStrip({
   sessions,
   selectedSessionId,
+  sendingIds,
   unread,
   terminalActive = true,
   onSelect,
@@ -309,6 +318,7 @@ export function SessionTabStrip({
         const current = session.id === selectedSessionId;
         const selected = current && terminalActive;
         const remembered = current && !terminalActive;
+        const isSending = sendingIds?.has(session.id) ?? false;
         const dragging = session.id === draggedId;
         const drop = dropTarget?.sessionId === session.id ? dropTarget.edge : null;
         const renaming = session.id === renamingId;
@@ -327,9 +337,9 @@ export function SessionTabStrip({
             draggable={canDrag && !renaming}
             className={`terminal-tab${selected ? ' selected' : ''}${
               remembered ? ' remembered' : ''
-            }${dragging ? ' is-dragging' : ''}${drop ? ` drop-${drop}` : ''}${
-              renaming ? ' is-renaming' : ''
-            }`}
+            }${isSending ? ' is-sending' : ''}${dragging ? ' is-dragging' : ''}${
+              drop ? ` drop-${drop}` : ''
+            }${renaming ? ' is-renaming' : ''}`}
             onClick={() => onSelect(session.id)}
             onDoubleClick={(event) => {
               // The close button keeps its own double-click; the strip can only
@@ -380,9 +390,17 @@ export function SessionTabStrip({
                 onClose(session);
               }
             }}
-            title={sessionTabTitle(session, index, canRename)}
+            title={sessionTabTitle(session, index, canRename, isSending)}
           >
             <span className={sessionDotClass(session.status, unread[session.id] ?? 0)} />
+            {isSending ? (
+              <span
+                className="terminal-tab-sending"
+                data-testid="terminal-tab-sending"
+                title="Sending prompt to this session…"
+                aria-label="Sending prompt"
+              />
+            ) : null}
             <span className="terminal-tab-harness">
               <HarnessIcon id={session.harnessId} size={12} />
             </span>

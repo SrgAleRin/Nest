@@ -173,10 +173,10 @@ test('reorders tabs, resizes graph split & columns, and asks agent from history 
   const dialog = page.locator('[data-testid="ask-agent-dialog"]');
   await expect(dialog).toBeVisible();
   const preview = dialog.locator('[data-testid="ask-agent-preview"]');
-  await expect(preview).toContainText(`Commit: ${editHash}`);
-  await expect(preview).toContainText('Side: new');
-  await expect(preview).toContainText('Lines:');
-  await expect(preview).toContainText('Excerpt:');
+  await expect.poll(() => preview.inputValue()).toContain(`Commit: ${editHash}`);
+  await expect.poll(() => preview.inputValue()).toContain('Side: new');
+  await expect.poll(() => preview.inputValue()).toContain('Lines:');
+  await expect.poll(() => preview.inputValue()).toContain('Excerpt:');
 
   // An existing agent session is listed AND the Start new session button is still offered.
   const sessionSelect = dialog.locator('[data-testid="ask-agent-session"]');

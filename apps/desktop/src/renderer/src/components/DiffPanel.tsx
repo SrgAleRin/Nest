@@ -107,6 +107,7 @@ import {
   type NotesFilterTab,
 } from '../commentPlacement';
 import { basename, diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
+import { sessionSending } from '../state/sessionSending';
 import {
   askCommitContext,
   askDiffLineText,
@@ -1376,10 +1377,15 @@ function WorkingDiffPanel({
       let failure: string | undefined;
 
       for (const comment of targets) {
-        const result = await client.invoke('comments.send', {
-          commentId: comment.id,
-          ...(activeSession ? { sessionId: activeSession.id } : {}),
-        });
+        // Optimistically mark the target as sending until the IPC call resolves,
+        // even before core's `session:sending` event reaches the renderer.
+        const done = activeSession === null ? null : sessionSending.begin(activeSession.id);
+        const result = await client
+          .invoke('comments.send', {
+            commentId: comment.id,
+            ...(activeSession ? { sessionId: activeSession.id } : {}),
+          })
+          .finally(() => done?.());
         if (result.sent) {
           sentTexts.push(result.text);
           sentIds.add(comment.id);

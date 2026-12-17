@@ -8,6 +8,7 @@ import {
   type Session,
 } from '@nest/shared';
 import { ErrorState } from '@nest/ui';
+import { CodeMirrorDiffEditor } from './CodeMirrorDiffEditor';
 import { ConfirmAction } from './ConfirmAction';
 import { ConflictDelegationDialog } from './ConflictDelegationDialog';
 import type { ConfirmRequest } from '../confirm';
@@ -55,6 +56,14 @@ const CHOICES: ReadonlyArray<{ choice: ConflictBlockChoice; testid: string }> = 
   { choice: 'incoming', testid: 'conflict-accept-incoming' },
   { choice: 'both-current-first', testid: 'conflict-accept-both-ci' },
   { choice: 'both-incoming-first', testid: 'conflict-accept-both-ic' },
+];
+
+type CompareSide = 'current' | 'incoming' | 'base';
+
+const COMPARE_SIDES: ReadonlyArray<{ side: CompareSide; label: string; testid: string }> = [
+  { side: 'current', label: 'Current', testid: 'conflict-diff-side-current' },
+  { side: 'incoming', label: 'Incoming', testid: 'conflict-diff-side-incoming' },
+  { side: 'base', label: 'Base', testid: 'conflict-diff-side-base' },
 ];
 
 export interface ConflictResolvePanelProps {
@@ -118,6 +127,9 @@ export function ConflictResolvePanel({
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [selected, setSelected] = useState(0);
   const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
+  const [compareSide, setCompareSide] = useState<CompareSide>('current');
+  /** `null` follows the default: open when no conflict markers remain. */
+  const [reviewExpanded, setReviewExpanded] = useState<boolean | null>(null);
   const blockRefs = useRef<Array<HTMLDivElement | null>>([]);
   /**
    * One composer for this file: `blocks` sends the ticked blocks and `file`
@@ -144,6 +156,42 @@ export function ConflictResolvePanel({
     [entry.draftText, markerLength],
   );
   const index = blocks.length === 0 ? 0 : Math.min(selected, blocks.length - 1);
+  const reviewOpen = reviewExpanded ?? blocks.length === 0;
+  const sideTexts: Record<CompareSide, string | null> = {
+    current: readResult !== null && readResult.supported ? readResult.currentFileText : null,
+    incoming: readResult !== null && readResult.supported ? readResult.incomingFileText : null,
+    base: readResult !== null && readResult.supported ? readResult.baseFileText : null,
+  };
+  const effectiveSide: CompareSide | null =
+    sideTexts[compareSide] !== null
+      ? compareSide
+      : sideTexts.current !== null
+        ? 'current'
+        : sideTexts.incoming !== null
+          ? 'incoming'
+          : sideTexts.base !== null
+            ? 'base'
+            : null;
+  const reviewBaselineText = effectiveSide === null ? null : sideTexts[effectiveSide];
+  const reviewSnapshot = useMemo(
+    () =>
+      effectiveSide === null || reviewBaselineText === null
+        ? undefined
+        : {
+            oldText: reviewBaselineText,
+            newText: entry.draftText,
+            cacheKey: `${taskId}:${path}:${effectiveSide}`,
+          },
+    [effectiveSide, entry.draftText, path, reviewBaselineText, taskId],
+  );
+  const matchedSide: 'current' | 'incoming' | null =
+    readResult !== null && readResult.supported
+      ? entry.draftText === readResult.currentFileText
+        ? 'current'
+        : entry.draftText === readResult.incomingFileText
+          ? 'incoming'
+          : null
+      : null;
 
   // Block ids address one revision of the text: after every edit of the draft
   // they may name another block, so a stale tick is dropped instead of being
@@ -497,6 +545,20 @@ export function ConflictResolvePanel({
               <button
                 type="button"
                 className="mini-btn"
+                data-testid="conflict-toggle-review-diff"
+                aria-expanded={reviewOpen}
+                title={
+                  reviewOpen
+                    ? 'Hide the comparison with the conflict sides'
+                    : 'Compare the result with Current, Incoming or Base'
+                }
+                onClick={() => setReviewExpanded(!reviewOpen)}
+              >
+                {reviewOpen ? 'Hide diff' : 'Review diff'}
+              </button>
+              <button
+                type="button"
+                className="mini-btn"
                 data-testid="conflict-prev-btn"
                 disabled={blocks.length < 2}
                 title="Previous conflict block"
@@ -552,8 +614,8 @@ export function ConflictResolvePanel({
           <div className="conflict-blocks">
             {blocks.length === 0 ? (
               <div className="conflict-blocks-empty" data-testid="conflict-no-blocks">
-                The working file has no conflict markers. Review the result below and mark it
-                resolved.
+                The working file has no conflict markers. Review the changes below, edit the result
+                if needed, then mark it resolved.
               </div>
             ) : null}
             {blocks.map((block, blockIndex) => {
@@ -658,6 +720,67 @@ export function ConflictResolvePanel({
               );
             })}
           </div>
+
+          {reviewOpen ? (
+            <section className="conflict-review" data-testid="conflict-review-diff">
+              <div className="conflict-review-head">
+                <span className="section-label">Changes in result</span>
+                {matchedSide !== null ? (
+                  <span className="conflict-review-match" data-testid="conflict-review-match">
+                    {matchedSide === 'current' ? 'Matches Current' : 'Matches Incoming'}
+                  </span>
+                ) : null}
+              </div>
+              {effectiveSide !== null && reviewSnapshot !== undefined ? (
+                <>
+                  <div className="conflict-review-sides" data-testid="conflict-diff-sides">
+                    {COMPARE_SIDES.filter(
+                      ({ side }) => side !== 'base' || sideTexts.base !== null,
+                    ).map(({ side, label, testid }) => (
+                      <button
+                        key={side}
+                        type="button"
+                        className={`mini-btn conflict-review-side${
+                          effectiveSide === side ? ' is-active' : ''
+                        }`}
+                        data-testid={testid}
+                        aria-pressed={effectiveSide === side}
+                        disabled={sideTexts[side] === null}
+                        title={
+                          side === 'base'
+                            ? 'Compare the result with Base (common ancestor)'
+                            : `Compare the result with ${label}`
+                        }
+                        onClick={() => setCompareSide(side)}
+                      >
+                        {side === 'current'
+                          ? `vs ${snapshot?.currentRoleLabel ?? label}`
+                          : side === 'incoming'
+                            ? `vs ${snapshot?.incomingRoleLabel ?? label}`
+                            : `vs ${label}`}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="conflict-review-editor">
+                    <CodeMirrorDiffEditor
+                      client={client}
+                      taskId={taskId}
+                      path={path}
+                      mode="base"
+                      refreshKey={refreshKey}
+                      externalSnapshot={reviewSnapshot}
+                      hideBar
+                      collapseUnchanged
+                    />
+                  </div>
+                </>
+              ) : (
+                <p className="conflict-review-empty" data-testid="conflict-review-unavailable">
+                  Side snapshots unavailable for diff comparison.
+                </p>
+              )}
+            </section>
+          ) : null}
 
           <div className="conflict-editor">
             <span className="section-label">

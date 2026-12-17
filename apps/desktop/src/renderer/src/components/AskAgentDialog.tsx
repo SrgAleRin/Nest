@@ -46,6 +46,13 @@ export interface AskAgentDialogProps {
   onIntent: (intent: AskAgentIntent) => void;
   onInstruction: (value: string) => void;
   /**
+   * Replaces the generated prompt with hand-edited text; optional so a host
+   * that only previews the prompt keeps the box read-only.
+   */
+  onPromptChange?: (value: string) => void;
+  /** Drops the hand-edited prompt and returns to the generated one. */
+  onResetPrompt?: () => void;
+  /**
    * Starts a session of the given agent, or of the selected one when the
    * caller omits it; the prompt still waits for `Send`.
    */
@@ -141,6 +148,8 @@ export function AskAgentDialog({
   onPickHarness,
   onIntent,
   onInstruction,
+  onPromptChange,
+  onResetPrompt,
   onStartSession,
   onSend,
   onCopyPrompt,
@@ -148,7 +157,8 @@ export function AskAgentDialog({
 }: AskAgentDialogProps) {
   const { draft, sending, refusal } = state;
   const chosen = sessions.find((session) => session.id === draft.sessionId) ?? null;
-  const canSend = chosen !== null && !sending;
+  const canSend = chosen !== null && !sending && prompt.trim().length > 0;
+  const customized = draft.customPrompt !== null;
 
   return (
     <div className="conflict-dialog-backdrop ask-agent-backdrop">
@@ -242,7 +252,12 @@ export function AskAgentDialog({
                   draft.intent === option.intent ? 'selected' : ''
                 }`}
                 data-testid={`ask-agent-intent-${option.intent}`}
-                title={option.hint}
+                title={
+                  customized
+                    ? 'Reset the edited prompt to change the intent'
+                    : option.hint
+                }
+                disabled={customized}
                 onClick={() => onIntent(option.intent)}
               >
                 {option.label}
@@ -261,9 +276,14 @@ export function AskAgentDialog({
             aria-label={
               draft.intent === 'question' ? 'Question for the agent' : 'Task for the agent'
             }
-            placeholder={askAgentPlaceholder(draft.target, draft.intent)}
+            placeholder={
+              customized
+                ? 'Reset the edited prompt to edit the question or task.'
+                : askAgentPlaceholder(draft.target, draft.intent)
+            }
             spellCheck={false}
             value={draft.instruction}
+            disabled={customized}
             onChange={(event) => onInstruction(event.target.value)}
             onKeyDown={(event) => {
               // Ctrl+Enter (Cmd+Enter on macOS) sends from the keyboard.
@@ -275,10 +295,39 @@ export function AskAgentDialog({
         </label>
 
         <div className="conflict-dialog-field">
-          <span className="section-label">What will be sent</span>
-          <pre className="conflict-dialog-preview" data-testid="ask-agent-preview">
-            {prompt}
-          </pre>
+          <div className="ask-agent-prompt-head">
+            <span className="section-label">What will be sent</span>
+            {customized && onResetPrompt !== undefined ? (
+              <button
+                type="button"
+                className="link-btn"
+                data-testid="ask-agent-reset-prompt"
+                title="Drop the manual edits and rebuild the prompt from intent and instruction"
+                onClick={onResetPrompt}
+              >
+                Reset to generated
+              </button>
+            ) : null}
+          </div>
+          {customized ? (
+            <span className="ask-agent-prompt-hint" data-testid="ask-agent-prompt-hint">
+              Prompt edited by hand — reset it to use the intent and question/task again.
+            </span>
+          ) : null}
+          <textarea
+            className="conflict-dialog-preview ask-agent-prompt-editor"
+            data-testid="ask-agent-preview"
+            aria-label="Prompt to send to the agent"
+            spellCheck={false}
+            value={prompt}
+            readOnly={onPromptChange === undefined}
+            onChange={(event) => onPromptChange?.(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+              event.preventDefault();
+              if (canSend) onSend();
+            }}
+          />
         </div>
 
         {refusal !== null ? (

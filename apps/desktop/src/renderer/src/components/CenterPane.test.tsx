@@ -341,6 +341,34 @@ describe('center strip', () => {
     expect(html).toContain('terminal-body');
   });
 
+  it('marks a tab and its terminal when the session is receiving a prompt', () => {
+    const html = render(EMPTY_CENTER_STATE, task, {
+      sessions: [session],
+      selectedSessionId: session.id,
+      sendingSessionIds: new Set([session.id]),
+    });
+
+    expect(classAfter(html, `data-session-id="${session.id}"`)).toBe(
+      'terminal-tab selected is-sending',
+    );
+    expect(html).toContain('data-testid="terminal-tab-sending"');
+    expect(html).toContain('terminal-view active is-sending');
+    expect(html).toContain('data-testid="terminal-sending-banner"');
+    expect(html).toContain('data-testid="terminal-sending-unlock"');
+  });
+
+  it('renders no sending indicator without sending ids', () => {
+    const html = render(EMPTY_CENTER_STATE, task, {
+      sessions: [session],
+      selectedSessionId: session.id,
+    });
+
+    expect(classAfter(html, `data-session-id="${session.id}"`)).toBe('terminal-tab selected');
+    expect(html).not.toContain('terminal-tab-sending');
+    expect(html).not.toContain('terminal-view active is-sending');
+    expect(html).not.toContain('terminal-sending-banner');
+  });
+
   it('offers the terminal find action only while the terminals are on screen', () => {
     const terminal = render(EMPTY_CENTER_STATE, task, {
       sessions: [session],

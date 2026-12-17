@@ -4,6 +4,7 @@ import { isLiveSessionStatus } from '@nest/shared';
 import type { HarnessConversation, NestClient, Session, SessionStatus, Task } from '@nest/shared';
 import { unreadTotal } from '../notifications';
 import { harnessHistoryCache } from '../state/harnessHistoryCache';
+import { sessionSending } from '../state/sessionSending';
 import type { CenterTabsStore } from '../state/centerTabs';
 import {
   forgetSession,
@@ -277,6 +278,8 @@ export function useSessionLifecycle({
     async (session: Session) => {
       try {
         await client.invoke('sessions.close', { sessionId: session.id });
+        // A closed session cannot be receiving a prompt: never leave it stuck.
+        sessionSending.clear(session.id);
         // Functional updates: the row and the tab go away exactly once, no
         // matter what the render cycle saw before the await returned.
         setSessionState((prev) => removeSession(prev, session.id));
@@ -383,6 +386,7 @@ export function useSessionLifecycle({
         } catch (error) {
           notify('error', errorMessage(error));
         }
+        sessionSending.clear(session.id);
       }
     },
     [client, notify, sessions],

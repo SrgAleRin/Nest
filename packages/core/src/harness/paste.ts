@@ -23,16 +23,16 @@ const STRAY_END = PASTE_END;
  * no Kitty keyboard protocol) a 60 ms pause is swallowed and 100 ms already
  * works, so the boundary is near 100 ms; Copilot CLI 1.0.116 (Node/Ink,
  * bracketed paste on, `CSI > 4 ; 2 m`, Kitty flags only queried) re-renders the
- * block asynchronously on top of that. 300 ms clears the window with room for
- * one slow re-render and is still below what a user notices.
+ * block asynchronously on top of that. 120 ms clears the window with room for
+ * one slow re-render and keeps prompt delivery snappy.
  */
-export const DEFAULT_PASTE_SUBMIT_DELAY_MS = 300;
+export const DEFAULT_PASTE_SUBMIT_DELAY_MS = 120;
 
 /** UTF-16 units of pasted body that one extra millisecond of pause covers. */
-const PASTE_BYTES_PER_DELAY_MS = 64;
+const PASTE_BYTES_PER_DELAY_MS = 128;
 
 /** Cap of the size-dependent part of the pause, so a huge prompt still submits. */
-const PASTE_SIZE_DELAY_CAP_MS = 500;
+const PASTE_SIZE_DELAY_CAP_MS = 280;
 
 /**
  * Pause to use before the submit keypress of a block whose body is
@@ -63,13 +63,13 @@ export function pasteSubmitDelayMs(
  * rely on silence alone: it must first see output that arrived after the write
  * before a quiet window means anything.
  */
-export const DEFAULT_PASTE_ECHO_MAX_WAIT_MS = 1200;
+export const DEFAULT_PASTE_ECHO_MAX_WAIT_MS = 500;
 
 /** UTF-16 units of pasted body that one extra millisecond of echo wait covers. */
-const PASTE_ECHO_BYTES_PER_MS = 32;
+const PASTE_ECHO_BYTES_PER_MS = 64;
 
 /** Cap of the size-dependent part of the echo wait, so a huge prompt still submits. */
-const PASTE_ECHO_SIZE_CAP_MS = 600;
+const PASTE_ECHO_SIZE_CAP_MS = 300;
 
 /**
  * How long to wait for a TUI to echo the pasted block before submitting anyway.

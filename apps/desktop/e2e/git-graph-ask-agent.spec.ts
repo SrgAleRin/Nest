@@ -197,16 +197,16 @@ test('asks about one commit from the inspector menu and opens the session afterw
     const dialog = page.locator('[data-testid="ask-agent-dialog"]');
     await expect(dialog).toBeVisible();
     const preview = dialog.locator('[data-testid="ask-agent-preview"]');
-    await expect(preview).toContainText(`Commit: ${renameHash}`);
-    await expect(preview).toContainText(`Parent: ${parentHash}`);
-    await expect(preview).toContainText(`Subject: ${RENAME_SUBJECT}`);
-    await expect(preview).toContainText('renamed src/legacy.ts -> src/modern.ts');
+    await expect.poll(() => preview.inputValue()).toContain(`Commit: ${renameHash}`);
+    await expect.poll(() => preview.inputValue()).toContain(`Parent: ${parentHash}`);
+    await expect.poll(() => preview.inputValue()).toContain(`Subject: ${RENAME_SUBJECT}`);
+    await expect.poll(() => preview.inputValue()).toContain('renamed src/legacy.ts -> src/modern.ts');
     // The default carries the ref and the file summary, never the patch.
-    await expect(preview).not.toContainText('@@');
-    await expect(preview).not.toContainText('-// legacy helper');
+    await expect.poll(() => preview.inputValue()).not.toContain('@@');
+    await expect.poll(() => preview.inputValue()).not.toContain('-// legacy helper');
     // Only the selected commit travels: the newer `docs` commit stays out.
-    await expect(preview).not.toContainText(otherHash);
-    expect(await preview.innerText()).toContain('Changed files: 1');
+    await expect.poll(() => preview.inputValue()).not.toContain(otherHash);
+    expect(await preview.inputValue()).toContain('Changed files: 1');
 
     const sessions = dialog.locator('[data-testid="ask-agent-session"]');
     await expect(sessions).toBeVisible();
@@ -223,9 +223,9 @@ test('asks about one commit from the inspector menu and opens the session afterw
       'true',
     );
     await dialog.locator('[data-testid="ask-agent-instruction"]').fill('whyrename');
-    await expect(preview).toContainText('current working tree');
-    await expect(preview).toContainText('Task:');
-    await expect(preview).toContainText('whyrename');
+    await expect.poll(() => preview.inputValue()).toContain('current working tree');
+    await expect.poll(() => preview.inputValue()).toContain('Task:');
+    await expect.poll(() => preview.inputValue()).toContain('whyrename');
 
     await dialog.locator('[data-testid="ask-agent-send-btn"]').click();
     // A send closes the composer and leaves the user on the graph.
@@ -271,7 +271,7 @@ test('asks about several commits from the row context menu, in graph order', asy
 
     const dialog = page.locator('[data-testid="ask-agent-dialog"]');
     await expect(dialog).toBeVisible();
-    const prompt = await dialog.locator('[data-testid="ask-agent-preview"]').innerText();
+    const prompt = await dialog.locator('[data-testid="ask-agent-preview"]').inputValue();
     // Both selected commits are named by their full hash, in graph order.
     expect(prompt).toContain(`Commit: ${renameHash}`);
     expect(prompt).toContain(`Commit: ${parentHash}`);
@@ -310,14 +310,14 @@ test('asks about a historical file and about one hunk with a rename and deleted 
     const dialog = page.locator('[data-testid="ask-agent-dialog"]');
     await expect(dialog).toBeVisible();
     const preview = dialog.locator('[data-testid="ask-agent-preview"]');
-    await expect(preview).toContainText(`Commit: ${renameHash}`);
-    await expect(preview).toContainText(`Parent: ${parentHash}`);
-    await expect(preview).toContainText('Path: src/modern.ts');
-    await expect(preview).toContainText('Old path: src/legacy.ts');
-    await expect(preview).toContainText('Status: renamed');
-    await expect(preview).toContainText('Changes: +');
+    await expect.poll(() => preview.inputValue()).toContain(`Commit: ${renameHash}`);
+    await expect.poll(() => preview.inputValue()).toContain(`Parent: ${parentHash}`);
+    await expect.poll(() => preview.inputValue()).toContain('Path: src/modern.ts');
+    await expect.poll(() => preview.inputValue()).toContain('Old path: src/legacy.ts');
+    await expect.poll(() => preview.inputValue()).toContain('Status: renamed');
+    await expect.poll(() => preview.inputValue()).toContain('Changes: +');
     // A file target is a summary, so no hunk of the patch goes with it.
-    await expect(preview).not.toContainText('@@');
+    await expect.poll(() => preview.inputValue()).not.toContain('@@');
     await dialog.locator('[data-testid="ask-agent-cancel"]').click();
     await expect(dialog).toHaveCount(0);
 
@@ -371,9 +371,9 @@ test('refuses while no agent session is alive and sends only after an explicit c
     await expect(dialog.locator('[data-testid="ask-agent-no-session"]')).toBeVisible();
     await expect(dialog.locator('[data-testid="ask-agent-send-btn"]')).toBeDisabled();
     // The preview is still built, so the prompt can be copied out instead.
-    await expect(dialog.locator('[data-testid="ask-agent-preview"]')).toContainText(
-      `Commit: ${renameHash}`,
-    );
+    await expect
+      .poll(() => dialog.locator('[data-testid="ask-agent-preview"]').inputValue())
+      .toContain(`Commit: ${renameHash}`);
     await dialog.locator('[data-testid="ask-agent-instruction"]').fill('which lines moved?');
 
     // Starting a session is not sending: the prompt waits for the Send click.

@@ -85,17 +85,17 @@ const MAX_SESSION_TITLE = 160;
  * pasted block. The Enter is written once the agent has been silent this long,
  * but only after the echo of the paste itself has been seen.
  */
-export const DEFAULT_PASTE_QUIET_MS = 200;
+export const DEFAULT_PASTE_QUIET_MS = 100;
 
 /** How often the pending submit re-checks the settle conditions. */
-const PASTE_SETTLE_POLL_MS = 40;
+const PASTE_SETTLE_POLL_MS = 20;
 
 /**
  * Upper bound of the extra wait for quiet output. An agent that keeps drawing
  * (a spinner, a streaming status line) must never block the Enter forever, so
  * past this point the keypress goes out regardless.
  */
-const PASTE_QUIET_MAX_WAIT_MS = 1200;
+const PASTE_QUIET_MAX_WAIT_MS = 450;
 
 /**
  * Output batching. TUI agents emit many tiny escape sequences, so one IPC
@@ -259,6 +259,12 @@ interface Runtime {
   startedAt: number;
   /** Paste bodies written but not submitted yet, with their settle callback. */
   pasteTimers: Map<NodeJS.Timeout, (delivered: boolean) => void>;
+  /**
+   * Async sends still settling on this session. The renderer is told the
+   * session is sending while this is above zero, so overlapping sends cannot
+   * clear the indicator until the last one finishes.
+   */
+  sendingCount: number;
   /** Last time the PTY produced output, used as the settle signal. */
   lastOutputAt: number;
   /**
@@ -932,6 +938,7 @@ export class SessionService {
       keepExactId: input.keepExactId ?? false,
       startedAt: Date.now(),
       pasteTimers: new Map(),
+      sendingCount: 0,
       lastOutputAt: Date.now(),
       outputSeq: 0,
     };
@@ -1106,6 +1113,12 @@ export class SessionService {
 
     const floorMs = pasteSubmitDelayMs(chunks.body.length, this.pasteSubmitDelayMs);
     const echoWaitMs = pasteEchoWaitMs(chunks.body.length, this.pasteEchoWaitMs);
+    // The async settle outlives this call, so the UI is told the session is
+    // sending until the submit keypress lands (or the session goes away).
+    runtime.sendingCount += 1;
+    if (runtime.sendingCount === 1) {
+      this.emit({ type: 'session:sending', sessionId, active: true });
+    }
     return new Promise<boolean>((resolve) => {
       const startedAt = Date.now();
       // The first render of the block must arrive before the quiet window can
@@ -1124,6 +1137,10 @@ export class SessionService {
         done = true;
         clearInterval(timer);
         runtime.pasteTimers.delete(timer);
+        runtime.sendingCount = Math.max(0, runtime.sendingCount - 1);
+        if (runtime.sendingCount === 0) {
+          this.emit({ type: 'session:sending', sessionId, active: false });
+        }
         resolve(delivered);
       };
 

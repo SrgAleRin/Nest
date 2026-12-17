@@ -76,15 +76,22 @@ function snapshot(): ConflictSnapshot {
   };
 }
 
-function read(text: string): ConflictReadResult {
+function read(
+  text: string,
+  sides: {
+    current?: string | null;
+    incoming?: string | null;
+    base?: string | null;
+  } = {},
+): ConflictReadResult {
   return {
     supported: true,
     snapshot: snapshot(),
     text,
     blocks: parseConflictBlocks(text).blocks,
-    currentFileText: null,
-    incomingFileText: null,
-    baseFileText: null,
+    currentFileText: sides.current ?? null,
+    incomingFileText: sides.incoming ?? null,
+    baseFileText: sides.base ?? null,
     markerLength: 7,
   };
 }
@@ -163,5 +170,52 @@ describe('conflict panel delegation triggers', () => {
     expect(html).toContain('1 session in this task, selected: Claude 1');
     // No delegation was sent, so no dialog is open.
     expect(html).not.toContain('data-testid="conflict-delegate-dialog"');
+  });
+});
+
+describe('post-resolution diff review', () => {
+  const RESOLVED = ['start', 'mine 1', 'theirs 2', 'end', ''].join('\n');
+  const CURRENT = ['start', 'mine 1', 'mine 2', 'end', ''].join('\n');
+  const INCOMING = ['start', 'theirs 1', 'theirs 2', 'end', ''].join('\n');
+  const BASE = ['start', 'base 1', 'base 2', 'end', ''].join('\n');
+
+  it('shows the comparison automatically when no conflict markers remain', () => {
+    const html = renderPanel(read(RESOLVED, { current: RESOLVED, incoming: INCOMING, base: BASE }));
+    expect(html).toContain('data-testid="conflict-review-diff"');
+    expect(html).toContain('data-testid="conflict-diff-side-current"');
+    expect(html).toContain('data-testid="conflict-diff-side-incoming"');
+    expect(html).toContain('data-testid="conflict-diff-side-base"');
+    expect(html).toContain('data-testid="conflict-review-match"');
+    expect(html).toContain('Matches Current');
+    expect(html).toContain('data-testid="conflict-editor-textarea"');
+  });
+
+  it('reports a result that matches Incoming', () => {
+    const html = renderPanel(read(INCOMING, { current: CURRENT, incoming: INCOMING, base: BASE }));
+    expect(html).toContain('Matches Incoming');
+  });
+
+  it('keeps the comparison collapsed behind a toggle while blocks remain', () => {
+    const html = renderPanel(
+      read(TWO_BLOCKS, { current: CURRENT, incoming: INCOMING, base: BASE }),
+    );
+    expect(html).toContain('data-testid="conflict-toggle-review-diff"');
+    expect(html).toMatch(/data-testid="conflict-toggle-review-diff"[^>]*aria-expanded="false"/);
+    expect(html).not.toContain('data-testid="conflict-review-diff"');
+  });
+
+  it('falls back to Incoming when Current is unavailable', () => {
+    const html = renderPanel(read(RESOLVED, { current: null, incoming: INCOMING }));
+    expect(html).toContain('data-testid="conflict-review-diff"');
+    expect(html).toMatch(/data-testid="conflict-diff-side-current"[^>]*disabled/);
+    expect(html).not.toMatch(/data-testid="conflict-diff-side-incoming"[^>]*disabled/);
+    expect(html).toMatch(/data-testid="conflict-diff-side-incoming"[^>]*aria-pressed="true"/);
+    expect(html).not.toContain('data-testid="conflict-diff-side-base"');
+  });
+
+  it('explains when all side snapshots are unavailable', () => {
+    const html = renderPanel(read(RESOLVED));
+    expect(html).toContain('data-testid="conflict-review-diff"');
+    expect(html).toContain('Side snapshots unavailable for diff comparison.');
   });
 });

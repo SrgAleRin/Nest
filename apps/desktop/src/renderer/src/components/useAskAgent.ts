@@ -3,6 +3,7 @@ import type { HarnessProfile, NestClient, Session } from '@nest/shared';
 import type { CenterSurface } from '../state/centerTabs';
 import {
   askAgentDraftChanged,
+  askAgentEffectivePrompt,
   askAgentFailureMessage,
   askAgentPrompt,
   askAgentRefused,
@@ -14,6 +15,7 @@ import {
   type AskAgentTarget,
 } from '../state/askAgent';
 import { sessionLabels } from '../sessionLabels';
+import { sessionSending } from '../state/sessionSending';
 import type { AskAgentDialogProps } from './AskAgentDialog';
 import type { NoticeAction, Notify } from '../hooks/useAppBootstrap';
 import { errorMessage } from '../utils';
@@ -133,6 +135,9 @@ export interface AskAgentDeliveryInput {
  * screen and the user can retry or copy the prompt.
  */
 export async function deliverAskAgent(input: AskAgentDeliveryInput): Promise<string | null> {
+  // Optimistically mark the target as sending until the IPC call resolves,
+  // even before core's `session:sending` event reaches the renderer.
+  const done = sessionSending.begin(input.session.id);
   try {
     await input.client.invoke('sessions.askAgent', {
       taskId: input.taskId,
@@ -141,6 +146,8 @@ export async function deliverAskAgent(input: AskAgentDeliveryInput): Promise<str
     });
   } catch (error) {
     return errorMessage(error);
+  } finally {
+    done();
   }
   // The prompt already reached the PTY: a failing side effect must not make the
   // caller think the delivery failed and re-open the composer over it.
@@ -228,14 +235,7 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
 
   /** The exact text the dialog shows and the send hands to the session. */
   const prompt = useMemo(
-    () =>
-      state === null
-        ? ''
-        : askAgentPrompt({
-            target: state.draft.target,
-            intent: state.draft.intent,
-            instruction: state.draft.instruction,
-          }),
+    () => (state === null ? '' : askAgentEffectivePrompt(state.draft)),
     [state],
   );
 
@@ -308,6 +308,14 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
 
   const send = useCallback((): void => {
     if (state === null || taskId === null) return;
+    if (prompt.trim().length === 0) {
+      setState((current) =>
+        current === null
+          ? current
+          : askAgentRefused(current, askAgentFailureMessage('empty_prompt')),
+      );
+      return;
+    }
     // Re-checked here, not only when the dialog opened: sessions die and stop.
     const target = eligible.find((session) => session.id === state.draft.sessionId);
     if (target === undefined) {
@@ -397,6 +405,22 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
             onInstruction: (instruction) =>
               setState((current) =>
                 current === null ? current : askAgentDraftChanged(current, { instruction }),
+              ),
+            onPromptChange: (value) =>
+              setState((current) => {
+                if (current === null) return current;
+                const generated = askAgentPrompt({
+                  target: current.draft.target,
+                  intent: current.draft.intent,
+                  instruction: current.draft.instruction,
+                });
+                return askAgentDraftChanged(current, {
+                  customPrompt: value === generated ? null : value,
+                });
+              }),
+            onResetPrompt: () =>
+              setState((current) =>
+                current === null ? current : askAgentDraftChanged(current, { customPrompt: null }),
               ),
             onStartSession: startSession,
             onSend: send,

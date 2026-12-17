@@ -71,6 +71,8 @@ function props(patch: Partial<AskAgentDialogProps> = {}): AskAgentDialogProps {
     onSelectSession: () => undefined,
     onIntent: () => undefined,
     onInstruction: () => undefined,
+    onPromptChange: () => undefined,
+    onResetPrompt: () => undefined,
     onStartSession: () => undefined,
     onSend: () => undefined,
     onCopyPrompt: () => undefined,
@@ -101,7 +103,9 @@ describe('ask agent dialog', () => {
     expect(html).toContain('data-testid="ask-agent-session"');
     expect(html).toContain('data-testid="ask-agent-instruction"');
     expect(html).toContain('data-testid="ask-agent-preview"');
+    expect(tag(html, 'ask-agent-preview')).toContain('<textarea');
     expect(html).toContain('data-testid="ask-agent-send-btn"');
+    expect(html).not.toContain('data-testid="ask-agent-reset-prompt"');
     expect(html).toContain('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678');
     expect(html).toContain('>Send</button>');
   });
@@ -154,6 +158,27 @@ describe('ask agent dialog', () => {
     expect(tag(html, 'ask-agent-send-btn')).not.toContain('disabled');
     // A refusal never notifies: the dialog stays open with the draft intact.
     expect(html).toContain('data-testid="ask-agent-instruction"');
+  });
+
+  it('marks an edited prompt, offers reset and disables the template controls', () => {
+    const current = state();
+    const edited: AskAgentState = {
+      ...current,
+      draft: { ...current.draft, customPrompt: 'edited prompt text' },
+    };
+    const html = render({ state: edited, prompt: 'edited prompt text' });
+    expect(html).toContain('edited prompt text');
+    expect(html).toContain('data-testid="ask-agent-reset-prompt"');
+    expect(html).toContain('data-testid="ask-agent-prompt-hint"');
+    expect(tag(html, 'ask-agent-intent-question')).toContain('disabled');
+    expect(tag(html, 'ask-agent-intent-task')).toContain('disabled');
+    expect(tag(html, 'ask-agent-instruction')).toContain('disabled');
+    expect(tag(html, 'ask-agent-send-btn')).not.toContain('disabled');
+  });
+
+  it('never sends an empty prompt', () => {
+    const html = render({ prompt: '   ' });
+    expect(tag(html, 'ask-agent-send-btn')).toContain('disabled');
   });
 
   it('leaves no stale post-send banner: a success closes the dialog', () => {
