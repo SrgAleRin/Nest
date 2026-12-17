@@ -33,11 +33,11 @@ export function NewTaskBaseMismatch({
   /** Result of `projects.baseCheck`; null until it arrives. */
   check: ProjectBaseCheck | null;
 }): ReactElement | null {
-  if (check === null || check.matches || check.mainBranch === null) return null;
+  if (check === null || check.matches) return null;
   return (
     <em className="project-base-mismatch" data-testid="new-task-base-mismatch" role="status">
-      Project default <code>{check.defaultBaseRef ?? '—'}</code> differs from the main checkout
-      branch <code>{check.mainBranch}</code>.
+      Project default <code>{check.defaultBaseRef ?? '—'}</code> is not the base of{' '}
+      <code>{check.mismatchedBranches.join(', ')}</code>.
     </em>
   );
 }

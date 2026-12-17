@@ -24,6 +24,7 @@ import { RemoveProjectDialog } from './components/sidebar/RemoveProjectDialog';
 import { ProjectSettingsDialog } from './components/sidebar/ProjectSettingsDialog';
 import { applyAppearance, useAppBootstrap, type NoticeAction } from './hooks/useAppBootstrap';
 import { usePaletteCommands } from './hooks/usePaletteCommands';
+import { useProjectBaseChecks } from './hooks/useProjectBaseChecks';
 import { useSessionLifecycle } from './hooks/useSessionLifecycle';
 import { useTaskLifecycle } from './hooks/useTaskLifecycle';
 import { useUsage } from './hooks/useUsage';
@@ -163,6 +164,10 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     refreshAll,
     refreshHarnesses,
   } = useAppBootstrap(client, notify);
+
+  // One base check per project for the sidebar header dot: read on start and
+  // whenever a project base or a main checkout branch changes.
+  const projectBaseChecks = useProjectBaseChecks(client, projects, tasks);
 
   // The right column has three top-level sections; `compare` is a view inside
   // `Source Control`. Patches and history live in the center workbench.
@@ -1127,6 +1132,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       >
         <Sidebar
           projects={projects}
+          projectBaseChecks={projectBaseChecks}
           roots={roots}
           tasks={tasks}
           sessions={sessions}

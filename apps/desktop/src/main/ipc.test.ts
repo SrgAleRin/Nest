@@ -1116,7 +1116,12 @@ describe('nest:rpc task removal', () => {
 
 describe('nest:rpc project base check', () => {
   it('checks the project base against the main checkout branch', async () => {
-    const result = { defaultBaseRef: 'origin/main', mainBranch: 'develop', matches: false };
+    const result = {
+      defaultBaseRef: 'origin/main',
+      mainBranch: 'develop',
+      mismatchedBranches: ['develop'],
+      matches: false,
+    };
     projects.baseCheck.mockResolvedValue(result);
 
     await expect(
@@ -1128,7 +1133,23 @@ describe('nest:rpc project base check', () => {
   });
 
   it('reports a base check result missing matches', async () => {
-    projects.baseCheck.mockResolvedValue({ defaultBaseRef: 'origin/main', mainBranch: 'develop' });
+    projects.baseCheck.mockResolvedValue({
+      defaultBaseRef: 'origin/main',
+      mainBranch: 'develop',
+      mismatchedBranches: ['develop'],
+    });
+
+    await expect(
+      router()(event(windowFrame), 'projects.baseCheck', { projectId: demoProject.id }),
+    ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_result' } });
+  });
+
+  it('reports a base check result missing mismatchedBranches', async () => {
+    projects.baseCheck.mockResolvedValue({
+      defaultBaseRef: 'origin/main',
+      mainBranch: 'develop',
+      matches: false,
+    });
 
     await expect(
       router()(event(windowFrame), 'projects.baseCheck', { projectId: demoProject.id }),

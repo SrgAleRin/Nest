@@ -242,6 +242,23 @@ describe('resolveBranchOrigin', () => {
     ).resolves.toEqual({ base: 'origin/main', source: 'topology' });
   });
 
+  it('resolves a branch that is not checked out in this workspace', async () => {
+    const repo = localRepo('not-checked-out');
+    git(['branch', 'develop'], repo);
+    git(['checkout', 'develop'], repo);
+    commitFile(repo, 'develop.txt', 'develop work');
+    git(['checkout', 'main'], repo);
+    git(['checkout', '-b', 'feature', 'develop'], repo);
+    commitFile(repo, 'feature.txt', 'feature work');
+    git(['checkout', 'main'], repo);
+    removeLogs(repo);
+
+    // HEAD is on main; the queried branch was cut from develop.
+    await expect(resolveBranchOrigin(repo, inputFor(repo, { branch: 'feature' }))).resolves.toEqual(
+      { base: 'develop', source: 'topology' },
+    );
+  });
+
   it('falls back to the lone branch of a single-branch repository', async () => {
     const repo = localRepo('single');
     expect(currentBranchOf(repo)).toBe('main');

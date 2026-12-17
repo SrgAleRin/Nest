@@ -1,4 +1,4 @@
-import type { Project } from '@nest/shared';
+import type { Project, ProjectBaseCheck } from '@nest/shared';
 import type { CSSProperties, DragEvent as ReactDragEvent } from 'react';
 import type { SidebarRow } from '../../sidebarPlan';
 import {
@@ -65,6 +65,8 @@ export interface GroupHeaderRowProps {
   subgroupSeparated?: boolean;
   /** Worktrees folded away as already merged into the main checkout. */
   mergedCount?: number;
+  /** Project base check result; a mismatch marks the header with a small dot. */
+  baseMismatch?: ProjectBaseCheck | null;
 }
 
 /**
@@ -89,6 +91,7 @@ export function GroupHeaderRow({
   firstGroup = false,
   subgroupSeparated = false,
   mergedCount = 0,
+  baseMismatch = null,
 }: GroupHeaderRowProps) {
   const kind = groupHeaderKind(row);
   const project =
@@ -192,7 +195,17 @@ export function GroupHeaderRow({
         {row.kind === 'pinned-header' ? (
           'Pinned'
         ) : row.kind === 'group-header' && row.groupType === 'project' ? (
-          <span className="project-name">{row.label}</span>
+          <>
+            <span className="project-name">{row.label}</span>
+            {baseMismatch && !baseMismatch.matches ? (
+              <span
+                className="ws-group-base-warn"
+                data-testid="project-base-mismatch-dot"
+                title={`Project base ${baseMismatch.defaultBaseRef ?? '—'} is not the base of: ${baseMismatch.mismatchedBranches.join(', ')}`}
+                aria-label="Project base does not fit a project branch"
+              />
+            ) : null}
+          </>
         ) : (
           row.label
         )}

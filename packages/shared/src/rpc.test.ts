@@ -341,9 +341,16 @@ describe('projects.baseCheck params', () => {
 
   it('parses a result and rejects one without matches', () => {
     const result = rpcMethods['projects.baseCheck'].result;
-    const check = { defaultBaseRef: 'origin/main', mainBranch: 'develop', matches: false };
+    const check = {
+      defaultBaseRef: 'origin/main',
+      mainBranch: 'develop',
+      mismatchedBranches: ['develop'],
+      matches: false,
+    };
     expect(result.parse(check)).toEqual(check);
     const { matches: _matches, ...incomplete } = check;
     expect(() => result.parse(incomplete)).toThrow();
+    const { mismatchedBranches: _mismatched, ...withoutBranches } = check;
+    expect(() => result.parse(withoutBranches)).toThrow();
   });
 });

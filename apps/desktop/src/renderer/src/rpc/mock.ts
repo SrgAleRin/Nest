@@ -1643,15 +1643,18 @@ export function createMockClient(): NestClient {
       }
       case 'projects.baseCheck': {
         const project = projects.find((candidate) => candidate.id === params.projectId);
-        if (!project) return { defaultBaseRef: null, mainBranch: null, matches: true };
+        if (!project)
+          return { defaultBaseRef: null, mainBranch: null, mismatchedBranches: [], matches: true };
         const mainBranch = 'main';
+        const matches =
+          project.defaultBaseRef === null ||
+          project.defaultBaseRef === mainBranch ||
+          project.defaultBaseRef === `origin/${mainBranch}`;
         return {
           defaultBaseRef: project.defaultBaseRef,
           mainBranch,
-          matches:
-            project.defaultBaseRef === null ||
-            project.defaultBaseRef === mainBranch ||
-            project.defaultBaseRef === `origin/${mainBranch}`,
+          mismatchedBranches: matches ? [] : [mainBranch],
+          matches,
         };
       }
       case 'projects.reorder': {

@@ -8837,6 +8837,16 @@ code,
   white-space: nowrap;
 }
 
+.ws-group-base-warn {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--amber);
+  vertical-align: middle;
+}
+
 .ws-group-count {
   flex: 0 0 auto;
   margin-right: auto;

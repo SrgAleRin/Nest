@@ -23,15 +23,18 @@ export const ProjectSchema = z.object({
 export type Project = z.infer<typeof ProjectSchema>;
 
 /**
- * Whether the project default base ref (used when creating new tasks) agrees
- * with the branch checked out in the project's main checkout.
+ * Whether the project default base ref (used when creating new tasks) fits the
+ * project's branches: the main checkout branch and every active worktree branch
+ * must be the base itself or be cut from it.
  */
 export const ProjectBaseCheckSchema = z.object({
   /** Project setting; null means new tasks follow the git-resolved default. */
   defaultBaseRef: z.string().nullable(),
   /** Main checkout branch; null when detached, unborn or unreadable. */
   mainBranch: z.string().nullable(),
-  /** True when `defaultBaseRef` is null or names `mainBranch` or a remote-tracking ref of it. */
+  /** Branches that are neither the base nor cut from it, main checkout first. */
+  mismatchedBranches: z.array(z.string()),
+  /** True when `defaultBaseRef` is null or `mismatchedBranches` is empty. */
   matches: z.boolean(),
 });
 export type ProjectBaseCheck = z.infer<typeof ProjectBaseCheckSchema>;

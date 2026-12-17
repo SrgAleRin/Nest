@@ -810,7 +810,11 @@ branches already merged into it) → the repository default (`origin/HEAD`, `ori
 `main|master`). Only a real branch is ever returned: a reflog entry naming a commit (`HEAD~1`, a
 SHA) is skipped. The result carries its source (`BaseRefSource`); the Branch Diff tab shows it
 beside the picker, and a base picked by hand is a per-session choice. `projects.baseCheck` compares
-`default_base_ref` with the main checkout branch and both dialogs show a marker when they disagree.
+`default_base_ref` with the project's branches — the main checkout and every active worktree — and
+a project base still fits each of them when the branch is that base or was cut from it (the same
+git resolution names the branch it came from); only branches based on something else are a
+mismatch, reported in `mismatchedBranches`. Both dialogs show a marker when they disagree, and the
+project header in the sidebar carries a small amber dot.
 
 ### 6.9 Command palette
 

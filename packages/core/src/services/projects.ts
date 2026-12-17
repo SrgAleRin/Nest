@@ -15,7 +15,7 @@ import {
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
-import { currentBranch, resolveDefaultBase } from '../git/base.js';
+import { branchesNotMatchingBase, currentBranch, resolveDefaultBase } from '../git/base.js';
 import {
   canonicalizeExistingDirectory,
   discoverProjects,
@@ -472,15 +472,33 @@ export class ProjectService {
 
   /**
    * Whether the project default base ref (the base new tasks branch from) still
-   * agrees with the branch checked out in the project's main checkout.
+   * fits the project: the main checkout branch and every active worktree branch
+   * are that branch or were cut from it.
    */
   async baseCheck(projectId: string): Promise<ProjectBaseCheck> {
     const project = this.get(projectId);
     const mainBranch = await currentBranch(project.path);
+    const defaultBaseRef = project.defaultBaseRef;
+    if (defaultBaseRef === null) {
+      return { defaultBaseRef, mainBranch, mismatchedBranches: [], matches: true };
+    }
+    const worktreeBranches = (
+      this.db
+        .prepare(
+          `SELECT branch FROM tasks
+            WHERE project_id = ? AND kind = 'worktree' AND status = 'active'`,
+        )
+        .all(projectId) as Array<{ branch: string }>
+    ).map((row) => row.branch);
+    const mismatchedBranches = await branchesNotMatchingBase(project.path, defaultBaseRef, [
+      ...(mainBranch === null ? [] : [mainBranch]),
+      ...worktreeBranches,
+    ]);
     return {
-      defaultBaseRef: project.defaultBaseRef,
+      defaultBaseRef,
       mainBranch,
-      matches: baseMatches(project.defaultBaseRef, mainBranch),
+      mismatchedBranches,
+      matches: mismatchedBranches.length === 0,
     };
   }
 
@@ -539,18 +557,6 @@ export class ProjectService {
       throw error;
     }
   }
-}
-
-/**
- * A project default names the main checkout branch directly (`main`) or through
- * a remote-tracking ref (`origin/main`). A missing side, or a detached/unborn
- * checkout, is never a mismatch.
- */
-function baseMatches(defaultBaseRef: string | null, mainBranch: string | null): boolean {
-  if (defaultBaseRef === null || mainBranch === null) return true;
-  if (defaultBaseRef === mainBranch) return true;
-  const cut = defaultBaseRef.indexOf('/');
-  return cut > 0 && defaultBaseRef.slice(cut + 1) === mainBranch;
 }
 
 /** Empty or whitespace-only means "no override": the project falls back to HEAD. */

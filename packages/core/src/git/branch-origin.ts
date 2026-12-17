@@ -112,10 +112,7 @@ function shortlist(
   }
   const rest = remote
     .filter((name) => !chosenSet.has(name))
-    .sort(
-      (a, b) =>
-        (committedAt.get(b) ?? 0) - (committedAt.get(a) ?? 0) || a.localeCompare(b),
-    );
+    .sort((a, b) => (committedAt.get(b) ?? 0) - (committedAt.get(a) ?? 0) || a.localeCompare(b));
   for (const name of rest) {
     if (chosen.length >= MAX_CANDIDATES) break;
     chosen.push(name);
@@ -134,7 +131,16 @@ export async function resolveBranchOrigin(
   repoPath: string,
   input: BranchOriginInput,
 ): Promise<BranchOriginResult> {
-  const headSha = await gitReadOrNull(repoPath, ['rev-parse', '--verify', '-q', 'HEAD']);
+  // The branch under inspection need not be checked out: every graph command
+  // names it explicitly, so a worktree branch is resolved from the project's
+  // main checkout too.
+  const headRef = input.branch === null ? 'HEAD' : `refs/heads/${input.branch}`;
+  const headSha = await gitReadOrNull(repoPath, [
+    'rev-parse',
+    '--verify',
+    '-q',
+    `${headRef}^{commit}`,
+  ]);
   if (!headSha) return { base: null, source: 'default' };
 
   const refTips = new Map<string, string>();
@@ -240,7 +246,7 @@ export async function resolveBranchOrigin(
     async (name): Promise<{ name: string; mb: string; tip: string } | null> => {
       const tip = refTips.get(name);
       if (tip === undefined) return null;
-      const mb = await gitReadOrNull(repoPath, ['merge-base', 'HEAD', name]);
+      const mb = await gitReadOrNull(repoPath, ['merge-base', headRef, name]);
       if (!mb || mb === headSha) return null;
       return { name, mb, tip };
     },
@@ -249,10 +255,10 @@ export async function resolveBranchOrigin(
     (probe): probe is { name: string; mb: string; tip: string } => probe !== null,
   );
 
-  // A candidate whose tip is already an ancestor of HEAD is either the base
-  // that has not moved since the fork, or a side branch merged into this one.
-  // The first-parent chain of HEAD tells them apart: a base sits on it, a
-  // merged side branch only reaches us through a merge commit.
+  // A candidate whose tip is already an ancestor of the branch is either the
+  // base that has not moved since the fork, or a side branch merged into it.
+  // The first-parent chain tells them apart: a base sits on it, a merged side
+  // branch only reaches us through a merge commit.
   const unchanged = merged.filter((probe) => probe.mb === probe.tip);
   const suspicious = unchanged.filter((probe) => preferenceIndex(probe.name, input) === 6);
   const sideMerged = new Set<string>();
@@ -261,7 +267,7 @@ export async function resolveBranchOrigin(
       'rev-list',
       '--first-parent',
       '--max-count=1000',
-      'HEAD',
+      headRef,
     ]);
     const firstParent = new Set((chain ?? '').split('\n').filter((sha) => sha.length > 0));
     for (const probe of suspicious) {
@@ -274,7 +280,7 @@ export async function resolveBranchOrigin(
   const distinctBases = [...new Set(graph.map((probe) => probe.mb))];
   const distances = new Map<string, number>();
   await mapLimited(distinctBases, PROBE_CONCURRENCY, async (mb) => {
-    const raw = await gitReadOrNull(repoPath, ['rev-list', '--count', `${mb}..HEAD`]);
+    const raw = await gitReadOrNull(repoPath, ['rev-list', '--count', `${mb}..${headRef}`]);
     const count = Number(raw ?? '');
     if (raw !== null && !Number.isNaN(count)) distances.set(mb, count);
   });

@@ -211,6 +211,7 @@ describe('new task dialog base mismatch', () => {
   const mismatch: ProjectBaseCheck = {
     defaultBaseRef: 'origin/main',
     mainBranch: 'develop',
+    mismatchedBranches: ['develop'],
     matches: false,
   };
 
@@ -220,7 +221,7 @@ describe('new task dialog base mismatch', () => {
     expect(markup).toContain('data-testid="new-task-base-mismatch"');
     expect(markup).toContain('role="status"');
     expect(markup).toContain('Project default <code>origin/main</code>');
-    expect(markup).toContain('branch <code>develop</code>.');
+    expect(markup).toContain('is not the base of <code>develop</code>');
   });
 
   it('stays quiet when the project default matches the main checkout', () => {

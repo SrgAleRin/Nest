@@ -74,6 +74,7 @@ import { resolveInsideWorkspace } from '../paths.js';
 import { sidesFor } from '../git/sides.js';
 import { parseStatus, type StatusFile } from '../git/status.js';
 import { resolveBranchOrigin } from '../git/branch-origin.js';
+import { readOriginHead } from '../git/base.js';
 import { readConflict, saveConflict, stageConflict, detectOperation } from '../git/conflicts.js';
 import { analyzeDrop, recoveryRefName, restoreCommand, runDropRebase } from '../git/drop.js';
 import type { TaskService } from './tasks.js';
@@ -2698,25 +2699,6 @@ function combineOutput(result: { stdout: string; stderr: string }): string {
 
 async function revisionExists(cwd: string, revision: string): Promise<boolean> {
   return Boolean(await gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', revision]));
-}
-
-/** `origin/HEAD` short name when that symbolic ref resolves to a commit, else null. */
-async function readOriginHead(cwd: string): Promise<string | null> {
-  const raw = await gitReadOrNull(cwd, [
-    'symbolic-ref',
-    '--short',
-    '-q',
-    'refs/remotes/origin/HEAD',
-  ]);
-  const name = raw?.trim() ?? '';
-  if (!name.startsWith('origin/')) return null;
-  const resolved = await gitReadOrNull(cwd, [
-    'rev-parse',
-    '--verify',
-    '-q',
-    'refs/remotes/origin/HEAD',
-  ]);
-  return resolved ? name : null;
 }
 
 /**

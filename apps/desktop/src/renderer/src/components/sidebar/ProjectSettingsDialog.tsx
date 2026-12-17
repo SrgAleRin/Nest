@@ -41,23 +41,26 @@ export function ProjectBaseMismatch({
   busy = false,
   onUseMain,
 }: ProjectBaseMismatchProps): ReactElement | null {
-  if (check === null || check.matches || check.mainBranch === null) return null;
+  if (check === null || check.matches) return null;
   const mainBranch = check.mainBranch;
+  const offerMain = mainBranch !== null && check.mismatchedBranches.includes(mainBranch);
   return (
     <>
       <span className="project-base-mismatch" data-testid="project-base-mismatch" role="status">
-        Main checkout is on <code>{mainBranch}</code>, not{' '}
-        <code>{check.defaultBaseRef ?? '—'}</code>.
+        Not based on <code>{check.defaultBaseRef ?? '—'}</code>:{' '}
+        <code>{check.mismatchedBranches.join(', ')}</code>.
       </span>
-      <button
-        type="button"
-        className="mini-btn"
-        data-testid="project-base-use-main"
-        disabled={busy}
-        onClick={() => onUseMain(mainBranch)}
-      >
-        Use {mainBranch}
-      </button>
+      {offerMain ? (
+        <button
+          type="button"
+          className="mini-btn"
+          data-testid="project-base-use-main"
+          disabled={busy}
+          onClick={() => onUseMain(mainBranch)}
+        >
+          Use {mainBranch}
+        </button>
+      ) : null}
     </>
   );
 }

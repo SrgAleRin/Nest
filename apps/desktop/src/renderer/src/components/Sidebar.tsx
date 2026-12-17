@@ -2,6 +2,7 @@ import type {
   GitStatus,
   HarnessProfile,
   Project,
+  ProjectBaseCheck,
   ProjectRoot,
   Session,
   Task,
@@ -87,6 +88,8 @@ export function manualMoveKey(event: {
 
 export interface SidebarProps {
   projects: Project[];
+  /** Per-project base check; a false match shows the warning dot on the header. */
+  projectBaseChecks?: Readonly<Record<string, ProjectBaseCheck>>;
   /** Saved composite roots: sidebar folders, not projects of their own. */
   roots: ProjectRoot[];
   tasks: Task[];
@@ -343,6 +346,7 @@ function parentHeaderKey(rows: SidebarRow[], row: SidebarRow): string | null {
 export function Sidebar(props: SidebarProps) {
   const {
     projects,
+    projectBaseChecks,
     roots,
     tasks,
     sessions,
@@ -1389,6 +1393,11 @@ export function Sidebar(props: SidebarProps) {
           row.kind === 'group-header' && row.project
             ? (mergedByProject.get(row.project.id)?.length ?? 0)
             : 0
+        }
+        baseMismatch={
+          row.kind === 'group-header' && row.project
+            ? (projectBaseChecks?.[row.project.id] ?? null)
+            : null
         }
         manualProjectSortable={view.groupBy === 'project' && view.projectOrderBy === 'manual'}
         onToggleCollapse={(key) => {

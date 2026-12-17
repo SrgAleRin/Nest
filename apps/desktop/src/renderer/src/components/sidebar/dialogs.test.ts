@@ -222,6 +222,7 @@ describe('filterArchivedTasks', () => {
 const mismatch: ProjectBaseCheck = {
   defaultBaseRef: 'origin/main',
   mainBranch: 'develop',
+  mismatchedBranches: ['develop'],
   matches: false,
 };
 
@@ -261,11 +262,30 @@ describe('ProjectSettingsDialog base mismatch', () => {
 
     expect(markup).toContain('data-testid="project-base-mismatch"');
     expect(markup).toContain('role="status"');
-    expect(markup).toContain('Main checkout is on <code>develop</code>');
-    expect(markup).toContain('<code>origin/main</code>');
+    expect(markup).toContain('Not based on <code>origin/main</code>');
+    expect(markup).toContain('<code>develop</code>');
     expect(markup).toContain('data-testid="project-base-use-main"');
     expect(markup).toContain('Use develop');
     expect(markup).not.toContain('disabled');
+  });
+
+  it('marks a worktree branch mismatch without offering the main branch', () => {
+    const markup = renderToStaticMarkup(
+      createElement(ProjectBaseMismatch, {
+        check: {
+          defaultBaseRef: 'origin/main',
+          mainBranch: 'main',
+          mismatchedBranches: ['nest/topic'],
+          matches: false,
+        },
+        busy: false,
+        onUseMain: () => undefined,
+      }),
+    );
+
+    expect(markup).toContain('data-testid="project-base-mismatch"');
+    expect(markup).toContain('<code>nest/topic</code>');
+    expect(markup).not.toContain('data-testid="project-base-use-main"');
   });
 
   it('fills the default base ref input with the main checkout branch when used', () => {

@@ -143,7 +143,7 @@ describe('project default base', () => {
 });
 
 describe('project base check', () => {
-  it('compares the stored default with the checked-out branch', async () => {
+  it('matches the main checkout branch or a branch cut from the base', async () => {
     const repo = localRepo('project-check');
     const db = openDatabase(path.join(tempRoot, 'project-check.db'));
     migrate(db);
@@ -152,22 +152,138 @@ describe('project base check', () => {
     expect(await projects.baseCheck(project.id)).toEqual({
       defaultBaseRef: 'main',
       mainBranch: 'main',
+      mismatchedBranches: [],
       matches: true,
     });
 
+    // A feature branch cut from main still fits a project base of main.
     git(['checkout', '-b', 'feature'], repo);
     expect(await projects.baseCheck(project.id)).toEqual({
       defaultBaseRef: 'main',
       mainBranch: 'feature',
+      mismatchedBranches: [],
+      matches: true,
+    });
+
+    // A project base the checkout was not cut from is a mismatch.
+    git(['branch', 'develop', 'main'], repo);
+    projects.update(project.id, { defaultBaseRef: 'develop' });
+    expect(await projects.baseCheck(project.id)).toEqual({
+      defaultBaseRef: 'develop',
+      mainBranch: 'feature',
+      mismatchedBranches: ['feature'],
       matches: false,
     });
 
-    projects.update(project.id, { defaultBaseRef: 'feature' });
-    expect((await projects.baseCheck(project.id)).matches).toBe(true);
-
     projects.update(project.id, { defaultBaseRef: null });
-    expect((await projects.baseCheck(project.id)).matches).toBe(true);
+    expect(await projects.baseCheck(project.id)).toEqual({
+      defaultBaseRef: null,
+      mainBranch: 'feature',
+      mismatchedBranches: [],
+      matches: true,
+    });
     db.close();
+  });
+
+  it('accepts a remote-tracking name of the same branch', async () => {
+    const { repo } = remoteRepo('project-check-remote');
+    const db = openDatabase(path.join(tempRoot, 'project-check-remote.db'));
+    migrate(db);
+    const projects = new ProjectService(db);
+    const { project } = await projects.add(repo);
+    expect(project.defaultBaseRef).toBe('origin/main');
+
+    git(['checkout', '-b', 'topic', 'main'], repo);
+    expect(await projects.baseCheck(project.id)).toEqual({
+      defaultBaseRef: 'origin/main',
+      mainBranch: 'topic',
+      mismatchedBranches: [],
+      matches: true,
+    });
+
+    projects.update(project.id, { defaultBaseRef: 'develop' });
+    expect(await projects.baseCheck(project.id)).toEqual({
+      defaultBaseRef: 'develop',
+      mainBranch: 'topic',
+      mismatchedBranches: ['topic'],
+      matches: false,
+    });
+    db.close();
+  });
+
+  it('follows the base when origin moved on after the branch was cut', async () => {
+    const { repo, origin } = remoteRepo('project-check-stale');
+    git(['checkout', '-b', 'topic', 'main'], repo);
+    writeFileSync(path.join(repo, 'topic.txt'), 'topic\n', 'utf8');
+    git(['add', '.'], repo);
+    commit(repo, 'topic work');
+
+    const other = path.join(tempRoot, 'project-check-stale-clone');
+    git(['clone', origin, other], tempRoot);
+    writeFileSync(path.join(other, 'upstream.txt'), 'upstream\n', 'utf8');
+    git(['add', '.'], other);
+    commit(other, 'upstream work');
+    git(['push', 'origin', 'main'], other);
+    git(['fetch', 'origin'], repo);
+    // Without the reflog only the graph can name the branch the fork came from.
+    rmSync(path.join(repo, '.git', 'logs'), { recursive: true, force: true });
+
+    const db = openDatabase(path.join(tempRoot, 'project-check-stale.db'));
+    migrate(db);
+    const projects = new ProjectService(db);
+    const { project } = await projects.add(repo);
+    expect(project.defaultBaseRef).toBe('origin/main');
+    expect(await projects.baseCheck(project.id)).toEqual({
+      defaultBaseRef: 'origin/main',
+      mainBranch: 'topic',
+      mismatchedBranches: [],
+      matches: true,
+    });
+    db.close();
+  });
+
+  it('checks the worktrees of the project like the main checkout', async () => {
+    const repo = localRepo('project-check-worktrees');
+    git(['branch', 'develop'], repo);
+    git(['checkout', 'develop'], repo);
+    writeFileSync(path.join(repo, 'develop.txt'), 'develop\n', 'utf8');
+    git(['add', '.'], repo);
+    commit(repo, 'develop work');
+    git(['checkout', 'main'], repo);
+
+    const state = path.join(tempRoot, 'project-check-worktrees-state');
+    const core = createCore({
+      dbPath: path.join(state, 'nest.db'),
+      worktreesRoot: path.join(state, 'worktrees'),
+      fakeHarnessScript,
+    });
+    try {
+      const { project } = await core.projects.add(repo);
+      expect(project.defaultBaseRef).toBe('main');
+
+      const fromBase = await core.tasks.create({ projectId: project.id, title: 'From main' });
+      expect(await core.projects.baseCheck(project.id)).toEqual({
+        defaultBaseRef: 'main',
+        mainBranch: 'main',
+        mismatchedBranches: [],
+        matches: true,
+      });
+
+      const fromDevelop = await core.tasks.create({
+        projectId: project.id,
+        title: 'From develop',
+        baseRef: 'develop',
+      });
+      expect(await core.projects.baseCheck(project.id)).toEqual({
+        defaultBaseRef: 'main',
+        mainBranch: 'main',
+        mismatchedBranches: [fromDevelop.branch],
+        matches: false,
+      });
+      expect(fromBase.branch).not.toBe(fromDevelop.branch);
+    } finally {
+      core.close();
+    }
   });
 });
 
