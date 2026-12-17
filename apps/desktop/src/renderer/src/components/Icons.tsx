@@ -1,4 +1,4 @@
-import type { HarnessId, PluginPanelIcon } from '@nest/shared';
+import { isShellHarnessId, type BuiltinHarnessId, type HarnessId, type PluginPanelIcon } from '@nest/shared';
 import { fileIconKind } from '../fileIcon';
 
 type IconProps = { size?: number; className?: string };
@@ -176,14 +176,16 @@ const HARNESS_GLYPHS = {
   qwen: 'M8 1.5 13.6 4.8v6.4L8 14.5l-5.6-3.3V4.8zM8 8l5.6 3.2',
   fake: 'M6 2h4M7 2v5l-4 5.5a1 1 0 0 0 .8 1.5h8.4a1 1 0 0 0 .8-1.5L9 7V2M5 11h6',
   custom: 'M2 4h3m4 0h5M2 8h7m4 0h1M2 12h1m4 0h7M5 2.5v3m4 1v3m-6 1v3',
-} satisfies Record<Exclude<HarnessId, 'shell'>, string>;
+} satisfies Record<Exclude<BuiltinHarnessId, 'shell'>, string>;
 
 export function HarnessIcon({ id, size = 14 }: { id: HarnessId; size?: number }) {
-  if (id === 'shell') return <TerminalIcon size={size} />;
+  if (isShellHarnessId(id)) return <TerminalIcon size={size} />;
 
+  const glyph = HARNESS_GLYPHS[id as keyof typeof HARNESS_GLYPHS];
+  if (!glyph) return <TerminalIcon size={size} />;
   return (
     <svg {...svgProps(size)}>
-      <path d={HARNESS_GLYPHS[id]} />
+      <path d={glyph} />
     </svg>
   );
 }

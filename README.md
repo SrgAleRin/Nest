@@ -108,9 +108,9 @@ Project (git repository)
 The gear in the top right corner opens **Settings**:
 
 - **Appearance** — interface theme, density, installed font or custom stack, accent colour, and the installed theme packs.
-- **Terminal** — installed font or custom stack, size and line height, colour scheme with per-colour overrides, cursor, scrollback and shell command.
+- **Terminal** — installed font or custom stack, size and line height, colour scheme with per-colour overrides, cursor, scrollback, the shell command for the default **Terminal** profile, and any number of **Custom shells** (name, command, arguments) that join the start pickers.
 - **Diff** — diff font, size, line height and change contrast.
-- **Harnesses** — what the `+` button does (ask every time or launch the selected profile straight away), which profiles to show in the launch list, extra launch arguments for each, and your own **Custom command** with its arguments. A disabled agent does not disappear from saved sessions and can still be resumed.
+- **Harnesses** — what the `+` button does (ask every time or launch the selected profile straight away), which profiles to show in the launch list, extra launch arguments for each, and your own **Custom command** with its arguments for an agent Nest does not know. On Windows, `cmd.exe`, `pwsh` and `powershell.exe` found on `PATH` are offered as separate terminals. A disabled agent does not disappear from saved sessions and can still be resumed.
 - **Workspace** — default worktree location and optional `.env` copying.
 - **Extensions** — install theme packs and sandboxed plugins from a local folder, approve their
   permissions, enable, disable and remove them. A theme pack only sets colours; a plugin draws its

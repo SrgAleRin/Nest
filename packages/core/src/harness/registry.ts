@@ -8,7 +8,13 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AppSettings, HarnessId, HarnessProfile } from '@nest/shared';
+import {
+  isShellHarnessId,
+  SHELL_HARNESS_PREFIX,
+  type AppSettings,
+  type HarnessId,
+  type HarnessProfile,
+} from '@nest/shared';
 import { NestError } from '../errors.js';
 import { splitArgs } from './args.js';
 import type { PasteInputMode } from './paste.js';
@@ -20,14 +26,40 @@ export interface HarnessRegistryOptions {
   /** Read at call time so a settings change applies without a restart. */
   getSettings?: () => Pick<
     AppSettings,
-    'disabledHarnesses' | 'customCommand' | 'harnessArgs' | 'shellCommand'
+    'disabledHarnesses' | 'customCommand' | 'harnessArgs' | 'shellCommand' | 'customShells'
   >;
   /** `$DSH_HOME/profiles`; defaults to `DSH_HOME` or `~/.dsh`. Tests point it at a fixture. */
   dshHome?: string;
+  /** Platform the registry describes; defaults to the host so tests can simulate Windows. */
+  platform?: NodeJS.Platform;
+  /** Environment for PATH lookups and shell defaults; defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** Profiles without confirmed bracketed-paste handling, also for stored sessions. */
-const PLAIN_LINE_IDS: ReadonlySet<string> = new Set(['shell', 'custom']);
+const PLAIN_LINE_IDS: ReadonlySet<string> = new Set(['custom']);
+
+/** Windows shells offered next to the default `shell` profile. */
+const WINDOWS_SHELL_PROFILES = [
+  {
+    id: 'shell:cmd',
+    label: 'Command Prompt',
+    command: 'cmd.exe',
+    description: 'cmd.exe in the task workspace',
+  },
+  {
+    id: 'shell:pwsh',
+    label: 'PowerShell 7',
+    command: 'pwsh',
+    description: 'pwsh in the task workspace',
+  },
+  {
+    id: 'shell:powershell',
+    label: 'Windows PowerShell',
+    command: 'powershell.exe',
+    description: 'powershell.exe in the task workspace',
+  },
+] as const;
 
 interface Definition {
   id: HarnessId;
@@ -154,16 +186,6 @@ export class HarnessRegistry {
         source: 'builtin',
       },
       {
-        id: 'shell',
-        label: 'Terminal',
-        description: 'Plain shell in the task workspace',
-        command: resolveShellCommand(),
-        args: [],
-        resumeArgs: [],
-        inputMode: 'line',
-        source: 'builtin',
-      },
-      {
         id: 'fake',
         label: 'Fake harness',
         description: 'Built-in deterministic harness for development and e2e',
@@ -174,6 +196,14 @@ export class HarnessRegistry {
         source: 'builtin',
       },
     ];
+  }
+
+  private env(): NodeJS.ProcessEnv {
+    return this.options.env ?? process.env;
+  }
+
+  private platform(): NodeJS.Platform {
+    return this.options.platform ?? process.platform;
   }
 
   /**
@@ -223,7 +253,9 @@ export class HarnessRegistry {
     if (definition) return definition.inputMode;
     // A stored session whose profile is gone: keep the plain-line fallback for
     // the generic ids, the common case (an agent TUI) otherwise.
-    return PLAIN_LINE_IDS.has(harnessId) ? 'line' : 'bracketed-paste';
+    return isShellHarnessId(harnessId) || PLAIN_LINE_IDS.has(harnessId)
+      ? 'line'
+      : 'bracketed-paste';
   }
 
   /**
@@ -271,26 +303,86 @@ export class HarnessRegistry {
     }
   }
 
+  /**
+   * Plain terminals: the default `shell`, the Windows shells exposed next to it
+   * and every user-declared `shell:<id>` entry. Built fresh on each call so a
+   * settings change applies without recreating the registry.
+   */
+  private shellDefinitions(
+    settings: Pick<AppSettings, 'shellCommand' | 'customShells'>,
+  ): Definition[] {
+    const env = this.env();
+    const platform = this.platform();
+    const definitions: Definition[] = [
+      {
+        id: 'shell',
+        label: 'Terminal',
+        description: 'Plain shell in the task workspace',
+        command: resolveShellCommand(settings.shellCommand, env, platform),
+        args: [],
+        resumeArgs: [],
+        inputMode: 'line',
+        source: 'builtin',
+      },
+    ];
+
+    if (platform === 'win32') {
+      for (const shell of WINDOWS_SHELL_PROFILES) {
+        definitions.push({
+          id: shell.id,
+          label: shell.label,
+          description: shell.description,
+          command: shell.command,
+          args: [],
+          resumeArgs: [],
+          inputMode: 'line',
+          source: 'builtin',
+        });
+      }
+    }
+
+    for (const shell of settings.customShells) {
+      const id = shell.id.trim();
+      const command = shell.command.trim();
+      if (!id || !command) continue;
+      const args = shell.args.trim();
+      definitions.push({
+        id: `${SHELL_HARNESS_PREFIX}${id}`,
+        label: shell.label.trim() || command,
+        description: args ? `${command} ${args}` : command,
+        command,
+        args: splitArgs(args),
+        resumeArgs: [],
+        inputMode: 'line',
+        source: 'custom',
+      });
+    }
+    return definitions;
+  }
+
   private definitions(): Definition[] {
     const settings = this.currentSettings();
     const custom = (settings.customCommand || this.fallbackCustomCommand).trim();
-    const builtins = settings.shellCommand.trim()
-      ? this.builtins.map((definition) =>
-          definition.id === 'shell'
-            ? { ...definition, command: settings.shellCommand.trim() }
-            : definition,
-        )
-      : this.builtins;
+    const shells = this.shellDefinitions(settings);
     const withArgs = (definition: Definition): Definition => {
+      // Custom shells keep their own arguments in the settings entry.
+      if (definition.source === 'custom' && isShellHarnessId(definition.id)) return definition;
       const extra = splitArgs(settings.harnessArgs?.[definition.id] ?? '');
       return extra.length > 0
         ? { ...definition, args: [...definition.args, ...extra] }
         : definition;
     };
 
-    if (!custom) return builtins.map(withArgs);
+    const result: Definition[] = [];
+    for (const definition of this.builtins) {
+      // Plain terminals sit where the single `shell` profile used to be.
+      if (definition.id === 'fake') result.push(...shells.map(withArgs));
+      result.push(withArgs(definition));
+    }
+
+    if (!custom) return result;
     return [
-      ...builtins.map(withArgs),
+      ...result,
       withArgs({
         id: 'custom',
         label: 'Custom command',
@@ -307,7 +399,7 @@ export class HarnessRegistry {
 
   private currentSettings(): Pick<
     AppSettings,
-    'disabledHarnesses' | 'customCommand' | 'harnessArgs' | 'shellCommand'
+    'disabledHarnesses' | 'customCommand' | 'harnessArgs' | 'shellCommand' | 'customShells'
   > {
     return (
       this.options.getSettings?.() ?? {
@@ -315,6 +407,7 @@ export class HarnessRegistry {
         customCommand: '',
         harnessArgs: {},
         shellCommand: '',
+        customShells: [],
       }
     );
   }
@@ -345,11 +438,14 @@ export class HarnessRegistry {
   private isAvailable(definition: Definition): boolean {
     if (!definition.command) return false;
     if (definition.id === 'fake') {
-      return existsSync(this.options.fakeHarnessScript) && commandExists(definition.command);
+      return (
+        existsSync(this.options.fakeHarnessScript) &&
+        commandExistsInEnv(definition.command, this.env(), this.platform())
+      );
     }
     const cached = this.cache.get(definition.command);
     if (cached !== undefined) return cached;
-    const available = commandExists(definition.command);
+    const available = commandExistsInEnv(definition.command, this.env(), this.platform());
     this.cache.set(definition.command, available);
     return available;
   }
@@ -412,17 +508,22 @@ function listDirectories(root: string): string[] {
   }
 }
 
-function resolveShellCommand(): string {
-  const override = process.env.NEST_SHELL?.trim();
+/** Default terminal command: setting, then `NEST_SHELL`, then the platform heuristic. */
+function resolveShellCommand(
+  settingValue: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string {
+  const override = settingValue.trim() || env.NEST_SHELL?.trim();
   if (override) return override;
 
-  if (process.platform === 'win32') {
-    if (commandExists('pwsh')) return 'pwsh';
-    if (commandExists('powershell.exe')) return 'powershell.exe';
-    return process.env.ComSpec || 'cmd.exe';
+  if (platform === 'win32') {
+    if (commandExistsInEnv('pwsh', env, platform)) return 'pwsh';
+    if (commandExistsInEnv('powershell.exe', env, platform)) return 'powershell.exe';
+    return env.ComSpec || 'cmd.exe';
   }
 
-  return process.env.SHELL || 'bash';
+  return env.SHELL || 'bash';
 }
 
 /** What Windows appends to a bare name when `PATHEXT` is not set. */
@@ -521,8 +622,4 @@ function isExecutableFile(target: string): boolean {
   } catch {
     return false;
   }
-}
-
-function commandExists(command: string): boolean {
-  return commandExistsInEnv(command, process.env);
 }

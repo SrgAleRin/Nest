@@ -242,7 +242,8 @@ is a dev fallback for an empty field. Exact resume and discovery are not support
 session. Environment variables and the icon are not editable in the UI.
 
 The renderer cannot pass an arbitrary shell command: the only entry is a `harnessId` from the registry,
-and the custom command is stored in the database.
+and the custom command is stored in the database. Custom **terminals** are a separate list under
+**Settings → Terminal → Custom shells**; they start a plain shell without resume support.
 
 ## What to check first on Windows
 

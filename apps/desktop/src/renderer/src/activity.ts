@@ -1,4 +1,4 @@
-import type { Session } from '@nest/shared';
+import { isShellHarnessId, type Session } from '@nest/shared';
 
 export type ActivityKind = 'working' | 'idle' | 'finished';
 
@@ -43,7 +43,7 @@ export function collectActivity(input: {
     if (
       (session.status === 'idle' || session.status === 'needs_input') &&
       session.id !== input.selectedSessionId &&
-      session.harnessId !== 'shell'
+      !isShellHarnessId(session.harnessId)
     ) {
       idle.push({ kind: 'idle', session });
       continue;

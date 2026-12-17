@@ -18,6 +18,7 @@ import {
   type AppInfo,
   type AppSettings,
   type BundledExtension,
+  type CustomShell,
   type DiffAppearance,
   type ExtensionRecord,
   type HarnessId,
@@ -122,6 +123,7 @@ export function SettingsDialog({
   const [customCommand, setCustomCommand] = useState('');
   const [harnessArgs, setHarnessArgs] = useState<Partial<Record<HarnessId, string>>>({});
   const [shellCommand, setShellCommand] = useState('');
+  const [customShells, setCustomShells] = useState<CustomShell[]>([]);
   const [terminal, setTerminal] = useState<TerminalPreferences>({
     ...DEFAULT_TERMINAL_PREFERENCES,
   });
@@ -209,6 +211,7 @@ export function SettingsDialog({
       customCommand,
       harnessArgs,
       shellCommand,
+      customShells,
       terminal,
       diffAppearance,
       worktreeRoot,
@@ -228,6 +231,7 @@ export function SettingsDialog({
       customCommand,
       harnessArgs,
       shellCommand,
+      customShells,
       terminal,
       diffAppearance,
       worktreeRoot,
@@ -300,6 +304,7 @@ export function SettingsDialog({
       setCustomCommand(settings.customCommand);
       setHarnessArgs(settings.harnessArgs);
       setShellCommand(settings.shellCommand);
+      setCustomShells(settings.customShells);
       setTerminal(settings.terminal);
       setWorktreeRoot(settings.worktreeRoot);
       setCopyEnvFiles(settings.copyEnvFiles);
@@ -605,6 +610,12 @@ export function SettingsDialog({
         customCommand: customCommand.trim(),
         harnessArgs: args,
         shellCommand: shellCommand.trim(),
+        customShells: customShells.map((shell) => ({
+          ...shell,
+          label: shell.label.trim(),
+          command: shell.command.trim(),
+          args: shell.args.trim(),
+        })),
         terminal: normalizedTerminal,
         diffAppearance,
         worktreeRoot: worktreeRoot.trim(),
@@ -708,6 +719,7 @@ export function SettingsDialog({
           <TerminalSection
             terminal={terminal}
             shellCommand={shellCommand}
+            customShells={customShells}
             previewPalette={previewTerminalTheme}
             basePalette={baseTerminalPalette}
             schemes={terminalColorSchemes}
@@ -716,6 +728,7 @@ export function SettingsDialog({
             onOverridesChange={setTerminalOverrides}
             onResetScheme={resetTerminalScheme}
             onShellCommandChange={setShellCommand}
+            onCustomShellsChange={setCustomShells}
           />
         );
       case 'diff':

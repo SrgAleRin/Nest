@@ -1,6 +1,7 @@
 import * as pty from 'node-pty';
 import {
   isLiveSessionStatus,
+  isShellHarnessId,
   newId,
   nowIso,
   type HarnessConversation,
@@ -460,7 +461,7 @@ export class SessionService {
           runtime.status === 'needs_input')
       ) {
         const session = this.get(id);
-        if (!options.agentOnly || session.harnessId !== 'shell') return session;
+        if (!options.agentOnly || !isShellHarnessId(session.harnessId)) return session;
       }
     }
     return null;
@@ -669,7 +670,7 @@ export class SessionService {
     if (!extraArgs) {
       if (options.exactOnly)
         throw new NestError('resume_unsupported', 'This conversation cannot be opened by ID.');
-      if (harness.id === 'shell') {
+      if (isShellHarnessId(harness.id)) {
         // A plain shell has no conversation to continue, so reopening it starts
         // a fresh shell in the same tab and keeps the previous scrollback.
         extraArgs = [];
@@ -701,7 +702,7 @@ export class SessionService {
     }
 
     const task = this.tasks.get(session.taskId);
-    const markerVerb = harness.id === 'shell' ? 'restart' : 'resume';
+    const markerVerb = isShellHarnessId(harness.id) ? 'restart' : 'resume';
     const marker = `\r\n\x1b[90m── ${markerVerb} ${harness.label} ──\x1b[0m\r\n`;
     // The marker is appended to the stored snapshot, so it also advances the
     // stream position: the row and the event below describe the same range.
@@ -944,7 +945,7 @@ export class SessionService {
     };
     this.runtimes.set(sessionId, runtime);
     this.startSnapshotTimer(sessionId, runtime);
-    const attention = input.harness.id === 'shell' ? null : new TerminalAttention();
+    const attention = isShellHarnessId(input.harness.id) ? null : new TerminalAttention();
 
     child.onData((data) => {
       // A closed or already-deleted session must not reach the renderer: the
@@ -1214,7 +1215,7 @@ export class SessionService {
         `Session ${session.id} is ${session.status}, so there is no agent to ask`,
       );
     }
-    if (session.harnessId === 'shell') {
+    if (isShellHarnessId(session.harnessId)) {
       throw new NestError(
         'session_is_shell',
         'A plain shell cannot answer the prompt: pick an agent session',

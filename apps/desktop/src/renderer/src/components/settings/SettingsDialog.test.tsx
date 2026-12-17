@@ -12,6 +12,7 @@ import {
   type AppInfo,
   type AppSettings,
   type BundledExtension,
+  type CustomShell,
   type ExtensionRecord,
   type HarnessProfile,
   type NestClient,
@@ -53,6 +54,7 @@ function settings(overrides: Partial<AppSettings> = {}): AppSettings {
     customCommand: '',
     harnessArgs: {},
     shellCommand: '',
+    customShells: [],
     terminal: { ...DEFAULT_TERMINAL_PREFERENCES },
     diffAppearance: { ...DEFAULT_DIFF_APPEARANCE },
     worktreeRoot: '',
@@ -310,6 +312,14 @@ describe('isSettingsDirty', () => {
     expect(isSettingsDirty(settings(), settings({ disabledHarnesses: ['fake'] }))).toBe(true);
     expect(isSettingsDirty(settings(), settings({ harnessArgs: { fake: '--demo' } }))).toBe(true);
     expect(isSettingsDirty(settings(), settings({ customCommand: 'node' }))).toBe(true);
+    expect(
+      isSettingsDirty(
+        settings(),
+        settings({
+          customShells: [{ id: 'c1', label: 'Cmd', command: 'cmd.exe', args: '' }],
+        }),
+      ),
+    ).toBe(true);
     expect(isSettingsDirty(settings(), settings({ newSessionDefault: 'fake' }))).toBe(true);
   });
 
@@ -431,11 +441,13 @@ describe('TerminalSection', () => {
     terminal: TerminalPreferences,
     previewPalette = basePalette,
     fallbackPalette = basePalette,
+    customShells: CustomShell[] = [],
   ): string {
     return html(
       <TerminalSection
         terminal={terminal}
         shellCommand=""
+        customShells={customShells}
         previewPalette={previewPalette}
         basePalette={fallbackPalette}
         schemes={schemes}
@@ -444,6 +456,7 @@ describe('TerminalSection', () => {
         onOverridesChange={noop}
         onResetScheme={noop}
         onShellCommandChange={noop}
+        onCustomShellsChange={noop}
       />,
     );
   }
@@ -463,6 +476,20 @@ describe('TerminalSection', () => {
     // The old single-row select and its tiny preview are gone.
     expect(markup).not.toContain('>Colours<');
     expect(markup).not.toContain('>Preview<');
+  });
+
+  it('lists custom shell rows with name, command and arguments', () => {
+    const markup = section({ ...DEFAULT_TERMINAL_PREFERENCES }, basePalette, basePalette, [
+      { id: 'work', label: 'PowerShell (work)', command: 'pwsh', args: '-NoLogo' },
+    ]);
+    expect(markup).toContain('Custom shells');
+    expect(markup).toContain('PowerShell (work)');
+    expect(markup).toContain('pwsh');
+    expect(markup).toContain('-NoLogo');
+    expect(markup).toContain('Add shell');
+    expect(markup).toContain('aria-label="Custom shell 1 name"');
+    expect(markup).toContain('aria-label="Custom shell 1 command"');
+    expect(markup).toContain('aria-label="Custom shell 1 arguments"');
   });
 
   it('paints the rich multi-line preview from the resolved palette', () => {

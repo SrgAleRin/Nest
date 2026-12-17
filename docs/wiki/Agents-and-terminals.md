@@ -71,6 +71,7 @@ Per CLI, Nest reads these conversations from the agent's own storage (Claude Cod
 
 ## Terminal features
 
+- Terminals are separate profiles too: on Windows the detected `cmd.exe`, `pwsh` and `powershell.exe` are offered next to the default **Terminal**, and **Settings → Terminal → Custom shells** declares any number of your own.
 - Full xterm terminal: colours, TUI apps, resizing, mouse selection.
 - `Ctrl+F` searches the scrollback and highlights matches; `Esc` closes the search.
 - `Ctrl+Shift+C` / `Ctrl+Shift+V` (or `Ctrl+V`) copy and paste. `Ctrl+C` stays the interrupt signal; it copies only when there is a selection.
@@ -162,6 +163,7 @@ Nest читает эти диалоги из хранилищ самих аге�
 
 ### Возможности терминала
 
+- Терминалы — тоже отдельные профили: в Windows найденные `cmd.exe`, `pwsh` и `powershell.exe` предлагаются рядом с **Terminal** по умолчанию, а **Settings → Terminal → Custom shells** позволяет объявить любое число своих.
 - Полноценный xterm: цвета, TUI-приложения, изменение размера, выделение мышью.
 - `Ctrl+F` ищет по скроллбеку и подсвечивает совпадения, `Esc` закрывает поиск.
 - `Ctrl+Shift+C` / `Ctrl+Shift+V` (или `Ctrl+V`) копируют и вставляют. `Ctrl+C` остаётся сигналом прерывания и копирует только при наличии выделения.

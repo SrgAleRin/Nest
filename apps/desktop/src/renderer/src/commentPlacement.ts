@@ -1,4 +1,4 @@
-import { isLiveSessionStatus } from '@nest/shared';
+import { isLiveSessionStatus, isShellHarnessId } from '@nest/shared';
 import type {
   CommentOutsideReason,
   CommentView,
@@ -225,7 +225,7 @@ export function pickActiveSession(
   selectedSessionId: string | null,
 ): Session | null {
   const live = sessions.filter(
-    (session) => session.harnessId !== 'shell' && isLiveSessionStatus(session.status),
+    (session) => !isShellHarnessId(session.harnessId) && isLiveSessionStatus(session.status),
   );
   const selected = live.find((session) => session.id === selectedSessionId);
   return selected ?? live[0] ?? null;

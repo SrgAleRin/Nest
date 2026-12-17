@@ -226,6 +226,7 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
       customCommand: 'node',
       harnessArgs: { fake: '--demo' },
       shellCommand: '',
+      customShells: [],
       terminal: { ...DEFAULT_TERMINAL_PREFERENCES, fontSize: 15 },
       diffAppearance: DEFAULT_DIFF_APPEARANCE,
       worktreeRoot: '',

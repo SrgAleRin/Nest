@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  ConflictDelegateBlock,
-  ConflictDelegationMode,
-  ConflictOperation,
-  HarnessProfile,
-  NestClient,
-  Session,
+import {
+  isShellHarnessId,
+  type ConflictDelegateBlock,
+  type ConflictDelegationMode,
+  type ConflictOperation,
+  type HarnessProfile,
+  type NestClient,
+  type Session,
 } from '@nest/shared';
 import {
   delegationFailureMessage,
@@ -75,7 +76,7 @@ export interface ConflictDelegationController {
 
 /** The profiles a new session may launch; a plain shell never is one. */
 export function agentHarnessChoices(harnesses: readonly HarnessProfile[]): HarnessProfile[] {
-  const agents = harnesses.filter((harness) => harness.id !== 'shell');
+  const agents = harnesses.filter((harness) => !isShellHarnessId(harness.id));
   const available = agents.filter((harness) => harness.available);
   return available.length > 0 ? available : agents;
 }

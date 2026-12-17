@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { isLiveSessionStatus } from '@nest/shared';
+import { isLiveSessionStatus, isShellHarnessId } from '@nest/shared';
 import type { HarnessProfile, Session } from '@nest/shared';
 import { ChevronDownIcon, CloseIcon, HarnessIcon, PlusIcon } from './Icons';
 import { hasOverflow, revealTab, scrollTabsBy } from '../tabScroll';
@@ -487,8 +487,8 @@ export function NewTabControl({
   }, [open]);
 
   const available = harnesses.filter((harness) => harness.available);
-  const terminal = available.find((harness) => harness.id === 'shell');
-  const agents = available.filter((harness) => harness.id !== 'shell');
+  const terminals = available.filter((harness) => isShellHarnessId(harness.id));
+  const agents = available.filter((harness) => !isShellHarnessId(harness.id));
   const defaultHarness = available.find((harness) => harness.id === defaultId);
 
   const start = (harnessId: string) => {
@@ -550,10 +550,10 @@ export function NewTabControl({
 
       {open ? (
         <div className="new-tab-menu" role="menu" aria-label="New tab">
-          {terminal ? (
+          {terminals.length > 0 ? (
             <>
-              <div className="new-tab-heading">Terminal</div>
-              {renderItem(terminal)}
+              <div className="new-tab-heading">Terminals</div>
+              {terminals.map(renderItem)}
             </>
           ) : null}
           <div className="new-tab-heading">Agents</div>

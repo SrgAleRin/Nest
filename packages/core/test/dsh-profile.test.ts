@@ -90,6 +90,7 @@ describe('deepseek harness profile', () => {
         disabledHarnesses: [],
         customCommand: '',
         shellCommand: '',
+        customShells: [],
         harnessArgs: { dsh: '--patch ./extra.yml' },
       }),
     });

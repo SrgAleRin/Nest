@@ -1,5 +1,10 @@
 import path from 'node:path';
-import type { AppSettings, AppSettingsPatch, TerminalColorOverrides } from '@nest/shared';
+import type {
+  AppSettings,
+  AppSettingsPatch,
+  CustomShell,
+  TerminalColorOverrides,
+} from '@nest/shared';
 import {
   AppSettingsSchema,
   DEFAULT_DIFF_APPEARANCE,
@@ -22,6 +27,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customCommand: '',
   harnessArgs: {},
   shellCommand: '',
+  customShells: [],
   terminal: { ...DEFAULT_TERMINAL_PREFERENCES },
   diffAppearance: { ...DEFAULT_DIFF_APPEARANCE },
   worktreeRoot: '',
@@ -175,6 +181,7 @@ function cloneSettings(settings: AppSettings): AppSettings {
     ...settings,
     disabledHarnesses: [...settings.disabledHarnesses],
     harnessArgs: { ...settings.harnessArgs },
+    customShells: settings.customShells.map((shell) => ({ ...shell })),
     terminal: {
       ...settings.terminal,
       ...(colorOverrides ? { colorOverrides: { ...colorOverrides } } : {}),
@@ -188,6 +195,7 @@ function cloneDefaults(): AppSettings {
     ...DEFAULT_SETTINGS,
     disabledHarnesses: [],
     harnessArgs: {},
+    customShells: [],
     terminal: { ...DEFAULT_SETTINGS.terminal },
     diffAppearance: { ...DEFAULT_SETTINGS.diffAppearance },
   };
@@ -263,10 +271,11 @@ function normalize(settings: AppSettings): AppSettings {
     disabledHarnesses: [...new Set(settings.disabledHarnesses)],
     harnessArgs: Object.fromEntries(
       Object.entries(settings.harnessArgs)
-        .map(([id, args]) => [id, args.trim()] as const)
+        .map(([id, args]) => [id, (args ?? '').trim()] as const)
         .filter(([, args]) => args.length > 0),
     ),
     shellCommand: settings.shellCommand.trim(),
+    customShells: normalizeCustomShells(settings.customShells),
     terminal: {
       ...terminal,
       fontFamily: normalizeTerminalFontFamily(terminal.fontFamily),
@@ -288,6 +297,23 @@ function normalize(settings: AppSettings): AppSettings {
     uiFontFamily: settings.uiFontFamily.trim(),
     uiAccent: settings.uiAccent.toLowerCase(),
   };
+}
+
+/**
+ * Trimmed, de-duplicated custom shells with a command: an empty row is not a
+ * terminal, and two rows sharing an id would fight over the same saved session.
+ */
+function normalizeCustomShells(shells: readonly CustomShell[]): CustomShell[] {
+  const seen = new Set<string>();
+  const kept: CustomShell[] = [];
+  for (const shell of shells) {
+    const id = shell.id.trim();
+    const command = shell.command.trim();
+    if (!id || !command || seen.has(id)) continue;
+    seen.add(id);
+    kept.push({ id, label: shell.label.trim(), command, args: shell.args.trim() });
+  }
+  return kept;
 }
 
 /** Trimmed theme id, or null when there is nothing usable to store. */

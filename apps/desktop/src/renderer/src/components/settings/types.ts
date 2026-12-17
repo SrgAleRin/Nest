@@ -58,11 +58,16 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
   {
     id: 'terminal',
     label: 'Terminal',
-    description: 'Terminal font, size, scrollback, colours, cursor and shell command.',
+    description: 'Terminal font, size, scrollback, colours, cursor, shell command and custom shells.',
     keywords: [
       'terminal',
       'shell',
       'shell command',
+      'custom shell',
+      'custom shells',
+      'terminal list',
+      'cmd',
+      'command prompt',
       'pwsh',
       'powershell',
       'bash',

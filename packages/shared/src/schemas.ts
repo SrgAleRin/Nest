@@ -179,7 +179,12 @@ export const ProjectImportResultSchema = z.object({
 });
 export type ProjectImportResult = z.infer<typeof ProjectImportResultSchema>;
 
-export const HarnessIdSchema = z.enum([
+/**
+ * Ids of the profiles Nest ships with. Dynamic shell profiles (`shell:cmd`,
+ * `shell:pwsh`, `shell:<custom-shell-id>`) live alongside them in the same id
+ * space, so one prefix is enough to tell a plain terminal from an agent.
+ */
+export const BUILTIN_HARNESS_IDS = [
   'claude',
   'codex',
   'dsh',
@@ -191,8 +196,23 @@ export const HarnessIdSchema = z.enum([
   'shell',
   'fake',
   'custom',
+] as const;
+export type BuiltinHarnessId = (typeof BUILTIN_HARNESS_IDS)[number];
+
+/** Prefix of the dynamic plain-shell profiles (`shell:cmd`, `shell:c1`, ...). */
+export const SHELL_HARNESS_PREFIX = 'shell:';
+const SHELL_HARNESS_ID_PATTERN = /^shell:[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export const HarnessIdSchema = z.union([
+  z.enum(BUILTIN_HARNESS_IDS),
+  z.string().regex(SHELL_HARNESS_ID_PATTERN),
 ]);
-export type HarnessId = z.infer<typeof HarnessIdSchema>;
+export type HarnessId = string;
+
+/** Plain terminals (the default `shell` and every `shell:*` profile) have no agent TUI. */
+export function isShellHarnessId(id: string): boolean {
+  return id === 'shell' || id.startsWith(SHELL_HARNESS_PREFIX);
+}
 
 export const HarnessProfileSchema = z.object({
   id: HarnessIdSchema,
@@ -392,6 +412,18 @@ function normalizeFontFamilyToken(token: string): string | null {
   return `'${value.replace(/'/g, "\\'")}'`;
 }
 
+/**
+ * One user-declared terminal. The id is stable so saved sessions keep resolving
+ * to it; an empty label falls back to the command in the pickers.
+ */
+export const CustomShellSchema = z.object({
+  id: z.string().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+  label: z.string().max(80).default(''),
+  command: z.string().max(2000).default(''),
+  args: z.string().max(2000).default(''),
+});
+export type CustomShell = z.infer<typeof CustomShellSchema>;
+
 export const AppSettingsSchema = z.object({
   /** Harness ids hidden from the start pickers; existing sessions still resume. */
   disabledHarnesses: z.array(HarnessIdSchema),
@@ -401,6 +433,8 @@ export const AppSettingsSchema = z.object({
   harnessArgs: z.partialRecord(HarnessIdSchema, z.string().max(2000)).default({}),
   /** Plain-terminal command; empty auto-detects pwsh, powershell or the login shell. */
   shellCommand: z.string().max(2000).default(''),
+  /** User-declared terminals; each one becomes a `shell:<id>` profile in the pickers. */
+  customShells: z.array(CustomShellSchema).default([]),
   /** Fonts, cursor and colours used by every xterm instance. */
   terminal: TerminalPreferencesSchema.default(DEFAULT_TERMINAL_PREFERENCES),
   diffAppearance: DiffAppearanceSchema.default(DEFAULT_DIFF_APPEARANCE),
@@ -447,6 +481,7 @@ export const AppSettingsPatchSchema = z.object({
   customCommand: z.string().max(2000).optional(),
   harnessArgs: z.partialRecord(HarnessIdSchema, z.string().max(2000)).optional(),
   shellCommand: z.string().max(2000).optional(),
+  customShells: z.array(CustomShellSchema).optional(),
   terminal: TerminalPreferencesSchema.optional(),
   diffAppearance: DiffAppearanceSchema.optional(),
   worktreeRoot: z.string().max(2000).optional(),

@@ -1,6 +1,7 @@
 import {
   commentAnchorLabel,
   isLiveSessionStatus,
+  isShellHarnessId,
   sanitizeTerminalText,
   type CommentSide,
   type DiffFileStatus,
@@ -246,7 +247,7 @@ export function askAgentSessions(sessions: readonly Session[], taskId: string): 
   return sessions.filter(
     (session) =>
       session.taskId === taskId &&
-      session.harnessId !== 'shell' &&
+      !isShellHarnessId(session.harnessId) &&
       isLiveSessionStatus(session.status),
   );
 }

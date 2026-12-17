@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { HarnessConversation, HarnessProfile, NestClient } from '@nest/shared';
+import {
+  isShellHarnessId,
+  type HarnessConversation,
+  type HarnessProfile,
+  type NestClient,
+} from '@nest/shared';
 import { RefreshIcon, TerminalIcon } from './Icons';
 import {
   harnessHistoryCache,
@@ -194,7 +199,8 @@ function ConversationCard({
   const [target, setTarget] = useState('');
   const sourceLabel = harnesses.find(({ id }) => id === entry.harnessId)?.label;
   const destinations = harnesses.filter(
-    ({ id, available }) => available && id !== entry.harnessId && id !== 'shell' && id !== 'custom',
+    ({ id, available }) =>
+      available && id !== entry.harnessId && !isShellHarnessId(id) && id !== 'custom',
   );
   return (
     <div className="session-card">

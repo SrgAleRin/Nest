@@ -1372,16 +1372,22 @@ Built-in:
 | `zcode`    | `zcode`                                                                   | `--resume <id>` / `--continue`     |
 | `qwen`     | `qwen`                                                                    | `--resume <id>` / `--continue`     |
 | `shell`    | `$NEST_SHELL`, `pwsh` / `powershell.exe` / `cmd.exe` or `$SHELL` / `bash` | no                                 |
+| `shell:*`  | Windows `cmd.exe` / `pwsh` / `powershell.exe`, or a custom shell          | no                                 |
 | `fake`     | `node scripts/fake-harness.mjs`                                           | `--session-id <id>` / `--continue` |
 
 `fake` is hidden from the regular lists and appears only when `NEST_FAKE_SESSION_DIR` is set (that is
 what e2e does) or `NEST_ENABLE_FAKE_HARNESS=1`; through `get()` it stays available to saved sessions and
-tests. The `shell` profile launches a plain terminal in the task workspace: the command comes from the
-`shellCommand` setting, then from `NEST_SHELL`, otherwise on Windows the first found `pwsh` /
-`powershell.exe` / `ComSpec`, and on other platforms `$SHELL` or `bash`.
+tests. Plain terminals are profiles whose id is `shell` or starts with `shell:`. The default `shell`
+profile launches a terminal in the task workspace: the command comes from the `shellCommand` setting,
+then from `NEST_SHELL`, otherwise on Windows the first found `pwsh` / `powershell.exe` / `ComSpec`, and
+on other platforms `$SHELL` or `bash`. On Windows the detected `cmd.exe`, `pwsh` and `powershell.exe`
+are additionally offered as `shell:cmd`, `shell:pwsh` and `shell:powershell`, each with its own
+availability. `customShells` in settings declares any number of extra terminals (`shell:<id>`), each
+with a label, a command and its own arguments; the HarnessId schema accepts the builtin ids and the
+`shell:<id>` pattern, so no schema change is needed for another shell.
 
 Availability (`where.exe` / `which`) is cached per process; `harnesses.invalidate()` resets the cache
-after a custom command change. A missing profile is shown in settings as `not found` and cannot be
+after a settings change. A missing profile is shown in settings as `not found` and cannot be
 launched, but the app does not crash. Conversation id discovery lives in `harness/discovery.ts`; for
 `dsh` it is not implemented yet.
 
@@ -1398,6 +1404,7 @@ Settings are a single JSON string in the `settings` table (key `app`):
   customCommand: string;
   harnessArgs: Partial<Record<HarnessId, string>>;
   shellCommand: string;
+  customShells: { id: string; label: string; command: string; args: string }[];
   terminal: {
     fontFamily: string;
     fontSize: number;

@@ -20,7 +20,8 @@ The gear in the window header opens **Settings**. Unsaved edits preview live and
 ![The terminal colour scheme picker](./images/19-terminal-schemes.png)
 
 - **Cursor** shape and blink, **scrollback** size.
-- **Shell command**: what the **Terminal** profile launches. Empty means auto-detected (`pwsh`, then `powershell.exe`, then `cmd.exe` on Windows).
+- **Shell command**: what the **Terminal** profile launches. Empty means auto-detected (`pwsh`, then `powershell.exe`, then `cmd.exe` on Windows). On Windows the shells found on `PATH` also appear as separate terminals (`Command Prompt`, `PowerShell 7`, `Windows PowerShell`).
+- **Custom shells**: any number of extra terminals. Each row takes a name (falls back to the command), a command on `PATH` or a full path, and its own arguments; every row with a command joins the start pickers.
 
 ## Diff
 
@@ -78,7 +79,8 @@ Next: [Usage, notifications and updates](./Usage-notifications-and-updates.md).
 ![Выбор цветовой схемы терминала](./images/19-terminal-schemes.png)
 
 - **Cursor**: форма и мигание, **scrollback**.
-- **Shell command**: что запускает профиль **Terminal**. Пусто — автоопределение (`pwsh`, затем `powershell.exe`, затем `cmd.exe` в Windows).
+- **Shell command**: что запускает профиль **Terminal**. Пусто — автоопределение (`pwsh`, затем `powershell.exe`, затем `cmd.exe` в Windows). В Windows найденные в `PATH` оболочки также появляются отдельными терминалами (`Command Prompt`, `PowerShell 7`, `Windows PowerShell`).
+- **Custom shells**: любое число дополнительных терминалов. В строке задаются имя (пустое заменяется командой), команда из `PATH` или полный путь и её аргументы; каждая строка с командой попадает в списки запуска.
 
 ### Diff
 

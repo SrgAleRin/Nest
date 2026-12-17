@@ -8,6 +8,7 @@ import {
   DROP_LIMITATION_NOTICE,
   isProtectedBranch,
   isLiveSessionStatus,
+  isShellHarnessId,
   formatConflictDelegationPrompt,
   hasConflictMarkers,
   parseConflictBlocks,
@@ -315,6 +316,7 @@ export function createMockClient(): NestClient {
     customCommand: '',
     harnessArgs: {},
     shellCommand: '',
+    customShells: [],
     terminal: { ...DEFAULT_TERMINAL_PREFERENCES },
     diffAppearance: { ...DEFAULT_DIFF_APPEARANCE },
     worktreeRoot: '',
@@ -551,9 +553,20 @@ export function createMockClient(): NestClient {
   };
 
   const profiles = (includeDisabled: boolean): HarnessProfile[] => {
+    const customShells: HarnessProfile[] = settings.customShells.map((shell) => ({
+      id: `shell:${shell.id}`,
+      label: shell.label.trim() || shell.command,
+      description: shell.args.trim() ? `${shell.command} ${shell.args.trim()}` : shell.command,
+      command: shell.command,
+      args: shell.args.trim() ? shell.args.trim().split(/\s+/) : [],
+      resumeArgs: [],
+      available: true,
+      source: 'custom',
+    }));
+    const withShells: HarnessProfile[] = [...harnesses, ...customShells];
     const all: HarnessProfile[] = settings.customCommand
       ? [
-          ...harnesses,
+          ...withShells,
           {
             id: 'custom',
             label: 'Custom command',
@@ -565,7 +578,7 @@ export function createMockClient(): NestClient {
             source: 'custom',
           },
         ]
-      : harnesses;
+      : withShells;
     return includeDisabled
       ? all
       : all.filter((harness) => !settings.disabledHarnesses.includes(harness.id));
@@ -1305,6 +1318,10 @@ export function createMockClient(): NestClient {
             typeof params.shellCommand === 'string'
               ? params.shellCommand.trim()
               : settings.shellCommand,
+          customShells:
+            params.customShells === undefined
+              ? settings.customShells
+              : (params.customShells as AppSettings['customShells']),
           terminal:
             params.terminal === undefined
               ? settings.terminal
@@ -2008,7 +2025,7 @@ export function createMockClient(): NestClient {
         if (session.taskId !== taskId) {
           throw new Error('The session belongs to another task, so the prompt did not leave');
         }
-        if (session.harnessId === 'shell') {
+        if (isShellHarnessId(session.harnessId)) {
           throw new Error('A plain shell cannot answer the prompt: pick an agent session');
         }
         if (!isLiveSessionStatus(session.status)) {
@@ -2704,7 +2721,7 @@ export function createMockClient(): NestClient {
             'The session is not running; resume it and try again.',
           );
         }
-        if (session.harnessId === 'shell') {
+        if (isShellHarnessId(session.harnessId)) {
           return refuse('unsupported_harness', 'A plain shell cannot resolve conflicts.');
         }
 
@@ -2833,7 +2850,7 @@ ${comment?.body ?? ''}
         const session = sessions.find(
           (candidate) =>
             (params.sessionId === undefined || candidate.id === params.sessionId) &&
-            candidate.harnessId !== 'shell' &&
+            !isShellHarnessId(candidate.harnessId) &&
             isLiveSessionStatus(candidate.status),
         );
         if (!session) return { sent: false, reason: 'no_active_session' as const, text };
@@ -2910,7 +2927,7 @@ ${comment?.body ?? ''}
           (candidate) =>
             (params.sessionId === undefined || candidate.id === params.sessionId) &&
             candidate.taskId === params.taskId &&
-            candidate.harnessId !== 'shell' &&
+            !isShellHarnessId(candidate.harnessId) &&
             isLiveSessionStatus(candidate.status),
         );
         if (!session)

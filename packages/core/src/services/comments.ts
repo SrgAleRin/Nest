@@ -1,5 +1,6 @@
 import {
   DEFAULT_DIFF_MODE,
+  isShellHarnessId,
   commentAnchorLabel,
   isLiveSessionStatus,
   newId,
@@ -339,7 +340,7 @@ export class CommentsService {
     if (target.taskId !== task.id) {
       return { sent: false, reason: 'session_belongs_to_another_task', text };
     }
-    if (target.harnessId === 'shell') {
+    if (isShellHarnessId(target.harnessId)) {
       return { sent: false, reason: 'no_active_session', text };
     }
     if (!isLiveSessionStatus(target.status)) {
@@ -448,7 +449,7 @@ export class CommentsService {
     if (target.taskId !== taskId) {
       return { count, sent: false, reason: 'session_belongs_to_another_task', text };
     }
-    if (target.harnessId === 'shell') {
+    if (isShellHarnessId(target.harnessId)) {
       return { count, sent: false, reason: 'no_active_session', text };
     }
     if (!isLiveSessionStatus(target.status)) {

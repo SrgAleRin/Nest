@@ -13,6 +13,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import {
   BUILTIN_TERMINAL_THEMES,
+  isShellHarnessId,
   TerminalReplay,
   type HarnessConversation,
   type HarnessProfile,
@@ -572,7 +573,7 @@ export function harnessSubtitle(harness: HarnessProfile): string {
   if (known) return known;
   const description = harness.description.trim().replace(/\s+CLI$/i, '');
   if (!description || normalizeLabel(description) === normalizeLabel(harness.label)) {
-    return harness.id === 'shell' ? 'Plain shell' : 'CLI agent';
+    return isShellHarnessId(harness.id) ? 'Plain shell' : 'CLI agent';
   }
   return description;
 }
@@ -636,8 +637,8 @@ export function StartScreen({
   onOpenGraph,
 }: StartScreenProps) {
   const available = harnesses.filter((harness) => harness.available);
-  const shell = available.find((harness) => harness.id === 'shell') ?? null;
-  const agents = available.filter((harness) => harness.id !== 'shell');
+  const shells = available.filter((harness) => isShellHarnessId(harness.id));
+  const agents = available.filter((harness) => !isShellHarnessId(harness.id));
   const history = useRecentConversations(client, task.id, onOpenConversation !== undefined);
   const recent = [...history]
     .sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? ''))
@@ -715,11 +716,11 @@ export function StartScreen({
           </section>
         ) : null}
 
-        {shell !== null || onOpenDiff || onOpenGraph ? (
+        {shells.length > 0 || onOpenDiff || onOpenGraph ? (
           <section className="start-section">
             <span className="section-label">Workspace</span>
             <div className="start-quick-row">
-              {shell ? card(shell, 'start-card start-card-shell') : null}
+              {shells.map((item) => card(item, 'start-card start-card-shell'))}
               {onOpenDiff ? (
                 <button type="button" className="start-quick" onClick={onOpenDiff}>
                   <DiffSplitIcon size={12} />

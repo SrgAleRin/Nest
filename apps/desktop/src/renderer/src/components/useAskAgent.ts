@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { HarnessProfile, NestClient, Session } from '@nest/shared';
+import { isShellHarnessId, type HarnessProfile, type NestClient, type Session } from '@nest/shared';
 import type { CenterSurface } from '../state/centerTabs';
 import {
   askAgentDraftChanged,
@@ -206,7 +206,7 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
    * The dialog shows the list only when there is a choice to make.
    */
   const agentHarnesses = useMemo(() => {
-    const agents = harnesses.filter((harness) => harness.id !== 'shell');
+    const agents = harnesses.filter((harness) => !isShellHarnessId(harness.id));
     const available = agents.filter((harness) => harness.available);
     return available.length > 0 ? available : agents;
   }, [harnesses]);

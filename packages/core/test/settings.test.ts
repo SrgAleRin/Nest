@@ -61,6 +61,15 @@ describe('settings service', () => {
     ).toEqual({ claude: '--model opus' });
     expect(settings.update({ shellCommand: '  pwsh  ' }).shellCommand).toBe('pwsh');
     expect(
+      settings.update({
+        customShells: [
+          { id: 'work', label: '  PowerShell  ', command: '  pwsh  ', args: '  -NoLogo  ' },
+          { id: 'work', label: 'Duplicate', command: 'cmd.exe', args: '' },
+          { id: 'blank', label: 'No command', command: '   ', args: '--x' },
+        ],
+      }).customShells,
+    ).toEqual([{ id: 'work', label: 'PowerShell', command: 'pwsh', args: '-NoLogo' }]);
+    expect(
       settings.update({ terminal: { ...DEFAULT_SETTINGS.terminal, fontSize: 16 } }).terminal,
     ).toMatchObject({ fontSize: 16, theme: 'nest' });
     db.close();
@@ -77,6 +86,7 @@ describe('settings service', () => {
       customCommand: 'agent',
       harnessArgs: {},
       shellCommand: '',
+      customShells: [],
       terminal: DEFAULT_SETTINGS.terminal,
       diffAppearance: DEFAULT_SETTINGS.diffAppearance,
       worktreeRoot: '',
@@ -107,6 +117,7 @@ describe('settings service', () => {
       customCommand: 'agent',
       harnessArgs: {},
       shellCommand: '',
+      customShells: [],
       terminal: DEFAULT_SETTINGS.terminal,
       diffAppearance: DEFAULT_SETTINGS.diffAppearance,
       worktreeRoot: '',
@@ -585,12 +596,13 @@ describe('terminal font family normalization', () => {
 describe('settings-aware harness registry', () => {
   const state: Pick<
     AppSettings,
-    'disabledHarnesses' | 'customCommand' | 'harnessArgs' | 'shellCommand'
+    'disabledHarnesses' | 'customCommand' | 'harnessArgs' | 'shellCommand' | 'customShells'
   > = {
     disabledHarnesses: [],
     customCommand: '',
     harnessArgs: {},
     shellCommand: '',
+    customShells: [],
   };
   const registry = new HarnessRegistry({
     fakeHarnessScript,

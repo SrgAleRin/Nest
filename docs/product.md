@@ -399,7 +399,11 @@ The gear in the window header opens **Settings**:
 - copying `.env` and `.env.local` into a new worktree — off by default: copies of keys may end up in a
   workspace that does not ignore them. When enabled, the copy still refuses files that lead outside the
   project or the worktree;
-- custom command: a path or a name on `PATH`, with optional launch arguments in a separate field;
+- plain terminals: the auto-detected Windows shells (`cmd.exe`, `pwsh`, `powershell.exe`) appear
+  as their own profiles, and **Settings → Terminal → Custom shells** declares any number of extra
+  terminals with a name, a command and arguments;
+- custom command: a path or a name on `PATH` for an agent Nest does not know, with optional launch
+  arguments in a separate field;
 - the update feed — the URL of a static directory with `latest.yml`; an empty value means the built-in
   GitHub Releases feed; a public feed is HTTPS only, HTTP is allowed for localhost;
 - the update check switch (on by default): turning it off cancels the current check or download, drops the
