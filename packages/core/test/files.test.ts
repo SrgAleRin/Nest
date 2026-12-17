@@ -179,24 +179,26 @@ describe('workspace files', () => {
     });
   });
 
+  // `realpathSync.native` (libuv, like `fs/promises.realpath` in the core) expands
+  // Windows 8.3 short names such as `RUNNER~1`; the JS implementation keeps them.
   it('reveals an existing file by its physical path', async () => {
     const target = await core!.files.reveal(taskId, 'src/app.ts');
     expect(target).toEqual({
-      path: realpathSync(path.join(repoPath, 'src', 'app.ts')),
+      path: realpathSync.native(path.join(repoPath, 'src', 'app.ts')),
       kind: 'file',
     });
   });
 
   it('reveals a directory as a directory', async () => {
     expect(await core!.files.reveal(taskId, 'src')).toEqual({
-      path: realpathSync(path.join(repoPath, 'src')),
+      path: realpathSync.native(path.join(repoPath, 'src')),
       kind: 'directory',
     });
   });
 
   it('falls back to the nearest existing directory for a file that is gone', async () => {
     expect(await core!.files.reveal(taskId, 'src/missing.ts')).toEqual({
-      path: realpathSync(path.join(repoPath, 'src')),
+      path: realpathSync.native(path.join(repoPath, 'src')),
       kind: 'directory',
     });
   });
