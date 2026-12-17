@@ -17,8 +17,12 @@ import { getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView } from '@
 import type { CommentView, DiffEditMode, NestClient } from '@nest/shared';
 import { Button } from '@nest/ui';
 import { diffDrafts, diffDraftIsCurrent } from '../state/diffDrafts';
-import { buildChunkOverviewMarks, chunkNavigationState } from '../diffEditor/chunks';
-import type { DiffOverviewMark } from '../diffEditor/chunks';
+import {
+  buildChunkOverviewMarks,
+  chunkNavigationState,
+  sameDiffChunksInfo,
+} from '../diffEditor/chunks';
+import type { DiffChunksSnapshot } from '../diffEditor/chunks';
 import { createDiffCommentsExtension } from '../diffEditor/commentsExtension';
 import type {
   DiffCommentComposerState,
@@ -57,12 +61,7 @@ export type { CodeMirrorLineSelection } from '../diffEditor/selection';
  */
 
 /** What the overview strip and the change buttons need, recomputed per update. */
-export interface CodeMirrorDiffChunksInfo {
-  hasPrevious: boolean;
-  hasNext: boolean;
-  marks: DiffOverviewMark[];
-  chunkCount: number;
-}
+export type CodeMirrorDiffChunksInfo = DiffChunksSnapshot;
 
 /** Escape hatch for the toolbar, the overview strip and the panel around it. */
 export interface CodeMirrorDiffHandle {
@@ -369,6 +368,16 @@ export function CodeMirrorDiffEditor({
 
   const saveRef = useRef<(overwrite: boolean) => Promise<void>>(async () => {});
   const chunksListenerRef = useRef(onChunksChange);
+  /**
+   * The last snapshot handed to the panel: an update that would publish the
+   * same strip and the same button state is skipped, so moving the cursor
+   * inside a chunk does not re-render the panel.
+   */
+  const lastPublishedChunksRef = useRef<CodeMirrorDiffChunksInfo | null>(null);
+  /** The draft text the view is known to hold, updated on every own edit. */
+  const syncedDraftRef = useRef<string>('');
+  /** The last selection sent to the panel, so an unchanged one is not resent. */
+  const lastSelectionRef = useRef<CodeMirrorLineSelection | null>(null);
   const savedListenerRef = useRef(onSaved);
   const openAtLineRef = useRef(onOpenAtLine);
   const unsupportedRef = useRef(onUnsupported);
@@ -451,16 +460,23 @@ export function CodeMirrorDiffEditor({
       initialScrolledRef.current = true;
       if (!scrollToFirstChunk(view)) initialScrolledRef.current = false;
     }
+    // Without a listener (every embedded editor of `All files` mode) nothing
+    // is drawn from this callback, so the strip geometry is not built at all.
+    const listener = chunksListenerRef.current;
+    if (listener === undefined) return;
     // Reads the state after the scroll, so the emitted navigation already
     // reflects the selection that landed on the first chunk.
     const chunks = getChunks(view.state)?.chunks ?? [];
     const navigation = chunkNavigationState(chunks, view.state.selection.main.head);
-    chunksListenerRef.current?.({
+    const next: CodeMirrorDiffChunksInfo = {
       hasPrevious: navigation.hasPrevious,
       hasNext: navigation.hasNext,
       marks: buildChunkOverviewMarks(chunks, view.state.doc),
       chunkCount: chunks.length,
-    });
+    };
+    if (sameDiffChunksInfo(lastPublishedChunksRef.current, next)) return;
+    lastPublishedChunksRef.current = next;
+    listener(next);
   }, []);
 
   const save = useCallback(
@@ -614,7 +630,10 @@ export function CodeMirrorDiffEditor({
 
     initialScrolledRef.current = embedded;
     scrolledKeyRef.current = externalKey;
+    lastPublishedChunksRef.current = null;
+    lastSelectionRef.current = null;
     const initial = externalEntry ?? diffDrafts.getEntry(taskId, path, mode);
+    syncedDraftRef.current = initial.draftText;
     originalRef.current = initial.originalText;
     mergeOptionsRef.current = { collapseUnchanged, readOnly };
     appliedRef.current = { readOnly, wordWrap, showWhitespace, extra };
@@ -682,10 +701,25 @@ export function CodeMirrorDiffEditor({
         EditorView.updateListener.of((update) => {
           const ownSync = update.transactions.some(isExternalSync);
           if (update.docChanged && !ownSync && !externalRef.current) {
-            diffDrafts.setDraftText(taskId, path, mode, update.state.doc.toString());
+            const text = update.state.doc.toString();
+            syncedDraftRef.current = text;
+            diffDrafts.setDraftText(taskId, path, mode, text);
           }
-          if (update.docChanged || update.selectionSet) {
-            selectionListenerRef.current?.(lineSelectionOf(update.state));
+          const onSelection = selectionListenerRef.current;
+          if (onSelection !== undefined && (update.docChanged || update.selectionSet)) {
+            const nextSel = lineSelectionOf(update.state);
+            const prevSel = lastSelectionRef.current;
+            const unchanged =
+              prevSel === nextSel ||
+              (prevSel !== null &&
+                nextSel !== null &&
+                prevSel.startLine === nextSel.startLine &&
+                prevSel.endLine === nextSel.endLine &&
+                prevSel.text === nextSel.text);
+            if (!unchanged) {
+              lastSelectionRef.current = nextSel;
+              onSelection(nextSel);
+            }
           }
           const changed =
             update.docChanged ||
@@ -732,6 +766,8 @@ export function CodeMirrorDiffEditor({
       // A line selection of this view must not outlive it: without this the
       // `Ask Agent` pill of the previous file would stay on screen when the
       // view is destroyed for another file.
+      lastPublishedChunksRef.current = null;
+      lastSelectionRef.current = null;
       selectionListenerRef.current?.(null);
       view.destroy();
       viewRef.current = null;
@@ -753,9 +789,13 @@ export function CodeMirrorDiffEditor({
 
   // The draft is the truth: a reload, a discard or another panel's write moves
   // the document too. The annotation keeps the round trip from writing it back.
+  // `syncedDraftRef` already holds what this editor wrote itself, so the
+  // document is not serialised again on every keystroke.
   useEffect(() => {
     const view = viewRef.current;
     if (view === null) return;
+    if (entry.draftText === syncedDraftRef.current) return;
+    syncedDraftRef.current = entry.draftText;
     if (view.state.doc.toString() === entry.draftText) return;
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: entry.draftText },
@@ -811,6 +851,7 @@ export function CodeMirrorDiffEditor({
       // belonged to the previous one instead of leaving a stale line range for
       // `Ask Agent`.
       view.dispatch({ selection: { anchor: 0 } });
+      lastSelectionRef.current = null;
       selectionListenerRef.current?.(null);
     }
   }, [embedded, externalKey, publishChunks]);

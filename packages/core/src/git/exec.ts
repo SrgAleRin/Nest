@@ -64,11 +64,7 @@ function toGitError(args: string[], error: unknown, timeout?: number): NestError
   // this branch the caller only sees node's bare `Command failed: git ...`.
   if (err.killed === true && timeout !== undefined) {
     const limit = timeout % 1000 === 0 ? `${timeout / 1000}s` : `${timeout}ms`;
-    return new NestError(
-      'git_timeout',
-      `git ${args.join(' ')} timed out after ${limit}`,
-      details,
-    );
+    return new NestError('git_timeout', `git ${args.join(' ')} timed out after ${limit}`, details);
   }
   return new NestError(
     'git_failed',
@@ -141,13 +137,19 @@ export async function gitBuffer(
   assertWorkspace(cwd);
   const fullArgs = options.noOptionalLocks ? ['--no-optional-locks', ...args] : args;
   try {
-    const result = (await execFileAsync('git', fullArgs, {
+    const process = execFileAsync('git', fullArgs, {
       cwd,
       encoding: 'buffer',
       maxBuffer: 64 * 1024 * 1024,
       windowsHide: true,
       ...(options.timeout ? { timeout: options.timeout } : {}),
-    })) as unknown as { stdout: Buffer };
+    });
+    if (options.input !== undefined && process.child.stdin) {
+      // Git can reject a request before it finishes reading stdin.
+      process.child.stdin.on('error', () => {});
+      process.child.stdin.end(options.input);
+    }
+    const result = (await process) as unknown as { stdout: Buffer };
     return result.stdout;
   } catch (error) {
     throw toGitError(fullArgs, error, options.timeout);

@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  hasConflictMarkers,
   parseConflictBlocks,
   type ConflictUnsupportedReason,
   type HarnessProfile,
@@ -22,8 +21,8 @@ import {
   type ConflictDraftEntry,
 } from '../state/conflictDrafts';
 import {
-  delegationBlocksForSelection,
-  liveBlockSelection,
+  delegationBlocksForBlocks,
+  liveBlockSelectionIn,
   toggledBlockSelection,
 } from '../state/conflictDelegation';
 import { useConflictDelegation } from './useConflictDelegation';
@@ -57,6 +56,13 @@ const CHOICES: ReadonlyArray<{ choice: ConflictBlockChoice; testid: string }> = 
   { choice: 'both-current-first', testid: 'conflict-accept-both-ci' },
   { choice: 'both-incoming-first', testid: 'conflict-accept-both-ic' },
 ];
+
+/**
+ * How long the review diff waits behind a typing burst in the textarea before
+ * it re-diffs the whole file. The textarea, the blocks and the save button
+ * always follow the draft immediately; only the read-only comparison settles.
+ */
+const REVIEW_DIFF_DEBOUNCE_MS = 150;
 
 type CompareSide = 'current' | 'incoming' | 'base';
 
@@ -151,12 +157,41 @@ export function ConflictResolvePanel({
   const readResult = entry.readResult;
   const markerLength = readResult !== null && readResult.supported ? readResult.markerLength : 7;
   const snapshot = readResult?.snapshot ?? null;
-  const blocks = useMemo(
-    () => parseConflictBlocks(entry.draftText, markerLength).blocks,
+  /**
+   * One parse of the draft per text: blocks, markers and the delegated
+   * selection all read this result instead of parsing the file again.
+   */
+  const parsed = useMemo(
+    () => parseConflictBlocks(entry.draftText, markerLength),
     [entry.draftText, markerLength],
   );
+  const blocks = parsed.blocks;
+  const markersLeft = parsed.hasAnyMarkers;
   const index = blocks.length === 0 ? 0 : Math.min(selected, blocks.length - 1);
   const reviewOpen = reviewExpanded ?? blocks.length === 0;
+  /**
+   * The draft the review diff renders. A clean draft is shown at once; while
+   * the user types, the comparison trails the textarea by a short debounce so
+   * every keystroke does not re-diff the whole file in CodeMirror.
+   */
+  const [reviewDraftText, setReviewDraftText] = useState(entry.draftText);
+  const reviewShownRef = useRef(false);
+  const reviewText = !entry.dirty ? entry.draftText : reviewDraftText;
+  useEffect(() => {
+    if (!reviewOpen) {
+      reviewShownRef.current = false;
+      return;
+    }
+    // A clean draft and the first render after opening the diff are immediate.
+    if (!entry.dirty || !reviewShownRef.current) {
+      reviewShownRef.current = true;
+      if (reviewDraftText !== entry.draftText) setReviewDraftText(entry.draftText);
+      return;
+    }
+    if (reviewDraftText === entry.draftText) return;
+    const timer = setTimeout(() => setReviewDraftText(entry.draftText), REVIEW_DIFF_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [entry.dirty, entry.draftText, reviewDraftText, reviewOpen]);
   const sideTexts: Record<CompareSide, string | null> = {
     current: readResult !== null && readResult.supported ? readResult.currentFileText : null,
     incoming: readResult !== null && readResult.supported ? readResult.incomingFileText : null,
@@ -179,10 +214,10 @@ export function ConflictResolvePanel({
         ? undefined
         : {
             oldText: reviewBaselineText,
-            newText: entry.draftText,
+            newText: reviewText,
             cacheKey: `${taskId}:${path}:${effectiveSide}`,
           },
-    [effectiveSide, entry.draftText, path, reviewBaselineText, taskId],
+    [effectiveSide, path, reviewBaselineText, reviewText, taskId],
   );
   const matchedSide: 'current' | 'incoming' | null =
     readResult !== null && readResult.supported
@@ -205,16 +240,16 @@ export function ConflictResolvePanel({
 
   /** Selected blocks that still exist and can be replaced automatically. */
   const selectedIds = useMemo(
-    () => liveBlockSelection(entry.draftText, selectedBlockIds, markerLength),
-    [entry.draftText, selectedBlockIds, markerLength],
+    () => liveBlockSelectionIn(blocks, selectedBlockIds),
+    [blocks, selectedBlockIds],
   );
   /**
    * The blocks the selection action sends: both sides plus a little context. The
    * whole file never goes out for a block request.
    */
   const delegationBlocks = useMemo(
-    () => delegationBlocksForSelection(entry.draftText, selectedIds, markerLength),
-    [entry.draftText, markerLength, selectedIds],
+    () => delegationBlocksForBlocks(entry.draftText, blocks, selectedIds),
+    [blocks, entry.draftText, selectedIds],
   );
 
   /** Hands the ticked blocks to an agent session, which edits the file itself. */
@@ -240,14 +275,25 @@ export function ConflictResolvePanel({
     });
   }, [delegation, path, snapshot]);
 
+  /** Orders the reads of this panel so a stale answer never lands last. */
+  const readSeq = useRef(0);
   const read = useCallback(
     async (mode: 'silent' | 'reload'): Promise<void> => {
-      drafts.startRead(taskId, path);
+      const seq = ++readSeq.current;
+      // A silent refresh of a path the panel already shows must not flip the
+      // entry to `loading`: that re-renders every subscriber and defeats the
+      // unchanged-read no-op of the drafts store. `reload` and the first read
+      // still show the loading state.
+      if (mode === 'reload' || drafts.get(taskId, path).readResult === null) {
+        drafts.startRead(taskId, path);
+      }
       try {
         const result = await client.invoke('git.conflict.read', { taskId, path });
+        if (mode === 'silent' && seq !== readSeq.current) return;
         if (mode === 'reload') drafts.reload(taskId, path, result);
         else drafts.load(taskId, path, result);
       } catch (error) {
+        if (mode === 'silent' && seq !== readSeq.current) return;
         drafts.fail(taskId, path, errorMessage(error));
       }
     },
@@ -349,7 +395,6 @@ export function ConflictResolvePanel({
     blockRefs.current[next]?.scrollIntoView({ block: 'nearest' });
   };
 
-  const markersLeft = hasConflictMarkers(entry.draftText, markerLength);
   const resolved = entry.staged || (snapshot !== null && !snapshot.unmerged);
   const canStage =
     entry.dirty === false &&
@@ -390,7 +435,11 @@ export function ConflictResolvePanel({
             data-testid="conflict-undo-btn"
             disabled={entry.undoStack.length === 0}
             title="Undo the last edit of the draft (before it is saved)"
-            onClick={() => drafts.undo(taskId, path)}
+            onClick={() => {
+              drafts.undo(taskId, path);
+              // Undo is one discrete step: the review diff follows it at once.
+              setReviewDraftText(drafts.get(taskId, path).draftText);
+            }}
           >
             Undo
           </button>
@@ -552,7 +601,17 @@ export function ConflictResolvePanel({
                     ? 'Hide the comparison with the conflict sides'
                     : 'Compare the result with Current, Incoming or Base'
                 }
-                onClick={() => setReviewExpanded(!reviewOpen)}
+                onClick={() => {
+                  if (reviewOpen) {
+                    setReviewExpanded(false);
+                    return;
+                  }
+                  // Opening the comparison shows the draft as it is now, not
+                  // the snapshot that trails a typing burst.
+                  reviewShownRef.current = true;
+                  setReviewDraftText(entry.draftText);
+                  setReviewExpanded(true);
+                }}
               >
                 {reviewOpen ? 'Hide diff' : 'Review diff'}
               </button>
@@ -708,7 +767,11 @@ export function ConflictResolvePanel({
                                 ? 'The markers of this block are malformed, so it has to be edited by hand'
                                 : CHOICE_LABEL[choice]
                             }
-                            onClick={() => drafts.acceptBlock(taskId, path, block.id, choice)}
+                            onClick={() => {
+                              drafts.acceptBlock(taskId, path, block.id, choice);
+                              // A block choice is one discrete step: show it in the diff at once.
+                              setReviewDraftText(drafts.get(taskId, path).draftText);
+                            }}
                           >
                             {CHOICE_LABEL[choice]}
                           </button>
@@ -831,13 +894,10 @@ export function ConflictResolvePanel({
 /** The store entry of one path; no panel ever renders another path's draft. */
 export function useConflictDraft(taskId: string, path: string): ConflictDraftEntry {
   const key = conflictDraftKey(taskId, path);
-  const [entry, setEntry] = useState<ConflictDraftEntry>(
+  const subscribe = useCallback((listener: () => void) => conflictDrafts.subscribe(listener), []);
+  const getEntry = useCallback(
     () => conflictDrafts.getSnapshot()[key] ?? EMPTY_CONFLICT_DRAFT,
+    [key],
   );
-  useEffect(() => {
-    const sync = (): void => setEntry(conflictDrafts.getSnapshot()[key] ?? EMPTY_CONFLICT_DRAFT);
-    sync();
-    return conflictDrafts.subscribe(sync);
-  }, [key]);
-  return entry;
+  return useSyncExternalStore(subscribe, getEntry, getEntry);
 }

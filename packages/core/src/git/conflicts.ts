@@ -101,29 +101,58 @@ function roleLabels(operation: ConflictOperation): Omit<ConflictOperationInfo, '
 }
 
 /**
+ * The git dir of `cwd`, resolved without a child process where possible.
+ *
+ * A normal checkout has a `.git` directory; a linked worktree has a `.git` file
+ * holding `gitdir: <path>`. Reading that file is what git does itself, and it
+ * costs no child process, which matters because every conflict read, save and
+ * stage asks for the state of the operation. Only when `.git` is absent or
+ * unparseable (a subdirectory of the workspace, or a `GIT_DIR` override) does
+ * git get asked for the answer.
+ */
+async function resolveGitDirFast(cwd: string): Promise<string | null> {
+  const dotGit = path.join(cwd, '.git');
+  try {
+    const link = await lstat(dotGit);
+    if (link.isDirectory()) return dotGit;
+    if (link.isFile()) {
+      const content = await readFile(dotGit, 'utf8');
+      const match = /^gitdir:\s*(.+)$/m.exec(content);
+      const target = match?.[1]?.trim();
+      if (target) {
+        const dir = path.resolve(cwd, target);
+        const exists = await stat(dir).then(
+          (info) => info.isDirectory(),
+          () => false,
+        );
+        if (exists) return dir;
+      }
+    }
+  } catch {
+    // Missing `.git`: fall through to git, which also knows about `GIT_DIR`.
+  }
+  const raw = await gitReadOrNull(cwd, ['rev-parse', '--absolute-git-dir']);
+  const dir = raw?.trim();
+  return dir ? path.resolve(cwd, dir) : null;
+}
+
+/**
  * Which operation left the workspace unmerged, read from the git dir.
  *
- * `git rev-parse --git-path` is used instead of joining `.git` by hand: in a
- * linked worktree the state lives in `.git/worktrees/<name>`, and only git
- * knows that path. A rebase wins over a merge, because a rebase of a merge
- * commit has both `MERGE_HEAD` and its own state directory.
+ * A rebase wins over a merge, because a rebase of a merge commit has both
+ * `MERGE_HEAD` and its own state directory.
  *
  * `REBASE_HEAD` alone is not a rebase in progress: Git keeps it after a rebase
  * that stopped on a conflict was continued, so only the state directory of a
  * rebase that is really open counts.
  */
 export async function detectOperation(cwd: string): Promise<ConflictOperationInfo> {
-  const raw = await gitReadOrNull(cwd, [
-    'rev-parse',
-    ...OPERATION_MARKERS.flatMap((marker) => ['--git-path', marker]),
-  ]);
-  const listed = raw === null ? [] : raw.split('\n');
+  const gitDir = await resolveGitDirFast(cwd);
+  if (gitDir === null) return { operation: 'other', ...roleLabels('other') };
   const present = new Set<string>();
-  OPERATION_MARKERS.forEach((marker, index) => {
-    const relative = listed[index]?.trim();
-    if (!relative) return;
-    if (existsSync(path.resolve(cwd, relative))) present.add(marker);
-  });
+  for (const marker of OPERATION_MARKERS) {
+    if (existsSync(path.join(gitDir, marker))) present.add(marker);
+  }
 
   const operation: ConflictOperation =
     present.has('rebase-merge') || present.has('rebase-apply')
@@ -270,9 +299,13 @@ async function readWorkingFile(lexicalPath: string, resolvedPath: string): Promi
  * large, binary or not valid UTF-8. The caller still has the working file, so
  * one unreadable side never fails the read.
  */
-async function readSideText(cwd: string, oid: string | undefined): Promise<string | null> {
-  if (oid === undefined) return null;
+async function readSingleSideText(cwd: string, oid: string): Promise<string | null> {
   const bytes = await gitBuffer(cwd, ['cat-file', '-p', oid], { noOptionalLocks: true });
+  return sideTextFromBytes(bytes);
+}
+
+/** Bytes of one blob as editor text, or null when it is not editable text. */
+function sideTextFromBytes(bytes: Buffer): string | null {
   if (bytes.byteLength > MAX_FILE_BYTES) return null;
   if (isBinary(bytes)) return null;
   try {
@@ -280,6 +313,75 @@ async function readSideText(cwd: string, oid: string | undefined): Promise<strin
   } catch {
     return null;
   }
+}
+
+/**
+ * Walks the strict `<oid> <type> <size>\n<bytes>\n` records of `cat-file --batch`
+ * by byte offsets. The stream is never decoded as a whole, because one side may
+ * be binary or in another encoding while the other two are valid UTF-8.
+ */
+function parseBatchSides(
+  output: Buffer,
+  requested: readonly string[],
+  texts: Map<string, string | null>,
+): boolean {
+  let cursor = 0;
+  for (const oid of requested) {
+    if (cursor >= output.byteLength) return false;
+    const newline = output.indexOf(0x0a, cursor);
+    if (newline < 0) return false;
+    const header = output.subarray(cursor, newline).toString('utf8');
+    cursor = newline + 1;
+    if (header.endsWith(' missing')) {
+      texts.set(oid, null);
+      continue;
+    }
+    const [echoed, type, sizeText] = header.split(' ');
+    const size = Number(sizeText);
+    if (echoed === undefined || type === undefined || !Number.isSafeInteger(size) || size < 0) {
+      return false;
+    }
+    if (cursor + size > output.byteLength) return false;
+    const bytes = output.subarray(cursor, cursor + size);
+    // Git ends every record with a newline after the object bytes.
+    cursor += size + 1;
+    texts.set(oid, type === 'blob' ? sideTextFromBytes(bytes) : null);
+  }
+  return true;
+}
+
+/**
+ * Side texts of several stages in one `git cat-file --batch` child. Undefined
+ * oids (a missing side, e.g. the base of an add/add) answer null without being
+ * asked for, and a malformed batch stream falls back to one child per oid so a
+ * quirk in git's output can never break a read.
+ */
+async function readSideTexts(
+  cwd: string,
+  oids: readonly (string | undefined)[],
+): Promise<(string | null)[]> {
+  const unique: string[] = [];
+  for (const oid of oids) {
+    if (oid !== undefined && !unique.includes(oid)) unique.push(oid);
+  }
+  if (unique.length === 0) return oids.map(() => null);
+
+  const texts = new Map<string, string | null>();
+  let parsed = false;
+  try {
+    const output = await gitBuffer(cwd, ['cat-file', '--batch'], {
+      input: unique.map((oid) => `${oid}\n`).join(''),
+      noOptionalLocks: true,
+    });
+    parsed = parseBatchSides(output, unique, texts);
+  } catch {
+    parsed = false;
+  }
+  if (!parsed) {
+    const singles = await Promise.all(unique.map((oid) => readSingleSideText(cwd, oid)));
+    unique.forEach((oid, index) => texts.set(oid, singles[index] ?? null));
+  }
+  return oids.map((oid) => (oid === undefined ? null : (texts.get(oid) ?? null)));
 }
 
 interface ConflictState {
@@ -293,15 +395,25 @@ interface ConflictState {
 /**
  * Everything a read, a save and a stage have to agree on: the snapshot the
  * renderer holds, the working file behind it and the marker size of the path.
+ *
+ * `includeMarkerLength` is off for a save, which writes the draft and never
+ * looks at markers, so it saves a `git check-attr` child per write.
  */
-async function readState(cwd: string, taskId: string, filePath: string): Promise<ConflictState> {
+async function readState(
+  cwd: string,
+  taskId: string,
+  filePath: string,
+  options: { includeMarkerLength?: boolean } = {},
+): Promise<ConflictState> {
   // The boundary check comes first and runs before any disk or git access, so a
   // link inside the workspace cannot pull a read or a write outside it.
   const resolvedPath = await resolveInsideWorkspace(cwd, filePath);
   const gitPath = toGitPath(filePath);
   const [indexEntries, markerLength, operation, working] = await Promise.all([
     readIndexEntries(cwd, gitPath),
-    readMarkerLength(cwd, gitPath),
+    options.includeMarkerLength === false
+      ? Promise.resolve(DEFAULT_MARKER_LENGTH)
+      : readMarkerLength(cwd, gitPath),
     detectOperation(cwd),
     readWorkingFile(path.resolve(cwd, filePath), resolvedPath),
   ]);
@@ -421,11 +533,12 @@ export async function readConflict(
   // may already have resolved part of it, and the ids must address what is on
   // screen.
   const blocks: ConflictBlock[] = parseConflictBlocks(text, state.markerLength).blocks;
-  const [currentFileText, incomingFileText, baseFileText] = await Promise.all([
-    readSideText(cwd, currentOid),
-    readSideText(cwd, incomingOid),
-    readSideText(cwd, snapshot.indexEntries.find((entry) => entry.stage === STAGE_BASE)?.oid),
-  ]);
+  const [currentFileText = null, incomingFileText = null, baseFileText = null] =
+    await readSideTexts(cwd, [
+      currentOid,
+      incomingOid,
+      snapshot.indexEntries.find((entry) => entry.stage === STAGE_BASE)?.oid,
+    ]);
 
   return {
     supported: true,
@@ -486,7 +599,7 @@ export async function saveConflict(
   expectedSnapshot: ConflictSnapshotRef,
   content: string,
 ): Promise<ConflictSaveResult> {
-  const state = await readState(cwd, taskId, filePath);
+  const state = await readState(cwd, taskId, filePath, { includeMarkerLength: false });
   assertFresh(expectedSnapshot, state.snapshot);
 
   const bytes = encodeWithBomAndEol(content, state.snapshot.hasBom, state.snapshot.eol);

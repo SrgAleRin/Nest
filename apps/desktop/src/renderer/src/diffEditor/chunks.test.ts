@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Text } from '@codemirror/state';
 import { Chunk } from '@codemirror/merge';
-import { buildChunkOverviewMarks, chunkNavigationState } from './chunks';
+import { buildChunkOverviewMarks, chunkNavigationState, sameDiffChunksInfo } from './chunks';
+import type { DiffChunksSnapshot } from './chunks';
 
 /**
  * Real `Chunk.build` output, not hand-written stubs: the overview strip and the
@@ -144,5 +145,97 @@ describe('chunkNavigationState', () => {
     expect(chunkNavigationState(chunks, 3)).toEqual({ hasPrevious: false, hasNext: true });
     expect(chunkNavigationState(chunks, 17)).toEqual({ hasPrevious: true, hasNext: false });
     expect(chunkNavigationState(chunks, 10)).toEqual({ hasPrevious: true, hasNext: true });
+  });
+});
+
+describe('sameDiffChunksInfo', () => {
+  function snapshot(overrides: Partial<DiffChunksSnapshot> = {}): DiffChunksSnapshot {
+    return {
+      hasPrevious: false,
+      hasNext: true,
+      marks: [
+        { slot: 0, line: 2, add: true, del: false },
+        { slot: 84, line: 8, add: true, del: true },
+      ],
+      chunkCount: 2,
+      ...overrides,
+    };
+  }
+
+  it('treats a missing previous snapshot as different', () => {
+    expect(sameDiffChunksInfo(null, snapshot())).toBe(false);
+  });
+
+  it('treats equal values with fresh marks as the same snapshot', () => {
+    const left = snapshot();
+    const right = snapshot();
+    expect(right.marks).not.toBe(left.marks);
+    expect(right.marks[0]).not.toBe(left.marks[0]);
+    expect(sameDiffChunksInfo(left, right)).toBe(true);
+  });
+
+  it('compares the navigation flags and the chunk count', () => {
+    const base = snapshot();
+    expect(sameDiffChunksInfo(base, snapshot({ hasPrevious: true }))).toBe(false);
+    expect(sameDiffChunksInfo(base, snapshot({ hasNext: false }))).toBe(false);
+    expect(sameDiffChunksInfo(base, snapshot({ chunkCount: 3 }))).toBe(false);
+  });
+
+  it('notices a different number of marks', () => {
+    expect(sameDiffChunksInfo(snapshot(), snapshot({ marks: [] }))).toBe(false);
+    expect(
+      sameDiffChunksInfo(
+        snapshot(),
+        snapshot({ marks: [{ slot: 0, line: 2, add: true, del: false }], chunkCount: 1 }),
+      ),
+    ).toBe(false);
+  });
+
+  it('notices every field of a mark', () => {
+    const base = snapshot();
+    expect(
+      sameDiffChunksInfo(
+        base,
+        snapshot({
+          marks: [
+            { slot: 1, line: 2, add: true, del: false },
+            { slot: 84, line: 8, add: true, del: true },
+          ],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      sameDiffChunksInfo(
+        base,
+        snapshot({
+          marks: [
+            { slot: 0, line: 2, add: true, del: false },
+            { slot: 84, line: 9, add: true, del: true },
+          ],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      sameDiffChunksInfo(
+        base,
+        snapshot({
+          marks: [
+            { slot: 0, line: 2, add: false, del: false },
+            { slot: 84, line: 8, add: true, del: true },
+          ],
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      sameDiffChunksInfo(
+        base,
+        snapshot({
+          marks: [
+            { slot: 0, line: 2, add: true, del: false },
+            { slot: 84, line: 8, add: true, del: false },
+          ],
+        }),
+      ),
+    ).toBe(false);
   });
 });

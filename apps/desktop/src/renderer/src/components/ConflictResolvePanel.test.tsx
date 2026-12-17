@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   parseConflictBlocks,
@@ -108,17 +109,14 @@ function unsupported(reason: 'modify_delete' | 'binary'): ConflictReadResult {
 
 const paths: string[] = [];
 
-/** Seeds the shared store, because the panel renders what it already holds. */
-function renderPanel(result: ConflictReadResult = read(TWO_BLOCKS)): string {
-  const path = `src/server-${paths.length}.ts`;
-  paths.push(path);
-  conflictDrafts.reload('task-a', path, result);
-  return renderToStaticMarkup(
+/** The panel of one path, as the workspace mounts it for that conflict. */
+function panel(path: string, refreshKey = 0): ReactElement {
+  return (
     <ConflictResolvePanel
       client={client}
       taskId="task-a"
       path={path}
-      refreshKey={0}
+      refreshKey={refreshKey}
       sessions={[agent]}
       selectedSessionId={agent.id}
       harnesses={[]}
@@ -128,8 +126,16 @@ function renderPanel(result: ConflictReadResult = read(TWO_BLOCKS)): string {
       onActivateSurface={() => undefined}
       onNotify={() => undefined}
       onGitChanged={() => undefined}
-    />,
+    />
   );
+}
+
+/** Seeds the shared store, because the panel renders what it already holds. */
+function renderPanel(result: ConflictReadResult = read(TWO_BLOCKS)): string {
+  const path = `src/server-${paths.length}.ts`;
+  paths.push(path);
+  conflictDrafts.reload('task-a', path, result);
+  return renderToStaticMarkup(panel(path));
 }
 
 afterEach(() => {
@@ -217,5 +223,59 @@ describe('post-resolution diff review', () => {
     const html = renderPanel(read(RESOLVED));
     expect(html).toContain('data-testid="conflict-review-diff"');
     expect(html).toContain('Side snapshots unavailable for diff comparison.');
+  });
+});
+
+describe('draft state and silent refresh', () => {
+  const RESOLVED = ['start', 'mine 1', 'theirs 2', 'end', ''].join('\n');
+
+  it('keeps an unchanged silent refresh a no-op', () => {
+    const path = 'src/server-idle.ts';
+    paths.push(path);
+    conflictDrafts.reload('task-a', path, read(TWO_BLOCKS));
+    const before = conflictDrafts.get('task-a', path);
+    let emissions = 0;
+    const stop = conflictDrafts.subscribe(() => {
+      emissions += 1;
+    });
+    try {
+      // The panel skips `startRead` for a silent refresh of a loaded path, so
+      // the store sees an idle entry and must not write or notify at all.
+      conflictDrafts.load('task-a', path, read(TWO_BLOCKS));
+    } finally {
+      stop();
+    }
+    expect(conflictDrafts.get('task-a', path)).toBe(before);
+    expect(emissions).toBe(0);
+  });
+
+  it('renders blocks and remaining markers of a clean draft', () => {
+    const path = 'src/server-clean.ts';
+    paths.push(path);
+    conflictDrafts.reload('task-a', path, read(TWO_BLOCKS));
+    const html = renderToStaticMarkup(panel(path));
+    expect(html).toContain('Conflict 1 of 2');
+    expect(html).toContain('data-testid="conflict-block-1"');
+    expect(html).not.toContain('data-testid="conflict-dirty-badge"');
+    // Markers remain, so Mark Resolved waits for the resolution.
+    expect(html).toMatch(/data-testid="conflict-mark-resolved-btn"[^>]*disabled/);
+    expect(html).toContain('The result still contains conflict markers');
+  });
+
+  it('renders a dirty draft without markers and its review comparison at once', () => {
+    const path = 'src/server-dirty.ts';
+    paths.push(path);
+    conflictDrafts.reload('task-a', path, read(TWO_BLOCKS, { current: RESOLVED }));
+    conflictDrafts.edit('task-a', path, RESOLVED);
+    const html = renderToStaticMarkup(panel(path));
+    expect(html).toContain('data-testid="conflict-dirty-badge"');
+    expect(html).toContain('data-testid="conflict-editor-textarea"');
+    expect(html).toContain(RESOLVED);
+    expect(html).toContain('data-testid="conflict-no-blocks"');
+    expect(html).toContain('data-testid="conflict-review-diff"');
+    // The comparison of a dirty draft is rendered on the same pass, no debounce wait.
+    expect(html).toContain('Matches Current');
+    expect(html).not.toMatch(/data-testid="conflict-save-btn"[^>]*disabled/);
+    expect(html).toMatch(/data-testid="conflict-mark-resolved-btn"[^>]*disabled/);
   });
 });

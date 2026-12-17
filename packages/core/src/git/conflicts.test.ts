@@ -12,10 +12,44 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ConflictReadResult, ConflictUnsupportedReason } from '@nest/shared';
 import { createCore, type Core } from '../index.js';
 import { detectOperation } from './conflicts.js';
+
+/**
+ * Every git child the conflict code spawns is recorded here, so a test can
+ * prove a read asked git once (or not at all) instead of trusting the flow.
+ * The wrappers keep the real implementation.
+ */
+const gitCalls = vi.hoisted(() => ({ calls: [] as string[][] }));
+
+vi.mock('./exec.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./exec.js')>();
+  return {
+    ...actual,
+    git: (...args: Parameters<typeof actual.git>) => {
+      gitCalls.calls.push(args[1]);
+      return actual.git(...args);
+    },
+    gitRead: (...args: Parameters<typeof actual.gitRead>) => {
+      gitCalls.calls.push(args[1]);
+      return actual.gitRead(...args);
+    },
+    gitReadOrNull: (...args: Parameters<typeof actual.gitReadOrNull>) => {
+      gitCalls.calls.push(args[1]);
+      return actual.gitReadOrNull(...args);
+    },
+    gitOrNull: (...args: Parameters<typeof actual.gitOrNull>) => {
+      gitCalls.calls.push(args[1]);
+      return actual.gitOrNull(...args);
+    },
+    gitBuffer: (...args: Parameters<typeof actual.gitBuffer>) => {
+      gitCalls.calls.push(args[1]);
+      return actual.gitBuffer(...args);
+    },
+  };
+});
 
 // realpath expands Windows 8.3 names (RUNNER~1) so git output and the task
 // workspace path are the same string.
@@ -58,7 +92,7 @@ function tryGit(cwd: string, args: string[], input?: Buffer | string): string {
   }
 }
 
-function gitWithInput(cwd: string, args: string[], input: string): string {
+function gitWithInput(cwd: string, args: string[], input: string | Buffer): string {
   return execFileSync('git', args, { cwd, input, encoding: 'utf8', windowsHide: true }).trim();
 }
 
@@ -223,9 +257,105 @@ describe('detectOperation', () => {
     git(repo, ['-c', 'core.editor=true', 'rebase', '--continue']);
     expect((await detectOperation(repo)).operation).toBe('other');
   });
+
+  it('resolves the git dir from a nested subdirectory of the repository', async () => {
+    const { repo } = await twoBlockMerge('detect-subdir');
+    const nested = file(repo, 'src');
+    mkdirSync(path.join(nested, 'deep'), { recursive: true });
+
+    // `.git` is in the parent here, so the fast path finds nothing and git has
+    // to answer with `--absolute-git-dir` instead.
+    expect((await detectOperation(nested)).operation).toBe('merge');
+    expect((await detectOperation(path.join(nested, 'deep'))).operation).toBe('merge');
+    expect((await detectOperation(repo)).operation).toBe('merge');
+  });
+
+  it('detects the operation without spawning git for a repo or a linked worktree', async () => {
+    const { repo } = await twoBlockMerge('detect-no-spawn');
+    gitCalls.calls.length = 0;
+    expect((await detectOperation(repo)).operation).toBe('merge');
+    // A plain checkout reads its marker files straight from `.git`.
+    expect(gitCalls.calls).toEqual([]);
+
+    // A linked worktree reads the `gitdir:` line of its `.git` file, so it
+    // spawns nothing either — and still sees its own merge state.
+    const worktree = path.join(tempRoot, 'detect-no-spawn-worktree');
+    git(repo, ['worktree', 'add', '-q', '-b', 'no-spawn-side', worktree, 'main']);
+    write(worktree, 'src/app.txt', 'header\nside one\nmiddle\nside two\nfooter\n');
+    git(worktree, ['add', '-A']);
+    git(worktree, ['commit', '-m', 'side']);
+    tryGit(worktree, ['merge', 'other']);
+    gitCalls.calls.length = 0;
+    expect((await detectOperation(worktree)).operation).toBe('merge');
+    expect(gitCalls.calls).toEqual([]);
+  });
 });
 
 describe('readConflict', () => {
+  it('reads all three sides in one cat-file --batch child', async () => {
+    const { taskId } = await twoBlockMerge('read-batched-sides');
+    gitCalls.calls.length = 0;
+    const result = supported(await core.git.readConflict(taskId, 'src/app.txt'));
+    expect(result.currentFileText).toBe(MERGE_CURRENT);
+    expect(result.incomingFileText).toBe(MERGE_OTHER);
+    expect(result.baseFileText).toBe(MERGE_SEED);
+
+    // Three sides, one child: the reader no longer spawns one `cat-file -p` per
+    // stage.
+    expect(gitCalls.calls.filter((call) => call[0] === 'cat-file')).toEqual([
+      ['cat-file', '--batch'],
+    ]);
+  });
+
+  it('answers null for a binary or oversized side while the other sides decode', async () => {
+    const repo = initRepo('read-batched-binary-side');
+    write(repo, 'seed.txt', 'seed\n');
+    commitAll(repo, 'seed');
+    const baseOid = gitWithInput(repo, ['hash-object', '-w', '--stdin'], Buffer.from([0x00, 0x01]));
+    const currentOid = gitWithInput(repo, ['hash-object', '-w', '--stdin'], 'main version\n');
+    const incomingOid = gitWithInput(repo, ['hash-object', '-w', '--stdin'], 'other version\n');
+    gitWithInput(
+      repo,
+      ['update-index', '--index-info'],
+      `100644 ${baseOid} 1\tnotes.txt\n` +
+        `100644 ${currentOid} 2\tnotes.txt\n` +
+        `100644 ${incomingOid} 3\tnotes.txt\n`,
+    );
+    write(repo, 'notes.txt', '<<<<<<< HEAD\nmain version\n=======\nother version\n>>>>>>> other\n');
+    const taskId = await register(repo);
+
+    const result = supported(await core.git.readConflict(taskId, 'notes.txt'));
+    // The working file and two sides are text; only the binary base is null.
+    expect(result.currentFileText).toBe('main version\n');
+    expect(result.incomingFileText).toBe('other version\n');
+    expect(result.baseFileText).toBeNull();
+    expect(result.blocks).toHaveLength(1);
+  });
+
+  it('answers null for a side above the size limit', async () => {
+    const repo = initRepo('read-batched-large-side');
+    write(repo, 'seed.txt', 'seed\n');
+    commitAll(repo, 'seed');
+    const huge = Buffer.alloc(2 * 1024 * 1024 + 1, 0x61);
+    const baseOid = gitWithInput(repo, ['hash-object', '-w', '--stdin'], huge);
+    const currentOid = gitWithInput(repo, ['hash-object', '-w', '--stdin'], 'main version\n');
+    const incomingOid = gitWithInput(repo, ['hash-object', '-w', '--stdin'], 'other version\n');
+    gitWithInput(
+      repo,
+      ['update-index', '--index-info'],
+      `100644 ${baseOid} 1\tnotes.txt\n` +
+        `100644 ${currentOid} 2\tnotes.txt\n` +
+        `100644 ${incomingOid} 3\tnotes.txt\n`,
+    );
+    write(repo, 'notes.txt', '<<<<<<< HEAD\nmain version\n=======\nother version\n>>>>>>> other\n');
+    const taskId = await register(repo);
+
+    const result = supported(await core.git.readConflict(taskId, 'notes.txt'));
+    expect(result.currentFileText).toBe('main version\n');
+    expect(result.incomingFileText).toBe('other version\n');
+    expect(result.baseFileText).toBeNull();
+  });
+
   it('reads several diff3 blocks with base, current and incoming sides', async () => {
     const { repo, taskId } = await twoBlockMerge('read-diff3', 'diff3');
     const result = supported(await core.git.readConflict(taskId, 'src/app.txt'));

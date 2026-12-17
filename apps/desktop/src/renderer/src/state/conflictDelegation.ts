@@ -86,11 +86,21 @@ export function liveBlockSelection(
   selected: readonly string[],
   markerLength?: number,
 ): string[] {
-  const blocks = new Map(
-    parseConflictBlocks(draftText, markerLength).blocks.map((block) => [block.id, block]),
-  );
+  return liveBlockSelectionIn(parseConflictBlocks(draftText, markerLength).blocks, selected);
+}
+
+/**
+ * The same selection from blocks that were already parsed, so a keystroke that
+ * has the parsed draft at hand does not parse it again.
+ */
+export function liveBlockSelectionIn(
+  blocks: readonly ConflictBlock[],
+  selected: readonly string[],
+): string[] {
+  if (selected.length === 0) return [];
+  const byId = new Map(blocks.map((block) => [block.id, block]));
   return selected.filter((id) => {
-    const block = blocks.get(id);
+    const block = byId.get(id);
     return block !== undefined && selectableBlock(block);
   });
 }
@@ -123,9 +133,29 @@ export function delegationBlocksForSelection(
   markerLength?: number,
   contextLines: number = DELEGATION_CONTEXT_LINES,
 ): ConflictDelegateBlock[] {
+  if (selectedBlockIds.length === 0) return [];
+  return delegationBlocksForBlocks(
+    text,
+    parseConflictBlocks(text, markerLength).blocks,
+    selectedBlockIds,
+    contextLines,
+  );
+}
+
+/**
+ * The same list from blocks that were already parsed: the panel keeps one parse
+ * of the draft and picks the delegated blocks out of it.
+ */
+export function delegationBlocksForBlocks(
+  text: string,
+  blocks: readonly ConflictBlock[],
+  selectedBlockIds: readonly string[],
+  contextLines: number = DELEGATION_CONTEXT_LINES,
+): ConflictDelegateBlock[] {
+  if (selectedBlockIds.length === 0) return [];
   const wanted = new Set(selectedBlockIds);
-  return parseConflictBlocks(text, markerLength)
-    .blocks.filter((block) => wanted.has(block.id) && selectableBlock(block))
+  return blocks
+    .filter((block) => wanted.has(block.id) && selectableBlock(block))
     .map((block) => delegationBlockFor(text, block, contextLines));
 }
 

@@ -443,20 +443,51 @@ export class GitService {
    * otherwise diff against itself, so HEAD is used and labelled instead.
    */
   private async resolveDiffBase(cwd: string, task: Task): Promise<string> {
-    if (!(await hasHead(cwd))) {
+    // Only the four inputs the origin resolution needs: no `git remote -v`, no
+    // worktree/subject columns, and one `origin/HEAD` read for the whole call.
+    const [headSha, currentRaw, originHead, refsRaw] = await Promise.all([
+      gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']),
+      gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']),
+      readOriginHead(cwd),
+      gitReadOrNull(cwd, [
+        'for-each-ref',
+        '--format=%(refname)%00%(upstream:short)',
+        'refs/heads',
+        'refs/remotes',
+      ]),
+    ]);
+    if (!headSha) {
       throw new NestError(
         'no_head',
         'Nothing is committed yet, so there is no base to compare against',
       );
     }
-    const branches = await this.branches(task.id);
-    const origin = await this.resolveTaskBranchOrigin(
-      cwd,
-      task,
-      branches,
-      await readOriginHead(cwd),
-    );
-    return !origin.base || origin.base === branches.current ? 'HEAD' : origin.base;
+    const current = currentRaw?.trim() || null;
+    const local: string[] = [];
+    const remote: string[] = [];
+    let currentUpstream: string | null = null;
+    for (const line of (refsRaw ?? '').split('\n')) {
+      if (!line) continue;
+      const [refname = '', upstream = ''] = line.split('\0');
+      if (refname.startsWith('refs/heads/')) {
+        const name = refname.slice('refs/heads/'.length);
+        local.push(name);
+        if (name === current && upstream) currentUpstream = upstream;
+      } else if (refname.startsWith('refs/remotes/')) {
+        const name = refname.slice('refs/remotes/'.length);
+        if (name && !name.endsWith('/HEAD')) remote.push(name);
+      }
+    }
+    const origin = await resolveBranchOrigin(cwd, {
+      branch: current,
+      local,
+      remote,
+      upstream: currentUpstream,
+      taskBaseRef: task.baseRef,
+      projectBaseRef: projectDefaultBaseRef(this.db, task.projectId),
+      originHead,
+    });
+    return !origin.base || origin.base === current ? 'HEAD' : origin.base;
   }
 
   async stage(taskId: string, paths: string[]): Promise<GitStatus> {
@@ -968,17 +999,6 @@ export class GitService {
    * remote mirror. Returns `{ base: null, source: 'default' }` when the
    * repository has no commit yet.
    */
-  private async resolveBranchDiffBase(
-    cwd: string,
-    task: Task,
-    branches: GitBranches,
-    originHead: string | null,
-  ): Promise<BranchOrigin> {
-    if (branches.unborn) return { base: null, source: 'default' };
-    return this.resolveTaskBranchOrigin(cwd, task, branches, originHead);
-  }
-
-  /** Resolves the branch diff base from the task base and git. */
   private resolveTaskBranchOrigin(
     cwd: string,
     task: Task,
@@ -1012,8 +1032,10 @@ export class GitService {
     const cwd = task.workspacePath;
     const branches = await this.branches(taskId);
     const headLabel = branches.current ?? 'HEAD';
-    const originHead = await readOriginHead(cwd);
-    const resolved = await this.resolveBranchDiffBase(cwd, task, branches, originHead);
+    // `branches` already resolved the origin from the same `origin/HEAD` read.
+    const resolved: BranchOrigin = branches.unborn
+      ? { base: null, source: 'default' }
+      : branches.branchOrigin;
     const resolvedBaseName = resolved.base;
     const base = await this.resolveBranchDiffRequestBase(cwd, request.base, resolvedBaseName);
     const baseSource: BaseRefSource = request.base ? 'explicit' : resolved.source;
@@ -1509,10 +1531,13 @@ export class GitService {
     const target = assertRef(onto, 'branch');
 
     return this.mutations.run(cwd, async () => {
-      await assertSequenceReady(cwd, options);
+      const readyBranch = await assertSequenceReady(cwd, options);
       // A rebase rewrites the branch the checkout is on, so a detached HEAD has
       // nothing to rewrite and no branch to move afterwards.
-      const currentBranch = await gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+      const currentBranch =
+        readyBranch === undefined
+          ? await gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD'])
+          : readyBranch;
       if (!currentBranch) {
         throw new NestError(
           'detached_head',
@@ -1568,10 +1593,13 @@ export class GitService {
     const target = assertRef(branch, 'branch');
 
     return this.mutations.run(cwd, async () => {
-      await assertSequenceReady(cwd, options);
+      const readyBranch = await assertSequenceReady(cwd, options);
       // A merge commits on the current branch, so a detached HEAD has nowhere
       // to put the result.
-      const currentBranch = await gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+      const currentBranch =
+        readyBranch === undefined
+          ? await gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD'])
+          : readyBranch;
       if (!currentBranch) {
         throw new NestError(
           'detached_head',
@@ -2872,7 +2900,11 @@ async function readOperationState(cwd: string): Promise<GitOperationState> {
  * halfway done. An operation of its own would be concatenated onto an unfinished
  * series, and a dirty tree would mix unrelated edits into the replayed patches.
  */
-async function assertSequenceReady(cwd: string, options: SequenceOptions): Promise<void> {
+async function assertSequenceReady(
+  cwd: string,
+  options: SequenceOptions,
+): Promise<string | null | undefined> {
+  let branch: string | null | undefined;
   if (options.expectedHead !== undefined) {
     const head = await resolveHead(cwd);
     if (head !== options.expectedHead) {
@@ -2883,7 +2915,7 @@ async function assertSequenceReady(cwd: string, options: SequenceOptions): Promi
     }
   }
   if (options.expectedBranch !== undefined) {
-    const branch = await gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+    branch = await gitReadOrNull(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
     if (branch !== options.expectedBranch) {
       throw new NestError(
         'stale_head',
@@ -2892,6 +2924,9 @@ async function assertSequenceReady(cwd: string, options: SequenceOptions): Promi
     }
   }
   await assertSwitchReady(cwd);
+  // `undefined` means the branch was never read, so a caller that needs it
+  // still has to ask; `null` is a detached HEAD and stays a real answer.
+  return branch;
 }
 
 /**
@@ -3234,6 +3269,15 @@ async function readStatusWithCounts(cwd: string): Promise<GitStatus> {
 }
 
 /**
+ * `mergedIntoBase` answers already computed, keyed by
+ * `<cwd>\0<headSha>\0<baseSha>`. Both commits are part of the key, so a new
+ * commit on the branch or a moved base ref misses the cache. Bounded, evicting
+ * the oldest entry: a long session polls many worktrees.
+ */
+const MERGED_INTO_BASE_CACHE_LIMIT = 128;
+const mergedIntoBaseCache = new Map<string, boolean>();
+
+/**
  * `mergedIntoBase` for one status read. Only a worktree task with a known base
  * and a commit of its own can be merged, and a base the repository no longer
  * resolves is not a reason to fail the status: the flag stays `false`.
@@ -3265,11 +3309,25 @@ async function isMergedIntoBase(cwd: string, baseRef: string): Promise<boolean> 
     gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]),
   ]);
   if (!headSha || !baseSha || headSha === baseSha) return false;
+  // A status poll asks this on every refresh, and the answer only changes when
+  // one of the two commits does, so the two expensive commands below are cached
+  // by the triple they were computed from.
+  const key = `${cwd}\u0000${headSha}\u0000${baseSha}`;
+  const cached = mergedIntoBaseCache.get(key);
+  if (cached !== undefined) return cached;
+  const remember = (value: boolean): boolean => {
+    if (mergedIntoBaseCache.size >= MERGED_INTO_BASE_CACHE_LIMIT) {
+      const oldest = mergedIntoBaseCache.keys().next();
+      if (!oldest.done) mergedIntoBaseCache.delete(oldest.value);
+    }
+    mergedIntoBaseCache.set(key, value);
+    return value;
+  };
   try {
     // Exit code 0 means HEAD is an ancestor of the base; 1 means it is not.
     await gitRead(cwd, ['merge-base', '--is-ancestor', headSha, baseSha]);
   } catch {
-    return false;
+    return remember(false);
   }
   // Exclude untouched worktrees left behind on an earlier commit of baseRef:
   // walking `--first-parent` from baseRef stops at HEAD's parents (`HEAD^@`)
@@ -3283,7 +3341,7 @@ async function isMergedIntoBase(cwd: string, baseRef: string): Promise<boolean> 
   ]);
   if (firstParent === null) return false;
   const onBaseLine = firstParent.split(/\r?\n/).includes(headSha);
-  return !onBaseLine;
+  return remember(!onBaseLine);
 }
 
 /**

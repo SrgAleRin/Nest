@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { subscribe, type AsyncSubscription } from '@parcel/watcher';
 import { gitDir } from '@nest/core';
 import type { NestEvent, Task } from '@nest/shared';
@@ -45,6 +47,9 @@ const GIT_DIR_IGNORE = [
   '**/*.lock',
   '**/fsmonitor--daemon/**',
   '**/worktrees/*/logs/**',
+  '**/worktrees/*/objects/**',
+  '**/worktrees/*/lfs/**',
+  '**/worktrees/*/fsmonitor--daemon/**',
 ];
 
 /**
@@ -52,6 +57,52 @@ const GIT_DIR_IGNORE = [
  * first segment counts: a branch named `refs/heads/logs` is a real change.
  */
 const GIT_DIR_NOISE_SEGMENTS = ['objects', 'logs', 'lfs', 'fsmonitor--daemon'];
+
+/** Transient files that never change operation markers or `HEAD`/`index`/`refs/`. */
+const GIT_DIR_NOISE_FILES = new Set([
+  'auto_merge',
+  'commit_editmsg',
+  'merge_msg',
+  'orig_head',
+  'fetch_head',
+  'rebase_head',
+]);
+
+/** Rebase bookkeeping files; the operation itself is the `rebase-*` directory. */
+const REBASE_NOISE_SUBFILES = new Set([
+  'msgnum',
+  'end',
+  'done',
+  'patch',
+  'author-script',
+  'message',
+  'message-squash',
+  'rewritten-list',
+  'rewritten-pending',
+  'git-rebase-todo.backup',
+  'dropped',
+  'quiet',
+  'verbose',
+  'no-reschedule-failed-exec',
+  'drop_redundant_commits',
+  'amend',
+  'current-fixups',
+  'gpg_sign_opt',
+  'strategy',
+  'strategy_opts',
+  'allow_rerere_autoupdate',
+  'signoff',
+]);
+
+/** Git dir entries that are shared by every linked worktree of the repository. */
+const SHARED_GIT_DIR_ROOTS = new Set([
+  'refs',
+  'packed-refs',
+  'info',
+  'config',
+  'shallow',
+  'commondir',
+]);
 
 /** `C:/repo/.git` style paths start with a drive letter, POSIX ones with `/`. */
 function isAbsolutePath(path: string): boolean {
@@ -75,9 +126,73 @@ function isNoiseBelowGitDir(relative: string): boolean {
     .map((segment) => segment.toLowerCase());
   const [first] = segments;
   if (!first) return false;
+  if (first === 'worktrees' && segments.length >= 3) {
+    return isNoiseBelowGitDir(segments.slice(2).join('/'));
+  }
   if (GIT_DIR_NOISE_SEGMENTS.includes(first)) return true;
-  // Per-worktree logs: `worktrees/<name>/logs/HEAD`.
-  return first === 'worktrees' && segments[2] === 'logs';
+  if (segments.length === 1 && GIT_DIR_NOISE_FILES.has(first)) return true;
+  return (
+    (first === 'rebase-merge' || first === 'rebase-apply') &&
+    segments.length >= 2 &&
+    REBASE_NOISE_SUBFILES.has(segments[1]!)
+  );
+}
+
+/** Worktree metadata directory name from a linked worktree's `.git` pointer file. */
+async function readWorktreeDirName(workspacePath: string): Promise<string | null> {
+  try {
+    const raw = await readFile(path.join(workspacePath, '.git'), 'utf8');
+    const match = /^gitdir:\s*(.+?)\s*$/im.exec(raw);
+    if (!match) return null;
+    const pointer = match[1]!.replace(/\\/g, '/');
+    const marker = '/worktrees/';
+    const index = pointer.toLowerCase().lastIndexOf(marker);
+    if (index < 0) return null;
+    const name = pointer
+      .slice(index + marker.length)
+      .split('/')[0]
+      ?.trim()
+      .toLowerCase();
+    return name || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Picks the tasks a git dir event belongs to, so a rebase or stage in one
+ * worktree does not reload the checkout and every other worktree. Unmapped
+ * worktree names and shared refs fall back to every task of the project.
+ */
+export function routeGitDirEventTasks(
+  eventPath: string,
+  gitDirPath: string,
+  target: {
+    taskIds: readonly string[];
+    checkoutTaskIds?: readonly string[];
+    worktreeTaskIdsByDir?: ReadonlyMap<string, string>;
+  },
+): readonly string[] {
+  const normalizedPath = eventPath.replace(/\\/g, '/');
+  const root = gitDirPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const relative = isAbsolutePath(normalizedPath)
+    ? pathBelowRoot(normalizedPath, root)
+    : normalizedPath;
+  if (relative === null) return target.taskIds;
+  const segments = relative.split('/').filter(Boolean);
+  const [first] = segments;
+  if (!first) return target.taskIds;
+  const lowerFirst = first.toLowerCase();
+  if (lowerFirst === 'worktrees') {
+    const wtName = segments[1]?.toLowerCase();
+    if (wtName && target.worktreeTaskIdsByDir?.has(wtName)) {
+      return [target.worktreeTaskIdsByDir.get(wtName)!];
+    }
+    return target.taskIds;
+  }
+  if (SHARED_GIT_DIR_ROOTS.has(lowerFirst)) return target.taskIds;
+  if (target.checkoutTaskIds && target.checkoutTaskIds.length > 0) return target.checkoutTaskIds;
+  return target.taskIds;
 }
 
 /**
@@ -140,12 +255,16 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | und
 interface Target {
   dir: string;
   taskIds: string[];
+  checkoutTaskIds?: string[];
+  worktreeTaskIdsByDir?: Map<string, string>;
   subscription: AsyncSubscription | null;
 }
 
 interface DesiredTarget {
   dir: string;
   taskIds: string[];
+  checkoutTaskIds?: string[];
+  worktreeTaskIdsByDir?: Map<string, string>;
 }
 
 /**
@@ -158,6 +277,8 @@ export class WorkspaceWatcher {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly pendingEventCounts = new Map<string, number>();
   private readonly gitDirs = new Map<string, Promise<string | null>>();
+  /** Linked worktree metadata directory name per task id and workspace path. */
+  private readonly worktreeNames = new Map<string, string | null>();
   /**
    * Task ids whose workspace is being removed. A removal runs git and then a
    * fallback `rm`, and the row disappears only at the end, so a `sync` that
@@ -248,6 +369,7 @@ export class WorkspaceWatcher {
     const targets = [...this.targets.values()];
     this.targets.clear();
     this.gitDirs.clear();
+    this.worktreeNames.clear();
     await Promise.all(targets.map((target) => this.unsubscribe(target.subscription)));
   }
 
@@ -276,6 +398,12 @@ export class WorkspaceWatcher {
       byProject.set(task.projectId, list);
     }
     const activeRepos = new Set<string>();
+    const liveWorktreeKeys = new Set<string>();
+    for (const task of tasks) {
+      if (task.kind !== 'checkout') {
+        liveWorktreeKeys.add(`${task.id}\0${task.workspacePath}`);
+      }
+    }
     await Promise.all(
       [...byProject].map(async ([projectId, projectTasks]) => {
         const repoPath = projectTasks.find((task) => task.kind === 'checkout')?.workspacePath;
@@ -283,12 +411,33 @@ export class WorkspaceWatcher {
         activeRepos.add(repoPath);
         const resolved = await this.gitDirFor(repoPath);
         if (!resolved) return;
+        const worktreeTaskIdsByDir = new Map<string, string>();
+        await Promise.all(
+          projectTasks
+            .filter((task) => task.kind !== 'checkout')
+            .map(async (task) => {
+              const cacheKey = `${task.id}\0${task.workspacePath}`;
+              let dirName = this.worktreeNames.get(cacheKey);
+              if (dirName === undefined) {
+                dirName = await readWorktreeDirName(task.workspacePath);
+                this.worktreeNames.set(cacheKey, dirName);
+              }
+              if (dirName) worktreeTaskIdsByDir.set(dirName, task.id);
+            }),
+        );
         desired.set(`git:${projectId}`, {
           dir: resolved,
           taskIds: projectTasks.map((task) => task.id),
+          checkoutTaskIds: projectTasks
+            .filter((task) => task.kind === 'checkout')
+            .map((task) => task.id),
+          worktreeTaskIdsByDir,
         });
       }),
     );
+    for (const key of [...this.worktreeNames.keys()]) {
+      if (!liveWorktreeKeys.has(key)) this.worktreeNames.delete(key);
+    }
 
     // A removed project would otherwise keep its resolved git dir forever; a
     // project re-added at the same path must resolve again instead of reusing
@@ -301,6 +450,8 @@ export class WorkspaceWatcher {
       const next = desired.get(key);
       if (next && next.dir === target.dir) {
         target.taskIds = next.taskIds;
+        target.checkoutTaskIds = next.checkoutTaskIds;
+        target.worktreeTaskIdsByDir = next.worktreeTaskIdsByDir;
         desired.delete(key);
         continue;
       }
@@ -311,7 +462,13 @@ export class WorkspaceWatcher {
     for (const [key, target] of desired) {
       if (this.closed) return;
       const isGitDir = key.startsWith('git:');
-      const entry: Target = { dir: target.dir, taskIds: target.taskIds, subscription: null };
+      const entry: Target = {
+        dir: target.dir,
+        taskIds: target.taskIds,
+        checkoutTaskIds: target.checkoutTaskIds,
+        worktreeTaskIdsByDir: target.worktreeTaskIdsByDir,
+        subscription: null,
+      };
       let subscription: AsyncSubscription;
       try {
         const subscribing = subscribe(
@@ -320,11 +477,18 @@ export class WorkspaceWatcher {
             if (error || this.closed || events.length === 0) return;
             // Only events that change what the UI shows count towards a burst:
             // a hundred object writes plus one `HEAD` update is a single edit.
-            const relevantCount = isGitDir
-              ? events.filter((event) => !isIgnoredGitDirEvent(event.path, entry.dir)).length
-              : events.length;
-            if (relevantCount === 0) return;
-            for (const taskId of entry.taskIds) this.schedule(taskId, relevantCount);
+            if (!isGitDir) {
+              for (const taskId of entry.taskIds) this.schedule(taskId, events.length);
+              return;
+            }
+            const counts = new Map<string, number>();
+            for (const event of events) {
+              if (isIgnoredGitDirEvent(event.path, entry.dir)) continue;
+              for (const taskId of routeGitDirEventTasks(event.path, entry.dir, entry)) {
+                counts.set(taskId, (counts.get(taskId) ?? 0) + 1);
+              }
+            }
+            for (const [taskId, count] of counts) this.schedule(taskId, count);
           },
           { ignore: isGitDir ? GIT_DIR_IGNORE : WORKSPACE_IGNORE },
         );

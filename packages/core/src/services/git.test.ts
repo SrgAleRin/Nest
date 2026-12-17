@@ -169,6 +169,42 @@ describe('mergedIntoBase', () => {
     expect(status.mergedIntoBase).toBe(false);
     expect((await core!.git.statusWithCounts(task.id)).mergedIntoBase).toBe(false);
   });
+
+  it('does not ask git again while HEAD and the base commit are unchanged', async () => {
+    const task = await core!.tasks.create({
+      projectId,
+      title: 'Cached merge state',
+      baseRef: 'main',
+    });
+    writeFileSync(path.join(task.workspacePath, 'cached.txt'), 'cached\n', 'utf8');
+    commit(task.workspacePath, 'cached');
+
+    // Only the two commands the cache is about are counted: the `--first-parent`
+    // walk this flag needs and `merge-base --is-ancestor`.
+    const probes = (): number =>
+      spawned.calls.filter(
+        (call) =>
+          (call[0] === 'merge-base' && call[1] === '--is-ancestor') ||
+          (call[0] === 'rev-list' && call.includes('--not')),
+      ).length;
+
+    expect((await core!.git.status(task.id)).mergedIntoBase).toBe(false);
+    const afterFirst = probes();
+    expect(afterFirst).toBeGreaterThanOrEqual(2);
+
+    // Same HEAD and same base ref: the answer is cached, so neither probe runs
+    // again for another status or a status with counts.
+    expect((await core!.git.status(task.id)).mergedIntoBase).toBe(false);
+    expect((await core!.git.statusWithCounts(task.id)).mergedIntoBase).toBe(false);
+    expect(probes()).toBe(afterFirst);
+
+    // A new commit on the branch changes HEAD, so the probes run once more and
+    // the fresh answer is false again.
+    writeFileSync(path.join(task.workspacePath, 'cached-2.txt'), 'more\n', 'utf8');
+    commit(task.workspacePath, 'more');
+    expect((await core!.git.status(task.id)).mergedIntoBase).toBe(false);
+    expect(probes()).toBeGreaterThan(afterFirst);
+  });
 });
 
 describe('a removal in flight', () => {
@@ -1028,5 +1064,37 @@ describe('branchDiffSearch', () => {
       ],
       truncated: false,
     });
+  });
+});
+
+/** Counts of the spawns a base or branch diff resolution must not repeat. */
+const originHeadReads = (): number =>
+  spawned.calls.filter(
+    (call) => call[0] === 'symbolic-ref' && call.includes('refs/remotes/origin/HEAD'),
+  ).length;
+
+describe('base resolution spawn budget', () => {
+  it('diffs against the task base without listing remotes or rereading origin/HEAD', async () => {
+    const box = await pushedSandbox('diff-base-spawns');
+    git(['remote', 'set-head', 'origin', '-a'], box.repo);
+    spawned.calls.length = 0;
+
+    const diff = await core!.git.diff(box.taskId, { mode: 'base', path: 'base.txt' });
+
+    expect(diff.descriptor.mode).toBe('base');
+    expect(spawned.calls.some((call) => call[0] === 'remote')).toBe(false);
+    expect(originHeadReads()).toBeLessThanOrEqual(1);
+  });
+
+  it('summarises the branch diff with a single origin/HEAD read', async () => {
+    const box = await pushedSandbox('branch-diff-summary-spawns');
+    git(['remote', 'set-head', 'origin', '-a'], box.repo);
+    spawned.calls.length = 0;
+
+    const summary = await core!.git.branchDiffSummary(box.taskId);
+
+    expect(summary.headLabel).toBe('main');
+    expect(summary.base).toBe('main');
+    expect(originHeadReads()).toBeLessThanOrEqual(1);
   });
 });

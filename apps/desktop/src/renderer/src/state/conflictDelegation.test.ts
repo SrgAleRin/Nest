@@ -3,12 +3,14 @@ import { parseConflictBlocks, type Session } from '@nest/shared';
 import {
   DELEGATION_CONTEXT_LINES,
   delegationBlockFor,
+  delegationBlocksForBlocks,
   delegationBlocksForSelection,
   delegationFailureMessage,
   delegationPrompt,
   delegationSentNotice,
   eligibleDelegationSessions,
   liveBlockSelection,
+  liveBlockSelectionIn,
   pickDelegationSession,
   selectableBlock,
   toggledBlockSelection,
@@ -144,6 +146,18 @@ describe('conflict delegation', () => {
       expect(nested !== undefined && selectableBlock(nested)).toBe(false);
       // An ambiguous block cannot be delegated: the user has to finish it.
       expect(liveBlockSelection(NESTED, ['block-0'])).toEqual([]);
+    });
+
+    it('gives the same selection and blocks from an already parsed draft', () => {
+      const parsed = parseConflictBlocks(TWO_BLOCKS).blocks;
+      expect(liveBlockSelectionIn(parsed, ['block-0', 'block-9'])).toEqual(
+        liveBlockSelection(TWO_BLOCKS, ['block-0', 'block-9']),
+      );
+      expect(liveBlockSelectionIn(parsed, [])).toEqual([]);
+      expect(delegationBlocksForBlocks(TWO_BLOCKS, parsed, ['block-1'])).toEqual(
+        delegationBlocksForSelection(TWO_BLOCKS, ['block-1']),
+      );
+      expect(delegationBlocksForBlocks(TWO_BLOCKS, parsed, [])).toEqual([]);
     });
   });
 

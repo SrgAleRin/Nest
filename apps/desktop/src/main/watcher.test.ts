@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isIgnoredGitDirEvent, WorkspaceWatcher } from './watcher';
+import { isIgnoredGitDirEvent, routeGitDirEventTasks, WorkspaceWatcher } from './watcher';
 import type { Task } from '@nest/shared';
 
 // The watcher must be testable without a real filesystem or git: both the
@@ -211,7 +211,38 @@ describe('isIgnoredGitDirEvent', () => {
     expect(isIgnoredGitDirEvent('/repo/.git/index', '/repo/.git')).toBe(false);
     expect(isIgnoredGitDirEvent('/repo/.git/refs/heads/main', '/repo/.git')).toBe(false);
     expect(isIgnoredGitDirEvent('/repo/.git/MERGE_HEAD', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/CHERRY_PICK_HEAD', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/REVERT_HEAD', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/rebase-merge/stopped-sha', '/repo/.git')).toBe(false);
     expect(isIgnoredGitDirEvent('/repo/.git/worktrees/feature/HEAD', '/repo/.git')).toBe(false);
+    expect(isIgnoredGitDirEvent('/repo/.git/worktrees/feature/index', '/repo/.git')).toBe(false);
+  });
+
+  it('ignores rebase bookkeeping and transient files', () => {
+    expect(isIgnoredGitDirEvent('/repo/.git/rebase-merge/msgnum', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/rebase-merge/patch', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/rebase-merge/done', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/rebase-apply/msgnum', '/repo/.git')).toBe(true);
+    expect(
+      isIgnoredGitDirEvent('/repo/.git/worktrees/feature/rebase-merge/msgnum', '/repo/.git'),
+    ).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/AUTO_MERGE', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/COMMIT_EDITMSG', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/ORIG_HEAD', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/REBASE_HEAD', '/repo/.git')).toBe(true);
+    expect(isIgnoredGitDirEvent('/repo/.git/worktrees/feature/ORIG_HEAD', '/repo/.git')).toBe(true);
+  });
+
+  it('ignores per-worktree object and fsmonitor churn', () => {
+    expect(isIgnoredGitDirEvent('/repo/.git/worktrees/feature/objects/ab/cdef', '/repo/.git')).toBe(
+      true,
+    );
+    expect(isIgnoredGitDirEvent('/repo/.git/worktrees/feature/lfs/objects/aa', '/repo/.git')).toBe(
+      true,
+    );
+    expect(
+      isIgnoredGitDirEvent('/repo/.git/worktrees/feature/fsmonitor--daemon/cookie', '/repo/.git'),
+    ).toBe(true);
   });
 
   it('handles Windows backslash paths', () => {
@@ -239,6 +270,66 @@ describe('isIgnoredGitDirEvent', () => {
   it('ignores a path outside the watched git dir', () => {
     expect(isIgnoredGitDirEvent('/other/repo/.git/objects/ab', '/repo/.git')).toBe(false);
     expect(isIgnoredGitDirEvent('', '/repo/.git')).toBe(false);
+  });
+});
+
+describe('routeGitDirEventTasks', () => {
+  const target = {
+    taskIds: ['task-checkout', 'task-wt-a', 'task-wt-b'],
+    checkoutTaskIds: ['task-checkout'],
+    worktreeTaskIdsByDir: new Map([
+      ['wt-a', 'task-wt-a'],
+      ['wt-b', 'task-wt-b'],
+    ]),
+  };
+
+  it('routes a mapped worktree event only to its task', () => {
+    expect(routeGitDirEventTasks('/repo/.git/worktrees/wt-a/index', '/repo/.git', target)).toEqual([
+      'task-wt-a',
+    ]);
+    expect(
+      routeGitDirEventTasks(
+        '/repo/.git/worktrees/wt-b/rebase-merge/stopped-sha',
+        '/repo/.git',
+        target,
+      ),
+    ).toEqual(['task-wt-b']);
+  });
+
+  it('routes root checkout state only to the checkout task', () => {
+    expect(routeGitDirEventTasks('/repo/.git/HEAD', '/repo/.git', target)).toEqual([
+      'task-checkout',
+    ]);
+    expect(routeGitDirEventTasks('/repo/.git/index', '/repo/.git', target)).toEqual([
+      'task-checkout',
+    ]);
+    expect(
+      routeGitDirEventTasks('/repo/.git/rebase-merge/stopped-sha', '/repo/.git', target),
+    ).toEqual(['task-checkout']);
+  });
+
+  it('routes shared refs to every task', () => {
+    expect(routeGitDirEventTasks('/repo/.git/refs/heads/main', '/repo/.git', target)).toEqual(
+      target.taskIds,
+    );
+    expect(routeGitDirEventTasks('/repo/.git/packed-refs', '/repo/.git', target)).toEqual(
+      target.taskIds,
+    );
+    expect(routeGitDirEventTasks('/repo/.git/config', '/repo/.git', target)).toEqual(
+      target.taskIds,
+    );
+  });
+
+  it('falls back to every task for an unknown worktree name', () => {
+    expect(
+      routeGitDirEventTasks('/repo/.git/worktrees/unknown/HEAD', '/repo/.git', target),
+    ).toEqual(target.taskIds);
+  });
+
+  it('falls back to every task without checkout routing metadata', () => {
+    expect(
+      routeGitDirEventTasks('/repo/.git/HEAD', '/repo/.git', { taskIds: ['task-1', 'task-2'] }),
+    ).toEqual(['task-1', 'task-2']);
   });
 });
 
@@ -310,6 +401,9 @@ describe('WorkspaceWatcher debounce', () => {
         '**/*.lock',
         '**/fsmonitor--daemon/**',
         '**/worktrees/*/logs/**',
+        '**/worktrees/*/objects/**',
+        '**/worktrees/*/lfs/**',
+        '**/worktrees/*/fsmonitor--daemon/**',
       ]),
     );
 

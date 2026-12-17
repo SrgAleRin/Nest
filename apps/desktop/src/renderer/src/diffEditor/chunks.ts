@@ -31,6 +31,20 @@ export interface DiffNavigationState {
   hasNext: boolean;
 }
 
+/**
+ * Everything the overview strip and the change buttons need from one update.
+ *
+ * The editor publishes this on every transaction; the panels use
+ * `sameDiffChunksInfo` to skip a re-render when only the cursor moved inside a
+ * chunk and nothing the strip draws has changed.
+ */
+export interface DiffChunksSnapshot {
+  hasPrevious: boolean;
+  hasNext: boolean;
+  marks: DiffOverviewMark[];
+  chunkCount: number;
+}
+
 /** Nothing to jump to: the start state of an editor with no changes. */
 export const EMPTY_NAVIGATION: DiffNavigationState = Object.freeze({
   hasPrevious: false,
@@ -111,4 +125,36 @@ export function chunkNavigationState(
     hasPrevious: chunks.some((chunk) => chunk.fromB < cursorPos),
     hasNext: chunks.some((chunk) => chunk.fromB > cursorPos),
   };
+}
+
+/**
+ * Whether two snapshots would draw the same strip and the same enabled state
+ * for the change buttons, so a publication of the second one is redundant.
+ *
+ * Marks are compared field by field rather than by reference: the editor
+ * builds a fresh array on every transaction, and only its contents say whether
+ * the strip actually moved.
+ */
+export function sameDiffChunksInfo(
+  left: DiffChunksSnapshot | null,
+  right: DiffChunksSnapshot,
+): boolean {
+  if (left === null) return false;
+  if (
+    left.hasPrevious !== right.hasPrevious ||
+    left.hasNext !== right.hasNext ||
+    left.chunkCount !== right.chunkCount ||
+    left.marks.length !== right.marks.length
+  ) {
+    return false;
+  }
+  for (let index = 0; index < left.marks.length; index += 1) {
+    const a = left.marks[index];
+    const b = right.marks[index];
+    if (a === undefined || b === undefined) return false;
+    if (a.slot !== b.slot || a.line !== b.line || a.add !== b.add || a.del !== b.del) {
+      return false;
+    }
+  }
+  return true;
 }
