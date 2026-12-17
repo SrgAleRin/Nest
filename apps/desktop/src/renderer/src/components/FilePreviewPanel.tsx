@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
 import type { FileBlameRange, FileContent, NestClient, Session } from '@nest/shared';
@@ -6,11 +15,20 @@ import { ErrorState } from '@nest/ui';
 import type { ThemedToken } from 'shiki/core';
 import { highlightLines, tokenStyle } from '../highlight';
 import type { Notify } from '../hooks/useAppBootstrap';
+import {
+  formatMatchCounter,
+  searchPreviewLines,
+  splitTextWithMatches,
+  stepSearchMatchIndex,
+  type HighlightSegment,
+  type InFileSearchResult,
+  type PreviewSearchMatch,
+} from '../inFileSearch';
 import type { FilePreviewTarget } from '../state/centerTabs';
 import { errorMessage } from '../utils';
 import { AskAgentDialog } from './AskAgentDialog';
 import type { AskAgentHost } from './DiffPanel';
-import { PlusIcon } from './Icons';
+import { PlusIcon, SearchIcon } from './Icons';
 import { useAskAgent } from './useAskAgent';
 
 /** Clamps a 1-based jump line to `[1, totalLines]`, or `null` when absent. */
@@ -92,6 +110,12 @@ const useIsoLayoutEffect = isServerRender ? useEffect : useLayoutEffect;
 /** Shared empty list so a line without tokens keeps a stable `tokens` prop. */
 const EMPTY_TOKENS: readonly ThemedToken[] = [];
 
+/** Shared empty match list so a preview without a search keeps stable props. */
+const EMPTY_SEARCH_MATCHES: readonly PreviewSearchMatch[] = [];
+
+/** The search result used while the find bar is closed or the query is empty. */
+const EMPTY_PREVIEW_SEARCH: InFileSearchResult<PreviewSearchMatch> = { matches: [], capped: false };
+
 /**
  * The spacers that keep the visible virtual rows in normal flow: the first
  * rendered row starts at `paddingTop` and the last one leaves `paddingBottom`
@@ -141,6 +165,12 @@ export function FilePreviewPanel({
   const [readVersion, setReadVersion] = useState(0);
   const [showBlame, setShowBlame] = useState(false);
   const [blameResult, setBlameResult] = useState<BlameResult | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(-1);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const canBlame = content !== null && !content.binary && content.text !== '';
 
   useEffect(() => {
@@ -234,6 +264,90 @@ export function FilePreviewPanel({
     setAskRange(null);
   }, [dialogOpen]);
 
+  const canFind = content !== null && !content.binary && lines.length > 0;
+  const searchResult = useMemo(
+    () =>
+      findOpen && findQuery !== ''
+        ? searchPreviewLines(lines, findQuery, caseSensitive)
+        : EMPTY_PREVIEW_SEARCH,
+    [findOpen, findQuery, caseSensitive, lines],
+  );
+
+  // A new query, case mode or file starts on the first match (or none).
+  useEffect(() => {
+    setActiveMatchIndex(searchResult.matches.length > 0 ? 0 : -1);
+  }, [searchResult]);
+
+  const effectiveActiveIndex =
+    searchResult.matches.length === 0
+      ? -1
+      : activeMatchIndex >= 0 && activeMatchIndex < searchResult.matches.length
+        ? activeMatchIndex
+        : 0;
+
+  const focusFindInput = useCallback((): void => {
+    const input = findInputRef.current;
+    input?.focus();
+    input?.select();
+  }, []);
+
+  const openFind = useCallback((): void => {
+    setFindOpen(true);
+    focusFindInput();
+  }, [focusFindInput]);
+
+  useEffect(() => {
+    if (findOpen) focusFindInput();
+  }, [findOpen, focusFindInput]);
+
+  const stepMatch = useCallback(
+    (direction: 'next' | 'prev'): void => {
+      const total = searchResult.matches.length;
+      setActiveMatchIndex((current) => stepSearchMatchIndex(current, total, direction));
+    },
+    [searchResult],
+  );
+
+  // Ctrl+F / Cmd+F opens the find bar, but only while this panel is the
+  // visible center layer and neither a modal nor a terminal/editor owns focus.
+  useEffect(() => {
+    if (isServerRender) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (!(event.code === 'KeyF' || event.key.toLowerCase() === 'f')) return;
+      const panel = panelRef.current;
+      if (!panel || panel.closest('.center-layer.is-hidden') !== null) return;
+      if (dialogOpen || document.querySelector('.modal-overlay') !== null) return;
+      const active = document.activeElement;
+      if (active instanceof Element && active.closest('.terminal-view, .cm-editor') !== null) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      openFind();
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [dialogOpen, openFind]);
+
+  // Escape closes the find bar before the center pane can close the File tab.
+  // The capture listener runs ahead of `CenterPane`'s bubble listener.
+  useEffect(() => {
+    if (!findOpen || isServerRender) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const panel = panelRef.current;
+      if (!panel || panel.closest('.center-layer.is-hidden') !== null) return;
+      if (dialogOpen || document.querySelector('.modal-overlay') !== null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setFindOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [findOpen, dialogOpen]);
+
   const openWholeFile = useCallback((): void => {
     lineAnchor.current = null;
     setAskRange(null);
@@ -266,7 +380,7 @@ export function FilePreviewPanel({
   );
 
   return (
-    <div className="files-panel">
+    <div className="files-panel" ref={panelRef}>
       <div className="files-head">
         <span className="files-preview-path" title={path}>
           {path}
@@ -290,6 +404,21 @@ export function FilePreviewPanel({
         ) : null}
         <button
           type="button"
+          className={`mini-btn${findOpen ? ' primary' : ''}`}
+          data-testid="file-preview-find-btn"
+          title="Find in file (Ctrl+F)"
+          aria-label="Find in file"
+          aria-pressed={findOpen}
+          disabled={!canFind}
+          onClick={() => {
+            if (findOpen) setFindOpen(false);
+            else openFind();
+          }}
+        >
+          <SearchIcon size={12} />
+        </button>
+        <button
+          type="button"
           className={`mini-btn${showBlame ? ' primary' : ''}`}
           aria-pressed={showBlame}
           disabled={!canBlame}
@@ -302,6 +431,79 @@ export function FilePreviewPanel({
           Blame
         </button>
       </div>
+      {findOpen ? (
+        <div className="in-file-find" data-testid="file-preview-find" role="search">
+          <input
+            ref={findInputRef}
+            type="search"
+            value={findQuery}
+            placeholder="Find in file"
+            aria-label="Find in file"
+            data-testid="file-preview-find-input"
+            spellCheck={false}
+            onChange={(event) => setFindQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                stepMatch(event.shiftKey ? 'prev' : 'next');
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                setFindOpen(false);
+              }
+            }}
+          />
+          <button
+            type="button"
+            className={`mini-btn${caseSensitive ? ' primary' : ''}`}
+            data-testid="file-preview-find-case"
+            aria-pressed={caseSensitive}
+            title="Match case"
+            onClick={() => setCaseSensitive((value) => !value)}
+          >
+            Aa
+          </button>
+          <span className="find-count" data-testid="file-preview-find-count">
+            {formatMatchCounter(
+              effectiveActiveIndex,
+              searchResult.matches.length,
+              searchResult.capped,
+            )}
+          </span>
+          <button
+            type="button"
+            className="mini-btn"
+            data-testid="file-preview-find-prev"
+            aria-label="Previous match"
+            title="Previous match (Shift+Enter)"
+            disabled={searchResult.matches.length === 0}
+            onClick={() => stepMatch('prev')}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            className="mini-btn"
+            data-testid="file-preview-find-next"
+            aria-label="Next match"
+            title="Next match (Enter)"
+            disabled={searchResult.matches.length === 0}
+            onClick={() => stepMatch('next')}
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            data-testid="file-preview-find-close"
+            aria-label="Close search"
+            title="Close search (Escape)"
+            onClick={() => setFindOpen(false)}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
       {blameStatus ? (
         <div className="files-note" role="status">
           {blameStatus}
@@ -321,6 +523,8 @@ export function FilePreviewPanel({
           lineNonce={lineNonce}
           onAskLine={askAgent === null ? undefined : openLine}
           selectedRange={askRange}
+          searchMatches={searchResult.matches}
+          activeMatchIndex={effectiveActiveIndex}
         />
       ) : (
         <div className="files-preview">
@@ -341,6 +545,8 @@ export function FilePreview({
   lineNonce = 0,
   onAskLine,
   selectedRange = null,
+  searchMatches = EMPTY_SEARCH_MATCHES,
+  activeMatchIndex = null,
 }: {
   content: FileContent;
   path: string;
@@ -360,6 +566,10 @@ export function FilePreview({
   onAskLine?: ((lineNumber: number, extend: boolean) => void) | undefined;
   /** The line range the last `Ask Agent` click selected, marked in the gutter. */
   selectedRange?: { start: number; end: number } | null;
+  /** Search matches to highlight in the preview; absent means no highlighting. */
+  searchMatches?: readonly PreviewSearchMatch[];
+  /** Global index of the active search match, or `null` when there is none. */
+  activeMatchIndex?: number | null;
 }) {
   const previewRef = useRef<HTMLDivElement | null>(null);
   const { lines, truncated } = useMemo(
@@ -368,6 +578,23 @@ export function FilePreview({
   );
   const activeLine = clampPreviewLine(targetLine, lines.length);
   const virtualEnable = lines.length > VIRTUALIZE_THRESHOLD;
+
+  const matchesByLine = useMemo(() => {
+    const map = new Map<number, Array<{ start: number; end: number; globalIndex: number }>>();
+    searchMatches.forEach((match, globalIndex) => {
+      const entry = { start: match.start, end: match.end, globalIndex };
+      const list = map.get(match.lineIndex);
+      if (list) list.push(entry);
+      else map.set(match.lineIndex, [entry]);
+    });
+    return map;
+  }, [searchMatches]);
+  const activeMatch =
+    activeMatchIndex !== null && activeMatchIndex >= 0
+      ? (searchMatches[activeMatchIndex] ?? null)
+      : null;
+  const activeMatchLineIndex = activeMatch?.lineIndex ?? null;
+  const activeMatchStart = activeMatch?.start ?? null;
 
   // The line height scales with `--text-scale`, so the estimate starts at the
   // default and the calibration effect below replaces it with the measured one.
@@ -429,6 +656,27 @@ export function FilePreview({
     row?.scrollIntoView({ block: 'center' });
   }, [activeLine, lineNonce, virtualEnable, virtualizer]);
 
+  // Stepping through matches centers the line that holds the active match and
+  // keeps the match itself in view horizontally.
+  useIsoLayoutEffect(() => {
+    if (activeMatchLineIndex === null) return;
+    if (virtualEnable) {
+      virtualizer.scrollToIndex(activeMatchLineIndex, { align: 'center' });
+    } else {
+      const row = previewRef.current?.querySelector<HTMLElement>(
+        `.code-line[data-line="${activeMatchLineIndex + 1}"]`,
+      );
+      row?.scrollIntoView({ block: 'center' });
+    }
+    if (isServerRender || typeof requestAnimationFrame === 'undefined') return;
+    const frame = requestAnimationFrame(() => {
+      previewRef.current
+        ?.querySelector<HTMLElement>('.in-file-match-active')
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeMatchLineIndex, activeMatchStart, activeMatchIndex, virtualEnable, virtualizer]);
+
   const attribution = useMemo(() => {
     if (!blame?.length) return null;
     const rows: (FileBlameRange | undefined)[] = Array(lines.length);
@@ -475,6 +723,8 @@ export function FilePreview({
 
   const renderLine = (index: number) => {
     const lineNumber = index + 1;
+    const lineMatches = matchesByLine.get(index);
+    const lineHasActiveMatch = activeMatch !== null && activeMatch.lineIndex === index;
     return (
       <CodeLineRow
         key={index}
@@ -490,6 +740,8 @@ export function FilePreview({
         showBlame={attribution !== null}
         blameRange={attribution ? attribution[index] : undefined}
         onAskLine={onAskLine}
+        lineMatches={lineMatches}
+        activeMatchIndex={lineHasActiveMatch ? activeMatchIndex : null}
       />
     );
   };
@@ -519,11 +771,57 @@ export function FilePreview({
   );
 }
 
+/** One syntax token (or a plain line) split into plain and matched runs. */
+export interface HighlightedTokenGroup {
+  /** The Shiki token the runs belong to; `null` for a plain-text line. */
+  token: ThemedToken | null;
+  segments: HighlightSegment[];
+}
+
 /**
- * One preview line. Memoized so a new selection (the `Ask Agent` range) only
- * repaints the rows whose own props changed instead of every visible line.
+ * Cuts a line into Shiki token groups whose text is further split around search
+ * matches, so highlighting never loses the syntax colour underneath a match.
+ * Plain lines (no tokens) become a single group with `token: null`.
  */
-const CodeLineRow = memo(function CodeLineRow({
+export function splitLineTokensWithMatches(
+  text: string,
+  tokens: readonly ThemedToken[] | null,
+  matches: readonly { start: number; end: number; globalIndex: number }[],
+): HighlightedTokenGroup[] {
+  if (tokens === null) {
+    const segments = splitTextWithMatches(text, matches);
+    return segments.length === 0 ? [] : [{ token: null, segments }];
+  }
+  if (matches.length === 0) {
+    return tokens.map((token) => ({
+      token,
+      segments: splitTextWithMatches(token.content, []),
+    }));
+  }
+  const groups: HighlightedTokenGroup[] = [];
+  let offset = 0;
+  for (const token of tokens) {
+    const tokenStart = offset;
+    const tokenEnd = tokenStart + token.content.length;
+    offset = tokenEnd;
+    const localMatches = matches
+      .filter((match) => match.end > tokenStart && match.start < tokenEnd)
+      .map((match) => ({
+        start: Math.max(0, match.start - tokenStart),
+        end: Math.min(token.content.length, match.end - tokenStart),
+        globalIndex: match.globalIndex,
+      }));
+    groups.push({ token, segments: splitTextWithMatches(token.content, localMatches) });
+  }
+  return groups;
+}
+
+/**
+ * One preview line. Memoized so a new selection (the `Ask Agent` range) or
+ * stepping through search matches only repaints the rows whose own props
+ * changed instead of every visible line.
+ */
+export const CodeLineRow = memo(function CodeLineRow({
   lineNumber,
   text,
   tokens,
@@ -532,6 +830,8 @@ const CodeLineRow = memo(function CodeLineRow({
   showBlame,
   blameRange,
   onAskLine,
+  lineMatches,
+  activeMatchIndex = null,
 }: {
   lineNumber: number;
   text: string;
@@ -541,6 +841,8 @@ const CodeLineRow = memo(function CodeLineRow({
   showBlame: boolean;
   blameRange: FileBlameRange | undefined;
   onAskLine?: ((lineNumber: number, extend: boolean) => void) | undefined;
+  lineMatches?: ReadonlyArray<{ start: number; end: number; globalIndex: number }> | undefined;
+  activeMatchIndex?: number | null;
 }) {
   return (
     <div
@@ -565,13 +867,35 @@ const CodeLineRow = memo(function CodeLineRow({
       {showBlame ? <BlameLabel range={blameRange} /> : null}
       <span className="code-num">{lineNumber}</span>
       <span className="code-text">
-        {tokens
-          ? tokens.map((token, tokenIndex) => (
-              <span key={tokenIndex} style={tokenStyle(token)}>
-                {token.content}
+        {tokens || (lineMatches && lineMatches.length > 0) ? (
+          splitLineTokensWithMatches(text, tokens, lineMatches ?? []).map((group, groupIndex) => {
+            const segments = group.segments.map((segment, segmentIndex) =>
+              segment.matchIndex === null ? (
+                <Fragment key={segmentIndex}>{segment.text}</Fragment>
+              ) : (
+                <mark
+                  key={segmentIndex}
+                  className={
+                    segment.matchIndex === activeMatchIndex
+                      ? 'in-file-match in-file-match-active'
+                      : 'in-file-match'
+                  }
+                >
+                  {segment.text}
+                </mark>
+              ),
+            );
+            return group.token ? (
+              <span key={groupIndex} style={tokenStyle(group.token)}>
+                {segments}
               </span>
-            ))
-          : text || ' '}
+            ) : (
+              <Fragment key={groupIndex}>{segments}</Fragment>
+            );
+          })
+        ) : (
+          <>{text || ' '}</>
+        )}
       </span>
     </div>
   );

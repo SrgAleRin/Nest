@@ -2,13 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { FileContent } from '@nest/shared';
+import type { ThemedToken } from 'shiki/core';
 import {
   clampPreviewLine,
+  CodeLineRow,
   computeVirtualPadding,
   FilePreview,
   MAX_ASK_EXCERPT_LINES,
   previewFileLines,
   previewLineExcerpt,
+  splitLineTokensWithMatches,
 } from './FilePreviewPanel';
 
 function content(text: string, overrides: Partial<FileContent> = {}): FileContent {
@@ -125,6 +128,147 @@ describe('previewLineExcerpt', () => {
     const excerpt = previewLineExcerpt(lines, 1, 250);
     expect(excerpt.split('\n')).toHaveLength(MAX_ASK_EXCERPT_LINES + 1);
     expect(excerpt).toContain('50 more lines not included');
+  });
+});
+
+describe('FilePreview search highlighting', () => {
+  it('marks matches in a plain-text preview and singles out the active one', () => {
+    const html = renderToStaticMarkup(
+      createElement(FilePreview, {
+        content: content('alpha beta\nalpha again\n'),
+        path: 'src/app.txt',
+        blame: undefined,
+        searchMatches: [
+          { lineIndex: 0, start: 0, end: 5 },
+          { lineIndex: 1, start: 0, end: 5 },
+        ],
+        activeMatchIndex: 1,
+      }),
+    );
+    expect(html).toContain('<mark class="in-file-match">alpha</mark>');
+    expect(html).toContain('<mark class="in-file-match in-file-match-active">alpha</mark>');
+  });
+
+  it('renders no marks when no search matches are passed', () => {
+    const html = renderToStaticMarkup(
+      createElement(FilePreview, {
+        content: content('alpha beta\n'),
+        path: 'src/app.txt',
+        blame: undefined,
+      }),
+    );
+    expect(html).not.toContain('<mark');
+  });
+});
+
+describe('splitLineTokensWithMatches', () => {
+  const tokens = [
+    { content: 'const ', offset: 0, color: '#111' },
+    { content: 'alpha', offset: 6, color: '#222' },
+    { content: ' = alpha;', offset: 11, color: '#333' },
+  ] as unknown as ThemedToken[];
+
+  it('splits a Shiki token around a match while keeping token groups', () => {
+    expect(
+      splitLineTokensWithMatches('const alpha = alpha;', tokens, [
+        { start: 6, end: 11, globalIndex: 0 },
+        { start: 14, end: 19, globalIndex: 1 },
+      ]),
+    ).toEqual([
+      { token: tokens[0], segments: [{ text: 'const ', matchIndex: null }] },
+      { token: tokens[1], segments: [{ text: 'alpha', matchIndex: 0 }] },
+      {
+        token: tokens[2],
+        segments: [
+          { text: ' = ', matchIndex: null },
+          { text: 'alpha', matchIndex: 1 },
+          { text: ';', matchIndex: null },
+        ],
+      },
+    ]);
+  });
+
+  it('splits a match that spans two tokens', () => {
+    expect(
+      splitLineTokensWithMatches('const alpha = alpha;', tokens, [
+        { start: 4, end: 8, globalIndex: 3 },
+      ]),
+    ).toEqual([
+      {
+        token: tokens[0],
+        segments: [
+          { text: 'cons', matchIndex: null },
+          { text: 't ', matchIndex: 3 },
+        ],
+      },
+      {
+        token: tokens[1],
+        segments: [
+          { text: 'al', matchIndex: 3 },
+          { text: 'pha', matchIndex: null },
+        ],
+      },
+      { token: tokens[2], segments: [{ text: ' = alpha;', matchIndex: null }] },
+    ]);
+  });
+
+  it('keeps a plain line in one null-token group', () => {
+    expect(
+      splitLineTokensWithMatches('cat cat', null, [
+        { start: 0, end: 3, globalIndex: 0 },
+        { start: 4, end: 7, globalIndex: 1 },
+      ]),
+    ).toEqual([
+      {
+        token: null,
+        segments: [
+          { text: 'cat', matchIndex: 0 },
+          { text: ' ', matchIndex: null },
+          { text: 'cat', matchIndex: 1 },
+        ],
+      },
+    ]);
+  });
+
+  it('leaves tokens untouched when there are no matches', () => {
+    expect(splitLineTokensWithMatches('const alpha = alpha;', tokens, [])).toEqual([
+      { token: tokens[0], segments: [{ text: 'const ', matchIndex: null }] },
+      { token: tokens[1], segments: [{ text: 'alpha', matchIndex: null }] },
+      { token: tokens[2], segments: [{ text: ' = alpha;', matchIndex: null }] },
+    ]);
+  });
+});
+
+describe('CodeLineRow search highlighting', () => {
+  const tokens = [
+    { content: 'const ', offset: 0, color: '#111' },
+    { content: 'alpha', offset: 6, color: '#222' },
+    { content: ' = alpha;', offset: 11, color: '#333' },
+  ] as unknown as ThemedToken[];
+
+  it('wraps matched runs in marks inside the Shiki token spans', () => {
+    const html = renderToStaticMarkup(
+      createElement(CodeLineRow, {
+        lineNumber: 1,
+        text: 'const alpha = alpha;',
+        tokens,
+        highlighted: false,
+        inRange: false,
+        showBlame: false,
+        blameRange: undefined,
+        lineMatches: [
+          { start: 6, end: 11, globalIndex: 0 },
+          { start: 14, end: 19, globalIndex: 1 },
+        ],
+        activeMatchIndex: 1,
+      }),
+    );
+    expect(html).toContain(
+      '<span style="color:#222"><mark class="in-file-match">alpha</mark></span>',
+    );
+    expect(html).toContain(
+      '<span style="color:#333"> = <mark class="in-file-match in-file-match-active">alpha</mark>;</span>',
+    );
   });
 });
 

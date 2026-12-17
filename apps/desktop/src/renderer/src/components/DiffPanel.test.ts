@@ -972,3 +972,167 @@ describe('shouldPrefetchDiffEdit', () => {
     expect(shouldPrefetchDiffEdit(request({ mode: 'both' }), otherFile, false)).toBeNull();
   });
 });
+
+describe('DiffLineContent in-file search highlighting', () => {
+  const line: DiffLine = {
+    type: 'add',
+    oldLine: null,
+    newLine: 4,
+    text: 'alpha beta alpha',
+  };
+
+  it('marks plain-text matches and singles out the active one', () => {
+    const html = renderToStaticMarkup(
+      createElement(DiffLineContent, {
+        line,
+        tokens: null,
+        searchMatches: [
+          { start: 0, end: 5, globalIndex: 0 },
+          { start: 11, end: 16, globalIndex: 1 },
+        ],
+        activeSearchMatchIndex: 1,
+      }),
+    );
+    expect(html).toContain('<mark class="in-file-match">alpha</mark>');
+    expect(html).toContain('<mark class="in-file-match in-file-match-active">alpha</mark>');
+  });
+
+  it('renders no marks without matches and keeps whitespace markers inside a match', () => {
+    const plain = renderToStaticMarkup(createElement(DiffLineContent, { line, tokens: null }));
+    expect(plain).not.toContain('<mark');
+
+    const spaced: DiffLine = { type: 'add', oldLine: null, newLine: 5, text: 'one alpha two' };
+    const html = renderToStaticMarkup(
+      createElement(DiffLineContent, {
+        line: spaced,
+        tokens: null,
+        showWhitespace: true,
+        searchMatches: [{ start: 4, end: 9, globalIndex: 0 }],
+        activeSearchMatchIndex: 0,
+      }),
+    );
+    expect(html).toContain('<span class="diff-ws-space"> </span>');
+    expect(html).toContain('<mark class="in-file-match in-file-match-active">alpha</mark>');
+  });
+
+  it('marks a match inside the Shiki token that holds it', () => {
+    const tokens = [
+      { content: 'const ', offset: 0, color: '#111' },
+      { content: 'alpha', offset: 6, color: '#222' },
+      { content: ' = alpha;', offset: 11, color: '#333' },
+    ] as unknown as Parameters<typeof DiffLineContent>[0]['tokens'];
+    const html = renderToStaticMarkup(
+      createElement(DiffLineContent, {
+        line: { type: 'add', oldLine: null, newLine: 1, text: 'const alpha = alpha;' },
+        tokens,
+        searchMatches: [
+          { start: 6, end: 11, globalIndex: 0 },
+          { start: 14, end: 19, globalIndex: 1 },
+        ],
+        activeSearchMatchIndex: 1,
+      }),
+    );
+    expect(html).toContain(
+      '<span style="color:#222"><mark class="in-file-match">alpha</mark></span>',
+    );
+    expect(html).toContain(
+      '<span style="color:#333"> = <mark class="in-file-match in-file-match-active">alpha</mark>;</span>',
+    );
+  });
+});
+
+describe('renderCompareRow in-file search', () => {
+  const hunk: DiffHunk = {
+    header: '@@ -10,1 +10,1 @@',
+    section: '',
+    lines: [{ type: 'add', oldLine: null, newLine: 11, text: 'alpha beta alpha' }],
+  };
+  const file: DiffFile = {
+    path: 'src/app.ts',
+    oldPath: null,
+    status: 'modified',
+    staged: false,
+    hunks: [hunk],
+    additions: 1,
+    deletions: 0,
+    raw: '',
+  };
+  const row: DiffRow = {
+    kind: 'line',
+    key: 'line-11',
+    file,
+    hunk,
+    line: hunk.lines[0]!,
+    lineIndex: 0,
+    side: 'new',
+    anchor: 11,
+    comments: [],
+  };
+
+  it('forwards the row matches and the active match index to the line', () => {
+    const html = renderToStaticMarkup(
+      renderCompareRow(
+        row,
+        new Map(),
+        false,
+        null,
+        undefined,
+        undefined,
+        undefined,
+        [
+          { start: 0, end: 5, globalIndex: 0 },
+          { start: 11, end: 16, globalIndex: 1 },
+        ],
+        1,
+      ),
+    );
+    expect(html).toContain('<mark class="in-file-match">alpha</mark>');
+    expect(html).toContain('<mark class="in-file-match in-file-match-active">alpha</mark>');
+  });
+
+  it('leaves a line without matches unmarked', () => {
+    const html = renderToStaticMarkup(renderCompareRow(row, new Map(), false, null));
+    expect(html).not.toContain('<mark');
+  });
+});
+
+describe('diff toolbar find toggle', () => {
+  function head(patch: Record<string, unknown> = {}) {
+    return renderToStaticMarkup(
+      createElement(DiffHead, {
+        descriptor: null,
+        count: 1,
+        mode: 'both',
+        counts: { staged: 0, unstaged: 1 },
+        loading: false,
+        showWhitespace: false,
+        onToggleWhitespace: () => undefined,
+        onMode: () => undefined,
+        onRefresh: () => undefined,
+        ...patch,
+      }),
+    );
+  }
+
+  /** The opening tag of the find toggle, so `aria-pressed` is read on it alone. */
+  function findTag(html: string): string {
+    return /<button[^>]*data-testid="diff-find-toggle"[^>]*>/.exec(html)?.[0] ?? '';
+  }
+
+  it('draws the button only when the panel searches its own rows', () => {
+    expect(head()).not.toContain('data-testid="diff-find-toggle"');
+    expect(head({ find: { open: false, onToggle: () => undefined } })).toContain(
+      'data-testid="diff-find-toggle"',
+    );
+  });
+
+  it('marks the toggle pressed while the find bar is open', () => {
+    const closed = findTag(head({ find: { open: false, onToggle: () => undefined } }));
+    expect(closed).toContain('aria-pressed="false"');
+    expect(closed).toContain('aria-label="Find in diff"');
+    expect(closed).toContain('title="Find in diff (Ctrl+F)"');
+
+    const open = findTag(head({ find: { open: true, onToggle: () => undefined } }));
+    expect(open).toContain('aria-pressed="true"');
+  });
+});

@@ -3733,6 +3733,62 @@ code,
   padding: 4px 6px;
 }
 
+/* ---------- in-file search ---------- */
+
+/*
+ * The find bar the file preview and the plain diff rows share: one row of
+ * controls above the code, with a counter the matches are stepped through.
+ */
+.in-file-find {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--panel);
+}
+
+.in-file-find input {
+  flex: 0 1 240px;
+  min-width: 120px;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: calc(11.5px * var(--text-scale)) var(--mono);
+  outline: none;
+}
+
+.in-file-find input:focus {
+  border-color: var(--blue);
+}
+
+.in-file-find-case[aria-pressed='true'] {
+  border-color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+  color: var(--blue);
+}
+
+/*
+ * A match is inline text: no padding and no margin, so the monospace grid of
+ * the preview and of the diff never shifts while the marks are drawn.
+ */
+.in-file-match {
+  padding: 0;
+  margin: 0;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--amber) 32%, transparent);
+  color: inherit;
+  font: inherit;
+}
+
+.in-file-match-active {
+  background: color-mix(in srgb, var(--amber) 65%, transparent);
+  outline: 1px solid var(--amber);
+}
+
 /* ---------- diff ---------- */
 
 .diff-panel {
