@@ -35,6 +35,8 @@ export interface CompareRefPickerProps {
   disabled?: boolean;
   /** Called for a committed ref only: a pick, Enter or a blur. */
   onPick: (name: string) => void;
+  /** Called when the list opens, so a host can load the refs it lists. */
+  onOpen?: () => void;
 }
 
 /**
@@ -55,6 +57,7 @@ export function CompareRefPicker({
   allowHead = false,
   disabled = false,
   onPick,
+  onOpen,
 }: CompareRefPickerProps) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState('');
@@ -109,7 +112,8 @@ export function CompareRefPicker({
     setDraft('');
     activeRef.current = 0;
     setActive(0);
-  }, [disabled]);
+    onOpen?.();
+  }, [disabled, onOpen]);
 
   // A click outside closes the list; the blur that follows commits a changed
   // value, so a typed ref is not thrown away by clicking away from the field.

@@ -138,6 +138,8 @@ export interface BranchDiffPanelProps {
   sessions: Session[];
   selectedSessionId: string | null;
   refreshKey: number;
+  /** False while another center surface is on top: the tab stays mounted and must not ask git for anything. */
+  active: boolean;
   /** What the tab compares: the base, an optional commit and the selected file. */
   target: BranchDiffTarget;
   onUpdateTarget: (partial: Partial<BranchDiffTarget>) => void;
@@ -159,6 +161,7 @@ export function BranchDiffPanel({
   sessions,
   selectedSessionId,
   refreshKey,
+  active,
   target,
   onUpdateTarget,
   onOpenFile,
@@ -212,19 +215,21 @@ export function BranchDiffPanel({
 
   // ---- branch list (for the base picker) ----
   const [branches, setBranches] = useState<GitBranches | null>(null);
+  /** Bumped when the base picker opens; zero until then, so no branch list is read before. */
+  const [branchesNonce, setBranchesNonce] = useState(0);
   useEffect(() => {
-    if (taskId === null) return;
-    let active = true;
+    if (taskId === null || !active || branchesNonce === 0) return;
+    let live = true;
     void client.invoke('git.branches', { taskId }).then(
       (next) => {
-        if (active) setBranches(next);
+        if (live) setBranches(next);
       },
       () => undefined,
     );
     return () => {
-      active = false;
+      live = false;
     };
-  }, [client, reloadNonce, refreshKey, taskId]);
+  }, [active, branchesNonce, client, reloadNonce, taskId]);
 
   // ---- summary ----
   const summaryInput =
@@ -251,7 +256,7 @@ export function BranchDiffPanel({
     summaryScope !== null && summaryState?.scope === summaryScope ? summaryState.summary : null;
 
   useEffect(() => {
-    if (taskId === null || summaryKey === null || summaryScope === null) return;
+    if (taskId === null || summaryKey === null || summaryScope === null || !active) return;
     const cached = cache.summary.get(summaryKey);
     if (cached !== null) {
       setSummaryState({ scope: summaryScope, key: summaryKey, summary: cached });
@@ -259,7 +264,7 @@ export function BranchDiffPanel({
       setSummaryLoading(false);
       return;
     }
-    let active = true;
+    let live = true;
     setSummaryLoading(true);
     setSummaryError(null);
     void client
@@ -270,21 +275,22 @@ export function BranchDiffPanel({
       })
       .then(
         (next) => {
-          if (!active) return;
+          if (!live) return;
           cache.summary.set(summaryKey, next);
           setSummaryState({ scope: summaryScope, key: summaryKey, summary: next });
           setSummaryLoading(false);
         },
         (error: unknown) => {
-          if (!active) return;
+          if (!live) return;
           setSummaryError(errorMessage(error));
           setSummaryLoading(false);
         },
       );
     return () => {
-      active = false;
+      live = false;
     };
   }, [
+    active,
     cache,
     client,
     local.base,
@@ -342,7 +348,13 @@ export function BranchDiffPanel({
   const selectedOldPath = selectedFile?.oldPath ?? null;
 
   useEffect(() => {
-    if (taskId === null || fileKey === null || fileScope === null || selectedFilePath === null) {
+    if (
+      taskId === null ||
+      fileKey === null ||
+      fileScope === null ||
+      selectedFilePath === null ||
+      !active
+    ) {
       return;
     }
     const cached = cache.file.get(fileKey);
@@ -352,7 +364,7 @@ export function BranchDiffPanel({
       setFileLoading(false);
       return;
     }
-    let active = true;
+    let live = true;
     setFileLoading(true);
     setFileError(null);
     void client
@@ -365,21 +377,22 @@ export function BranchDiffPanel({
       })
       .then(
         (next) => {
-          if (!active) return;
+          if (!live) return;
           cache.file.set(fileKey, next);
           setFileState({ scope: fileScope, key: fileKey, content: next });
           setFileLoading(false);
         },
         (error: unknown) => {
-          if (!active) return;
+          if (!live) return;
           setFileError(errorMessage(error));
           setFileLoading(false);
         },
       );
     return () => {
-      active = false;
+      live = false;
     };
   }, [
+    active,
     cache,
     client,
     fileKey,
@@ -404,7 +417,13 @@ export function BranchDiffPanel({
   const [patchLoading, setPatchLoading] = useState(false);
 
   useEffect(() => {
-    if (taskId === null || patchKey === null || patchScope === null || selectedFilePath === null) {
+    if (
+      taskId === null ||
+      patchKey === null ||
+      patchScope === null ||
+      selectedFilePath === null ||
+      !active
+    ) {
       return;
     }
     const cached = cache.patch.get(patchKey);
@@ -413,7 +432,7 @@ export function BranchDiffPanel({
       setPatchLoading(false);
       return;
     }
-    let active = true;
+    let live = true;
     setPatchLoading(true);
     /**
      * The patch of one oversized file, from the first source that can answer.
@@ -464,21 +483,22 @@ export function BranchDiffPanel({
     };
     void readPatch().then(
       (next) => {
-        if (!active) return;
+        if (!live) return;
         cache.patch.set(patchKey, next);
         setPatchState({ scope: patchScope, key: patchKey, files: next });
         setPatchLoading(false);
       },
       () => {
-        if (!active) return;
+        if (!live) return;
         setPatchState({ scope: patchScope, key: patchKey, files: [] });
         setPatchLoading(false);
       },
     );
     return () => {
-      active = false;
+      live = false;
     };
   }, [
+    active,
     cache,
     client,
     local.commitHash,
@@ -698,6 +718,7 @@ export function BranchDiffPanel({
       onOpenFile={onOpenFile}
       onPickScope={(commitHash) => applyTarget({ commitHash })}
       onPickBase={(base) => applyTarget({ base, baseTouched: true })}
+      onOpenBasePicker={() => setBranchesNonce((nonce) => nonce + 1)}
       onFetch={fetchRemote}
       onRefresh={refreshAll}
       onFilterChange={setFilter}
@@ -799,6 +820,8 @@ export interface BranchDiffViewProps {
   onOpenFile?: (target: FilePreviewTarget) => void;
   onPickScope: (commitHash: string | null) => void;
   onPickBase: (base: string) => void;
+  /** The base picker opened: the branch list has to be read. */
+  onOpenBasePicker: () => void;
   onFetch: () => void;
   onRefresh: () => void;
   onFilterChange: (value: string) => void;
@@ -855,6 +878,7 @@ export function BranchDiffView({
   onOpenFile,
   onPickScope,
   onPickBase,
+  onOpenBasePicker,
   onFetch,
   onRefresh,
   onFilterChange,
@@ -1153,6 +1177,7 @@ export function BranchDiffView({
                   remote={branchesRemote}
                   extra={pickerExtra}
                   onPick={onPickBase}
+                  onOpen={onOpenBasePicker}
                 />
                 {baseSource !== null ? (
                   <span

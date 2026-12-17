@@ -598,6 +598,7 @@ export function CenterPane(props: CenterPaneProps) {
               sessions={props.sessions}
               selectedSessionId={props.selectedSessionId}
               refreshKey={props.refreshKey}
+              active={surface === 'branch-diff'}
               target={center.branchDiffTarget}
               onUpdateTarget={props.onUpdateBranchDiff ?? (() => undefined)}
               onOpenFile={props.onOpenFile}
