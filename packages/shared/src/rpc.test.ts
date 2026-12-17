@@ -354,3 +354,18 @@ describe('projects.baseCheck params', () => {
     expect(() => result.parse(withoutBranches)).toThrow();
   });
 });
+
+describe('files.reveal params', () => {
+  it('accepts a task id and a path', () => {
+    const parsed = rpcMethods['files.reveal'].params.parse({
+      taskId: 'task-1',
+      path: 'src/app.ts',
+    });
+    expect(parsed).toEqual({ taskId: 'task-1', path: 'src/app.ts' });
+  });
+
+  it('rejects a missing path and an empty path', () => {
+    expect(() => rpcMethods['files.reveal'].params.parse({ taskId: 'task-1' })).toThrow();
+    expect(() => rpcMethods['files.reveal'].params.parse({ taskId: 'task-1', path: '' })).toThrow();
+  });
+});

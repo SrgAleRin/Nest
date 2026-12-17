@@ -350,6 +350,27 @@ export function registerIpc(context: IpcContext): void {
     'files.read': ({ taskId, path, ref }) => core.files.read(taskId, path, ref),
     'files.blame': ({ taskId, path, ref }) => core.files.blame(taskId, path, ref),
 
+    'files.reveal': async ({ taskId, path }) => {
+      // The renderer names a workspace-relative path; the core checks it against
+      // the workspace and answers with the physical path to show, so nothing
+      // the renderer sends reaches the shell unchecked.
+      const target = await core.files.reveal(taskId, path);
+      try {
+        if (target.kind === 'file') {
+          shell.showItemInFolder(target.path);
+          return;
+        }
+        const failure = await shell.openPath(target.path);
+        if (failure) throw new Error(failure);
+      } catch (error) {
+        throw new NestError(
+          'reveal_failed',
+          `Cannot open ${path} in the file manager`,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    },
+
     'comments.list': ({ taskId, mode, path }) => core.comments.list(taskId, { mode, path }),
 
     'comments.create': (input) => {

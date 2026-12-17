@@ -301,7 +301,8 @@ Three zones:
   of `Source Control`. The patch and the history no longer take panel tabs: `Diff` and `Graph` live in the
   centre, so the change list and the patch are visible at the same time.
 - **Files** remembers collapsed folders separately for each task and inspected revision. File previews
-  support Git blame.
+  support Git blame. A right-click on a file row offers `Reveal in Explorer`, which selects the file in
+  the OS file manager (working tree only).
 
 Details:
 

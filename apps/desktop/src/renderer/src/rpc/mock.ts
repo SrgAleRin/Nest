@@ -2761,6 +2761,8 @@ export function createMockClient(): NestClient {
       case 'files.list':
         // The preview has one tree, so a `ref` reads the same fixture files.
         return { files: mockFiles, truncated: false };
+      case 'files.reveal':
+        return undefined;
       case 'files.read': {
         const path = String(params.path ?? '');
         const text = mockFileContent[path] ?? `// ${path}\n`;

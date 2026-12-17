@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
@@ -177,6 +177,54 @@ describe('workspace files', () => {
     await expect(core!.files.blame(taskId, '../outside.txt')).rejects.toMatchObject({
       code: 'invalid_path',
     });
+  });
+
+  it('reveals an existing file by its physical path', async () => {
+    const target = await core!.files.reveal(taskId, 'src/app.ts');
+    expect(target).toEqual({
+      path: realpathSync(path.join(repoPath, 'src', 'app.ts')),
+      kind: 'file',
+    });
+  });
+
+  it('reveals a directory as a directory', async () => {
+    expect(await core!.files.reveal(taskId, 'src')).toEqual({
+      path: realpathSync(path.join(repoPath, 'src')),
+      kind: 'directory',
+    });
+  });
+
+  it('falls back to the nearest existing directory for a file that is gone', async () => {
+    expect(await core!.files.reveal(taskId, 'src/missing.ts')).toEqual({
+      path: realpathSync(path.join(repoPath, 'src')),
+      kind: 'directory',
+    });
+  });
+
+  it('rejects paths outside the workspace', async () => {
+    await expect(core!.files.reveal(taskId, '../outside.txt')).rejects.toMatchObject({
+      code: 'invalid_path',
+    });
+    await expect(
+      core!.files.reveal(taskId, path.join(tempRoot, 'outside.txt')),
+    ).rejects.toMatchObject({ code: 'invalid_path' });
+  });
+
+  it('rejects a link that resolves outside the workspace', async (context) => {
+    const linkPath = path.join(repoPath, 'escape');
+    try {
+      symlinkSync(tempRoot, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      context.skip();
+      return;
+    }
+    try {
+      await expect(core!.files.reveal(taskId, 'escape/outside.txt')).rejects.toMatchObject({
+        code: 'path_outside_workspace',
+      });
+    } finally {
+      rmSync(linkPath, { recursive: true, force: true });
+    }
   });
 });
 

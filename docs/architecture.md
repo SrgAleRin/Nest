@@ -1086,6 +1086,10 @@ once per index stage is folded into one entry, a submodule gitlink (mode `160000
 repository directory are dropped because neither is a file, and a revision is read with
 `git ls-tree -r -z` keeping only blobs. A click opens a read-only preview (the first 512 KB, binary
 ones without text) with Shiki highlighting, and the path is checked for belonging to the workspace.
+A right-click on a file row offers `Reveal in Explorer`: `files.reveal` resolves the path physically
+inside the workspace (`packages/core/src/paths.ts`) and the main process hands only that answer to
+`shell.showItemInFolder`, or to `shell.openPath` for the nearest existing directory when the file is
+gone from disk; a read-only revision offers no such action.
 `Compare` is a three-dot
 `base...head` comparison (like a PR): commits missing in the base and files changed relative to the merge
 base; by default the base is the upstream of the current branch, then `origin/HEAD`, then `origin/main`,
@@ -1692,6 +1696,8 @@ nest/
 - paths the core reads files from (comment anchors, `.env` copying) are resolved through `realpath` and
   checked physically rather than by string prefix: a symlink/junction pointing outside gives
   `path_outside_workspace` (`packages/core/src/paths.ts`);
+- `files.reveal` hands `shell` only a path the core resolved inside the workspace; the renderer never
+  names an absolute path;
 - commands are launched only from the harness registry; the custom profile is added by the user;
 - comment text is rendered as plain text, with no HTML/Markdown injection;
 - CSP: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'`;

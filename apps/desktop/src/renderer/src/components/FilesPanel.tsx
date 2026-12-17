@@ -14,10 +14,13 @@ import {
   BranchIcon,
   ChevronIcon,
   CollapseAllIcon,
+  FolderOpenIcon,
   RefreshIcon,
   SearchIcon,
   TreeFileIcon,
 } from './Icons';
+import { ContextMenu, type ContextMenuAction, type ContextMenuItem } from './sidebar/ContextMenu';
+import type { Notify } from '../hooks/useAppBootstrap';
 import {
   buildFileGitDecorations,
   filterFileEntries,
@@ -44,6 +47,7 @@ interface FilesPanelProps {
   onOpenFile: (target: FilePreviewTarget) => void;
   /** The file open in the center workbench, highlighted in the tree. */
   activeFile?: FilePreviewTarget | null;
+  onNotify: Notify;
 }
 
 /** The tint class of a badge: one colour family per kind of change. */
@@ -102,6 +106,24 @@ export function filesExpandedStorageKey(taskId: string, ref: string | null): str
   return `nest.files.expanded:${JSON.stringify([taskId, ref])}`;
 }
 
+/** The row menu of the file tree: reveal the file on disk, or why not. */
+export function filesRowMenuItems(options: {
+  readOnly: boolean;
+  onReveal: () => void;
+}): ContextMenuItem[] {
+  const item: ContextMenuAction = {
+    label: 'Reveal in Explorer',
+    icon: <FolderOpenIcon size={12} />,
+    disabled: options.readOnly,
+  };
+  if (options.readOnly) {
+    item.detail = 'This revision is read-only; switch to the working tree to reveal files on disk';
+  } else {
+    item.onSelect = options.onReveal;
+  }
+  return [item];
+}
+
 /** One loaded listing, tagged with the task and revision it belongs to. */
 interface CachedListing {
   taskId: string;
@@ -131,6 +153,7 @@ export interface FilesPanelViewProps {
   revealTarget?: { nonce: number; path: string } | null;
   onRevealHandled?: (nonce: number) => void;
   onOpenFile: (target: FilePreviewTarget) => void;
+  onFileContextMenu?: (file: WorkspaceFile, anchor: { x: number; y: number }) => void;
   /**
    * The scrolling element of the tree, owned by the wrapper. A large listing
    * is virtualized inside it; the pure view never creates it itself, so it
@@ -152,6 +175,7 @@ export function FilesPanel({
   refreshKey,
   onOpenFile,
   activeFile = null,
+  onNotify,
 }: FilesPanelProps) {
   const taskId = task?.id ?? null;
   const store = useGitSnapshotStore();
@@ -186,6 +210,7 @@ export function FilesPanel({
   const coalescer = useMemo(() => createLoadCoalescer({ onBusyChange: setLoading }), []);
   const [filter, setFilter] = useState('');
   const [collapseAllNonce, setCollapseAllNonce] = useState(0);
+  const [menu, setMenu] = useState<{ path: string; x: number; y: number } | null>(null);
   // Owned here because `FilesPanelView` is also called as a plain function.
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -238,6 +263,22 @@ export function FilesPanel({
   const filteredFiles = useMemo(
     () => (list ? filterFileEntries(list.files, filter) : []),
     [filter, list],
+  );
+
+  // The open row menu lives in the wrapper: the pure view renders no menu of
+  // its own, so it stays callable without a DOM.
+  const openMenu = useCallback((file: WorkspaceFile, anchor: { x: number; y: number }) => {
+    setMenu({ path: file.path, x: anchor.x, y: anchor.y });
+  }, []);
+
+  const reveal = useCallback(
+    (filePath: string) => {
+      if (!taskId) return;
+      void client
+        .invoke('files.reveal', { taskId, path: filePath })
+        .catch((error) => onNotify('error', errorMessage(error)));
+    },
+    [client, onNotify, taskId],
   );
 
   // A manual refresh reloads at once when idle, and queues one behind a load
@@ -293,11 +334,29 @@ export function FilesPanel({
     revealTarget: activeReveal ? { nonce: activeReveal.nonce, path: activeReveal.path } : null,
     onRevealHandled,
     onOpenFile,
+    onFileContextMenu: openMenu,
     scrollRef,
   };
 
+  const rowMenu = menu ? (
+    <ContextMenu
+      anchor={{ x: menu.x, y: menu.y }}
+      label={`Actions for ${menu.path}`}
+      items={filesRowMenuItems({
+        readOnly: inspectedRef !== null,
+        onReveal: () => reveal(menu.path),
+      })}
+      onClose={() => setMenu(null)}
+    />
+  ) : null;
+
   if (phase === 'error') {
-    return <FilesPanelView {...shared} files={[]} count={null} error={error} />;
+    return (
+      <>
+        <FilesPanelView {...shared} files={[]} count={null} error={error} />
+        {rowMenu}
+      </>
+    );
   }
 
   if (phase !== 'ready' || !list) {
@@ -305,7 +364,10 @@ export function FilesPanel({
   }
 
   return (
-    <FilesPanelView {...shared} files={filteredFiles} count={list.files.length} />
+    <>
+      <FilesPanelView {...shared} files={filteredFiles} count={list.files.length} />
+      {rowMenu}
+    </>
   );
 }
 
@@ -334,6 +396,7 @@ export function FilesPanelView({
   revealTarget = null,
   onRevealHandled,
   onOpenFile,
+  onFileContextMenu,
   scrollRef,
 }: FilesPanelViewProps) {
   const filtered = filter.trim().length > 0;
@@ -462,6 +525,19 @@ export function FilesPanelView({
                       title={file.path}
                       aria-current={isActive ? 'true' : undefined}
                       onClick={() => onOpenFile({ path: file.path, ref: inspectedRef })}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        if (!onFileContextMenu) return;
+                        // The keyboard menu key reports no pointer position; anchor at the row.
+                        const keyboard = event.clientX === 0 && event.clientY === 0;
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        onFileContextMenu(
+                          file,
+                          keyboard
+                            ? { x: rect.left + 24, y: rect.bottom }
+                            : { x: event.clientX, y: event.clientY },
+                        );
+                      }}
                     >
                       <TreeFileIcon path={file.path} />
                       <span className="files-name">{basename(file.path)}</span>

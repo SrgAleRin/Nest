@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { open, type FileHandle } from 'node:fs/promises';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
 import type { FileBlameRange, FileContent, WorkspaceFile, WorkspaceFiles } from '@nest/shared';
 import { NestError } from '../errors.js';
@@ -135,6 +135,35 @@ export class FilesService {
       { timeout: LIST_TIMEOUT_MS },
     );
     return parseBlame(stdout);
+  }
+
+  /**
+   * What the OS file manager should show for a workspace path: the physical
+   * path, and whether it is a file to select or a directory to open.
+   *
+   * The path passes the same lexical and physical boundary checks as a file
+   * read, so the renderer can only ever name something inside the workspace.
+   * A path that is gone from disk (a tracked file deleted in the working tree)
+   * resolves to its nearest existing directory, because a file manager can
+   * select only what exists.
+   */
+  async reveal(
+    taskId: string,
+    filePath: string,
+  ): Promise<{ path: string; kind: 'file' | 'directory' }> {
+    const task = this.tasks.get(taskId);
+    const target = await resolveInsideWorkspace(task.workspacePath, filePath);
+    for (let current = target; ; current = path.dirname(current)) {
+      const stats = await stat(current).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+        throw new NestError('file_unreadable', `Cannot read ${filePath}`);
+      });
+      if (stats) return { path: current, kind: stats.isDirectory() ? 'directory' : 'file' };
+      const parent = path.dirname(current);
+      // The workspace root exists, so the walk stops there; a missing root
+      // means the workspace itself is gone.
+      if (parent === current) throw new NestError('file_missing', `${filePath} was not found`);
+    }
   }
 }
 

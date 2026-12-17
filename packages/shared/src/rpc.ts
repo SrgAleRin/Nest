@@ -706,6 +706,14 @@ export const rpcMethods = {
     }),
     result: z.array(FileBlameRangeSchema),
   },
+  'files.reveal': {
+    params: z.object({
+      taskId: id,
+      /** Workspace-relative path of the file to show in the OS file manager. */
+      path: z.string().min(1).max(4096),
+    }),
+    result: z.void(),
+  },
 
   'comments.list': {
     params: z.object({

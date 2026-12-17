@@ -416,6 +416,7 @@ export function RightPanel(props: RightPanelProps) {
             refreshKey={props.refreshKey}
             activeFile={props.activeFile ?? null}
             onOpenFile={props.onOpenFile}
+            onNotify={props.onNotify}
           />
         ) : null}
 

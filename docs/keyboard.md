@@ -107,6 +107,7 @@ The workspace list is a `role="listbox"` with a roving focus (`onListKeyDown` in
 | `Esc` in the diff editor                     | close the search, else keep an unsaved draft; a read-only snapshot passes the key on, which closes the tab                                        |
 | `Ctrl+Enter`                                 | add a comment in the diff composer, commit from the message box, save a workspace note, send from the `Ask Agent` and conflict delegation dialogs |
 | `↑` `↓` `Home` `End` in `Source Control`     | walk the change list (`Tree` mode walks directories too)                                                                                          |
+| `Shift+F10` on a `Files` row                 | open the row menu (`Reveal in Explorer`)                                                                                                          |
 | `↑` `↓` `Shift` `Space` `Esc` in `Git Graph` | move, extend, toggle and clear the commit selection                                                                                               |
 
 ## Dialogs and menus

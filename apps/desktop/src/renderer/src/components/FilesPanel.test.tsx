@@ -7,6 +7,7 @@ import {
   filesBadgeTone,
   filesCountLabel,
   filesExpandedStorageKey,
+  filesRowMenuItems,
   type FilesPanelViewProps,
 } from './FilesPanel';
 import { buildFileGitDecorations } from '../fileTree';
@@ -60,6 +61,29 @@ function handler(
 
 function file(path: string): WorkspaceFile {
   return { path };
+}
+
+/**
+ * The row element the tree draws for one root file: `FileTree` calls its
+ * `renderFile` prop, so the row is reached through that prop rather than
+ * through the element tree of the pure view.
+ */
+function fileRowElement(
+  onFileContextMenu: (file: WorkspaceFile, anchor: { x: number; y: number }) => void,
+): ElementLike | null {
+  const tree = FilesPanelView(
+    viewProps({ files: [file('README.md')], count: 1, onFileContextMenu }),
+  );
+  const fileTree = findElement(tree, (props) => typeof props.renderFile === 'function');
+  const render = fileTree?.props.renderFile as
+    ((entry: WorkspaceFile, depth: number) => unknown) | undefined;
+  return findElement(
+    render?.(file('README.md'), 0),
+    (props) =>
+      typeof props.className === 'string' &&
+      props.className.split(' ').includes('files-row') &&
+      typeof props.onContextMenu === 'function',
+  );
 }
 
 function listing(paths: number): WorkspaceFiles {
@@ -418,6 +442,51 @@ describe('files panel view', () => {
     );
     expect(plain.match(/class="files-row/g)?.length).toBe(5000);
     expect(virtualized.length).toBeLessThan(plain.length / 10);
+  });
+
+  it('opens the row menu on right-click', () => {
+    const onFileContextMenu = vi.fn();
+    const preventDefault = vi.fn();
+    const row = fileRowElement(onFileContextMenu);
+    (row?.props.onContextMenu as (event: unknown) => void)({
+      preventDefault,
+      clientX: 120,
+      clientY: 64,
+      currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) },
+    });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(onFileContextMenu).toHaveBeenCalledTimes(1);
+    expect(onFileContextMenu).toHaveBeenCalledWith({ path: 'README.md' }, { x: 120, y: 64 });
+  });
+
+  it('anchors the menu at the row for the keyboard menu key', () => {
+    const onFileContextMenu = vi.fn();
+    const preventDefault = vi.fn();
+    const row = fileRowElement(onFileContextMenu);
+    (row?.props.onContextMenu as (event: unknown) => void)({
+      preventDefault,
+      clientX: 0,
+      clientY: 0,
+      currentTarget: { getBoundingClientRect: () => ({ left: 40, top: 10, bottom: 36 }) },
+    });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(onFileContextMenu).toHaveBeenCalledTimes(1);
+    expect(onFileContextMenu).toHaveBeenCalledWith({ path: 'README.md' }, { x: 64, y: 36 });
+  });
+
+  it('offers Reveal in Explorer for the working tree and disables it for a revision', () => {
+    const onReveal = vi.fn();
+    const [working] = filesRowMenuItems({ readOnly: false, onReveal });
+    expect(working).toMatchObject({ label: 'Reveal in Explorer', disabled: false });
+    expect((working as { detail?: string } | undefined)?.detail).toBeUndefined();
+    (working as { onSelect?: () => void }).onSelect?.();
+    expect(onReveal).toHaveBeenCalledTimes(1);
+
+    const [revision] = filesRowMenuItems({ readOnly: true, onReveal });
+    expect(revision).toMatchObject({ label: 'Reveal in Explorer', disabled: true });
+    expect(typeof (revision as { detail?: string }).detail).toBe('string');
+    expect((revision as { onSelect?: () => void }).onSelect).toBeUndefined();
+    expect(onReveal).toHaveBeenCalledTimes(1);
   });
 });
 

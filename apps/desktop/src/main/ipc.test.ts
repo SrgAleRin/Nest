@@ -17,7 +17,7 @@ import type {
   UsageSnapshot,
 } from '@nest/shared';
 import { TaskPreviewSchema, UsageSnapshotSchema, type TaskPreview } from '@nest/shared';
-import type { Core } from '@nest/core';
+import { NestError, type Core } from '@nest/core';
 import type { PluginRuntimeManager } from './pluginHost';
 import type { UpdateService } from './updates';
 
@@ -25,6 +25,8 @@ const state = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   appUrl: null as unknown as URL,
   showOpenDialog: vi.fn(),
+  showItemInFolder: vi.fn(),
+  openPath: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -35,7 +37,11 @@ vi.mock('electron', () => ({
   },
   clipboard: { readText: async () => '', writeText: async () => undefined },
   dialog: { showOpenDialog: (...args: unknown[]) => state.showOpenDialog(...args) },
-  shell: { openExternal: async () => undefined, openPath: async () => '' },
+  shell: {
+    openExternal: async () => undefined,
+    openPath: (...args: unknown[]) => state.openPath(...args),
+    showItemInFolder: (...args: unknown[]) => state.showItemInFolder(...args),
+  },
   BrowserWindow: class {},
 }));
 
@@ -123,6 +129,9 @@ const tasks = {
   adoptWorktree: vi.fn(),
   syncWorktrees: vi.fn(),
 };
+
+/** File reveal; the router only forwards to it. */
+const files = { reveal: vi.fn() };
 
 /** The usage monitor; the router only forwards to it. */
 const usage = { getSnapshot: vi.fn() };
@@ -216,6 +225,9 @@ beforeEach(() => {
   state.handlers.clear();
   state.showOpenDialog.mockReset();
   state.showOpenDialog.mockResolvedValue({ canceled: true, filePaths: [] });
+  state.showItemInFolder.mockReset();
+  state.openPath.mockReset();
+  files.reveal.mockReset();
   extensions.list.mockReset();
   extensions.list.mockReturnValue([]);
   extensions.listBundled.mockReset();
@@ -248,7 +260,7 @@ beforeEach(() => {
   plugins.notifySettingsChanged.mockReset();
   window = { webContents, isDestroyed: () => false };
   registerIpc({
-    core: { extensions, pluginStore, projects, sessions, usage, tasks } as unknown as Core,
+    core: { extensions, files, pluginStore, projects, sessions, usage, tasks } as unknown as Core,
     info: () => info,
     updates: {} as UpdateService,
     getWindow: () => window as never,
@@ -1154,5 +1166,50 @@ describe('nest:rpc project base check', () => {
     await expect(
       router()(event(windowFrame), 'projects.baseCheck', { projectId: demoProject.id }),
     ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_result' } });
+  });
+});
+
+describe('nest:rpc files.reveal', () => {
+  it('selects a file in the file manager', async () => {
+    files.reveal.mockResolvedValue({ path: 'D:/repo/src/app.ts', kind: 'file' });
+
+    await expect(
+      router()(event(windowFrame), 'files.reveal', { taskId: 'task-1', path: 'src/app.ts' }),
+    ).resolves.toEqual({ ok: true, data: undefined });
+
+    expect(files.reveal).toHaveBeenCalledTimes(1);
+    expect(files.reveal).toHaveBeenCalledWith('task-1', 'src/app.ts');
+    expect(state.showItemInFolder).toHaveBeenCalledTimes(1);
+    expect(state.showItemInFolder).toHaveBeenCalledWith('D:/repo/src/app.ts');
+    expect(state.openPath).not.toHaveBeenCalled();
+  });
+
+  it('opens a directory in the file manager', async () => {
+    files.reveal.mockResolvedValue({ path: 'D:/repo/src', kind: 'directory' });
+    state.openPath.mockResolvedValue('');
+
+    await expect(
+      router()(event(windowFrame), 'files.reveal', { taskId: 'task-1', path: 'src/missing.ts' }),
+    ).resolves.toEqual({ ok: true, data: undefined });
+
+    expect(state.openPath).toHaveBeenCalledTimes(1);
+    expect(state.openPath).toHaveBeenCalledWith('D:/repo/src');
+    expect(state.showItemInFolder).not.toHaveBeenCalled();
+  });
+
+  it('refuses a path the core rejects and never touches the shell', async () => {
+    files.reveal.mockRejectedValue(
+      new NestError('invalid_path', 'Path is outside the workspace: ../x'),
+    );
+
+    await expect(
+      router()(event(windowFrame), 'files.reveal', { taskId: 'task-1', path: '../x' }),
+    ).resolves.toEqual({
+      ok: false,
+      error: { code: 'invalid_path', message: 'Path is outside the workspace: ../x' },
+    });
+
+    expect(state.showItemInFolder).not.toHaveBeenCalled();
+    expect(state.openPath).not.toHaveBeenCalled();
   });
 });
