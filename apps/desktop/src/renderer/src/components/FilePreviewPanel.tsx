@@ -371,7 +371,10 @@ export function FilePreview({
 
   // The line height scales with `--text-scale`, so the estimate starts at the
   // default and the calibration effect below replaces it with the measured one.
+  // Re-measuring is gated on a stable height so a line with taller fallback
+  // glyphs can never ping-pong `measure()` inside a layout effect (React #185).
   const lineHeightRef = useRef(ESTIMATED_LINE_HEIGHT);
+  const measuredLineHeightRef = useRef(false);
   const virtualizer = useVirtualizer({
     count: virtualEnable ? lines.length : 0,
     getScrollElement: () => previewRef.current,
@@ -384,19 +387,33 @@ export function FilePreview({
     ...(isServerRender ? {} : { initialRect: INITIAL_CLIENT_RECT }),
   });
 
-  // Measure one rendered row before the jump below so padding and
-  // `scrollToIndex` use the real line height at every font size and density,
-  // not just the estimate. Declared (and layout-timed) first so it runs before
-  // the scroll effect in the same commit.
+  // Measure the row height once after mount (or when line virtualization turns
+  // on) using the line container's computed line-height so padding and
+  // `scrollToIndex` stay constant across font sizes without oscillating when
+  // individual rows contain taller fallback glyphs. Declared (and layout-timed)
+  // first so it runs before the scroll effect in the same commit.
   useIsoLayoutEffect(() => {
-    if (!virtualEnable) return;
-    const row = previewRef.current?.querySelector<HTMLElement>('.code-line');
-    const height = row?.getBoundingClientRect().height ?? 0;
-    if (height > 0 && Math.abs(height - lineHeightRef.current) > 0.5) {
-      lineHeightRef.current = height;
-      virtualizer.measure();
+    if (!virtualEnable) {
+      measuredLineHeightRef.current = false;
+      return;
     }
-  });
+    if (measuredLineHeightRef.current) return;
+    const container = previewRef.current;
+    const row = container?.querySelector<HTMLElement>('.code-line');
+    if (!row) return;
+    const computedLineHeight = Number.parseFloat(getComputedStyle(row).lineHeight);
+    const height =
+      Number.isFinite(computedLineHeight) && computedLineHeight > 0
+        ? computedLineHeight
+        : row.getBoundingClientRect().height;
+    if (height > 0) {
+      measuredLineHeightRef.current = true;
+      if (Math.abs(height - lineHeightRef.current) > 0.5) {
+        lineHeightRef.current = height;
+        virtualizer.measure();
+      }
+    }
+  }, [virtualEnable, virtualizer]);
 
   useIsoLayoutEffect(() => {
     if (activeLine === null) return;
