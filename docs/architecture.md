@@ -21,6 +21,7 @@
 | ADR-013 | **Extensions: data themes, sandboxed plugins** (implemented) | a theme pack carries colour values only and falls back to the built-in theme when it is missing; plugin code runs in its own hidden window on its own session partition, contributes declarative UI only, gets explicit capabilities with consent and per-plugin storage, see the [plan](extensions-plan.md)             |
 | ADR-014 | **Composite project folders** (implemented)                  | a project stays exactly one Git repository; a folder the user picked once is stored as a `project_roots` row and the sidebar tree derives its members from the registered project paths, so a grouping owns no project, task or file and removing it changes nothing on disk, see the [plan](composite-projects-plan.md) |
 | ADR-015 | **Diff base comes from git, not from settings** (implemented) | the branch diff and the base diff compare a branch against the branch it was cut from, resolved by git (`tasks.base_ref` → reflog → upstream → closest ancestor branch by merge-base → repository default, never a commit hash); `projects.default_base_ref` still picks the base of new tasks only, and a marker shows when it disagrees with the main checkout branch |
+| ADR-016 | **Local token history is an index** (implemented)            | token usage of Codex, pi and Copilot sessions is parsed once per file into `usage_files` / `usage_daily` (file, local day, model, project) and kept for 100 days; the status bar and the statistics dialog read the index instead of re-reading session files, see the [plan](usage-statistics-plan.md) |
 
 Tauri note: if an installer under 30 MB, a mobile client or a minimal runtime is needed later, we do a
 separate spike on Tauri 2 + `portable-pty` + `xterm`. It is not a one-button migration: the Node core
@@ -139,7 +140,8 @@ Plain Node, no Electron imports.
 | `settings`   | application settings: disabled harness profiles, custom command, theme selection                                        |
 | `extensions` | extension packages: validation, install/enable/remove, theme resolution, consent                                        |
 | `plugins`    | per-plugin storage and settings, scoped to the extension id                                                             |
-| `usage`      | provider quotas for the status bar: Codex rate limits and rollout totals, reseller billing, Copilot quota, Claude quota |
+| `usage`        | provider quotas for the status bar: Codex rate limits, reseller billing, Copilot quota, Claude quota; today's token totals come from the history index |
+| `usageHistory` | local token history: incremental index of Codex, pi and Copilot session files in SQLite, 100-day retention, range queries grouped by day, source, model and project |
 | `harness`    | profile registry, installed detection, resume                                                                           |
 | `hosts`      | `HostAdapter`; only `LocalHost` today                                                                                   |
 | `rpc`        | method registration, validation, errors                                                                                 |
@@ -1627,6 +1629,31 @@ CREATE TABLE settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- Local token history: one row per parsed session file, and one row per file,
+-- local day, model and workspace. Only aggregates are stored.
+CREATE TABLE usage_files (
+  path       TEXT PRIMARY KEY,
+  source     TEXT NOT NULL,
+  size       INTEGER NOT NULL,
+  mtime_ms   REAL NOT NULL,
+  parsed_at  TEXT NOT NULL
+);
+
+CREATE TABLE usage_daily (
+  path                 TEXT NOT NULL REFERENCES usage_files(path) ON DELETE CASCADE,
+  day                  TEXT NOT NULL,
+  model                TEXT NOT NULL DEFAULT '',
+  project              TEXT NOT NULL DEFAULT '',
+  input_tokens         INTEGER NOT NULL,
+  cached_input_tokens  INTEGER NOT NULL,
+  cache_write_tokens   INTEGER NOT NULL,
+  output_tokens        INTEGER NOT NULL,
+  reasoning_tokens     INTEGER NOT NULL,
+  PRIMARY KEY (path, day, model, project)
+);
+
+CREATE INDEX usage_daily_day ON usage_daily (day);
 ```
 
 `slug = '@main'` is reserved for the main checkout; user tasks cannot use it. `workspace_path` is the

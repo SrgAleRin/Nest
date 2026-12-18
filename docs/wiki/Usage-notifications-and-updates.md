@@ -13,6 +13,10 @@ The right side of the status bar shows a pill for each provider present on this 
 - Quotas refresh at launch, every five minutes while the window is visible, and on demand from the popover.
 - A provider that is not installed has no pill. Nothing is uploaded; see [Privacy and data](./Privacy-and-data.md).
 - Separate from the quota pills, **System Monitor** adds a `CPU … · RAM …` pill once you install it from **Settings → Extensions → Included with Nest**; see [System Monitor](./System-Monitor.md).
+- An agent without a quota provider still gets a pill with today's local token total (for example `pi 35.6M tok`) while **Settings → Harnesses** shows it as found and enabled; its card has no quota windows.
+- The Today line of a card shows the split: `in`, `out`, `cache` (cached reads plus writes) and the session count.
+- **Statistics** in the popover footer, or the `Usage statistics` command in the command palette, opens a dialog with the last 7, 30, 60 or 90 days, this month or last month: In / Out / Cache / Total against the previous period, a per-day chart, tables by day, model and project, a source filter and **Copy CSV**.
+- Nest keeps a local index of token usage for 100 days, built from the session files your CLIs already write (Codex rollouts, pi sessions, the Copilot CLI store); nothing is uploaded, see [Privacy and data](./Privacy-and-data.md).
 
 ## Unread badges and notifications
 
@@ -52,6 +56,10 @@ Next: [Privacy and data](./Privacy-and-data.md).
 - Квоты обновляются при запуске, каждые пять минут, пока окно видимо, и по требованию из поповера.
 - У неустановленного провайдера пилюли нет. Ничего не загружается; см. [Приватность и данные](./Privacy-and-data.md).
 - Отдельно от квот **System Monitor** добавляет пилюлю `CPU … · RAM …`, как только вы установите его из **Settings → Extensions → Included with Nest**; см. [System Monitor](./System-Monitor.md).
+- Агент без квоты провайдера всё равно получает пилюлю с локальным расходом токенов за сегодня (например `pi 35.6M tok`), пока в **Settings → Harnesses** он найден и включён; в его карточке нет окон квоты.
+- Строка Today в карточке показывает разбивку: `in`, `out`, `cache` (чтение и запись кэша) и число сессий.
+- **Statistics** в подвале поповера или команда `Usage statistics` в палитре открывает окно со статистикой за последние 7, 30, 60 или 90 дней, за этот или прошлый месяц: In / Out / Cache / Total в сравнении с предыдущим периодом, график по дням, таблицы по дням, моделям и проектам, фильтр по источнику и **Copy CSV**.
+- Nest хранит локальный индекс расхода токенов 100 дней; он строится из файлов сессий, которые уже пишут ваши CLI (роллауты Codex, сессии pi, хранилище Copilot CLI); ничего не загружается, см. [Приватность и данные](./Privacy-and-data.md).
 
 ### Непрочитанное и уведомления
 

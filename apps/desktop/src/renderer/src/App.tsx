@@ -17,6 +17,7 @@ import { RightPanel, pluginTabOf, type RightTab } from './components/RightPanel'
 import { SettingsDialog } from './components/SettingsDialog';
 import { StatusBar } from './components/StatusBar';
 import { UpdateInstallOverlay } from './components/UpdateInstallOverlay';
+import { UsageStatsDialog } from './components/UsageStatsDialog';
 import { Sidebar } from './components/Sidebar';
 import { DeleteTaskDialog } from './components/sidebar/DeleteTaskDialog';
 import { ImportProjectsDialog } from './components/sidebar/ImportProjectsDialog';
@@ -105,6 +106,7 @@ export function App() {
 function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnapshotStore }) {
   const [toast, setToast] = useState<Toast | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [usageStatsOpen, setUsageStatsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const rightLayout = useRightPanelLayout();
   // The left column is a preference, not project data: width, collapsed rail and
@@ -698,6 +700,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     setRightTab,
     setArchiveOpen,
     setSettingsOpen,
+    openUsageStats: () => setUsageStatsOpen(true),
     setPaletteOpen,
     setRenameNonce,
     setRenameSessionNonce,
@@ -1311,6 +1314,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           if (selectedTask) revealTask(selectedTask);
         }}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenUsageStats={() => setUsageStatsOpen(true)}
         onRunPluginCommand={(extensionId, command) => void runPluginCommand(extensionId, command)}
         // A plugin status item that names a panel opens it in the right split,
         // through the same tab id the panel list uses.
@@ -1355,6 +1359,10 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
             void refreshExtensions();
           }}
         />
+      ) : null}
+
+      {usageStatsOpen ? (
+        <UsageStatsDialog client={client} onClose={() => setUsageStatsOpen(false)} />
       ) : null}
 
       {deleteTaskTarget ? (
