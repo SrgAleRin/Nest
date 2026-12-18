@@ -98,6 +98,10 @@
   padding: calc(14px * var(--density)) calc(18px * var(--density));
 }
 
+.usage-stats-body > * {
+  flex-shrink: 0;
+}
+
 .usage-stats-tiles {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
