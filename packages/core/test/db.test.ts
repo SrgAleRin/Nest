@@ -22,6 +22,29 @@ describe('open settings', () => {
 });
 
 describe('baseline migration', () => {
+  it('still creates the usage tables when id 24 is taken by the dropped 0.29.0 migration', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    // A database that installed 0.29.0 recorded id 24 for `task_base_override`.
+    db.prepare('DELETE FROM schema_migrations WHERE id = ?').run(25);
+    db.exec('DROP TABLE usage_daily; DROP TABLE usage_files;');
+    db.prepare('INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, ?, ?)').run(
+      24,
+      'task_base_override',
+      '2026-12-16T00:00:00.000Z',
+    );
+
+    migrate(db);
+
+    const tables = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+        name: string;
+      }>
+    ).map((row) => row.name);
+    expect(tables).toEqual(expect.arrayContaining(['usage_files', 'usage_daily']));
+    db.close();
+  });
+
   it('applies from scratch and is idempotent', () => {
     const db = openDatabase(':memory:');
     migrate(db);

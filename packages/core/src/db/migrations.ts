@@ -425,10 +425,14 @@ export const migrations: Migration[] = [
     `,
   },
   {
-    id: 24,
+    // Id 24 was briefly used by 0.29.0 (`task_base_override`) and then dropped,
+    // so the numbering continues at 25: a database that installed 0.29.0 still
+    // has a row 24 and would skip this migration under that id. `IF NOT EXISTS`
+    // also covers a development database that ran this SQL under id 24.
+    id: 25,
     name: 'usage_history',
     sql: `
-      CREATE TABLE usage_files (
+      CREATE TABLE IF NOT EXISTS usage_files (
         path TEXT PRIMARY KEY,
         source TEXT NOT NULL,
         size INTEGER NOT NULL,
@@ -436,7 +440,7 @@ export const migrations: Migration[] = [
         parsed_at TEXT NOT NULL
       );
 
-      CREATE TABLE usage_daily (
+      CREATE TABLE IF NOT EXISTS usage_daily (
         path TEXT NOT NULL REFERENCES usage_files(path) ON DELETE CASCADE,
         day TEXT NOT NULL,
         model TEXT NOT NULL DEFAULT '',
@@ -449,7 +453,7 @@ export const migrations: Migration[] = [
         PRIMARY KEY (path, day, model, project)
       );
 
-      CREATE INDEX usage_daily_day ON usage_daily (day);
+      CREATE INDEX IF NOT EXISTS usage_daily_day ON usage_daily (day);
     `,
   },
 ];

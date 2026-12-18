@@ -785,8 +785,8 @@ describe('UsageHistoryService', () => {
     }
   });
 
-  it('registers migration 24 and creates both usage tables', () => {
-    const migration = migrations.find((candidate) => candidate.id === 24);
+  it('registers migration 25 and creates both usage tables', () => {
+    const migration = migrations.find((candidate) => candidate.id === 25);
     expect(migration?.name).toBe('usage_history');
 
     const db = openMemoryDb();
