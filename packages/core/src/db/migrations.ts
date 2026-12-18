@@ -424,4 +424,32 @@ export const migrations: Migration[] = [
         ADD COLUMN scope TEXT NOT NULL DEFAULT 'line' CHECK (scope IN ('line', 'file'));
     `,
   },
+  {
+    id: 24,
+    name: 'usage_history',
+    sql: `
+      CREATE TABLE usage_files (
+        path TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        mtime_ms REAL NOT NULL,
+        parsed_at TEXT NOT NULL
+      );
+
+      CREATE TABLE usage_daily (
+        path TEXT NOT NULL REFERENCES usage_files(path) ON DELETE CASCADE,
+        day TEXT NOT NULL,
+        model TEXT NOT NULL DEFAULT '',
+        project TEXT NOT NULL DEFAULT '',
+        input_tokens INTEGER NOT NULL,
+        cached_input_tokens INTEGER NOT NULL,
+        cache_write_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        reasoning_tokens INTEGER NOT NULL,
+        PRIMARY KEY (path, day, model, project)
+      );
+
+      CREATE INDEX usage_daily_day ON usage_daily (day);
+    `,
+  },
 ];
