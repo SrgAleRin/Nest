@@ -72,7 +72,12 @@ import {
   PluginSlotSnapshotSchema,
   type PluginSlotSnapshot,
 } from './plugins.js';
-import { UsageSnapshotSchema } from './usage.js';
+import {
+  UsageDaySchema,
+  UsageDimensionSchema,
+  UsageHistorySchema,
+  UsageSnapshotSchema,
+} from './usage.js';
 
 export const AppInfoSchema = z.object({
   version: z.string(),
@@ -999,6 +1004,15 @@ export const rpcMethods = {
   'usage.get': {
     params: z.object({ force: z.boolean().optional() }),
     result: UsageSnapshotSchema,
+  },
+  'usage.history': {
+    params: z.object({
+      from: UsageDaySchema,
+      to: UsageDaySchema,
+      groupBy: z.array(UsageDimensionSchema).min(1).max(4).optional(),
+      refresh: z.boolean().optional(),
+    }),
+    result: UsageHistorySchema,
   },
 
   'notifications.show': {

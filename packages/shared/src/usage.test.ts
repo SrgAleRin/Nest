@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ProviderUsageSchema,
+  UsageHistorySchema,
   UsageSnapshotSchema,
   UsageWindowSchema,
   formatCompactTokens,
@@ -61,6 +62,7 @@ describe('UsageSnapshotSchema', () => {
           todayTokens: {
             inputTokens: 1200,
             cachedInputTokens: 800,
+            cacheWriteTokens: 0,
             outputTokens: 400,
             reasoningTokens: 120,
             totalTokens: 1600,
@@ -70,6 +72,7 @@ describe('UsageSnapshotSchema', () => {
           resetsAt: '2025-01-01T05:00:00.000Z',
         }),
       ],
+      locals: [],
       fetchedAt: '2025-01-01T00:00:00.000Z',
     };
     const parsed = UsageSnapshotSchema.parse(snapshot);
@@ -190,6 +193,86 @@ describe('UsageSnapshotSchema', () => {
     expect(() => ProviderUsageSchema.parse(provider({ primaryPercent: 101 }))).toThrow();
     expect(() => UsageWindowSchema.parse(window({ percentRemaining: -1 }))).toThrow();
   });
+
+  it('rejects a snapshot without locals', () => {
+    expect(() =>
+      UsageSnapshotSchema.parse({
+        providers: [provider()],
+        fetchedAt: '2025-01-01T00:00:00.000Z',
+      }),
+    ).toThrow();
+  });
+
+  it('accepts a snapshot with a local entry', () => {
+    const parsed = UsageSnapshotSchema.parse({
+      providers: [],
+      locals: [
+        {
+          source: 'pi',
+          label: 'pi',
+          todayTokens: {
+            inputTokens: 100,
+            cachedInputTokens: 20,
+            cacheWriteTokens: 0,
+            outputTokens: 30,
+            reasoningTokens: 0,
+            totalTokens: 150,
+            sessions: 1,
+          },
+          fetchedAt: '2025-01-01T00:00:00.000Z',
+        },
+      ],
+      fetchedAt: '2025-01-01T00:00:00.000Z',
+    });
+    expect(parsed.locals[0]).toMatchObject({ source: 'pi', label: 'pi' });
+  });
+});
+
+describe('UsageHistorySchema', () => {
+  const history = {
+    from: '2026-11-18',
+    to: '2026-11-20',
+    groupBy: ['day'],
+    totals: {
+      inputTokens: 100,
+      cachedInputTokens: 20,
+      cacheWriteTokens: 0,
+      outputTokens: 30,
+      reasoningTokens: 0,
+      totalTokens: 150,
+      sessions: 1,
+    },
+    rows: [
+      {
+        day: null,
+        source: null,
+        model: null,
+        project: null,
+        inputTokens: 100,
+        cachedInputTokens: 20,
+        cacheWriteTokens: 0,
+        outputTokens: 30,
+        reasoningTokens: 0,
+        totalTokens: 150,
+        sessions: 1,
+      },
+    ],
+    indexing: false,
+    scannedAt: null,
+  };
+
+  it('parses a row with all four dimensions null', () => {
+    const parsed = UsageHistorySchema.parse(history);
+    expect(parsed.rows[0]).toMatchObject({ day: null, source: null, model: null, project: null });
+  });
+
+  it('rejects a negative outputTokens', () => {
+    const bad = {
+      ...history,
+      rows: [{ ...history.rows[0], outputTokens: -1 }],
+    };
+    expect(() => UsageHistorySchema.parse(bad)).toThrow();
+  });
 });
 
 describe('toneForPercentRemaining', () => {
@@ -217,6 +300,20 @@ describe('formatCompactTokens', () => {
   });
 });
 
+describe('usage.history rpc method', () => {
+  it('validates the day range and the groupBy dimensions', () => {
+    const { params } = rpcMethods['usage.history'];
+    expect(params.parse({ from: '2026-01-01', to: '2026-01-31' })).toEqual({
+      from: '2026-01-01',
+      to: '2026-01-31',
+    });
+    expect(() => params.parse({ from: '2026-1-1', to: '2026-01-31' })).toThrow();
+    expect(() =>
+      params.parse({ from: '2026-01-01', to: '2026-01-31', groupBy: [] }),
+    ).toThrow();
+  });
+});
+
 describe('usage.get rpc method', () => {
   it('accepts optional force and validates the snapshot result', () => {
     const { params, result } = rpcMethods['usage.get'];
@@ -226,6 +323,7 @@ describe('usage.get rpc method', () => {
 
     const snapshot = result.parse({
       providers: [provider()],
+      locals: [],
       fetchedAt: '2025-01-01T00:00:00.000Z',
     });
     expect(snapshot.providers[0]?.provider).toBe('codex');

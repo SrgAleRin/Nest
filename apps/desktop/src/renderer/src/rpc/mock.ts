@@ -53,6 +53,8 @@ import type {
   TaskPreview,
   TerminalPreferences,
   UpdateStatus,
+  UsageHistory,
+  UsageHistoryRow,
   UsageSnapshot,
 } from '@nest/shared';
 
@@ -498,6 +500,7 @@ export function createMockClient(): NestClient {
           todayTokens: {
             inputTokens: 182_400,
             cachedInputTokens: 96_000,
+            cacheWriteTokens: 0,
             outputTokens: 41_200,
             reasoningTokens: 12_800,
             totalTokens: 223_600,
@@ -549,6 +552,56 @@ export function createMockClient(): NestClient {
           error: null,
         },
       ],
+      locals: [],
+    };
+  };
+
+  /** A fixed three-day history for two sources; a dimension is null unless it is grouped by. */
+  const usageHistory = (params: RpcParams<'usage.history'>): UsageHistory => {
+    const groupBy = params.groupBy ?? ['day'];
+    const rows: UsageHistoryRow[] = [];
+    for (const [index, day] of ['2026-11-18', '2026-11-19', '2026-11-20'].entries()) {
+      for (const source of ['codex', 'pi'] as const) {
+        const inputTokens = (index + 1) * 1_000 * (source === 'pi' ? 10 : 1);
+        const cachedInputTokens = inputTokens * 4;
+        const outputTokens = inputTokens / 10;
+        rows.push({
+          day: groupBy.includes('day') ? day : null,
+          source: groupBy.includes('source') ? source : null,
+          model: groupBy.includes('model')
+            ? source === 'pi'
+              ? 'deepseek-v4.1-flash'
+              : 'gpt-6.2-sol'
+            : null,
+          project: groupBy.includes('project') ? 'D:\\GIT\\Nest' : null,
+          inputTokens,
+          cachedInputTokens,
+          cacheWriteTokens: 0,
+          outputTokens,
+          reasoningTokens: 0,
+          totalTokens: inputTokens + cachedInputTokens + outputTokens,
+          sessions: 1,
+        });
+      }
+    }
+    const sum = (pick: (row: UsageHistoryRow) => number): number =>
+      rows.reduce((total, row) => total + pick(row), 0);
+    return {
+      from: params.from,
+      to: params.to,
+      groupBy,
+      totals: {
+        inputTokens: sum((row) => row.inputTokens),
+        cachedInputTokens: sum((row) => row.cachedInputTokens),
+        cacheWriteTokens: 0,
+        outputTokens: sum((row) => row.outputTokens),
+        reasoningTokens: 0,
+        totalTokens: sum((row) => row.totalTokens),
+        sessions: 2,
+      },
+      rows,
+      indexing: false,
+      scannedAt: now,
     };
   };
 
@@ -1445,6 +1498,8 @@ export function createMockClient(): NestClient {
         throw new Error('No downloaded update is ready to install');
       case 'usage.get':
         return usageSnapshot();
+      case 'usage.history':
+        return usageHistory(params as RpcParams<'usage.history'>);
       case 'notifications.show':
         return { shown: false };
       case 'notifications.badge':

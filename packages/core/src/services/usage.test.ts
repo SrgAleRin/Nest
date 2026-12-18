@@ -293,6 +293,7 @@ describe('Codex usage', () => {
     expect(usage.todayTokens).toEqual({
       inputTokens: 2_100,
       cachedInputTokens: 900,
+      cacheWriteTokens: 0,
       outputTokens: 500,
       reasoningTokens: 150,
       totalTokens: 3_500,
@@ -341,6 +342,7 @@ describe('Codex usage', () => {
     expect(usage.todayTokens).toEqual({
       inputTokens: 700,
       cachedInputTokens: 0,
+      cacheWriteTokens: 0,
       outputTokens: 0,
       reasoningTokens: 0,
       totalTokens: 700,

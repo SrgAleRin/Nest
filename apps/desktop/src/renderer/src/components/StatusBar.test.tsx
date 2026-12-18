@@ -196,7 +196,7 @@ function provider(patch: Partial<ProviderUsage> = {}): ProviderUsage {
 }
 
 function usageSnapshot(providers: ProviderUsage[]): UsageSnapshot {
-  return { providers, fetchedAt: '2026-01-01T11:00:00.000Z' };
+  return { providers, locals: [], fetchedAt: '2026-01-01T11:00:00.000Z' };
 }
 
 function viewProps(patch: Partial<StatusBarViewProps> = {}): StatusBarViewProps {
@@ -540,6 +540,7 @@ describe('StatusBarView usage side', () => {
     todayTokens: {
       inputTokens: 1200,
       cachedInputTokens: 400,
+      cacheWriteTokens: 0,
       outputTokens: 3400,
       reasoningTokens: 0,
       totalTokens: 4600,

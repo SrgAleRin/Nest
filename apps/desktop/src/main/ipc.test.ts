@@ -399,6 +399,7 @@ describe('nest:rpc usage', () => {
         error: null,
       },
     ],
+    locals: [],
   };
 
   it('forwards a forced refresh and returns the snapshot', async () => {

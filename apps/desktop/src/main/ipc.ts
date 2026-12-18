@@ -562,6 +562,9 @@ export function registerIpc(context: IpcContext): void {
     'updates.install': () => context.updates.install(),
 
     'usage.get': ({ force }) => core.usage.getSnapshot({ force }),
+    'usage.history': () => {
+      throw new NestError('not_implemented', 'Usage history is not implemented yet');
+    },
 
     'notifications.show': (input) => ({ shown: context.showNotification?.(input) ?? false }),
 

@@ -271,6 +271,7 @@ function tokenTotalsFrom(raw: Record<string, unknown> | null): UsageTokenTotals 
   return {
     inputTokens: Math.max(0, (input ?? 0) - cached),
     cachedInputTokens: cached,
+    cacheWriteTokens: 0,
     outputTokens: output ?? 0,
     reasoningTokens: reasoning,
     totalTokens: total ?? (input ?? 0) + (output ?? 0),
@@ -281,6 +282,7 @@ function tokenTotalsFrom(raw: Record<string, unknown> | null): UsageTokenTotals 
 function addTotals(target: UsageTokenTotals, source: UsageTokenTotals): void {
   target.inputTokens += source.inputTokens;
   target.cachedInputTokens += source.cachedInputTokens;
+  target.cacheWriteTokens += source.cacheWriteTokens;
   target.outputTokens += source.outputTokens;
   target.reasoningTokens += source.reasoningTokens;
   target.totalTokens += source.totalTokens;

@@ -37,6 +37,7 @@ export type UsageWindow = z.infer<typeof UsageWindowSchema>;
 export const UsageTokenTotalsSchema = z.object({
   inputTokens: z.number().int().min(0),
   cachedInputTokens: z.number().int().min(0),
+  cacheWriteTokens: z.number().int().min(0),
   outputTokens: z.number().int().min(0),
   reasoningTokens: z.number().int().min(0),
   totalTokens: z.number().int().min(0),
@@ -44,6 +45,65 @@ export const UsageTokenTotalsSchema = z.object({
   sessions: z.number().int().min(0),
 });
 export type UsageTokenTotals = z.infer<typeof UsageTokenTotalsSchema>;
+
+/** Agents whose local session files carry token usage. */
+export const UsageSourceIdSchema = z.enum(['codex', 'pi', 'claude', 'opencode', 'copilot']);
+export type UsageSourceId = z.infer<typeof UsageSourceIdSchema>;
+
+/** Short display names of the local sources. */
+export const USAGE_SOURCE_LABELS: Record<UsageSourceId, string> = {
+  codex: 'Codex',
+  pi: 'pi',
+  claude: 'Claude',
+  opencode: 'OpenCode',
+  copilot: 'Copilot',
+};
+
+/** Planes a history query can group by; any combination is allowed. */
+export const UsageDimensionSchema = z.enum(['day', 'source', 'model', 'project']);
+export type UsageDimension = z.infer<typeof UsageDimensionSchema>;
+
+/** A local calendar day, `YYYY-MM-DD`. */
+export const UsageDaySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+/** One aggregate of a history query. A dimension that was not grouped by is `null`. */
+export const UsageHistoryRowSchema = z.object({
+  day: UsageDaySchema.nullable(),
+  source: UsageSourceIdSchema.nullable(),
+  model: z.string().nullable(),
+  project: z.string().nullable(),
+  inputTokens: z.number().int().min(0),
+  cachedInputTokens: z.number().int().min(0),
+  cacheWriteTokens: z.number().int().min(0),
+  outputTokens: z.number().int().min(0),
+  reasoningTokens: z.number().int().min(0),
+  totalTokens: z.number().int().min(0),
+  sessions: z.number().int().min(0),
+});
+export type UsageHistoryRow = z.infer<typeof UsageHistoryRowSchema>;
+
+/** Everything one `usage.history` call returns. */
+export const UsageHistorySchema = z.object({
+  from: UsageDaySchema,
+  to: UsageDaySchema,
+  groupBy: z.array(UsageDimensionSchema).min(1).max(4),
+  totals: UsageTokenTotalsSchema,
+  rows: z.array(UsageHistoryRowSchema),
+  /** True while files are still being indexed; ask again in a second. */
+  indexing: z.boolean(),
+  /** ISO time of the last finished scan, or null before the first one. */
+  scannedAt: z.string().nullable(),
+});
+export type UsageHistory = z.infer<typeof UsageHistorySchema>;
+
+/** Local token totals of an agent that has no quota provider card. */
+export const UsageLocalSchema = z.object({
+  source: UsageSourceIdSchema,
+  label: z.string().min(1),
+  todayTokens: UsageTokenTotalsSchema,
+  fetchedAt: z.string(),
+});
+export type UsageLocal = z.infer<typeof UsageLocalSchema>;
 
 /** A single provider card in the usage popover. */
 export const ProviderUsageSchema = z.object({
@@ -88,6 +148,7 @@ export type ProviderUsage = z.infer<typeof ProviderUsageSchema>;
 /** Everything the usage monitor returns in one reading. */
 export const UsageSnapshotSchema = z.object({
   providers: z.array(ProviderUsageSchema),
+  locals: z.array(UsageLocalSchema),
   fetchedAt: z.string(),
 });
 export type UsageSnapshot = z.infer<typeof UsageSnapshotSchema>;

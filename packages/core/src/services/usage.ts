@@ -60,7 +60,7 @@ export class UsageService {
    */
   async getSnapshot(options: { force?: boolean } = {}): Promise<UsageSnapshot> {
     if (this.closed) {
-      return this.cached ?? { providers: [], fetchedAt: this.now().toISOString() };
+      return this.cached ?? { providers: [], locals: [], fetchedAt: this.now().toISOString() };
     }
     if (!options.force && this.cached && this.now().getTime() - this.cachedAt < this.ttlMs) {
       return this.cached;
@@ -93,7 +93,7 @@ export class UsageService {
       this.collect('claude', signal),
     ]);
     const providers = collected.filter(isPresentProvider);
-    return { providers, fetchedAt };
+    return { providers, locals: [], fetchedAt };
   }
 
   private async collect(provider: UsageProviderId, signal: AbortSignal): Promise<ProviderUsage> {
