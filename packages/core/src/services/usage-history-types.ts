@@ -32,6 +32,8 @@ export interface UsageSlice {
   day: string;
   /** Model name as the agent wrote it; `''` when unknown. */
   model: string;
+  /** Workspace the session ran in; `''` when the file does not say. */
+  project: string;
   /** Input tokens without the cached ones. */
   inputTokens: number;
   cachedInputTokens: number;
@@ -43,8 +45,6 @@ export interface UsageSlice {
 
 /** Everything one file contributes to the index. */
 export interface UsageFileUsage {
-  /** Workspace the session ran in; `''` when the file does not say. */
-  project: string;
   slices: UsageSlice[];
 }
 
