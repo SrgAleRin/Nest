@@ -36,6 +36,7 @@ import {
   isExternalSync,
 } from '../diffEditor/externalSnapshot';
 import { getLoadedDiffLanguage, loadDiffLanguage } from '../diffEditor/languages';
+import { editorDiffConfig } from '../diffEditor/lineDiff';
 import { lineSelectionOf, type CodeMirrorLineSelection } from '../diffEditor/selection';
 import { diffEditorTheme, diffHighlightStyle } from '../diffEditor/theme';
 import { errorCode, errorMessage, shortPath } from '../utils';
@@ -154,7 +155,12 @@ function renderMergeControls(
   return button;
 }
 
-/** The merge extension, rebuilt whenever the baseline or the mode changes. */
+/**
+ * The merge extension, rebuilt whenever the baseline or the mode changes.
+ *
+ * `diffConfig` replaces the character diff of `@codemirror/merge`, which
+ * reports a whole file as one change once its edits are far enough apart.
+ */
 function buildMergeExtension(
   original: string,
   collapseUnchanged: boolean,
@@ -162,6 +168,7 @@ function buildMergeExtension(
 ): Extension[] {
   return unifiedMergeView({
     original,
+    diffConfig: editorDiffConfig,
     highlightChanges: true,
     gutter: true,
     syntaxHighlightDeletions: true,
