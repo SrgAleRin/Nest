@@ -368,6 +368,11 @@ export class UsageHistoryService {
     };
   }
 
+  /** True once a complete scan has finished. */
+  hasScanned(): boolean {
+    return this.scannedAt !== null;
+  }
+
   /** Today's totals of one source, or null when it has nothing for today. */
   today(source: UsageSourceId): UsageTokenTotals | null {
     const day = localDay(this.now());

@@ -562,7 +562,9 @@ export function registerIpc(context: IpcContext): void {
     'updates.install': () => context.updates.install(),
 
     'usage.get': async ({ force }) => {
-      if (force) await core.usageHistory.refresh({ budgetMs: 1_500 });
+      if (force || !core.usageHistory.hasScanned()) {
+        await core.usageHistory.refresh({ budgetMs: 1_500 });
+      }
       return core.usage.getSnapshot({ force });
     },
     'usage.history': async ({ from, to, groupBy, refresh }) => {

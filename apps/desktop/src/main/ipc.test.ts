@@ -138,7 +138,7 @@ const files = { reveal: vi.fn() };
 const usage = { getSnapshot: vi.fn() };
 
 /** The usage history index; the router only forwards to it. */
-const usageHistory = { refresh: vi.fn(), query: vi.fn() };
+const usageHistory = { refresh: vi.fn(), query: vi.fn(), hasScanned: vi.fn() };
 
 /** The sandbox runtime; the router only forwards to it. */
 const plugins = {
@@ -260,6 +260,8 @@ beforeEach(() => {
   usage.getSnapshot.mockReset();
   usageHistory.refresh.mockReset();
   usageHistory.query.mockReset();
+  usageHistory.hasScanned.mockReset();
+  usageHistory.hasScanned.mockReturnValue(true);
   plugins.sync.mockReset();
   plugins.snapshot.mockReset();
   plugins.runCommand.mockReset();
@@ -459,6 +461,28 @@ describe('nest:rpc usage', () => {
     });
 
     expect(usageHistory.refresh).not.toHaveBeenCalled();
+    expect(usage.getSnapshot).toHaveBeenCalledWith({ force: undefined });
+  });
+
+  it('waits for the first index pass on a plain usage.get', async () => {
+    const order: string[] = [];
+    usageHistory.hasScanned.mockReturnValue(false);
+    usageHistory.refresh.mockImplementation(async () => {
+      order.push('refresh');
+      return { pending: 0 };
+    });
+    usage.getSnapshot.mockImplementation(async () => {
+      order.push('snapshot');
+      return snapshot;
+    });
+
+    await expect(router()(event(windowFrame), 'usage.get', {})).resolves.toEqual({
+      ok: true,
+      data: snapshot,
+    });
+
+    expect(order).toEqual(['refresh', 'snapshot']);
+    expect(usageHistory.refresh).toHaveBeenCalledWith({ budgetMs: 1_500 });
     expect(usage.getSnapshot).toHaveBeenCalledWith({ force: undefined });
   });
 

@@ -592,6 +592,40 @@ describe('UsageHistoryService', () => {
     }
   });
 
+  it('reports whether a complete scan has finished', async () => {
+    const db = openMemoryDb();
+    const now = new Date(2026, 5, 15, 12, 0, 0);
+    const files = new Map<string, FakeFile>();
+    for (let index = 0; index < 10; index += 1) {
+      files.set(`/sessions/${String(index).padStart(2, '0')}.jsonl`, {
+        size: 10 + index,
+        mtimeMs: 100 + index,
+        slices: [makeSlice({ day: '2026-06-15', inputTokens: 1 })],
+      });
+    }
+    const fake = createFakeSource('codex', files);
+    const service = new UsageHistoryService(db, {
+      ...makeOptions(() => now),
+      sources: [fake.source],
+      batchSize: 5,
+    });
+
+    try {
+      expect(service.hasScanned()).toBe(false);
+
+      const partial = await service.refresh({ budgetMs: 0 });
+      expect(partial.pending).toBeGreaterThan(0);
+      expect(service.hasScanned()).toBe(false);
+
+      const complete = await service.refresh();
+      expect(complete.pending).toBe(0);
+      expect(service.hasScanned()).toBe(true);
+    } finally {
+      service.close();
+      db.close();
+    }
+  });
+
   it('applies retention only at the end of a complete pass', async () => {
     const db = openMemoryDb();
     let now = new Date(2026, 0, 1, 12, 0, 0);
