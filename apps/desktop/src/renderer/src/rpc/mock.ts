@@ -552,7 +552,22 @@ export function createMockClient(): NestClient {
           error: null,
         },
       ],
-      locals: [],
+      locals: [
+        {
+          source: 'pi',
+          label: 'pi',
+          todayTokens: {
+            inputTokens: 4_200_000,
+            cachedInputTokens: 31_000_000,
+            cacheWriteTokens: 120_000,
+            outputTokens: 310_000,
+            reasoningTokens: 90_000,
+            totalTokens: 35_630_000,
+            sessions: 6,
+          },
+          fetchedAt,
+        },
+      ],
     };
   };
 

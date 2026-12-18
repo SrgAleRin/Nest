@@ -7,6 +7,7 @@ import type {
   Session,
   Task,
   UpdateStatus,
+  UsageLocal,
   UsageSnapshot,
   UsageWindow,
 } from '@nest/shared';
@@ -195,8 +196,8 @@ function provider(patch: Partial<ProviderUsage> = {}): ProviderUsage {
   };
 }
 
-function usageSnapshot(providers: ProviderUsage[]): UsageSnapshot {
-  return { providers, locals: [], fetchedAt: '2026-01-01T11:00:00.000Z' };
+function usageSnapshot(providers: ProviderUsage[], locals: UsageLocal[] = []): UsageSnapshot {
+  return { providers, locals, fetchedAt: '2026-01-01T11:00:00.000Z' };
 }
 
 function viewProps(patch: Partial<StatusBarViewProps> = {}): StatusBarViewProps {
@@ -587,7 +588,7 @@ describe('StatusBarView usage side', () => {
     expect(html).toContain('resets in 2h 15m');
     expect(html).toContain('187 / 200 left');
     expect(html).toContain('resets Jan 5');
-    expect(html).toContain('Today: 4.6K tok (1.2K in · 3.4K out · 2 sessions)');
+    expect(html).toContain('Today: 4.6K tok (1.2K in · 3.4K out · 400 cache · 2 sessions)');
     expect(html).toContain('Last context: 96K / 128K (75%)');
     expect(html).toContain('Plus');
     expect(html).toContain('individual');
@@ -667,6 +668,68 @@ describe('StatusBarView usage side', () => {
     click(close.props)!();
     expect(onRefreshUsage).toHaveBeenCalledTimes(1);
     expect(onCloseUsage).toHaveBeenCalledTimes(1);
+  });
+
+  const pi: UsageLocal = {
+    source: 'pi',
+    label: 'pi',
+    todayTokens: {
+      inputTokens: 4_200_000,
+      cachedInputTokens: 31_000_000,
+      cacheWriteTokens: 120_000,
+      outputTokens: 310_000,
+      reasoningTokens: 90_000,
+      totalTokens: 35_630_000,
+      sessions: 6,
+    },
+    fetchedAt: '2026-01-01T11:00:00.000Z',
+  };
+
+  it('renders one pill per local without a meter and opens the local card', () => {
+    const html = markup({ usage: usageSnapshot([], [pi]) });
+    expect(html).toContain('data-testid="status-usage-local-pi"');
+    expect(html).toContain(`${formatCompactNumber(pi.todayTokens.totalTokens)} tok`);
+    expect(html).not.toContain('status-usage-track');
+
+    const onToggleUsage = vi.fn();
+    const element = tree({ usage: usageSnapshot([], [pi]), onToggleUsage });
+    const pill = findElement(
+      element,
+      (props) => props['data-testid'] === 'status-usage-local-pi',
+    )!;
+    click(pill.props)!();
+    expect(onToggleUsage).toHaveBeenCalledTimes(1);
+
+    const open = markup({ usage: usageSnapshot([], [pi]), usageOpen: true });
+    expect(open).toContain('status-usage-card tone-neutral');
+    expect(open).toContain('>pi</span>');
+    expect(open).toContain(
+      `Today: ${formatCompactNumber(pi.todayTokens.totalTokens)} tok (4.2M in · 310K out · 31M cache · 6 sessions)`,
+    );
+  });
+
+  it('opens the usage statistics dialog from the footer button', () => {
+    const onOpenUsageStats = vi.fn();
+    const element = tree({
+      usage: usageSnapshot([codex]),
+      usageOpen: true,
+      onOpenUsageStats,
+    });
+    const button = findElement(element, (props) => props['data-testid'] === 'status-usage-stats')!;
+    expect(textOf(button.props.children)).toBe('Statistics');
+    click(button.props)!();
+    expect(onOpenUsageStats).toHaveBeenCalledTimes(1);
+
+    const without = markup({ usage: usageSnapshot([codex]), usageOpen: true });
+    expect(without).not.toContain('status-usage-stats');
+  });
+
+  it('lists the cache tokens in the provider Today line', () => {
+    const html = markup({ usage: usageSnapshot([codex]), usageOpen: true });
+    expect(html).toContain('cache');
+    expect(html).toContain(
+      `${formatCompactNumber(codex.todayTokens!.cachedInputTokens + codex.todayTokens!.cacheWriteTokens)} cache`,
+    );
   });
 });
 

@@ -416,9 +416,31 @@
 }
 
 .status-usage-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--density));
   padding: calc(6px * var(--density)) calc(9px * var(--density));
   border-top: 1px solid var(--border-soft);
   color: var(--dim);
   font-size: calc(9.5px * var(--text-scale));
-  text-align: right;
+}
+
+.status-usage-stats-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--blue);
+  font: inherit;
+  cursor: pointer;
+}
+
+.status-usage-stats-btn:hover {
+  text-decoration: underline;
+}
+
+.status-usage-stats-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 3px;
 }

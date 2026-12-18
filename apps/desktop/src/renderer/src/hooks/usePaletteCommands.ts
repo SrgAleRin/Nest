@@ -71,6 +71,8 @@ export interface PaletteCommandDeps {
   openBranchDiff: () => void;
   openGraph: (focus?: GraphFocus) => void;
   inspectBranch: () => void;
+  /** Opens the local usage statistics dialog; omitted until the dialog is mounted. */
+  openUsageStats?: () => void;
   /** Commands the active plugins contribute; they run in the sandbox host. */
   pluginCommands?: readonly PluginCommandState[];
   onRunPluginCommand?: (extensionId: string, command: string) => void;
@@ -121,6 +123,7 @@ export function usePaletteCommands({
   openBranchDiff,
   openGraph,
   inspectBranch,
+  openUsageStats,
   pluginCommands,
   onRunPluginCommand,
 }: PaletteCommandDeps): CommandItem[] {
@@ -309,6 +312,14 @@ export function usePaletteCommands({
       keywords: 'preferences config options',
       kind: 'action',
       run: () => setSettingsOpen(true),
+    });
+    paletteCommands.push({
+      id: 'app:usage-statistics',
+      title: 'Usage statistics',
+      detail: 'local token history by day, model and project',
+      keywords: 'tokens usage quota history cost',
+      kind: 'action',
+      run: () => openUsageStats?.(),
     });
     if (updateStatus?.state === 'downloaded') {
       paletteCommands.push({

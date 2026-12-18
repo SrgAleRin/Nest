@@ -6,7 +6,9 @@ import type {
   Session,
   Task,
   UpdateStatus,
+  UsageLocal,
   UsageSnapshot,
+  UsageTokenTotals,
   UsageTone,
   UsageWindow,
 } from '@nest/shared';
@@ -36,6 +38,8 @@ export interface StatusBarProps {
   usage?: UsageSnapshot | null;
   usageLoading?: boolean;
   onRefreshUsage?: () => void;
+  /** Opens the local usage statistics dialog; omitted when there is no dialog to open. */
+  onOpenUsageStats?: () => void;
   onOpenGraph: () => void;
   onOpenSessions: () => void;
   /** Copies the current branch name; omitted when the bar has no clipboard. */
@@ -217,7 +221,8 @@ export function StatusBar(props: StatusBarProps) {
   const [usageOpen, setUsageOpen] = useState(false);
   /** Where the branch menu opens; `null` while it is closed. */
   const [branchMenu, setBranchMenu] = useState<{ x: number; y: number } | null>(null);
-  const hasProviders = (props.usage?.providers.length ?? 0) > 0;
+  const hasUsage =
+    (props.usage?.providers.length ?? 0) > 0 || (props.usage?.locals.length ?? 0) > 0;
   const branch = props.task ? props.currentBranch : null;
   const copyBranch = props.onCopyBranch;
   const openBranches = props.onOpenBranches;
@@ -265,7 +270,7 @@ export function StatusBar(props: StatusBarProps) {
     <>
       <StatusBarView
         {...props}
-        usageOpen={usageOpen && hasProviders}
+        usageOpen={usageOpen && hasUsage}
         onToggleUsage={() => setUsageOpen((open) => !open)}
         onCloseUsage={() => setUsageOpen(false)}
         {...(openBranchMenu ? { onBranchMenu: openBranchMenu } : {})}
@@ -292,6 +297,7 @@ export function StatusBarView({
   usage = null,
   usageLoading = false,
   onRefreshUsage,
+  onOpenUsageStats,
   onOpenGraph,
   onOpenSessions,
   onRevealWorkspace,
@@ -308,6 +314,8 @@ export function StatusBarView({
   const counts = summarizeSessions(sessions);
   const sessionHint = sessionBreakdown(counts);
   const providers = usage?.providers ?? [];
+  const locals = usage?.locals ?? [];
+  const hasUsage = providers.length > 0 || locals.length > 0;
   const profile = info?.profile?.trim();
 
   return (
@@ -378,7 +386,7 @@ export function StatusBarView({
 
       <span className="status-spacer" />
 
-      {providers.length > 0 ? (
+      {hasUsage ? (
         <div className="status-usage-group" data-status-usage-layer="true">
           {providers.map((provider) => (
             <button
@@ -404,12 +412,29 @@ export function StatusBarView({
               <span className="status-usage-value">{provider.summaryText || '—'}</span>
             </button>
           ))}
+          {locals.map((local) => (
+            <button
+              key={local.source}
+              type="button"
+              className="status-usage-pill tone-neutral"
+              data-testid={`status-usage-local-${local.source}`}
+              aria-expanded={usageOpen}
+              title={`${local.label}: ${formatCompactNumber(local.todayTokens.totalTokens)} tokens today`}
+              onClick={onToggleUsage}
+            >
+              <span className="status-usage-name">{local.label}</span>
+              <span className="status-usage-value">
+                {formatCompactNumber(local.todayTokens.totalTokens)} tok
+              </span>
+            </button>
+          ))}
           {usageOpen && usage ? (
             <UsagePopover
               usage={usage}
               loading={usageLoading}
               now={nowMs}
               onRefresh={onRefreshUsage}
+              onOpenStats={onOpenUsageStats}
               onClose={onCloseUsage}
             />
           ) : null}
@@ -548,12 +573,14 @@ function UsagePopover({
   loading,
   now,
   onRefresh,
+  onOpenStats,
   onClose,
 }: {
   usage: UsageSnapshot;
   loading: boolean;
   now: number;
   onRefresh?: () => void;
+  onOpenStats?: () => void;
   onClose: () => void;
 }) {
   const age = formatAge(usage.fetchedAt, now);
@@ -592,9 +619,24 @@ function UsagePopover({
         {usage.providers.map((provider) => (
           <ProviderCard key={provider.provider} provider={provider} now={now} />
         ))}
+        {usage.locals.map((local) => (
+          <LocalCard key={local.source} local={local} />
+        ))}
       </div>
       <footer className="status-usage-foot">
-        {loading ? 'Refreshing…' : age ? `Updated ${age}` : 'Never refreshed'}
+        <span className="status-usage-foot-text">
+          {loading ? 'Refreshing…' : age ? `Updated ${age}` : 'Never refreshed'}
+        </span>
+        {onOpenStats ? (
+          <button
+            type="button"
+            className="status-usage-stats-btn"
+            data-testid="status-usage-stats"
+            onClick={onOpenStats}
+          >
+            Statistics
+          </button>
+        ) : null}
       </footer>
     </div>
   );
@@ -648,14 +690,7 @@ function ProviderCard({ provider, now }: { provider: ProviderUsage; now: number 
             );
           })}
 
-          {provider.todayTokens ? (
-            <p className="status-usage-meta">
-              Today: {formatCompactNumber(provider.todayTokens.totalTokens)} tok (
-              {formatCompactNumber(provider.todayTokens.inputTokens)} in ·{' '}
-              {formatCompactNumber(provider.todayTokens.outputTokens)} out ·{' '}
-              {plural(provider.todayTokens.sessions, 'session')})
-            </p>
-          ) : null}
+          {provider.todayTokens ? <TodayLine totals={provider.todayTokens} /> : null}
 
           {provider.lastContextWindow ? (
             <p className="status-usage-meta">
@@ -670,6 +705,35 @@ function ProviderCard({ provider, now }: { provider: ProviderUsage; now: number 
           ) : null}
         </>
       )}
+    </section>
+  );
+}
+
+/**
+ * The Today line shared by a provider card and a local card: total, the input /
+ * output split, cached tokens (reads plus writes) and the session count.
+ */
+function TodayLine({ totals }: { totals: UsageTokenTotals }) {
+  const cache = totals.cachedInputTokens + totals.cacheWriteTokens;
+  return (
+    <p className="status-usage-meta">
+      Today: {formatCompactNumber(totals.totalTokens)} tok (
+      {formatCompactNumber(totals.inputTokens)} in ·{' '}
+      {formatCompactNumber(totals.outputTokens)} out · {formatCompactNumber(cache)} cache ·{' '}
+      {plural(totals.sessions, 'session')})
+    </p>
+  );
+}
+
+/** A local agent with token totals but no quota provider: name, dot and Today. */
+function LocalCard({ local }: { local: UsageLocal }) {
+  return (
+    <section className="status-usage-card tone-neutral">
+      <header className="status-usage-card-head">
+        <span className="status-usage-dot tone-neutral" aria-hidden="true" />
+        <span className="status-usage-card-name">{local.label}</span>
+      </header>
+      <TodayLine totals={local.todayTokens} />
     </section>
   );
 }
