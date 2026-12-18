@@ -258,6 +258,9 @@ export class UsageHistoryService {
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const slice of usage.slices) {
+        const sliceTotal =
+          slice.inputTokens + slice.cachedInputTokens + slice.cacheWriteTokens + slice.outputTokens;
+        if (sliceTotal === 0) continue;
         insertSlice.run(
           file.path,
           slice.day,

@@ -223,6 +223,99 @@ describe('UsageHistoryService', () => {
     }
   });
 
+  it('skips an all-zero slice next to a non-zero slice on the same day', async () => {
+    const db = openMemoryDb();
+    const now = new Date(2026, 5, 15, 12, 0, 0);
+    const files = new Map<string, FakeFile>([
+      [
+        '/sessions/mixed.jsonl',
+        {
+          size: 10,
+          mtimeMs: 100,
+          slices: [
+            makeSlice({ day: '2026-06-15', model: 'claude-opus-5.5' }),
+            makeSlice({
+              day: '2026-06-15',
+              model: 'gpt-5',
+              inputTokens: 5,
+              outputTokens: 3,
+            }),
+          ],
+        },
+      ],
+    ]);
+    const fake = createFakeSource('codex', files);
+    const service = new UsageHistoryService(db, {
+      ...makeOptions(() => now),
+      sources: [fake.source],
+    });
+
+    try {
+      await service.refresh();
+
+      const history = UsageHistorySchema.parse(
+        service.query({
+          from: '2026-06-01',
+          to: '2026-06-30',
+          groupBy: ['day', 'model'],
+        }),
+      );
+      expect(history.rows).toEqual([
+        {
+          day: '2026-06-15',
+          source: null,
+          model: 'gpt-5',
+          project: null,
+          inputTokens: 5,
+          cachedInputTokens: 0,
+          cacheWriteTokens: 0,
+          outputTokens: 3,
+          reasoningTokens: 0,
+          totalTokens: 8,
+          sessions: 1,
+        },
+      ]);
+    } finally {
+      service.close();
+      db.close();
+    }
+  });
+
+  it('records a file whose only slice is all-zero and does not parse it again', async () => {
+    const db = openMemoryDb();
+    const now = new Date(2026, 5, 15, 12, 0, 0);
+    const files = new Map<string, FakeFile>([
+      [
+        '/sessions/zero.jsonl',
+        {
+          size: 10,
+          mtimeMs: 100,
+          slices: [makeSlice({ day: '2026-06-15', model: 'claude-opus-5.5' })],
+        },
+      ],
+    ]);
+    const fake = createFakeSource('codex', files);
+    const service = new UsageHistoryService(db, {
+      ...makeOptions(() => now),
+      sources: [fake.source],
+    });
+
+    try {
+      await service.refresh();
+      const history = UsageHistorySchema.parse(
+        service.query({ from: '2026-06-01', to: '2026-06-30' }),
+      );
+      expect(history.rows).toEqual([]);
+      expect(history.totals.sessions).toBe(0);
+
+      await service.refresh();
+      expect(fake.parseCounts.get('/sessions/zero.jsonl')).toBe(1);
+    } finally {
+      service.close();
+      db.close();
+    }
+  });
+
   it('groups only by the requested dimensions and sums tokens correctly', async () => {
     const db = openMemoryDb();
     const now = new Date(2026, 5, 15, 12, 0, 0);
