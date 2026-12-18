@@ -8,11 +8,13 @@
 import type { UsageTokenTotals } from '@nest/shared';
 
 export {
+  USAGE_SOURCE_LABELS,
   formatCompactTokens,
   toneForPercentRemaining,
   type ProviderUsage,
   type UsageProviderId,
   type UsageSnapshot,
+  type UsageSourceId,
   type UsageStatus,
   type UsageTone,
   type UsageWindow,

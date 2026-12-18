@@ -14,6 +14,7 @@ import type {
   ProjectRoot,
   Session,
   Task,
+  UsageHistory,
   UsageSnapshot,
 } from '@nest/shared';
 import { TaskPreviewSchema, UsageSnapshotSchema, type TaskPreview } from '@nest/shared';
@@ -136,6 +137,9 @@ const files = { reveal: vi.fn() };
 /** The usage monitor; the router only forwards to it. */
 const usage = { getSnapshot: vi.fn() };
 
+/** The usage history index; the router only forwards to it. */
+const usageHistory = { refresh: vi.fn(), query: vi.fn() };
+
 /** The sandbox runtime; the router only forwards to it. */
 const plugins = {
   sync: vi.fn(),
@@ -254,13 +258,24 @@ beforeEach(() => {
   tasks.adoptWorktree.mockReset();
   tasks.syncWorktrees.mockReset();
   usage.getSnapshot.mockReset();
+  usageHistory.refresh.mockReset();
+  usageHistory.query.mockReset();
   plugins.sync.mockReset();
   plugins.snapshot.mockReset();
   plugins.runCommand.mockReset();
   plugins.notifySettingsChanged.mockReset();
   window = { webContents, isDestroyed: () => false };
   registerIpc({
-    core: { extensions, files, pluginStore, projects, sessions, usage, tasks } as unknown as Core,
+    core: {
+      extensions,
+      files,
+      pluginStore,
+      projects,
+      sessions,
+      usage,
+      usageHistory,
+      tasks,
+    } as unknown as Core,
     info: () => info,
     updates: {} as UpdateService,
     getWindow: () => window as never,
@@ -402,6 +417,24 @@ describe('nest:rpc usage', () => {
     locals: [],
   };
 
+  const history: UsageHistory = {
+    from: '2026-12-01',
+    to: '2026-12-31',
+    groupBy: ['day', 'source'],
+    totals: {
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+      sessions: 0,
+    },
+    rows: [],
+    indexing: false,
+    scannedAt: null,
+  };
+
   it('forwards a forced refresh and returns the snapshot', async () => {
     usage.getSnapshot.mockResolvedValue(snapshot);
 
@@ -410,9 +443,84 @@ describe('nest:rpc usage', () => {
       data: snapshot,
     });
 
+    expect(usageHistory.refresh).toHaveBeenCalledTimes(1);
+    expect(usageHistory.refresh).toHaveBeenCalledWith({ budgetMs: 1_500 });
     expect(usage.getSnapshot).toHaveBeenCalledTimes(1);
     expect(usage.getSnapshot).toHaveBeenCalledWith({ force: true });
     expect(UsageSnapshotSchema.safeParse(snapshot).success).toBe(true);
+  });
+
+  it('does not refresh the history index for a plain usage.get', async () => {
+    usage.getSnapshot.mockResolvedValue(snapshot);
+
+    await expect(router()(event(windowFrame), 'usage.get', {})).resolves.toEqual({
+      ok: true,
+      data: snapshot,
+    });
+
+    expect(usageHistory.refresh).not.toHaveBeenCalled();
+    expect(usage.getSnapshot).toHaveBeenCalledWith({ force: undefined });
+  });
+
+  it('refreshes the index before querying history', async () => {
+    const order: string[] = [];
+    usageHistory.refresh.mockImplementation(async () => {
+      order.push('refresh');
+      return { pending: 0 };
+    });
+    usageHistory.query.mockImplementation(() => {
+      order.push('query');
+      return history;
+    });
+
+    await expect(
+      router()(event(windowFrame), 'usage.history', {
+        from: '2026-12-01',
+        to: '2026-12-31',
+        groupBy: ['day', 'source'],
+        refresh: true,
+      }),
+    ).resolves.toEqual({ ok: true, data: history });
+
+    expect(order).toEqual(['refresh', 'query']);
+    expect(usageHistory.refresh).toHaveBeenCalledWith({ budgetMs: 1_500 });
+    expect(usageHistory.query).toHaveBeenCalledWith({
+      from: '2026-12-01',
+      to: '2026-12-31',
+      groupBy: ['day', 'source'],
+    });
+  });
+
+  it('defaults groupBy to day and skips the refresh when not asked', async () => {
+    usageHistory.query.mockReturnValue({ ...history, groupBy: ['day'] });
+
+    await expect(
+      router()(event(windowFrame), 'usage.history', {
+        from: '2026-12-01',
+        to: '2026-12-31',
+      }),
+    ).resolves.toEqual({ ok: true, data: { ...history, groupBy: ['day'] } });
+
+    expect(usageHistory.refresh).not.toHaveBeenCalled();
+    expect(usageHistory.query).toHaveBeenCalledWith({
+      from: '2026-12-01',
+      to: '2026-12-31',
+      groupBy: ['day'],
+    });
+  });
+
+  it.each([
+    ['an impossible day', { from: '2026-02-30', to: '2026-03-01' }],
+    ['a reversed range', { from: '2026-03-02', to: '2026-03-01' }],
+    ['a range over 366 days', { from: '2026-01-01', to: '2027-01-03' }],
+  ])('rejects %s', async (_label, params) => {
+    await expect(router()(event(windowFrame), 'usage.history', params)).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'invalid_usage_range' },
+    });
+
+    expect(usageHistory.refresh).not.toHaveBeenCalled();
+    expect(usageHistory.query).not.toHaveBeenCalled();
   });
 });
 

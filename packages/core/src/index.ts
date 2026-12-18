@@ -1,4 +1,5 @@
 import { mkdirSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { NestEvent } from '@nest/shared';
 import { migrate, openDatabase, type Db } from './db/database.js';
@@ -14,6 +15,10 @@ import { SessionService, type SessionServiceOptions } from './services/sessions.
 import { SettingsService } from './services/settings.js';
 import { TaskService } from './services/tasks.js';
 import { UsageService, type UsageServiceOptions } from './services/usage.js';
+import { UsageHistoryService } from './services/usage-history.js';
+import { codexUsageSource } from './services/usage-history-codex.js';
+import { copilotUsageSource } from './services/usage-history-copilot.js';
+import { piUsageSource } from './services/usage-history-pi.js';
 
 export interface CoreOptions {
   dbPath: string;
@@ -49,6 +54,7 @@ export interface Core {
   extensions: ExtensionService;
   pluginStore: PluginStoreService;
   usage: UsageService;
+  usageHistory: UsageHistoryService;
   harnesses: HarnessRegistry;
   close(): void;
 }
@@ -99,7 +105,19 @@ export function createCore(options: CoreOptions): Core {
     onEvent: emit,
   });
   const pluginStore = new PluginStoreService(db);
-  const usage = new UsageService(options.usage);
+  const usageHistory = new UsageHistoryService(db, {
+    ...options.usage,
+    homeDir: options.usage?.homeDir ?? os.homedir(),
+    env: options.usage?.env ?? process.env,
+    now: options.usage?.now ?? (() => new Date()),
+    sources: [codexUsageSource, piUsageSource, copilotUsageSource],
+  });
+  usageHistory.start();
+  const usage = new UsageService({
+    ...options.usage,
+    localTokens: (source) => usageHistory.today(source),
+    isHarnessActive: (id) => harnesses.isActive(id),
+  });
 
   tasks.onBeforeRemove((task) => sessions.stopTasksAndWait([task.id], { subject: 'task' }));
 
@@ -124,9 +142,11 @@ export function createCore(options: CoreOptions): Core {
     extensions,
     pluginStore,
     usage,
+    usageHistory,
     harnesses,
     close: () => {
       usage.close();
+      usageHistory.close();
       sessions.shutdownAll();
       db.close();
     },
@@ -166,6 +186,11 @@ export {
 export type { ExtensionServiceOptions, ValidatedPackage } from './services/extensions.js';
 export { PluginStoreService } from './services/pluginStore.js';
 export { UsageService, type UsageServiceOptions } from './services/usage.js';
+export { UsageHistoryService } from './services/usage-history.js';
+export type { UsageHistoryOptions } from './services/usage-history.js';
+export { codexUsageSource } from './services/usage-history-codex.js';
+export { piUsageSource } from './services/usage-history-pi.js';
+export { copilotUsageSource } from './services/usage-history-copilot.js';
 export { SystemMetricsSampler } from './services/systemMetrics.js';
 export type {
   SystemCpuCoreSample,

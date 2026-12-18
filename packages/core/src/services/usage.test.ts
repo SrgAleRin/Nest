@@ -4,7 +4,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getClaudeUsage } from './usage-claude.js';
 import { getCodexUsage, parseAppServerRateLimits, parseCodexConfig } from './usage-codex.js';
-import { formatCompactTokens, toneForPercentRemaining } from './usage-types.js';
+import {
+  formatCompactTokens,
+  toneForPercentRemaining,
+  type UsageTokenTotals,
+} from './usage-types.js';
 import { getCopilotUsage, parseJsonc } from './usage-copilot.js';
 import { UsageService } from './usage.js';
 import {
@@ -1445,5 +1449,102 @@ describe('UsageService', () => {
     // configured and surface their transport errors without throwing.
     expect(snapshot.providers.map((provider) => provider.provider)).toEqual(['copilot', 'claude']);
     expect(snapshot.providers.every((provider) => provider.status === 'error')).toBe(true);
+  });
+
+  const totals: UsageTokenTotals = {
+    inputTokens: 100,
+    cachedInputTokens: 50,
+    cacheWriteTokens: 0,
+    outputTokens: 25,
+    reasoningTokens: 10,
+    totalTokens: 175,
+    sessions: 2,
+  };
+
+  it('adds a pi locals entry only when pi is active and the index has totals', async () => {
+    const home = makeHome();
+    const base = {
+      homeDir: home,
+      platform: 'win32' as const,
+      env: {},
+      now: () => NOW,
+      fetch: (async () => {
+        throw new Error('offline');
+      }) satisfies UsageFetch,
+      execFile: (async () => {
+        throw new Error('gh missing');
+      }) satisfies UsageExecFile,
+    };
+    const active = new UsageService({
+      ...base,
+      localTokens: (source) => (source === 'pi' ? totals : null),
+      isHarnessActive: (id) => id === 'pi',
+    });
+    const snapshot = await active.getSnapshot();
+    expect(snapshot.locals).toEqual([
+      {
+        source: 'pi',
+        label: 'pi',
+        todayTokens: totals,
+        fetchedAt: NOW.toISOString(),
+      },
+    ]);
+
+    const disabled = new UsageService({
+      ...base,
+      localTokens: (source) => (source === 'pi' ? totals : null),
+      isHarnessActive: () => false,
+    });
+    expect((await disabled.getSnapshot()).locals).toEqual([]);
+
+    const unwired = new UsageService(base);
+    expect((await unwired.getSnapshot()).locals).toEqual([]);
+  });
+
+  it('prefers indexed today totals over the Codex rollout scan', async () => {
+    const home = makeHome();
+    writeFile(path.join(home, '.codex', 'config.toml'), 'model = "gpt-5.4"\n');
+    writeRollout(home, NOW, [tokenCountEvent({ input: 10, output: 5, total: 15 })]);
+
+    const scanned = await getCodexUsage({ homeDir: home, now: () => NOW, env: {} });
+    expect(scanned.todayTokens?.totalTokens).toBe(15);
+
+    const indexed = await getCodexUsage({
+      homeDir: home,
+      now: () => NOW,
+      env: {},
+      localTokens: (source) => (source === 'codex' ? totals : null),
+    });
+    expect(indexed.todayTokens).toEqual(totals);
+  });
+
+  it('prefers indexed today totals for Copilot and leaves them null without the index', async () => {
+    const home = makeHome();
+    const github = recorder(() =>
+      jsonResponse({
+        login: 'octocat',
+        copilot_plan: 'individual',
+        quota_snapshots: {
+          chat: { has_quota: true, entitlement: 200, remaining: 150, percent_remaining: 75 },
+        },
+      }),
+    );
+    const options = {
+      homeDir: home,
+      now: () => NOW,
+      env: { GH_TOKEN: 'ghp_rate_limit_secret' },
+      fetch: github.impl,
+    };
+
+    const indexed = await getCopilotUsage({
+      ...options,
+      localTokens: (source) => (source === 'copilot' ? totals : null),
+    });
+    expect(indexed.status).toBe('ok');
+    expect(indexed.todayTokens).toEqual(totals);
+
+    const scanned = await getCopilotUsage(options);
+    expect(scanned.status).toBe('ok');
+    expect(scanned.todayTokens).toBeNull();
   });
 });

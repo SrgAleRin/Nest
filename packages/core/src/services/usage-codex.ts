@@ -870,8 +870,12 @@ async function fetchCustomBilling(
   return null;
 }
 
-function applyLocalUsage(entry: ProviderUsage, local: CodexLocalUsage): void {
-  entry.todayTokens = local.todayTokens;
+function applyLocalUsage(
+  entry: ProviderUsage,
+  local: CodexLocalUsage,
+  indexed: UsageTokenTotals | null,
+): void {
+  entry.todayTokens = indexed ?? local.todayTokens;
   entry.lastContextWindow = local.lastContextWindow;
 }
 
@@ -922,7 +926,7 @@ export async function getCodexUsage(options: CodexUsageOptions = {}): Promise<Pr
       entry.mode = 'custom';
       entry.status = 'ok';
       entry.plan = providerName;
-      applyLocalUsage(entry, local);
+      applyLocalUsage(entry, local, options.localTokens?.('codex') ?? null);
 
       const endpoint = custom.baseUrl ? parseBillingEndpoint(custom.baseUrl) : null;
       if (endpoint) entry.account = endpoint.hostname;
@@ -951,7 +955,7 @@ export async function getCodexUsage(options: CodexUsageOptions = {}): Promise<Pr
 
     entry.mode = 'official';
     entry.status = 'ok';
-    applyLocalUsage(entry, local);
+    applyLocalUsage(entry, local, options.localTokens?.('codex') ?? null);
 
     const live = auth ? await fetchOfficialUsage(auth, fetchImpl, options.signal) : null;
     // When `wham/usage` is unreachable or omits percentage windows (e.g. an

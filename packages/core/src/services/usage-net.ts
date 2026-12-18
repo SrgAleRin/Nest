@@ -1,7 +1,12 @@
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
-import type { ProviderUsage, UsageProviderId } from './usage-types.js';
+import type {
+  ProviderUsage,
+  UsageProviderId,
+  UsageSourceId,
+  UsageTokenTotals,
+} from './usage-types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -48,6 +53,8 @@ export interface UsageProviderOptions {
   execFile?: UsageExecFile;
   /** Aborted when the core shuts down so in-flight requests and `gh` stop immediately. */
   signal?: AbortSignal;
+  /** Today's token totals of a local source from the history index; null when it has none. */
+  localTokens?: (source: UsageSourceId) => UsageTokenTotals | null;
 }
 
 const REDACTED = '[redacted]';

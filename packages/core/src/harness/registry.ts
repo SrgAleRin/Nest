@@ -218,6 +218,14 @@ export class HarnessRegistry {
       .map((definition) => this.toProfile(definition));
   }
 
+  /** True when Settings shows this profile as found and enabled. */
+  isActive(id: string): boolean {
+    const definition = this.definitions().find((candidate) => candidate.id === id);
+    if (!definition) return false;
+    if (this.disabledIds().has(id)) return false;
+    return this.isAvailable(definition);
+  }
+
   get(id: string, options: { allowDisabled?: boolean } = {}): HarnessProfile {
     const definition = this.definitions().find((candidate) => candidate.id === id);
     if (!definition) throw new NestError('harness_not_found', `Unknown harness ${id}`);

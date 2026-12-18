@@ -2,13 +2,27 @@ import { getClaudeUsage } from './usage-claude.js';
 import { getCodexUsage } from './usage-codex.js';
 import { getCopilotUsage } from './usage-copilot.js';
 import { failedProviderUsage, type UsageProviderOptions } from './usage-net.js';
-import type { ProviderUsage, UsageProviderId, UsageSnapshot } from './usage-types.js';
+import {
+  USAGE_SOURCE_LABELS,
+  type ProviderUsage,
+  type UsageProviderId,
+  type UsageSnapshot,
+  type UsageSourceId,
+  type UsageTokenTotals,
+} from './usage-types.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
+
+/** Agents with local token totals and no quota provider. */
+const LOCAL_ONLY_SOURCES: readonly UsageSourceId[] = ['pi'];
 
 export interface UsageServiceOptions extends UsageProviderOptions {
   /** How long a snapshot is served from memory. Defaults to one minute. */
   cacheTtlMs?: number;
+  /** Today's token totals of a local source from the history index. */
+  localTokens?: (source: UsageSourceId) => UsageTokenTotals | null;
+  /** Whether Settings shows the harness as found and enabled. Absent means "always". */
+  isHarnessActive?: (id: string) => boolean;
 }
 
 const PROVIDER_LABELS: Record<UsageProviderId, string> = {
@@ -93,7 +107,17 @@ export class UsageService {
       this.collect('claude', signal),
     ]);
     const providers = collected.filter(isPresentProvider);
-    return { providers, locals: [], fetchedAt };
+    const locals = this.options.localTokens
+      ? LOCAL_ONLY_SOURCES.filter(
+          (source) => this.options.isHarnessActive?.(source) !== false,
+        ).flatMap((source) => {
+          const todayTokens = this.options.localTokens?.(source) ?? null;
+          return todayTokens
+            ? [{ source, label: USAGE_SOURCE_LABELS[source], todayTokens, fetchedAt }]
+            : [];
+        })
+      : [];
+    return { providers, locals, fetchedAt };
   }
 
   private async collect(provider: UsageProviderId, signal: AbortSignal): Promise<ProviderUsage> {

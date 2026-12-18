@@ -561,9 +561,14 @@ export function registerIpc(context: IpcContext): void {
     'updates.check': () => context.updates.check(),
     'updates.install': () => context.updates.install(),
 
-    'usage.get': ({ force }) => core.usage.getSnapshot({ force }),
-    'usage.history': () => {
-      throw new NestError('not_implemented', 'Usage history is not implemented yet');
+    'usage.get': async ({ force }) => {
+      if (force) await core.usageHistory.refresh({ budgetMs: 1_500 });
+      return core.usage.getSnapshot({ force });
+    },
+    'usage.history': async ({ from, to, groupBy, refresh }) => {
+      assertUsageRange(from, to);
+      if (refresh) await core.usageHistory.refresh({ budgetMs: 1_500 });
+      return core.usageHistory.query({ from, to, groupBy: groupBy ?? ['day'] });
     },
 
     'notifications.show': (input) => ({ shown: context.showNotification?.(input) ?? false }),
@@ -647,6 +652,31 @@ export function registerIpc(context: IpcContext): void {
 export function broadcastEvent(event: NestEvent): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) window.webContents.send('nest:event', event);
+  }
+}
+
+/** Days since 2000-01-01 of a real `YYYY-MM-DD` calendar date, or null. */
+function usageDayNumber(value: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    return null;
+  }
+  return Math.round(Date.UTC(year, month - 1, day) / 86_400_000);
+}
+
+function assertUsageRange(from: string, to: string): void {
+  const start = usageDayNumber(from);
+  const end = usageDayNumber(to);
+  if (start === null || end === null || start > end || end - start > 365) {
+    throw new NestError(
+      'invalid_usage_range',
+      'Usage history needs real calendar dates, from <= to, and at most 366 days',
+    );
   }
 }
 

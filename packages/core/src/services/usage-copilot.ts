@@ -1,6 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { toneForPercentRemaining, type ProviderUsage, type UsageWindow } from './usage-types.js';
+import {
+  toneForPercentRemaining,
+  type ProviderUsage,
+  type UsageTokenTotals,
+  type UsageWindow,
+} from './usage-types.js';
 import {
   asArray,
   asRecord,
@@ -424,8 +429,10 @@ function applyCopilotResponse(
   entry: ProviderUsage,
   body: Record<string, unknown>,
   fallbackLogin: string | null,
+  todayTokens: UsageTokenTotals | null,
 ): ProviderUsage {
   entry.mode = 'official';
+  entry.todayTokens = todayTokens;
   entry.status = 'ok';
   entry.error = null;
   entry.plan = normalizePlan(body);
@@ -484,7 +491,12 @@ export async function getCopilotUsage(options: UsageProviderOptions = {}): Promi
 
   const useCacheIfAvailable = (): ProviderUsage | null => {
     if (!cached) return null;
-    return applyCopilotResponse(entry, cached.body, entry.account);
+    return applyCopilotResponse(
+      entry,
+      cached.body,
+      entry.account,
+      options.localTokens?.('copilot') ?? null,
+    );
   };
 
   let token: string | null = null;
@@ -528,9 +540,19 @@ export async function getCopilotUsage(options: UsageProviderOptions = {}): Promi
           liveLogin.toLowerCase() !== cliAccount.login.toLowerCase() &&
           cached
         ) {
-          return applyCopilotResponse(entry, cached.body, cliAccount.login);
+          return applyCopilotResponse(
+            entry,
+            cached.body,
+            cliAccount.login,
+            options.localTokens?.('copilot') ?? null,
+          );
         }
-        return applyCopilotResponse(entry, body, entry.account);
+        return applyCopilotResponse(
+          entry,
+          body,
+          entry.account,
+          options.localTokens?.('copilot') ?? null,
+        );
       }
 
       const fallback = useCacheIfAvailable();
@@ -573,9 +595,19 @@ export async function getCopilotUsage(options: UsageProviderOptions = {}): Promi
       liveLogin.toLowerCase() !== cliAccount.login.toLowerCase() &&
       cached
     ) {
-      return applyCopilotResponse(entry, cached.body, cliAccount.login);
+      return applyCopilotResponse(
+        entry,
+        cached.body,
+        cliAccount.login,
+        options.localTokens?.('copilot') ?? null,
+      );
     }
-    return applyCopilotResponse(entry, viaGhApi, entry.account);
+    return applyCopilotResponse(
+      entry,
+      viaGhApi,
+      entry.account,
+      options.localTokens?.('copilot') ?? null,
+    );
   }
 
   const fallback = useCacheIfAvailable();
