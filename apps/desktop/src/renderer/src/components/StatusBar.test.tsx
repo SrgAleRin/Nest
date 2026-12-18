@@ -19,6 +19,7 @@ import {
   formatResetTime,
   formatWindowValue,
   summarizeSessions,
+  usageStatsOpener,
   windowTone,
   type StatusBarViewProps,
 } from './StatusBar';
@@ -415,6 +416,25 @@ describe('formatAge', () => {
 
   it('returns null for an unparseable instant', () => {
     expect(formatAge('nope', noon)).toBeNull();
+  });
+});
+
+describe('usageStatsOpener', () => {
+  it('returns nothing when there is no dialog to open', () => {
+    const close = vi.fn();
+    expect(usageStatsOpener(close, undefined)).toBeUndefined();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('closes the popover before it opens the dialog', () => {
+    const order: string[] = [];
+    const close = vi.fn(() => order.push('close'));
+    const open = vi.fn(() => order.push('open'));
+    const opener = usageStatsOpener(close, open)!;
+    opener();
+    expect(order).toEqual(['close', 'open']);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });
 

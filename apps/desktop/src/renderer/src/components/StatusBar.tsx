@@ -210,6 +210,22 @@ function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/**
+ * The Statistics button lives inside the usage layer, so the outside press
+ * handler never sees it: the popover has to close before the dialog opens.
+ * Returns undefined when there is no dialog to open.
+ */
+export function usageStatsOpener(
+  close: () => void,
+  open: (() => void) | undefined,
+): (() => void) | undefined {
+  if (!open) return undefined;
+  return () => {
+    close();
+    open();
+  };
+}
+
 /* -------------------------------------------------------------------- view */
 
 /**
@@ -273,6 +289,7 @@ export function StatusBar(props: StatusBarProps) {
         usageOpen={usageOpen && hasUsage}
         onToggleUsage={() => setUsageOpen((open) => !open)}
         onCloseUsage={() => setUsageOpen(false)}
+        onOpenUsageStats={usageStatsOpener(() => setUsageOpen(false), props.onOpenUsageStats)}
         {...(openBranchMenu ? { onBranchMenu: openBranchMenu } : {})}
       />
       {branchMenu !== null ? (
