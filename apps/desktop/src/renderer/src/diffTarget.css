@@ -573,3 +573,19 @@
   color: var(--blue);
   text-decoration: underline;
 }
+
+/*
+ * Word wrap off: a long line keeps its own row and the patch scrolls sideways,
+ * exactly like the in-place editor without `EditorView.lineWrapping`.
+ */
+.diff-scroll-nowrap .diff-line {
+  white-space: pre;
+}
+
+/* The encoding of the working-tree file, next to its path. */
+.diff-file-head .diff-encoding {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: calc(10px * var(--text-scale));
+  white-space: nowrap;
+}

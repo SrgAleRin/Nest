@@ -28,6 +28,7 @@ import type {
   DiffDescriptor,
   DiffMode,
   ExtensionRecord,
+  FileEncoding,
   GitBranches,
   GitCommit,
   GitDiff,
@@ -843,6 +844,7 @@ export function createMockClient(): NestClient {
       fileHash: file === undefined ? null : mockHash(file.text ?? 'binary'),
       eol: file?.eol ?? 'lf',
       hasBom: file?.hasBom ?? false,
+      encoding: 'utf-8',
       indexEntries,
       unmerged: indexEntries.length > 0,
       operation: 'merge',
@@ -2836,7 +2838,20 @@ export function createMockClient(): NestClient {
       case 'files.read': {
         const path = String(params.path ?? '');
         const text = mockFileContent[path] ?? `// ${path}\n`;
-        return { path, size: text.length, text, binary: false, truncated: false };
+        return {
+          path,
+          size: text.length,
+          text,
+          binary: false,
+          truncated: false,
+          encoding: 'utf-8',
+        };
+      }
+      case 'files.encodings': {
+        const paths = Array.isArray(params.paths) ? params.paths : [];
+        const encodings: Record<string, FileEncoding> = {};
+        for (const path of paths) encodings[String(path)] = 'utf-8';
+        return { encodings };
       }
       case 'files.blame': {
         const text = mockFileContent[String(params.path ?? '')];

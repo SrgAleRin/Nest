@@ -35,6 +35,7 @@ function snapshot(patch: Partial<ConflictSnapshot> = {}): ConflictSnapshot {
     fileHash: 'hash-1',
     eol: 'lf',
     hasBom: false,
+    encoding: 'utf-8',
     indexEntries: INDEX,
     unmerged: true,
     operation: 'merge',

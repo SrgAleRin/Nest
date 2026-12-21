@@ -9,7 +9,7 @@ import {
   useState,
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
+import { FILE_ENCODING_LABELS, MAX_FILE_PREVIEW_LINES } from '@nest/shared';
 import type { FileBlameRange, FileContent, NestClient, Session } from '@nest/shared';
 import { ErrorState } from '@nest/ui';
 import type { ThemedToken } from 'shiki/core';
@@ -391,6 +391,11 @@ export function FilePreviewPanel({
           </span>
         ) : null}
         {content ? <span className="files-size">{formatBytes(content.size)}</span> : null}
+        {content ? (
+          <span className="files-size" data-testid="file-preview-encoding" title="File encoding">
+            {FILE_ENCODING_LABELS[content.encoding]}
+          </span>
+        ) : null}
         {askAgent !== null ? (
           <button
             type="button"

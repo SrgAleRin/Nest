@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  FILE_ENCODING_LABELS,
   parseConflictBlocks,
   type ConflictUnsupportedReason,
   type HarnessProfile,
@@ -421,6 +422,11 @@ export function ConflictResolvePanel({
         {snapshot ? (
           <span className="conflict-badge" data-testid="conflict-operation">
             {snapshot.operation}
+          </span>
+        ) : null}
+        {snapshot?.encoding ? (
+          <span className="conflict-badge" data-testid="conflict-encoding" title="File encoding">
+            {FILE_ENCODING_LABELS[snapshot.encoding]}
           </span>
         ) : null}
         {entry.dirty ? (

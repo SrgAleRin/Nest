@@ -21,6 +21,7 @@ function content(text: string, overrides: Partial<FileContent> = {}): FileConten
     size: text.length,
     binary: false,
     truncated: false,
+    encoding: 'utf-8',
     ...overrides,
   };
 }

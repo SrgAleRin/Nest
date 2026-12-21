@@ -69,6 +69,7 @@ function snapshot(): ConflictSnapshot {
     fileHash: 'hash-1',
     eol: 'lf',
     hasBom: false,
+    encoding: 'utf-8',
     indexEntries: [{ stage: 2, mode: '100644', oid: 'current-oid' }],
     unmerged: true,
     operation: 'merge',
@@ -176,6 +177,25 @@ describe('conflict panel delegation triggers', () => {
     expect(html).toContain('1 session in this task, selected: Claude 1');
     // No delegation was sent, so no dialog is open.
     expect(html).not.toContain('data-testid="conflict-delegate-dialog"');
+  });
+});
+
+describe('conflict encoding badge', () => {
+  it('shows the detected file encoding', () => {
+    const html = renderPanel({
+      ...read(TWO_BLOCKS),
+      snapshot: { ...snapshot(), encoding: 'windows-1251' },
+    });
+    expect(html).toContain('data-testid="conflict-encoding"');
+    expect(html).toContain('Windows-1251 (likely)');
+  });
+
+  it('renders no encoding badge when the bytes were not read', () => {
+    const html = renderPanel({
+      ...read(TWO_BLOCKS),
+      snapshot: { ...snapshot(), encoding: null },
+    });
+    expect(html).not.toContain('data-testid="conflict-encoding"');
   });
 });
 

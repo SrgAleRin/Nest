@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import type { Virtualizer } from '@tanstack/react-virtual';
-import { commentAnchorLabel, DEFAULT_DIFF_MODE } from '@nest/shared';
+import { commentAnchorLabel, DEFAULT_DIFF_MODE, FILE_ENCODING_LABELS } from '@nest/shared';
 import type {
   CommentBulkAction,
   CommentSide,
@@ -23,6 +23,7 @@ import type {
   DiffHunk,
   DiffLine,
   DiffMode,
+  FileEncoding,
   GitCommit,
   GitDiff,
   GitFile,
@@ -62,6 +63,7 @@ import {
   splitWhitespaceSegments,
   writeDiffShowWhitespace,
 } from '../diffWhitespace';
+import { readDiffWordWrap, writeDiffWordWrap } from '../diffWordWrap';
 import {
   formatMatchCounter,
   searchDiffRows,
@@ -285,6 +287,14 @@ export function DiffPanel(props: DiffPanelProps) {
       return next;
     });
   }, []);
+  const [wordWrap, setWordWrap] = useState<boolean>(() => readDiffWordWrap());
+  const toggleWordWrap = useCallback(() => {
+    setWordWrap((current) => {
+      const next = !current;
+      writeDiffWordWrap(next);
+      return next;
+    });
+  }, []);
 
   if (props.historyTarget) {
     return (
@@ -309,6 +319,8 @@ export function DiffPanel(props: DiffPanelProps) {
         onOpenFile={props.onOpenFile}
         showWhitespace={showWhitespace}
         onToggleWhitespace={toggleWhitespace}
+        wordWrap={wordWrap}
+        onToggleWordWrap={toggleWordWrap}
       />
     );
   }
@@ -329,6 +341,8 @@ export function DiffPanel(props: DiffPanelProps) {
         onOpenFile={props.onOpenFile}
         showWhitespace={showWhitespace}
         onToggleWhitespace={toggleWhitespace}
+        wordWrap={wordWrap}
+        onToggleWordWrap={toggleWordWrap}
       />
     );
   }
@@ -337,6 +351,8 @@ export function DiffPanel(props: DiffPanelProps) {
       {...props}
       showWhitespace={showWhitespace}
       onToggleWhitespace={toggleWhitespace}
+      wordWrap={wordWrap}
+      onToggleWordWrap={toggleWordWrap}
     />
   );
 }
@@ -365,9 +381,13 @@ function WorkingDiffPanel({
   askAgent = null,
   showWhitespace,
   onToggleWhitespace,
+  wordWrap,
+  onToggleWordWrap,
 }: DiffPanelProps & {
   showWhitespace: boolean;
   onToggleWhitespace: () => void;
+  wordWrap: boolean;
+  onToggleWordWrap: () => void;
 }) {
   const targetPath = target?.path ?? null;
   const targetSide = target?.mode ?? null;
@@ -799,6 +819,42 @@ function WorkingDiffPanel({
     }
     return { ...diff, files };
   }, [diff, targetPath, directoryTarget, requestMatches, targetFiles]);
+
+  /** Detected encoding of every non-deleted file of the shown diff, by path. */
+  const [encodings, setEncodings] = useState<Record<string, FileEncoding>>({});
+  const encodingPaths = useMemo(() => {
+    const paths = new Set<string>();
+    for (const file of shownDiff?.files ?? []) {
+      if (file.status === 'deleted' || file.binary === true) continue;
+      paths.add(file.path);
+    }
+    return [...paths];
+  }, [shownDiff]);
+  const encodingPathsKey = encodingPaths.join('\u0000');
+  /**
+   * The dependency is `encodingPathsKey`, not `encodingPaths`: `shownDiff` is
+   * rebuilt on every refresh, so a new array identity alone must not trigger
+   * another read.
+   */
+  useEffect(() => {
+    if (!taskId || encodingPaths.length === 0) {
+      setEncodings({});
+      return;
+    }
+    let cancelled = false;
+    void client
+      .invoke('files.encodings', { taskId, paths: encodingPaths })
+      .then((result) => {
+        if (!cancelled) setEncodings(result.encodings);
+      })
+      .catch(() => {
+        // The label is information, not a reason to fail the diff.
+        if (!cancelled) setEncodings({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, encodingPathsKey, refreshKey, taskId]);
 
   /**
    * One mount of the in-place editor: the task, the comparison and the file.
@@ -1783,6 +1839,7 @@ function WorkingDiffPanel({
             <DiffFileHeader
               file={row.file}
               mode={mode}
+              encoding={encodings[row.file.path]}
               busy={busy}
               onStage={(action) => void changeStage(row.file, action)}
               onOpenFile={openDiffFile(row.file, firstDiffLine(row.file))}
@@ -1820,6 +1877,7 @@ function WorkingDiffPanel({
             mode={editableMode}
             refreshKey={refreshKey}
             showWhitespace={showWhitespace}
+            wordWrap={wordWrap}
             comments={placedComments.filter(
               (comment) =>
                 comment.scope === 'line' &&
@@ -1992,6 +2050,8 @@ function WorkingDiffPanel({
           loading={loading}
           showWhitespace={showWhitespace}
           onToggleWhitespace={onToggleWhitespace}
+          wordWrap={wordWrap}
+          onToggleWordWrap={onToggleWordWrap}
           onMode={setMode}
           onRefresh={() => request && void load(request, refreshKey, { force: true })}
         />
@@ -2022,6 +2082,8 @@ function WorkingDiffPanel({
         loading={loading}
         showWhitespace={showWhitespace}
         onToggleWhitespace={onToggleWhitespace}
+        wordWrap={wordWrap}
+        onToggleWordWrap={onToggleWordWrap}
         onMode={setMode}
         onRefresh={() => request && void load(request, refreshKey, { force: true })}
         onShowAll={target ? showAllFiles : undefined}
@@ -2090,6 +2152,7 @@ function WorkingDiffPanel({
         <DiffFileHeader
           file={inPlace.file}
           mode={mode}
+          encoding={encodings[inPlace.file.path]}
           busy={busy}
           onStage={(action) => void changeStage(inPlace.file, action)}
           onOpenFile={openInPlaceFile(inPlace.file)}
@@ -2155,6 +2218,7 @@ function WorkingDiffPanel({
                   mode={inPlace.mode}
                   refreshKey={refreshKey}
                   showWhitespace={showWhitespace}
+                  wordWrap={wordWrap}
                   comments={inPlaceComments}
                   composer={
                     composer?.scope === 'line' && composer.filePath === inPlace.file.path
@@ -2215,7 +2279,10 @@ function WorkingDiffPanel({
             </>
           ) : (
             <>
-              <div className="diff-scroll" ref={scrollRef}>
+              <div
+                className={`diff-scroll${wordWrap ? '' : ' diff-scroll-nowrap'}`}
+                ref={scrollRef}
+              >
                 {targetMissing && target ? (
                   <div className="diff-missing">
                     <p className="diff-missing-text" role="status">
@@ -2285,6 +2352,7 @@ function WorkingDiffPanel({
                 <DiffFileHeader
                   file={stickyFile}
                   mode={mode}
+                  encoding={encodings[stickyFile.path]}
                   sticky
                   onOpenFile={openDiffFile(stickyFile, firstDiffLine(stickyFile))}
                   {...copyActionsOf(stickyFile)}
@@ -2675,6 +2743,8 @@ export function DiffHead({
   loading,
   showWhitespace,
   onToggleWhitespace,
+  wordWrap,
+  onToggleWordWrap,
   onMode,
   onRefresh,
   onShowAll,
@@ -2693,6 +2763,8 @@ export function DiffHead({
   loading: boolean;
   showWhitespace: boolean;
   onToggleWhitespace: () => void;
+  wordWrap: boolean;
+  onToggleWordWrap: () => void;
   onMode: (mode: DiffMode) => void;
   onRefresh: () => void;
   /** Drops the single-file filter; absent while the whole patch is shown. */
@@ -2812,6 +2884,16 @@ export function DiffHead({
           onClick={onToggleWhitespace}
         >
           <WhitespaceIcon size={13} />
+        </button>
+        <button
+          type="button"
+          className={`mini-btn${wordWrap ? ' primary' : ''}`}
+          data-testid="diff-wrap-toggle"
+          aria-pressed={wordWrap}
+          title={wordWrap ? 'Disable word wrap' : 'Enable word wrap'}
+          onClick={onToggleWordWrap}
+        >
+          Wrap
         </button>
         {find ? (
           <button
@@ -3063,6 +3145,7 @@ function emptyDiffLabel(file: DiffFile): string {
 export function DiffFileHeader({
   file,
   mode,
+  encoding,
   busy = false,
   sticky = false,
   onStage,
@@ -3077,6 +3160,8 @@ export function DiffFileHeader({
 }: {
   file: DiffFile;
   mode: DiffMode;
+  /** Encoding of the current working-tree file; absent in the read-only views. */
+  encoding?: FileEncoding | undefined;
   busy?: boolean;
   sticky?: boolean;
   onStage?: (action: 'stage' | 'unstage') => void;
@@ -3116,6 +3201,11 @@ export function DiffFileHeader({
       >
         {file.path}
       </span>
+      {encoding ? (
+        <span className="diff-encoding" data-testid="diff-file-encoding" title="File encoding">
+          {FILE_ENCODING_LABELS[encoding]}
+        </span>
+      ) : null}
       {onCopyName ? (
         <button
           type="button"
@@ -3875,6 +3965,8 @@ function HistoryDiffPanel({
   onOpenFile,
   showWhitespace,
   onToggleWhitespace,
+  wordWrap,
+  onToggleWordWrap,
 }: {
   client: NestClient;
   task: Task | null;
@@ -3890,6 +3982,8 @@ function HistoryDiffPanel({
   onOpenFile?: ((target: FilePreviewTarget) => void) | undefined;
   showWhitespace: boolean;
   onToggleWhitespace: () => void;
+  wordWrap: boolean;
+  onToggleWordWrap: () => void;
 }) {
   const { hash, path, oldPath = null } = historyTarget;
   const taskId = task?.id ?? null;
@@ -4213,6 +4307,16 @@ function HistoryDiffPanel({
           </button>
           <button
             type="button"
+            className={`mini-btn${wordWrap ? ' primary' : ''}`}
+            data-testid="diff-wrap-toggle"
+            aria-pressed={wordWrap}
+            title={wordWrap ? 'Disable word wrap' : 'Enable word wrap'}
+            onClick={onToggleWordWrap}
+          >
+            Wrap
+          </button>
+          <button
+            type="button"
             className={`icon-btn tiny${find.findOpen ? ' active' : ''}`}
             data-testid="diff-find-toggle"
             aria-label="Find in diff"
@@ -4294,7 +4398,7 @@ function HistoryDiffPanel({
       {banner}
       {find.findOpen ? <DiffFindBar search={find} /> : null}
       <div className="diff-body">
-        <div className="diff-scroll" ref={scrollRef}>
+        <div className={`diff-scroll${wordWrap ? '' : ' diff-scroll-nowrap'}`} ref={scrollRef}>
           {diff.files.length === 0 ? (
             <div className="panel-empty">
               No file changes in this commit
@@ -4365,6 +4469,8 @@ function CompareDiffPanel({
   onOpenFile,
   showWhitespace,
   onToggleWhitespace,
+  wordWrap,
+  onToggleWordWrap,
 }: {
   client: NestClient;
   task: Task | null;
@@ -4374,6 +4480,8 @@ function CompareDiffPanel({
   onOpenFile?: ((target: FilePreviewTarget) => void) | undefined;
   showWhitespace: boolean;
   onToggleWhitespace: () => void;
+  wordWrap: boolean;
+  onToggleWordWrap: () => void;
 }) {
   const { base, head, path } = compareTarget;
   const taskId = task?.id ?? null;
@@ -4551,6 +4659,16 @@ function CompareDiffPanel({
           </button>
           <button
             type="button"
+            className={`mini-btn${wordWrap ? ' primary' : ''}`}
+            data-testid="diff-wrap-toggle"
+            aria-pressed={wordWrap}
+            title={wordWrap ? 'Disable word wrap' : 'Enable word wrap'}
+            onClick={onToggleWordWrap}
+          >
+            Wrap
+          </button>
+          <button
+            type="button"
             className={`icon-btn tiny${find.findOpen ? ' active' : ''}`}
             data-testid="diff-find-toggle"
             aria-label="Find in diff"
@@ -4601,7 +4719,7 @@ function CompareDiffPanel({
       {banner}
       {find.findOpen ? <DiffFindBar search={find} /> : null}
       <div className="diff-body">
-        <div className="diff-scroll" ref={scrollRef}>
+        <div className={`diff-scroll${wordWrap ? '' : ' diff-scroll-nowrap'}`} ref={scrollRef}>
           {diff.files.length === 0 ? (
             <div className="panel-empty">
               No changes between {base} and {head}

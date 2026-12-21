@@ -186,6 +186,7 @@ describe('firstDiffLine and FilePreview target line', () => {
           size: 14,
           binary: false,
           truncated: false,
+          encoding: 'utf-8',
         },
         path: 'src/app.ts',
         blame: undefined,
@@ -249,6 +250,34 @@ describe('DiffFileHeader file note action', () => {
     expect(withNote).toContain('data-path="src/app.ts"');
     expect(withNote).toContain('Add a note on src/app.ts');
     expect(withNote).toContain('Note');
+  });
+});
+
+describe('DiffFileHeader encoding', () => {
+  const file: DiffFile = {
+    path: 'src/app.ts',
+    oldPath: null,
+    status: 'modified',
+    staged: false,
+    hunks: [],
+    additions: 2,
+    deletions: 1,
+    raw: '',
+    binary: false,
+    modeChanged: false,
+  };
+
+  it('renders no encoding label without an encoding', () => {
+    const html = renderToStaticMarkup(createElement(DiffFileHeader, { file, mode: 'both' }));
+    expect(html).not.toContain('data-testid="diff-file-encoding"');
+  });
+
+  it('renders the encoding label of the working-tree file', () => {
+    const html = renderToStaticMarkup(
+      createElement(DiffFileHeader, { file, mode: 'both', encoding: 'windows-1251' }),
+    );
+    expect(html).toContain('data-testid="diff-file-encoding"');
+    expect(html).toContain('Windows-1251 (likely)');
   });
 });
 
@@ -466,6 +495,7 @@ describe('FilePreview line ask', () => {
     size: 14,
     binary: false,
     truncated: false,
+    encoding: 'utf-8' as const,
   };
 
   it('renders a per-line ask button only when onAskLine is provided', () => {
@@ -595,6 +625,8 @@ describe('diff toolbar notes toggle', () => {
         loading: false,
         showWhitespace: false,
         onToggleWhitespace: () => undefined,
+        wordWrap: false,
+        onToggleWordWrap: () => undefined,
         onMode: () => undefined,
         onRefresh: () => undefined,
         ...patch,
@@ -744,6 +776,8 @@ describe('diff toolbar undo all', () => {
         loading: false,
         showWhitespace: false,
         onToggleWhitespace: () => undefined,
+        wordWrap: false,
+        onToggleWordWrap: () => undefined,
         onMode: () => undefined,
         onRefresh: () => undefined,
         ...patch,
@@ -1123,6 +1157,8 @@ describe('diff toolbar find toggle', () => {
         loading: false,
         showWhitespace: false,
         onToggleWhitespace: () => undefined,
+        wordWrap: false,
+        onToggleWordWrap: () => undefined,
         onMode: () => undefined,
         onRefresh: () => undefined,
         ...patch,
@@ -1150,5 +1186,39 @@ describe('diff toolbar find toggle', () => {
 
     const open = findTag(head({ find: { open: true, onToggle: () => undefined } }));
     expect(open).toContain('aria-pressed="true"');
+  });
+});
+
+describe('DiffHead word wrap', () => {
+  function head(patch: Record<string, unknown> = {}) {
+    return renderToStaticMarkup(
+      createElement(DiffHead, {
+        descriptor: null,
+        count: 1,
+        mode: 'both',
+        counts: { staged: 0, unstaged: 1 },
+        loading: false,
+        showWhitespace: false,
+        onToggleWhitespace: () => undefined,
+        wordWrap: false,
+        onToggleWordWrap: () => undefined,
+        onMode: () => undefined,
+        onRefresh: () => undefined,
+        ...patch,
+      }),
+    );
+  }
+
+  it('marks the wrap toggle pressed and primary only while wrapping', () => {
+    const on = head({ wordWrap: true });
+    expect(on).toContain('data-testid="diff-wrap-toggle"');
+    expect(on).toContain('aria-pressed="true"');
+    expect(on).toContain('primary');
+    expect(on).toContain('Wrap');
+
+    const off = head({ wordWrap: false });
+    expect(off).toContain('data-testid="diff-wrap-toggle"');
+    expect(off).toContain('aria-pressed="false"');
+    expect(off).not.toContain('primary');
   });
 });
