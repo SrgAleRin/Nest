@@ -1,4 +1,5 @@
-import type { LanguageSupport } from '@codemirror/language';
+import { LanguageSupport, StreamLanguage } from '@codemirror/language';
+import type { StreamParser } from '@codemirror/language';
 
 /**
  * CodeMirror grammars for the in-place diff editor.
@@ -9,7 +10,17 @@ import type { LanguageSupport } from '@codemirror/language';
  * language key, so re-mounting an editor for the same file is instant, and an
  * import that fails (a package missing from a trimmed build) downgrades the
  * editor to plain text instead of breaking the panel.
+ *
+ * The extension and filename tables mirror `highlight.ts`, so a file the plain
+ * rows highlight never loses its colours when the in-place editor draws it.
+ * The grammars CodeMirror has no dedicated package for come from
+ * `@codemirror/legacy-modes`, wrapped in `StreamLanguage`.
  */
+
+/** Wraps a legacy stream parser as a `LanguageSupport`, like `@codemirror/lang-*`. */
+function streamLanguage(mode: StreamParser<unknown>): LanguageSupport {
+  return new LanguageSupport(StreamLanguage.define(mode));
+}
 
 type LanguageKey =
   | 'typescript'
@@ -24,7 +35,15 @@ type LanguageKey =
   | 'rust'
   | 'go'
   | 'sql'
-  | 'yaml';
+  | 'yaml'
+  | 'shell'
+  | 'powershell'
+  | 'java'
+  | 'c'
+  | 'csharp'
+  | 'toml'
+  | 'ini'
+  | 'dockerfile';
 
 const LOADERS: Record<LanguageKey, () => Promise<LanguageSupport>> = {
   typescript: async () => {
@@ -79,6 +98,38 @@ const LOADERS: Record<LanguageKey, () => Promise<LanguageSupport>> = {
     const { yaml } = await import('@codemirror/lang-yaml');
     return yaml();
   },
+  shell: async () => {
+    const { shell } = await import('@codemirror/legacy-modes/mode/shell');
+    return streamLanguage(shell);
+  },
+  powershell: async () => {
+    const { powerShell } = await import('@codemirror/legacy-modes/mode/powershell');
+    return streamLanguage(powerShell);
+  },
+  java: async () => {
+    const { java } = await import('@codemirror/legacy-modes/mode/clike');
+    return streamLanguage(java);
+  },
+  c: async () => {
+    const { c } = await import('@codemirror/legacy-modes/mode/clike');
+    return streamLanguage(c);
+  },
+  csharp: async () => {
+    const { csharp } = await import('@codemirror/legacy-modes/mode/clike');
+    return streamLanguage(csharp);
+  },
+  toml: async () => {
+    const { toml } = await import('@codemirror/legacy-modes/mode/toml');
+    return streamLanguage(toml);
+  },
+  ini: async () => {
+    const { properties } = await import('@codemirror/legacy-modes/mode/properties');
+    return streamLanguage(properties);
+  },
+  dockerfile: async () => {
+    const { dockerFile } = await import('@codemirror/legacy-modes/mode/dockerfile');
+    return streamLanguage(dockerFile);
+  },
 };
 
 const BY_EXTENSION: Record<string, LanguageKey> = {
@@ -104,11 +155,30 @@ const BY_EXTENSION: Record<string, LanguageKey> = {
   sql: 'sql',
   yml: 'yaml',
   yaml: 'yaml',
+  sh: 'shell',
+  bash: 'shell',
+  zsh: 'shell',
+  ps1: 'powershell',
+  java: 'java',
+  c: 'c',
+  h: 'c',
+  cs: 'csharp',
+  toml: 'toml',
+  ini: 'ini',
+  cfg: 'ini',
+  conf: 'ini',
+};
+
+/** Whole-name matches, for the files whose name is their language. */
+const BY_FILENAME: Record<string, LanguageKey> = {
+  dockerfile: 'dockerfile',
 };
 
 /** The language of a path, or `null` when no CodeMirror grammar covers it. */
 export function diffLanguageKey(filePath: string): LanguageKey | null {
   const name = filePath.split(/[\\/]/).pop()?.toLowerCase() ?? '';
+  const byName = BY_FILENAME[name];
+  if (byName !== undefined) return byName;
   const dot = name.lastIndexOf('.');
   if (dot <= 0) return null;
   return BY_EXTENSION[name.slice(dot + 1)] ?? null;
