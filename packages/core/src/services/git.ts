@@ -62,6 +62,7 @@ import { LOG_FORMAT, parseLog } from '../git/log.js';
 import { parseNameStatus, toCompareFiles, type NameStatusEntry } from '../git/compare.js';
 import { parseRawDiff, toCommitFiles } from '../git/commitFiles.js';
 import { buildChangePatch, buildUntrackedDiff, parseUnifiedDiff } from '../git/diff.js';
+import { readWithUnlockedIndex } from '../git/index-lock.js';
 import {
   readDiffEditFile,
   readOriginalDiffEditText,
@@ -3267,16 +3268,21 @@ function countStatusEntries(files: readonly StatusFile[]): StatusCounts {
  * `totalFiles` is the exact number of changed entries git reported; `files` is
  * capped at `MAX_STATUS_FILES` unless the caller asks for more. The side counts
  * come from the parse, so they describe the whole change set, not the cap.
+ *
+ * The read waits for a git command that is rewriting the tree: a status taken
+ * in the middle of a `git checkout` lists changes that never existed.
  */
 async function readStatusResult(cwd: string, options: ReadStatusOptions = {}): Promise<StatusRead> {
-  const { stdout } = await gitRead(cwd, [
-    '-c',
-    'status.showUntrackedFiles=normal',
-    'status',
-    '--porcelain=v1',
-    '-z',
-    '--branch',
-  ]);
+  const { stdout } = await readWithUnlockedIndex(cwd, () =>
+    gitRead(cwd, [
+      '-c',
+      'status.showUntrackedFiles=normal',
+      'status',
+      '--porcelain=v1',
+      '-z',
+      '--branch',
+    ]),
+  );
 
   const parsed = parseStatus(stdout);
   const totalFiles = parsed.files.length;
@@ -3309,8 +3315,17 @@ async function readStatus(cwd: string, options: ReadStatusOptions = {}): Promise
  * The status is read first on purpose: a change set above `MAX_NUMSTAT_FILES`
  * must not spawn a numstat diff over the whole tree, and a clean repository
  * needs neither a diff nor a file read.
+ *
+ * The whole read is bracketed by the index lock, not only its status half: the
+ * counts are read by separate commands, and a `git checkout` that starts in
+ * between would attach numbers of a tree that is being replaced to the file
+ * list of the previous one.
  */
 async function readStatusWithCounts(cwd: string): Promise<GitStatus> {
+  return readWithUnlockedIndex(cwd, () => readStatusAndCounts(cwd));
+}
+
+async function readStatusAndCounts(cwd: string): Promise<GitStatus> {
   const status = await readStatus(cwd);
   const totalFiles = status.totalFiles ?? status.files.length;
 

@@ -26,7 +26,8 @@ import { NestError } from '../errors.js';
 import { writeFileAtomically } from '../atomic-file.js';
 import { resolveInsideWorkspace } from '../paths.js';
 import { dominantEol, encodePreservingMixedEol, encodeRawLines, splitRawLines } from './eol.js';
-import { git, gitBuffer, gitRead, gitReadOrNull } from './exec.js';
+import { git, gitBuffer, gitRead } from './exec.js';
+import { resolveGitDirFast } from './git-dir.js';
 
 /**
  * Merge conflict resolution for the conflict editor.
@@ -101,42 +102,6 @@ function roleLabels(operation: ConflictOperation): Omit<ConflictOperationInfo, '
     case 'other':
       return { currentRoleLabel: 'Current', incomingRoleLabel: 'Incoming' };
   }
-}
-
-/**
- * The git dir of `cwd`, resolved without a child process where possible.
- *
- * A normal checkout has a `.git` directory; a linked worktree has a `.git` file
- * holding `gitdir: <path>`. Reading that file is what git does itself, and it
- * costs no child process, which matters because every conflict read, save and
- * stage asks for the state of the operation. Only when `.git` is absent or
- * unparseable (a subdirectory of the workspace, or a `GIT_DIR` override) does
- * git get asked for the answer.
- */
-async function resolveGitDirFast(cwd: string): Promise<string | null> {
-  const dotGit = path.join(cwd, '.git');
-  try {
-    const link = await lstat(dotGit);
-    if (link.isDirectory()) return dotGit;
-    if (link.isFile()) {
-      const content = await readFile(dotGit, 'utf8');
-      const match = /^gitdir:\s*(.+)$/m.exec(content);
-      const target = match?.[1]?.trim();
-      if (target) {
-        const dir = path.resolve(cwd, target);
-        const exists = await stat(dir).then(
-          (info) => info.isDirectory(),
-          () => false,
-        );
-        if (exists) return dir;
-      }
-    }
-  } catch {
-    // Missing `.git`: fall through to git, which also knows about `GIT_DIR`.
-  }
-  const raw = await gitReadOrNull(cwd, ['rev-parse', '--absolute-git-dir']);
-  const dir = raw?.trim();
-  return dir ? path.resolve(cwd, dir) : null;
 }
 
 /**
