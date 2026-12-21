@@ -348,6 +348,9 @@ export function registerIpc(context: IpcContext): void {
     'files.list': ({ taskId, ref }) => core.files.list(taskId, ref),
 
     'files.read': ({ taskId, path, ref }) => core.files.read(taskId, path, ref),
+    'files.encodings': async ({ taskId, paths }) => ({
+      encodings: await core.files.encodings(taskId, paths),
+    }),
     'files.blame': ({ taskId, path, ref }) => core.files.blame(taskId, path, ref),
 
     'files.reveal': async ({ taskId, path }) => {

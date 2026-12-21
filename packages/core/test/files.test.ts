@@ -45,6 +45,18 @@ function commit(message: string, ...paths: string[]): void {
   );
 }
 
+/** Windows-1251 bytes: ASCII as is, Cyrillic А-я as 0xC0..0xFF. */
+function cp1251(text: string): Buffer {
+  const bytes: number[] = [];
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    if (code < 0x80) bytes.push(code);
+    else if (code >= 0x0410 && code <= 0x044f) bytes.push(0xc0 + (code - 0x0410));
+    else throw new Error(`Cannot encode ${char} as windows-1251`);
+  }
+  return Buffer.from(bytes);
+}
+
 beforeAll(async () => {
   mkdirSync(path.join(repoPath, 'src'), { recursive: true });
   git(['init', '-b', 'main'], repoPath);
@@ -61,6 +73,7 @@ beforeAll(async () => {
     'line\n'.repeat(MAX_FILE_PREVIEW_LINES + 1),
     'utf8',
   );
+  writeFileSync(path.join(repoPath, 'файл с пробелом.txt'), '# файл\n', 'utf8');
   git(['add', '.'], repoPath);
   git(['commit', '--author=Nest <nest@example.com>', '-m', 'init'], repoPath);
 
@@ -273,6 +286,53 @@ describe('revision files', () => {
     await expect(core!.files.read(taskId, '../outside.txt', 'main')).rejects.toMatchObject({
       code: 'invalid_path',
     });
+  });
+});
+
+describe('file encodings', () => {
+  it('reports the encoding of a working file and of a revision', async () => {
+    expect((await core!.files.read(taskId, 'README.md')).encoding).toBe('utf-8');
+    expect((await core!.files.read(taskId, 'blob.bin')).encoding).toBe('binary');
+    expect((await core!.files.read(taskId, 'README.md', 'main')).encoding).toBe('utf-8');
+  });
+
+  it('reports windows-1251 for cp1251 bytes and utf-8-bom for a BOM', async () => {
+    const russian = 'Привет, мир! Это тестовая строка для проверки кодировки.';
+    writeFileSync(path.join(repoPath, 'cp1251.txt'), cp1251(russian));
+    writeFileSync(
+      path.join(repoPath, 'bom.txt'),
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('plain ascii\n', 'ascii')]),
+    );
+
+    expect((await core!.files.read(taskId, 'cp1251.txt')).encoding).toBe('windows-1251');
+    expect((await core!.files.read(taskId, 'bom.txt')).encoding).toBe('utf-8-bom');
+  });
+
+  it('labels several working files at once and skips what cannot be read', async () => {
+    writeFileSync(path.join(repoPath, 'batch-cp1251.txt'), cp1251('Проверка кодировки файла.'));
+    const cyrillic = 'файл с пробелом.txt';
+
+    const encodings = await core!.files.encodings(taskId, [
+      'README.md',
+      'src/app.ts',
+      'blob.bin',
+      'batch-cp1251.txt',
+      cyrillic,
+      'missing.txt',
+      'src',
+      '../outside.txt',
+      'README.md',
+    ]);
+
+    expect(encodings).toEqual({
+      'README.md': 'utf-8',
+      'src/app.ts': 'utf-8',
+      'blob.bin': 'binary',
+      'batch-cp1251.txt': 'windows-1251',
+      [cyrillic]: 'utf-8',
+    });
+    // The repeated path yields one key, and every unreadable path no key at all.
+    expect(Object.keys(encodings)).toHaveLength(5);
   });
 });
 

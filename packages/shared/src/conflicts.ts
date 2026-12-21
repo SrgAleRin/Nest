@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { FileEncodingSchema } from './files.js';
 
 /**
  * Merge conflict resolution: the wire contract shared by main, preload and the
@@ -50,6 +51,8 @@ export const ConflictSnapshotSchema = z.object({
   /** Line endings and BOM of the working file, restored on save. */
   eol: z.enum(['lf', 'crlf']),
   hasBom: z.boolean(),
+  /** Detected encoding of the working file; null when its bytes were not read. */
+  encoding: FileEncodingSchema.nullable(),
   indexEntries: z.array(ConflictIndexEntrySchema),
   /** Git still reports the path as unmerged, even when it has no markers left. */
   unmerged: z.boolean(),

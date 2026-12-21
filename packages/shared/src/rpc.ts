@@ -47,6 +47,7 @@ import {
   DiffEditSnapshotSchema,
   FileBlameRangeSchema,
   FileContentSchema,
+  FileEncodingSchema,
   MAX_DIFF_EDIT_BYTES,
   WorkspaceFilesSchema,
 } from './files.js';
@@ -702,6 +703,14 @@ export const rpcMethods = {
       ref: z.string().min(1).max(250).optional(),
     }),
     result: FileContentSchema,
+  },
+  /** Detected encodings of working-tree files; a path that cannot be read has no entry. */
+  'files.encodings': {
+    params: z.object({
+      taskId: id,
+      paths: z.array(z.string().min(1).max(4096)).min(1).max(500),
+    }),
+    result: z.object({ encodings: z.record(z.string(), FileEncodingSchema) }),
   },
   'files.blame': {
     params: z.object({

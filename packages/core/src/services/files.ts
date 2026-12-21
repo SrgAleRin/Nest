@@ -1,8 +1,14 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { open, stat, type FileHandle } from 'node:fs/promises';
-import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
-import type { FileBlameRange, FileContent, WorkspaceFile, WorkspaceFiles } from '@nest/shared';
+import { MAX_ENCODING_SNIFF_BYTES, MAX_FILE_PREVIEW_LINES, detectFileEncoding } from '@nest/shared';
+import type {
+  FileBlameRange,
+  FileContent,
+  FileEncoding,
+  WorkspaceFile,
+  WorkspaceFiles,
+} from '@nest/shared';
 import { NestError } from '../errors.js';
 import { gitRead, gitReadOrNull } from '../git/exec.js';
 import { assertRef } from '../git/refs.js';
@@ -20,6 +26,8 @@ const GITLINK_MODE = '160000';
 /** The preview is read-only, so a cap keeps a stray huge file from stalling the UI. */
 const MAX_PREVIEW_BYTES = 512 * 1024;
 const BINARY_CHECK_BYTES = 8000;
+/** Cap of the encoding batch, matching the RPC contract of `files.encodings`. */
+const MAX_ENCODING_PATHS = 500;
 
 /**
  * Deterministic codepoint order, which is what the renderer's tree needs to
@@ -84,7 +92,14 @@ export class FilesService {
       const { bytesRead: checkRead } = await handle.read(checkBuf, 0, checkLen, 0);
       const checkSlice = checkBuf.subarray(0, checkRead);
       if (checkSlice.includes(0)) {
-        return { path: filePath, size: stat.size, text: '', binary: true, truncated: false };
+        return {
+          path: filePath,
+          size: stat.size,
+          text: '',
+          binary: true,
+          truncated: false,
+          encoding: detectFileEncoding(checkSlice),
+        };
       }
 
       // Text: read only the bytes the sniff did not cover, up to the preview cap.
@@ -102,10 +117,36 @@ export class FilesService {
         text: bytes.toString('utf8'),
         binary: false,
         truncated: stat.size > bytes.length,
+        encoding: detectFileEncoding(bytes.subarray(0, MAX_ENCODING_SNIFF_BYTES)),
       };
     } finally {
       await handle.close();
     }
+  }
+
+  /**
+   * Detected encodings of working-tree files, for the panels that label several
+   * files at once. A path that cannot be read inside the workspace (missing, a
+   * directory, outside the boundary, unreadable) simply has no entry: this is a
+   * label, never an error.
+   */
+  async encodings(taskId: string, paths: readonly string[]): Promise<Record<string, FileEncoding>> {
+    const task = this.tasks.get(taskId);
+    const unique = [...new Set(paths)].slice(0, MAX_ENCODING_PATHS);
+    const result: Record<string, FileEncoding> = {};
+    await Promise.all(
+      unique.map(async (filePath) => {
+        try {
+          const target = await resolveInsideWorkspace(task.workspacePath, filePath);
+          const bytes = await readHead(target, filePath);
+          if (bytes === null) return;
+          result[filePath] = detectFileEncoding(bytes);
+        } catch {
+          // One unreadable path must not fail the batch: it keeps no entry.
+        }
+      }),
+    );
+    return result;
   }
 
   async blame(taskId: string, filePath: string, ref?: string): Promise<FileBlameRange[]> {
@@ -417,7 +458,28 @@ async function readRevisionFile(cwd: string, filePath: string, ref: string): Pro
     // so it is never a truncated preview; a text one is truncated only above the
     // cap, which is where the bounded read stopped.
     truncated: !binary && size > MAX_PREVIEW_BYTES,
+    encoding: detectFileEncoding(bytes.subarray(0, MAX_ENCODING_SNIFF_BYTES)),
   };
+}
+
+/**
+ * Leading bytes of a regular file, capped at the encoding sniff window. Anything
+ * that is not a readable regular file answers null instead of throwing.
+ */
+async function readHead(target: string, filePath: string): Promise<Buffer | null> {
+  const handle = await openFile(target, filePath);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return null;
+    const length = Math.min(info.size, MAX_ENCODING_SNIFF_BYTES);
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, 0);
+    return buffer.subarray(0, bytesRead);
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
+  }
 }
 
 async function openFile(target: string, filePath: string): Promise<FileHandle> {

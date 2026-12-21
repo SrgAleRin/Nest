@@ -610,6 +610,45 @@ describe('readConflict', () => {
     expect(link.snapshot.indexEntries.every((entry) => entry.mode === '120000')).toBe(true);
   });
 
+  it('carries the encoding of the working file in the snapshot', async () => {
+    const { taskId } = await twoBlockMerge('read-encoding-utf8');
+    expect(supported(await core.git.readConflict(taskId, 'src/app.txt')).snapshot.encoding).toBe(
+      'utf-8',
+    );
+
+    const binaryRepo = initRepo('read-encoding-binary');
+    write(binaryRepo, 'blob.bin', Buffer.from([0x00, 0x01, 0x02]));
+    write(binaryRepo, 'seed.txt', 'seed\n');
+    commitAll(binaryRepo, 'seed');
+    git(binaryRepo, ['checkout', '-q', '-B', 'other']);
+    write(binaryRepo, 'blob.bin', Buffer.from([0x00, 0x03, 0x04]));
+    commitAll(binaryRepo, 'other');
+    git(binaryRepo, ['checkout', '-q', 'main']);
+    write(binaryRepo, 'blob.bin', Buffer.from([0x00, 0x05, 0x06]));
+    commitAll(binaryRepo, 'main');
+    conflictingMerge(binaryRepo);
+    const binaryTask = await register(binaryRepo);
+    const binary = await core.git.readConflict(binaryTask, 'blob.bin');
+    expect(binary.snapshot.encoding).toBe('binary');
+
+    // No NUL byte, so it is not binary, and too few high bytes for a guess.
+    const latinRepo = initRepo('read-encoding-latin');
+    write(latinRepo, 'latin.txt', Buffer.from([0x41, 0xff, 0xfe, 0x0a]));
+    write(latinRepo, 'seed.txt', 'seed\n');
+    commitAll(latinRepo, 'seed');
+    git(latinRepo, ['checkout', '-q', '-B', 'other']);
+    write(latinRepo, 'latin.txt', Buffer.from([0x41, 0xff, 0xfe, 0x42, 0x0a]));
+    commitAll(latinRepo, 'other');
+    git(latinRepo, ['checkout', '-q', 'main']);
+    write(latinRepo, 'latin.txt', Buffer.from([0x41, 0xfe, 0xff, 0x43, 0x0a]));
+    commitAll(latinRepo, 'main');
+    conflictingMerge(latinRepo);
+    const latinTask = await register(latinRepo);
+    const latin = await core.git.readConflict(latinTask, 'latin.txt');
+    expect(unsupportedReason(latin)).toBe('unsupported_encoding');
+    expect(latin.snapshot.encoding).toBe('unknown');
+  });
+
   it('refuses a path that a junction resolves outside the workspace', async () => {
     const { repo, taskId } = await fixtureWith('read-escape', ['inside.txt']);
     const outside = path.join(tempRoot, 'outside-workspace');

@@ -3,8 +3,10 @@ import { existsSync } from 'node:fs';
 import { lstat, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  MAX_ENCODING_SNIFF_BYTES,
   decodeUtf8Normalized,
   detectBomAndEol,
+  detectFileEncoding,
   encodeWithBomAndEol,
   hasConflictMarkers,
   parseConflictBlocks,
@@ -426,6 +428,10 @@ async function readState(
     fileHash: working.hash,
     eol: working.eol,
     hasBom: working.hasBom,
+    encoding:
+      working.bytes === null
+        ? null
+        : detectFileEncoding(working.bytes.subarray(0, MAX_ENCODING_SNIFF_BYTES)),
     indexEntries,
     unmerged: indexEntries.some((entry) => entry.stage > 0),
     operation: operation.operation,
