@@ -1480,12 +1480,15 @@ export class SessionService {
             processOutput: runtime.processOutput,
             claimedIds: this.claimedConversationIds(sessionId),
             ignoreIds: runtime.seenConversationIds,
-            hasSiblingSession: this.siblingConversation({
-              id: sessionId,
-              harnessId: state.harnessId,
-              cwd: state.cwd,
-              taskId: runtime.taskId,
-            }),
+            hasSiblingSession: this.siblingConversation(
+              {
+                id: sessionId,
+                harnessId: state.harnessId,
+                cwd: state.cwd,
+                taskId: runtime.taskId,
+              },
+              { pendingOnly: true },
+            ),
           })
           .then(async (result) => {
             if (
@@ -1595,12 +1598,15 @@ export class SessionService {
       processOutput: '',
       claimedIds: this.claimedConversationIds(sessionId),
       ignoreIds,
-      hasSiblingSession: this.siblingConversation({
-        id: sessionId,
-        harnessId: state.harnessId,
-        cwd: state.cwd,
-        taskId: runtime.taskId,
-      }),
+      hasSiblingSession: this.siblingConversation(
+        {
+          id: sessionId,
+          harnessId: state.harnessId,
+          cwd: state.cwd,
+          taskId: runtime.taskId,
+        },
+        { pendingOnly: true },
+      ),
     });
   }
 
@@ -1833,8 +1839,22 @@ export class SessionService {
     return Boolean(row);
   }
 
-  /** Another tab runs the same harness in the same workspace. */
-  private siblingConversation(session: SessionScope): boolean {
+  /**
+   * Another tab runs the same harness in the same workspace.
+   *
+   * `pendingOnly` narrows the question to a live tab that has not proven a
+   * conversation yet. Only such a tab can still create the conversation a
+   * lookup would otherwise take for this tab's own; a tab that already owns one
+   * is no contender, so a second tab of the same harness may bind its own.
+   */
+  private siblingConversation(
+    session: SessionScope,
+    options: { pendingOnly?: boolean } = {},
+  ): boolean {
+    const pending = options.pendingOnly
+      ? `AND other.harness_session_id IS NULL
+            AND other.status IN ('starting', 'running', 'idle', 'needs_input')`
+      : '';
     const row = this.db
       .prepare(
         `SELECT 1 AS hit
@@ -1844,6 +1864,7 @@ export class SessionService {
             AND other.harness_id = ?
             AND other.cwd = ?
             AND other_task.project_id = (SELECT project_id FROM tasks WHERE id = ?)
+            ${pending}
           LIMIT 1`,
       )
       .get(session.id, session.harnessId, session.cwd, session.taskId);

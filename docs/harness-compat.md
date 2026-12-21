@@ -161,10 +161,15 @@ session without a conversation (`No session, task, or name matched`), and bindin
 Resume that failed every time. The creation time comes from `created_at` in `workspace.yaml`, so an old
 conversation continued in another tab is not bound as `exact`.
 
+For Codex, pi, Claude and Qwen the creation time is the `timestamp` of the transcript's first record
+(Codex: `session_meta`), so a conversation of another tab that already existed and is merely still being
+written is not a candidate of a tab that starts later.
+
 Selection rules:
 
 - `exact` — only if the launched process printed the id itself, or it is the single conversation created
-  after the start and there is no second tab of the same harness on that `cwd`;
+  after the start and no other live tab of the same harness on that `cwd` is still waiting for a
+  conversation of its own;
 - `heuristic` — a conversation the CLI continued through `--continue`; the id is visible in the UI but
   marked unverified and is **never** applied on auto-start — only on an explicit click;
 - no id is written at all (`latest` stays) if there are several candidates on the `cwd`, if the

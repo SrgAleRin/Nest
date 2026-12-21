@@ -426,6 +426,59 @@ describe('session conversation identity', () => {
     fixture.sessions.stop(second.id);
   });
 
+  it('binds a second tab next to a sibling that already owns its conversation', async () => {
+    const fixture = await setup('delayed');
+    const first = await fixture.sessions.start({
+      taskId: fixture.checkout.id,
+      harnessId: 'fake',
+      cols: 80,
+      rows: 24,
+    });
+    await waitFor(() => fixture.sessions.get(first.id).harnessSessionId !== null);
+
+    // The first tab proves its conversation, so it can no longer create the one
+    // the second tab is waiting for: the second one binds its own.
+    const second = await fixture.sessions.start({
+      taskId: fixture.checkout.id,
+      harnessId: 'fake',
+      cols: 80,
+      rows: 24,
+    });
+    await waitFor(() => fixture.sessions.get(second.id).harnessSessionId !== null);
+
+    const one = fixture.sessions.get(first.id);
+    const two = fixture.sessions.get(second.id);
+    expect(one.resumeMode).toBe('exact');
+    expect(two.resumeMode).toBe('exact');
+    expect(two.harnessSessionId).not.toBe(one.harnessSessionId);
+
+    fixture.sessions.stop(first.id);
+    fixture.sessions.stop(second.id);
+  });
+
+  it('does not trust timestamps while a live sibling has no conversation yet', async () => {
+    let candidates = false;
+    const fixture = await setupTitles({
+      // A sibling that has not proven its conversation blocks the lookup, the
+      // way the resolver blocks it for a timestamp-based candidate.
+      find: (options) =>
+        candidates && !options?.hasSiblingSession ? boundResult(null) : NO_CANDIDATES,
+    });
+    const first = await startStub(fixture);
+    const second = await startStub(fixture);
+    candidates = true;
+    fixture.sessions.write(first.id, 'x');
+    fixture.sessions.write(second.id, 'x');
+    await sleep(2500);
+    expect(claimed(fixture.sessions)).toEqual([]);
+
+    // The sibling is gone, so its conversation can no longer appear.
+    fixture.sessions.stop(first.id);
+    await waitFor(() => fixture.sessions.get(first.id).status === 'exited');
+    fixture.sessions.write(second.id, 'x');
+    await waitFor(() => fixture.sessions.get(second.id).harnessSessionId === 'conversation-1');
+  });
+
   it('does not capture a conversation that already existed', async () => {
     const fixture = await setup('silent');
     mkdirSync(fixture.sessionsDir, { recursive: true });

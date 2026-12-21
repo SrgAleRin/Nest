@@ -366,6 +366,78 @@ describe('harness session discovery', () => {
     });
   });
 
+  /**
+   * Two transcripts of one workspace for every adapter that reads a transcript
+   * file: one created long before the tab started and written to right now, and
+   * one the tab created itself. Only the header says which one is older.
+   */
+  function busyWorkspace(harness: 'codex' | 'pi' | 'claude' | 'qwen', launch: number) {
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const at = (offsetMs: number) => new Date(launch + offsetMs).toISOString();
+    const id = (name: string) => `${harness}-${name}`;
+    const home = path.join(root, `busy-${harness}`);
+    const env: NodeJS.ProcessEnv = {};
+    let directory: string;
+    let header: (name: string, offsetMs: number) => string;
+    let fileName = (name: string) => `${id(name)}.jsonl`;
+    let prompt = (text: string) => line({ type: 'message', message: { role: 'user', content: text } });
+    switch (harness) {
+      case 'codex':
+        directory = path.join(home, '.codex', 'sessions', '2026', '01', '04');
+        fileName = (name) => `rollout-${id(name)}.jsonl`;
+        header = (name, offsetMs) =>
+          line({ type: 'session_meta', payload: { id: id(name), cwd: repo, timestamp: at(offsetMs) } });
+        prompt = (text) =>
+          line({
+            type: 'response_item',
+            payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+          });
+        break;
+      case 'pi':
+        directory = path.join(home, '.pi', 'agent', 'sessions', '--busy--');
+        header = (name, offsetMs) =>
+          line({ type: 'session', id: id(name), cwd: repo, timestamp: at(offsetMs) });
+        env.PI_CODING_AGENT_SESSION_DIR = directory;
+        break;
+      case 'claude':
+        directory = path.join(home, '.claude', 'projects', repo.replace(/[^a-z0-9]/gi, '-'));
+        header = (name, offsetMs) => line({ sessionId: id(name), cwd: repo, timestamp: at(offsetMs) });
+        break;
+      case 'qwen':
+        directory = path.join(home, 'projects', encodeQwen(repo), 'chats');
+        header = (_name, offsetMs) => line({ cwd: repo, timestamp: at(offsetMs) });
+        env.QWEN_HOME = home;
+        break;
+    }
+    const file = (name: string, offsetMs: number, text: string) => ({
+      path: path.join(directory, fileName(name)),
+      contents: header(name, offsetMs) + prompt(text),
+    });
+    return {
+      discovery: new HarnessDiscovery({ homeDir: home, env }),
+      other: file('other-tab', -600_000, 'Other tab prompt'),
+      own: file('this-tab', 1_000, 'This tab prompt'),
+    };
+  }
+
+  it.each(['codex', 'pi', 'claude', 'qwen'] as const)(
+    'does not let an older %s conversation that is still being written hide the new one',
+    async (harness) => {
+      const launch = Date.now();
+      const { discovery, other, own } = busyWorkspace(harness, launch);
+      writeFile(other.path, other.contents);
+      writeFile(own.path, own.contents);
+
+      await expect(discovery.find(harness, repo, new Date(launch))).resolves.toMatchObject({
+        id: `${harness}-this-tab`,
+        confidence: 'exact',
+        reason: 'unique_after_launch',
+        candidates: 1,
+        title: 'This tab prompt',
+      });
+    },
+  );
+
   it('prefers the conversation the launched process named itself', async () => {
     const now = Date.now();
     const discovery = new HarnessDiscovery({

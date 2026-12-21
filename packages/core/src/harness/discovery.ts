@@ -145,6 +145,14 @@ interface ScanLimits {
 interface ClaudeHeader {
   sessionId: string | null;
   sessionCwd: string | null;
+  /** Time of the first record that carries one; null when none does. */
+  createdAtMs: number | null;
+}
+
+interface QwenHeader {
+  cwd: string;
+  /** Time of the record that names the workspace; null when it has none. */
+  createdAtMs: number | null;
 }
 
 /**
@@ -383,11 +391,10 @@ export class HarnessDiscovery {
 
     return scanCandidates(files, limits, async (file) => {
       const scan = await readTranscriptMeta(file.path, (lines) => codexSessionId(lines, cwd));
-      if (!scan || scan.verdict.kind !== 'matched' || typeof scan.verdict.value !== 'string') {
-        return null;
-      }
+      const header = scan?.verdict.value;
+      if (!scan || scan.verdict.kind !== 'matched' || !header) return null;
       const title = await firstUserTitle('codex', file.path, scan.prefix);
-      return transcriptConversation(scan.verdict.value, file, title);
+      return transcriptConversation(header.id, file, title, header.createdAtMs);
     });
   }
 
@@ -406,11 +413,10 @@ export class HarnessDiscovery {
 
     return scanCandidates(files, limits, async (file) => {
       const scan = await readTranscriptMeta(file.path, (lines) => piSessionId(lines, cwd));
-      if (!scan || scan.verdict.kind !== 'matched' || typeof scan.verdict.value !== 'string') {
-        return null;
-      }
+      const header = scan?.verdict.value;
+      if (!scan || scan.verdict.kind !== 'matched' || !header) return null;
       const title = await firstUserTitle('pi', file.path, scan.prefix);
-      return transcriptConversation(scan.verdict.value, file, title);
+      return transcriptConversation(header.id, file, title, header.createdAtMs);
     });
   }
 
@@ -483,11 +489,11 @@ export class HarnessDiscovery {
         claudeHeader(lines, cwd, widened),
       );
       if (!scan || scan.verdict.kind === 'foreign') return null;
-      const { sessionId, sessionCwd } = scan.verdict.value ?? { sessionId: null, sessionCwd: null };
-      const id = sessionId ?? path.basename(file.path, '.jsonl');
-      if (scan.verdict.kind === 'matched' && sessionCwd !== null) {
+      const header = scan.verdict.value ?? { sessionId: null, sessionCwd: null, createdAtMs: null };
+      const id = header.sessionId ?? path.basename(file.path, '.jsonl');
+      if (scan.verdict.kind === 'matched' && header.sessionCwd !== null) {
         const title = await firstUserTitle('claude', file.path, scan.prefix);
-        return transcriptConversation(id, file, title);
+        return transcriptConversation(id, file, title, header.createdAtMs);
       }
       // Without a recorded cwd only the encoded project directory can scope the
       // file, and its text must not be exported.
@@ -519,7 +525,7 @@ export class HarnessDiscovery {
       // export text unless the original, unencoded cwd is recorded.
       if (scan.verdict.kind === 'incomplete') return fileConversation(id, file);
       const title = await firstUserTitle('qwen', file.path, scan.prefix);
-      return transcriptConversation(id, file, title);
+      return transcriptConversation(id, file, title, scan.verdict.value?.createdAtMs ?? null);
     });
   }
 
@@ -577,17 +583,6 @@ function resolveCandidates(
   const ordered = [...visible].sort(
     (left, right) => stamp(right, input.includeUpdated) - stamp(left, input.includeUpdated),
   );
-  const candidates = ordered.length;
-  if (candidates === 0) {
-    return {
-      id: null,
-      confidence: 'heuristic',
-      reason: 'no_candidates',
-      candidates,
-      createdAtMs: null,
-      title: null,
-    };
-  }
 
   const output = stripAnsi(input.processOutput);
   const reported = output
@@ -595,6 +590,19 @@ function resolveCandidates(
         (conversation) => !claimed.has(conversation.id) && output.includes(conversation.id),
       )
     : undefined;
+
+  // A fresh launch can only own a conversation created after it. One that
+  // already existed and is merely still being written — a sibling tab working
+  // in the same workspace — must not count as a second candidate and hide the
+  // conversation this tab created.
+  const fresh = input.includeUpdated
+    ? ordered
+    : ordered.filter(
+        (conversation) =>
+          conversation.createdAtMs === null || conversation.createdAtMs >= input.launchMs,
+      );
+  const candidates = fresh.length;
+
   if (reported) {
     return {
       id: reported.id,
@@ -605,8 +613,20 @@ function resolveCandidates(
       title: cleanConversationTitle(reported.title),
     };
   }
+  if (candidates === 0) {
+    return {
+      id: null,
+      confidence: 'heuristic',
+      // Conversations that already existed were still found; they just cannot
+      // be this tab's, and saying so explains more than "nothing found".
+      reason: ordered.length > 0 ? 'predates_launch' : 'no_candidates',
+      candidates,
+      createdAtMs: null,
+      title: null,
+    };
+  }
 
-  const best = ordered.find((conversation) => !claimed.has(conversation.id));
+  const best = fresh.find((conversation) => !claimed.has(conversation.id));
   if (!best) {
     return {
       id: null,
@@ -674,9 +694,14 @@ function transcriptConversation(
   id: string,
   file: Candidate,
   title: string | undefined,
+  createdAtMs: number | null = null,
 ): Conversation {
   return {
     ...fileConversation(id, file),
+    // The header records when the CLI created the conversation. Without it the
+    // file timestamp is the only hint, and a conversation that is still being
+    // written would look as new as a freshly created one.
+    createdAtMs: createdAtMs ?? file.mtimeMs,
     transcriptPath: file.path,
     title: capConversationTitle(title),
   };
@@ -1088,7 +1113,14 @@ async function firstUserTitleFromFile(
   return prefix ? firstUserTitle(harnessId, filePath, prefix) : undefined;
 }
 
-function codexSessionId(lines: string[], cwd: string): HeaderScan<string> {
+/** Identity and creation time a transcript header records. */
+interface TranscriptHeader {
+  id: string;
+  /** When the CLI created the conversation; null when the record has no time. */
+  createdAtMs: number | null;
+}
+
+function codexSessionId(lines: string[], cwd: string): HeaderScan<TranscriptHeader> {
   for (const line of lines.slice(0, 5)) {
     const record = parseJsonObject(line);
     if (!record || record.type !== 'session_meta') continue;
@@ -1104,19 +1136,25 @@ function codexSessionId(lines: string[], cwd: string): HeaderScan<string> {
     const id = payload.id;
     const sessionCwd = payload.cwd;
     if (typeof id !== 'string' || typeof sessionCwd !== 'string') continue;
-    return { kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign', value: id };
+    return {
+      kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign',
+      value: { id, createdAtMs: recordCreatedAtMs(payload) },
+    };
   }
   return { kind: 'incomplete', value: null };
 }
 
-function piSessionId(lines: string[], cwd: string): HeaderScan<string> {
+function piSessionId(lines: string[], cwd: string): HeaderScan<TranscriptHeader> {
   for (const line of lines.slice(0, 5)) {
     const record = parseJsonObject(line);
     if (!record) continue;
     const id = record.id;
     const sessionCwd = record.cwd;
     if (typeof id !== 'string' || typeof sessionCwd !== 'string') continue;
-    return { kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign', value: id };
+    return {
+      kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign',
+      value: { id, createdAtMs: recordCreatedAtMs(record) },
+    };
   }
   return { kind: 'incomplete', value: null };
 }
@@ -1129,6 +1167,7 @@ function piSessionId(lines: string[], cwd: string): HeaderScan<string> {
 function claudeHeader(lines: string[], cwd: string, widened: boolean): HeaderScan<ClaudeHeader> {
   let sessionId: string | null = null;
   let sessionCwd: string | null = null;
+  let createdAtMs: number | null = null;
   const budget = widened ? PROMPT_SCAN_LINES : CLAUDE_META_LINES;
   for (const line of lines.slice(0, budget)) {
     const record = parseJsonObject(line);
@@ -1136,20 +1175,31 @@ function claudeHeader(lines: string[], cwd: string, widened: boolean): HeaderSca
     if (record.isSidechain === true) return { kind: 'foreign', value: null };
     if (typeof record.sessionId === 'string') sessionId = record.sessionId;
     if (typeof record.cwd === 'string') sessionCwd = record.cwd;
+    // The first record that carries a time is when the conversation began.
+    if (createdAtMs === null) createdAtMs = recordCreatedAtMs(record);
     if (sessionId !== null && sessionCwd !== null) break;
   }
-  const value = { sessionId, sessionCwd };
+  const value = { sessionId, sessionCwd, createdAtMs };
   if (sessionCwd === null) return { kind: 'incomplete', value };
   return { kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign', value };
 }
 
-function qwenHeader(lines: string[], cwd: string): HeaderScan<string> {
+function qwenHeader(lines: string[], cwd: string): HeaderScan<QwenHeader> {
   for (const line of lines.slice(0, 30)) {
-    const sessionCwd = parseJsonObject(line)?.cwd;
-    if (typeof sessionCwd !== 'string') continue;
-    return { kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign', value: sessionCwd };
+    const record = parseJsonObject(line);
+    const sessionCwd = record?.cwd;
+    if (!record || typeof sessionCwd !== 'string') continue;
+    return {
+      kind: samePath(sessionCwd, cwd) ? 'matched' : 'foreign',
+      value: { cwd: sessionCwd, createdAtMs: recordCreatedAtMs(record) },
+    };
   }
   return { kind: 'incomplete', value: null };
+}
+
+/** The creation time a transcript record carries, when it has one. */
+function recordCreatedAtMs(record: Record<string, unknown>): number | null {
+  return parseTimestamp(typeof record.timestamp === 'string' ? record.timestamp : null);
 }
 
 /**

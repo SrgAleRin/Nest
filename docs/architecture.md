@@ -725,9 +725,10 @@ The MVP has **no background daemon**, but closing the window does not kill the w
 - the conversation id is determined by the discovery adapter after the start: OpenCode through
   `session list --format json`, Codex/pi/Claude/Qwen from fresh JSONL by `cwd`, Copilot from
   `workspace.yaml`; the lookup repeats after input. `exact` is given only to an id the launched process
-  printed itself, or to the single conversation that appeared after the start when there is no second
-  tab on the same `cwd`; in an ambiguous case no id is written (it stays latest). One id cannot belong
-  to two sessions of a project: a claim check in the database runs before the write;
+  printed itself, or to the single conversation created after the start when no other live tab of the
+  same harness on the same `cwd` is still waiting for a conversation of its own; in an ambiguous case
+  no id is written (it stays latest). One id cannot belong to two sessions of a project: a claim check
+  in the database runs before the write;
 - automatic latest-resume does not start when another tab of the same harness sits on the same `cwd`:
   `--continue` could open its conversation;
 - in the database, sessions that ended on their own or were stopped by the user are marked
