@@ -45,7 +45,7 @@ The **Graph** tab in the centre draws the whole commit graph: local branches, re
 
 ### File preview and blame
 
-The preview shows the file with its path, size and language, and a **Blame** toggle. With blame on, every line is prefixed with the author and date of the commit that last touched it; hovering a line lists the commit and its message. Text in the preview can be selected and copied; **Ask Agent** in the preview header asks an agent about the whole file.
+The preview shows the file with its path, size, encoding and language, and a **Blame** toggle. The encoding label sits next to the size: exact for UTF-8, a guess marked `(likely)` otherwise. With blame on, every line is prefixed with the author and date of the commit that last touched it; hovering a line lists the commit and its message. Text in the preview can be selected and copied; **Ask Agent** in the preview header asks an agent about the whole file.
 
 A `path:line` reference in the terminal opens the file at that line directly (`Ctrl`+click), which is the fastest way from an agent's message to the code it talks about.
 
@@ -100,7 +100,7 @@ Next: [Conflicts](./Conflicts.md).
 
 ### Превью файла и blame
 
-Превью показывает путь, размер и язык файла и переключатель **Blame**. С включённым blame перед каждой строкой стоят автор и дата коммита, последним трогавшего её; наведение на строку показывает коммит и его сообщение. Текст превью выделяется и копируется; **Ask Agent** в шапке превью спрашивает агента о файле целиком.
+Превью показывает путь, размер, кодировку и язык файла и переключатель **Blame**. Метка кодировки стоит рядом с размером: точная для UTF-8, иначе предположение с пометкой `(likely)`. С включённым blame перед каждой строкой стоят автор и дата коммита, последним трогавшего её; наведение на строку показывает коммит и его сообщение. Текст превью выделяется и копируется; **Ask Agent** в шапке превью спрашивает агента о файле целиком.
 
 Ссылка `path:line` в терминале (`Ctrl`+клик) открывает файл сразу на этой строке — самый короткий путь от сообщения агента к коду, о котором оно говорит.
 

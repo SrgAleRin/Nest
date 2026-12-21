@@ -19,9 +19,9 @@ The toolbar above the patch switches the comparison:
 | **Staged**   | Only what is in the index.                                                 |
 | **vs base**  | The task branch against its base ref.                                      |
 
-**Show whitespace** makes trailing and indentation changes visible. **Previous change** / **Next change** (`Alt+↑`/`Alt+↓` when the editor has focus, or the toolbar arrows) jump between hunks.
+**Show whitespace** makes trailing and indentation changes visible. **Wrap** wraps long lines in the plain patch rows and in the in-place editor, and the choice is remembered between sessions. **Previous change** / **Next change** (`Alt+↑`/`Alt+↓` when the editor has focus, or the toolbar arrows) jump between hunks.
 
-The file header carries **Copy file name** and **Copy file path**; the text in the patch can be selected and copied, without line numbers and `+`/`-` signs.
+The file header carries **Copy file name** and **Copy file path**; the text in the patch can be selected and copied, without line numbers and `+`/`-` signs. The header of every file of the working diff also shows the encoding of the file on disk — exact for UTF-8 (`UTF-8`, `UTF-8 with BOM`), UTF-16/UTF-32 with a byte order mark and binary files (`Binary`), a guess marked `(likely)` such as `Windows-1251 (likely)` for legacy single-byte text, and `Unknown (not UTF-8)` when nothing fits — and only UTF-8 files can be edited in place.
 
 ## Edit in place
 
@@ -102,9 +102,9 @@ Diff показывает весь рабочий патч задачи в це�
 | **Staged**   | Только то, что в индексе.                                    |
 | **vs base**  | Ветка задачи против базовой ссылки.                          |
 
-**Show whitespace** показывает изменения пробелов. **Previous change** / **Next change** (`Alt+↑`/`Alt+↓` при фокусе в редакторе или стрелки на панели) переходят между хунками.
+**Show whitespace** показывает изменения пробелов. **Wrap** переносит длинные строки в обычных строках патча и в редакторе прямо в diff, а выбор запоминается между сессиями. **Previous change** / **Next change** (`Alt+↑`/`Alt+↓` при фокусе в редакторе или стрелки на панели) переходят между хунками.
 
-В заголовке файла есть **Copy file name** и **Copy file path**; текст патча выделяется и копируется без номеров строк и знаков `+`/`-`.
+В заголовке файла есть **Copy file name** и **Copy file path**; текст патча выделяется и копируется без номеров строк и знаков `+`/`-`. Заголовок каждого файла рабочего diff также показывает кодировку файла на диске — точную для UTF-8 (`UTF-8`, `UTF-8 with BOM`), UTF-16/UTF-32 с меткой порядка байтов и бинарных файлов (`Binary`), предположение с пометкой `(likely)`, например `Windows-1251 (likely)`, для устаревшего однобайтового текста и `Unknown (not UTF-8)`, когда ничего не подходит, — а править на месте можно только файлы в UTF-8.
 
 ### Правка прямо в diff
 

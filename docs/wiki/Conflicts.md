@@ -18,7 +18,8 @@ The conflict editor walks the blocks one by one:
 
 - each conflict block has a `Take current`, `Take incoming` (or `Take both`) button, and the block can be edited by hand;
 - **Previous block** / **Next block** move between conflicts; the counter shows how many conflicts remain;
-- the file is saved with `Ctrl+S`; once no markers are left the block is gone and the banner's **Continue** becomes available.
+- the file is saved with `Ctrl+S`; once no markers are left the block is gone and the banner's **Continue** becomes available;
+- the header, next to the operation badge, shows the encoding of the working file (exact for UTF-8, a guess marked `(likely)` for legacy single-byte text, `Unknown (not UTF-8)` when nothing fits), and a file that is not UTF-8 cannot be edited here.
 
 Saving a file that was changed on disk since it was opened is refused with a message instead of overwriting the newer text; the editor offers to reload.
 
@@ -56,7 +57,8 @@ Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
 
 - у каждого блока есть **Take current**, **Take incoming** (или **Take both**), а сам блок можно править руками;
 - **Previous block** / **Next block** переходят между конфликтами, счётчик показывает, сколько осталось;
-- файл сохраняется по `Ctrl+S`; когда маркеров не остаётся, блок исчезает, и **Continue** в баннере становится доступна.
+- файл сохраняется по `Ctrl+S`; когда маркеров не остаётся, блок исчезает, и **Continue** в баннере становится доступна;
+- заголовок рядом с бейджем операции показывает кодировку рабочего файла (точную для UTF-8, предположение с пометкой `(likely)` для устаревшего однобайтового текста, `Unknown (not UTF-8)`, когда ничего не подходит), а файл не в UTF-8 здесь править нельзя.
 
 Сохранение файла, изменённого на диске после открытия, отклоняется с сообщением вместо перезаписи более свежего текста; редактор предложит перезагрузить.
 
