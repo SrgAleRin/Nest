@@ -1462,22 +1462,35 @@ conversation.
 ### 8.2 Status detection
 
 ```
-spawn ──► starting
-starting | idle | needs_input ──(PTY output)──► running
-running ──(45 s without output)──► idle
+spawn ──► starting ──► running
+running ──(user submission, hook: userPromptSubmitted, needs_input answered)──► running
+running ──(15 s without output)──► idle
+idle ──(output that keeps arriving for 0.5 s)──► running
 any live status ──(hook: permissionRequest or question dialog)──► needs_input
+any live status ──(OSC 7501: state=blocked)──► needs_input
+running ──(OSC 7501: state=working)──► running
 needs_input ──(user input, or hook sessionStart)──► running
 running | needs_input ──(hook: agentStop / sessionEnd)──► idle
+running | needs_input ──(OSC 7501: state=done / idle / error)──► idle
 any live status ──(process exit)──► exited (code 0) / failed (code != 0)
 ```
 
-- **running** — the process is alive and output flows; a hook can confirm it as well
-  (`userPromptSubmitted`);
-- **idle** — the process is alive, no output for 45 seconds, or the harness reported `agentStop` /
-  `sessionEnd`; that does not necessarily mean "waiting for input";
-- **needs_input** — a hook said the harness waits for a human: Copilot's `permissionRequest` or a
-  `notification` of type `permission_prompt` / `elicitation_dialog` (migration 22 adds the value to
-  the `sessions` status check);
+A status describes the agent's turn, not PTY traffic.
+
+- **running** — a turn is in progress: the user submitted a prompt (`write` with a CR/LF outside
+  a bracketed-paste block, `writeText`, `askAgent`), a hook reported `userPromptSubmitted`, or the
+  user answered a `needs_input` prompt. The turn stays `running` while output flows and for 15 s
+  after the last chunk, so a tool call or a slow first token does not read as idle. Output alone
+  promotes an idle session only when it keeps arriving for 0.5 s without a 0.5 s pause: a one-off
+  repaint never lights a session up. Output within 250 ms of a resize or a terminal protocol reply
+  (focus-in, DA/DSR) is that repaint, and output within 1 s of the user's own keystrokes is their
+  echo; neither counts;
+- **idle** — the process is alive and no turn is in progress: 15 s without output, or the harness
+  reported `agentStop` / `sessionEnd`; that does not necessarily mean "waiting for input";
+- **needs_input** — the harness waits for a human: a hook said so (Copilot's `permissionRequest`
+  or a `notification` of type `permission_prompt` / `elicitation_dialog`; migration 22 adds the
+  value to the `sessions` status check), or the program reported `state=blocked` over OSC 7501
+  (a permission prompt, a question or a login);
 - **exited/failed** — the process ended.
 
 `needs_input` is authoritative. The prompt is drawn in the PTY as well, so frames keep arriving after
@@ -1485,8 +1498,20 @@ it is set: PTY output neither clears it nor lets the idle timer turn it into `id
 input (`clearNeedsInput`, called on `write` and `writeTextAndSettle`) or a `userPromptSubmitted` /
 `sessionStart` hook releases it back to `running`.
 
-Honesty beats beauty: a harness without hooks still shows `idle` for a pending question, because
-nothing told Nest it is one.
+Program status (OSC 7501). Some harnesses report their own state to the terminal with the Program
+Status Protocol: `ESC ] 7501 ; state=<state> : key=value ... (BEL | ESC \)` with `working`,
+`blocked`, `done`, `idle` or `error`. Nest reads those reports from the PTY stream
+(`packages/core/src/harness/programStatus.ts`), answers the detection query `OSC 7501 ; ?` as a
+terminal that supports the protocol, and lets the reports drive the status of a session that has
+reported at least once: `working` is `running` (the silence window no longer ends such a turn),
+`blocked` is `needs_input` plus `session:attention`, and `done`, `idle` and `error` are `idle`. A
+`blocked` record outranks a `working` one, so a session with a blocked worker reads as waiting.
+Until the first report, and after `state=clear`, the turn rules above apply. pi reports only after
+the detection answer, and Windows ConPTY drops an OSC written to the PTY input, so Nest starts pi
+with `PI_PROGRAM_STATUS=1`; dsh-tui reports without detection.
+
+Honesty beats beauty: a harness that sends neither hooks nor program status still shows `idle`
+for a pending question, because nothing told Nest it is one.
 
 ### 8.3 Hooks
 
@@ -1496,12 +1521,12 @@ created, so a session auto-resumed at start already has an endpoint; a bind fail
 attention hooks and `NEST_DISABLE_HOOK_SERVER=1` skips the server. Every request carries the
 per-process token in `x-nest-hook-token` (constant-time compare) and the session in
 `x-nest-session-id`; the body is JSON, capped at 64 KiB, and the event name comes from the path
-`/hook/<harnessId>/<event>`, the query string or the body. An unknown harness, event, token or an
-oversized body is a 4xx the harness ignores. A normalized dispatch (`attention`, `busy`, `idle`,
+`/hook/<harnessId>/<event>`, the query string or the body. An unknown harness, token or an oversized
+body is a 4xx the harness ignores; an event the server does not know is accepted and dropped. A normalized dispatch (`attention`, `busy`, `idle`,
 `clear_attention`) goes to `sessions.handleHookEvent`, which writes the status; `attention` also emits
 `session:attention` so the renderer can raise a toast and an unread badge.
 
-GitHub Copilot CLI is the harness wired to it. Copilot reads hooks from a plugin directory, so Nest
+Two CLIs are wired to it. Copilot reads hooks from a plugin directory, so Nest
 materializes one in `<userData>/hooks/copilot` (`ensureCopilotHookPlugin`): `plugin.json` plus
 `hooks/hooks.json` with one `type: http` hook per event — `sessionStart`, `userPromptSubmitted`,
 `permissionRequest`, `notification`, `agentStop`, `sessionEnd` — a 2 s timeout and the two header values
@@ -1511,9 +1536,21 @@ passed as `$NEST_HOOK_TOKEN` / `$NEST_SESSION_ID` through `allowedEnvVars`. The 
 their content changes, and a write failure logs a warning and launches the CLI without hooks instead of
 blocking the tab.
 
-The other harnesses are not wired: they rely on `BEL` / `OSC 9` / `OSC 777;notify` for attention and
-on the 45-second idle timer for the rest. A profile can therefore stay `supported` without ever
-reporting `needs_input`, and the hook path does not change how a harness launches otherwise.
+Claude Code reads hooks from settings JSON, and `--settings <file>` loads a settings file for one
+session whose hook lists merge with the user's own settings. Nest writes
+`<userData>/hooks/claude/settings.json` (`ensureClaudeHookSettings`) with one `type: http` hook per
+event — `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Notification`, `Stop`,
+`StopFailure`, `Interrupt` — and launches the CLI with `--settings <path>` and `NEST_HOOK_TOKEN` in
+the environment. `PermissionRequest`, a `PreToolUse` of `AskUserQuestion` and a `Notification` of
+type `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog` or `agent_needs_input`
+become `needs_input`; `UserPromptSubmit`, `PostToolUse` and any other `PreToolUse` are `busy`;
+`Stop`, `StopFailure` and `Interrupt` are `idle`. `SubagentStop` is deliberately not subscribed to.
+The hooks need Claude Code 2.1.63 or later (HTTP hooks) and the folder's workspace trust; a
+sandboxed session needs `127.0.0.1` in `sandbox.network.allowedDomains`.
+
+The other harnesses are not wired: they rely on `BEL` / `OSC 9` / `OSC 777;notify` for attention, on
+the 15-second silence that ends a turn (§8.2) and, where the CLI speaks it, on program status
+(OSC 7501). A profile can therefore stay `supported` without ever reporting `needs_input`.
 
 ## 9. Persistence
 

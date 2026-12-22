@@ -384,6 +384,14 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
                 token: hookServer.token,
               }
             : null,
+        getClaudeHookContext: () =>
+          hookServer
+            ? {
+                pluginDir: path.join(userData, 'hooks', 'claude'),
+                endpoint: hookServer.endpoint,
+                token: hookServer.token,
+              }
+            : null,
       },
       // A plugin that appears, changes or goes away changes what may run, so
       // the runtime is resynchronized on the same event the renderer reloads on.

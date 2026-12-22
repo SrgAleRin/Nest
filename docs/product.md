@@ -122,8 +122,10 @@ A running harness process in a PTY.
 
 - the task;
 - the harness profile (command, arguments, env);
-- status: `starting`, `running`, `idle`, `exited`, `failed`. `needs_input` is not distinguished:
-  without hooks an agent's question cannot be told from a finished turn, so a silent agent is `idle`;
+- status: `starting`, `running`, `idle`, `needs_input`, `exited`, `failed`. `needs_input` is set
+  when a harness hook or an OSC 7501 `blocked` report says the agent waits for a human; without
+  either an agent's question cannot be told from a finished turn, so an agent silent for 15
+  seconds is `idle`;
 - PID, start time, duration, exit code;
 - scrollback (raw log + snapshot);
 - the harness session id, if one could be obtained (for resume).
@@ -178,8 +180,9 @@ conversations from supported CLIs separately from that scrollback.
 ### 5.3 Working with an agent
 
 1. The user types straight into the terminal.
-2. The sidebar shows the status: running / idle / exited. `needs_input` is not distinguished — a silent
-   agent is shown as `idle`.
+2. The sidebar shows the status: running / idle / waiting for input / exited. A harness that
+   reports a blocked prompt (a hook, or OSC 7501) shows `needs_input`; otherwise an agent silent
+   for 15 seconds is shown as `idle`.
 3. When the agent goes quiet, the status and the badge say `Idle`, without claiming "waiting for you".
 4. A second session can be opened on the same task (Codex for review, for example) — it lives in the
    same worktree.
@@ -430,7 +433,7 @@ Priorities: **P0** — no MVP without it, **P1** — right after the MVP, **P2**
 | FR-04 | Launching an arbitrary harness CLI in a PTY, several sessions per task | P0 |
 | FR-05 | Terminal: xterm, resize, copy/paste, search, links, scrollback | P0 |
 | FR-05a | Ctrl+click on a `path:line` reference in the terminal output opens the file at that line in the task workspace | P1 |
-| FR-06 | Session statuses: starting/running/idle/exited/failed. needs_input is not computed: a silent agent is `idle` | P0 |
+| FR-06 | Session statuses: starting/running/idle/needs_input/exited/failed. needs_input comes from a harness hook or an OSC 7501 `blocked` report; otherwise an agent silent for 15 seconds is `idle` | P0 |
 | FR-07 | Git status: branch, ahead/behind, staged/unstaged/untracked | P0 |
 | FR-08 | Diff: file list, unified diff, highlighting, stage/unstage | P0 |
 | FR-09 | Commit and push as separate actions; a failed push does not roll back the commit | P0 |

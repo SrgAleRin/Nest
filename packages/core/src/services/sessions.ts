@@ -29,9 +29,11 @@ import {
   pasteEchoWaitMs,
   pasteSubmitDelayMs,
 } from '../harness/paste.js';
+import { claudeHookSpawnConfig, ensureClaudeHookSettings } from '../harness/claudeHooks.js';
 import { copilotHookSpawnConfig, ensureCopilotHookPlugin } from '../harness/copilotHooks.js';
-import type { HarnessHookDispatch } from '../harness/hookServer.js';
+import { PROMPT_SUBMIT_HOOK_EVENTS, type HarnessHookDispatch } from '../harness/hookServer.js';
 import { HarnessRegistry } from '../harness/registry.js';
+import { ProgramStatusTracker, PROGRAM_STATUS_REPLY } from '../harness/programStatus.js';
 import { TerminalAttention } from '../harness/terminalAttention.js';
 import { stopSessionsAndWait, type SessionStopper, type StopSessionsOptions } from './lifecycle.js';
 import { toSession, type SessionMetaRow } from './rows.js';
@@ -74,7 +76,14 @@ const SQL_SESSION_STATUS_BY_ID = 'UPDATE sessions SET status = ? WHERE id = ?';
 const SQL_SCROLLBACK_BY_ID =
   'UPDATE sessions SET scrollback = ?, stream_position = ?, updated_at = ? WHERE id = ?';
 
-const IDLE_AFTER_MS = 2000;
+/** Silence that ends a turn when no hook reported its end. */
+const IDLE_AFTER_MS = 15_000;
+/** Output must keep arriving this long before an idle session counts as busy. */
+const OUTPUT_PROMOTE_MS = 500;
+/** Output right after a resize or a terminal protocol reply is a repaint. */
+const REPAINT_COOLDOWN_MS = 250;
+/** Output right after the user's own input is the echo of that input. */
+const INPUT_ECHO_MS = 1000;
 const DISCOVERY_DELAYS = [1000, 2500, 5000, 10_000];
 const NEW_CONVERSATION_DELAYS = [2500];
 const DISCOVERY_NUDGE_MS = 1500;
@@ -182,10 +191,36 @@ export interface SessionServiceOptions {
   /** Quiet window on the output after the echo before the Enter, in ms. */
   pasteQuietMs?: number;
   /**
+   * Silence that ends a turn no hook reported, in milliseconds. Defaults to
+   * `IDLE_AFTER_MS`: long enough that a thinking pause inside a turn does not
+   * read as idle.
+   */
+  idleAfterMs?: number;
+  /**
+   * How long output must keep arriving before an idle session is promoted to
+   * `running`, in milliseconds. One repaint burst must not light the tab up.
+   */
+  outputPromoteMs?: number;
+  /**
+   * Window after a resize or a terminal protocol reply during which output is
+   * the repaint it caused, not a turn waking up, in milliseconds.
+   */
+  repaintCooldownMs?: number;
+  /**
+   * Window after the user's own write during which output is the echo of that
+   * input rather than a turn starting, in milliseconds.
+   */
+  inputEchoMs?: number;
+  /**
    * Copilot CLI hook wiring. Returns `null` when the hook server is not started
    * or disabled, in which case Copilot launches without the hook plugin.
    */
   getCopilotHookContext?: () => CopilotHookContext | null;
+  /**
+   * Claude Code hook wiring. Returns `null` when the hook server is not started
+   * or disabled, in which case Claude Code launches without Nest hooks.
+   */
+  getClaudeHookContext?: () => CopilotHookContext | null;
 }
 
 interface DiscoveryState {
@@ -269,12 +304,22 @@ interface Runtime {
   sendingCount: number;
   /** Last time the PTY produced output, used as the settle signal. */
   lastOutputAt: number;
+  /** Start of the current run of output on a session that is not running; null when none. */
+  burstStartAt: number | null;
+  /** Output before this time is a repaint of a resize or a terminal reply. */
+  repaintUntil: number;
+  /** Last time the user wrote input; output right after it is the echo. */
+  lastInputAt: number;
   /**
    * Number of output chunks the PTY produced over the life of the session.
    * A paste captures it before its write so the settle can tell whether the
    * block was echoed after the write, not merely whether the agent is silent.
    */
   outputSeq: number;
+  /** True once a harness hook reported this session's state; hook state then outranks PTY output. */
+  hookDriven: boolean;
+  /** What the program reported over OSC 7501; it outranks PTY output. */
+  programStatus: ProgramStatusTracker;
 }
 
 type BindOutcome = 'bound' | 'kept' | 'claimed';
@@ -308,7 +353,12 @@ export class SessionService {
   private readonly pasteSubmitDelayMs: number;
   private readonly pasteEchoWaitMs: number;
   private readonly pasteQuietMs: number;
+  private readonly idleAfterMs: number;
+  private readonly outputPromoteMs: number;
+  private readonly repaintCooldownMs: number;
+  private readonly inputEchoMs: number;
   private readonly getCopilotHookContext?: () => CopilotHookContext | null;
+  private readonly getClaudeHookContext?: () => CopilotHookContext | null;
 
   constructor(
     private readonly db: Db,
@@ -331,7 +381,12 @@ export class SessionService {
         ? DEFAULT_PASTE_ECHO_MAX_WAIT_MS
         : Math.min(DEFAULT_PASTE_ECHO_MAX_WAIT_MS, Math.max(this.pasteSubmitDelayMs * 4, 120)));
     this.pasteQuietMs = options.pasteQuietMs ?? DEFAULT_PASTE_QUIET_MS;
+    this.idleAfterMs = options.idleAfterMs ?? IDLE_AFTER_MS;
+    this.outputPromoteMs = options.outputPromoteMs ?? OUTPUT_PROMOTE_MS;
+    this.repaintCooldownMs = options.repaintCooldownMs ?? REPAINT_COOLDOWN_MS;
+    this.inputEchoMs = options.inputEchoMs ?? INPUT_ECHO_MS;
     this.getCopilotHookContext = options.getCopilotHookContext;
+    this.getClaudeHookContext = options.getClaudeHookContext;
   }
 
   list(taskId?: string): Session[] {
@@ -883,6 +938,13 @@ export class SessionService {
     env.NEST_HARNESS = input.harness.id;
     delete env.ELECTRON_RUN_AS_NODE;
 
+    // pi reports its state over OSC 7501 only after a terminal answers its detection
+    // query, and Windows ConPTY swallows that answer, so pi is asked to report
+    // unconditionally. An explicit setting from the user's environment still wins.
+    if (input.harness.id === 'pi' && env.PI_PROGRAM_STATUS === undefined) {
+      env.PI_PROGRAM_STATUS = '1';
+    }
+
     // Copilot attention hooks are best effort: a plugin directory that cannot
     // be written must never stop the CLI from launching.
     let hookArgs: string[] = [];
@@ -902,6 +964,27 @@ export class SessionService {
         } catch (error) {
           console.warn(
             `Nest: could not prepare the Copilot hook plugin, launching without it: ${(error as Error).message}`,
+          );
+        }
+      }
+    }
+
+    if (input.harness.id === 'claude') {
+      const hookContext = this.getClaudeHookContext?.() ?? null;
+      if (hookContext) {
+        try {
+          const settingsPath = ensureClaudeHookSettings({
+            pluginDir: hookContext.pluginDir,
+            hookEndpoint: hookContext.endpoint,
+          });
+          const hookConfig = claudeHookSpawnConfig(settingsPath, hookContext.token);
+          for (const [key, value] of Object.entries(hookConfig.env)) {
+            if (env[key] === undefined) env[key] = value;
+          }
+          hookArgs = hookConfig.args;
+        } catch (error) {
+          console.warn(
+            `Nest: could not prepare the Claude Code hooks, launching without them: ${(error as Error).message}`,
           );
         }
       }
@@ -956,7 +1039,12 @@ export class SessionService {
       pasteTimers: new Map(),
       sendingCount: 0,
       lastOutputAt: Date.now(),
+      burstStartAt: null,
+      repaintUntil: 0,
+      lastInputAt: 0,
       outputSeq: 0,
+      hookDriven: false,
+      programStatus: new ProgramStatusTracker(),
     };
     this.runtimes.set(sessionId, runtime);
     this.startSnapshotTimer(sessionId, runtime);
@@ -968,7 +1056,9 @@ export class SessionService {
       // the confirmed stop that precedes row deletion.
       const active = this.runtimes.get(sessionId);
       if (active !== runtime) return;
-      active.lastOutputAt = Date.now();
+      const now = Date.now();
+      const previousOutputAt = active.lastOutputAt;
+      active.lastOutputAt = now;
       active.outputSeq += 1;
       this.appendOutput(sessionId, active, data);
       if (!active.stopping && attention?.push(data)) {
@@ -979,21 +1069,45 @@ export class SessionService {
       if (active.processOutput.length < MAX_PROCESS_OUTPUT) {
         active.processOutput = (active.processOutput + data).slice(0, MAX_PROCESS_OUTPUT);
       }
-      if (active.status === 'starting' || active.status === 'idle') {
-        this.setPtyActivity(sessionId, 'running');
-        active.status = 'running';
+      // The Program Status Protocol: the program itself says whether it works or
+      // waits for the user, so its reports outrank anything the output suggests.
+      for (const event of active.programStatus.push(data)) {
+        if (event.type === 'query') {
+          // The terminal side of the protocol: answering tells the program its
+          // reports are read. It is not user input, so it never starts a turn.
+          try {
+            active.pty.write(PROGRAM_STATUS_REPLY);
+          } catch {
+            // the PTY may have exited between the chunk and this write
+          }
+        } else {
+          this.applyProgramStatus(sessionId, active);
+        }
       }
-      // `needs_input` is authoritative: a permission prompt is rendered in the
-      // PTY as well, and a frame arriving right after the HTTP hook must not
-      // wipe it or let the idle timer turn it into `idle`.
-      if (active.status !== 'needs_input') {
-        if (active.idleTimer) clearTimeout(active.idleTimer);
-        active.idleTimer = setTimeout(() => {
-          const current = this.runtimes.get(sessionId);
-          if (!current || current.status !== 'running') return;
-          this.setPtyActivity(sessionId, 'idle');
-          current.status = 'idle';
-        }, IDLE_AFTER_MS);
+      if (!active.programStatus.hasRecords()) {
+        // `needs_input` is authoritative: a permission prompt is rendered in the
+        // PTY as well, and a frame arriving right after the HTTP hook must not
+        // wipe it or let the idle timer turn it into `idle`. A session a harness
+        // hook already reported is left to the hook: the frames the TUI prints
+        // after the end of a turn must not promote it back to `running`.
+        if (active.status === 'running') {
+          // Output of a running turn keeps it running.
+          this.armIdleTimer(sessionId, active);
+        } else if (active.status !== 'needs_input' && !active.hookDriven) {
+          // An idle session only becomes busy when output keeps arriving: a one-off
+          // repaint, or the echo of what the user just typed, must not light it up.
+          const noise = now < active.repaintUntil || now - active.lastInputAt < this.inputEchoMs;
+          if (noise) {
+            active.burstStartAt = null;
+          } else {
+            if (active.burstStartAt === null || now - previousOutputAt >= this.outputPromoteMs) {
+              active.burstStartAt = now;
+            }
+            if (now - active.burstStartAt >= this.outputPromoteMs) {
+              this.markBusy(sessionId, active);
+            }
+          }
+        }
       }
     });
 
@@ -1038,6 +1152,8 @@ export class SessionService {
     });
 
     this.setStatus(sessionId, 'running');
+    // A session that never prints anything must still go idle.
+    this.armIdleTimer(sessionId, runtime);
 
     if (this.harnesses.supportsDiscovery(input.harness.id)) {
       const runNow = Boolean(input.discovery) && !input.deferDiscovery;
@@ -1057,10 +1173,16 @@ export class SessionService {
     const runtime = this.runtime(sessionId);
     // Focus events and terminal capability replies (e.g. `\x1b[I` from xterm's
     // focus reporting when a tab is clicked) travel through `write` but are not
-    // the user answering a prompt, so they must not clear `needs_input`.
+    // the user answering a prompt, so they must not clear `needs_input`; they
+    // are also not a turn, and the repaint they cause is not output.
     const protocolReply = isTerminalProtocolReply(data);
+    const submitted = data.length > 0 && !protocolReply && isSubmitWrite(data);
     if (data.length > 0 && !protocolReply) {
+      runtime.lastInputAt = Date.now();
       this.clearNeedsInput(sessionId, runtime);
+      if (submitted) this.markBusy(sessionId, runtime);
+    } else if (data.length > 0) {
+      runtime.repaintUntil = Date.now() + this.repaintCooldownMs;
     }
     runtime.pty.write(data);
     if (data.length > 0 && !protocolReply) {
@@ -1110,6 +1232,7 @@ export class SessionService {
     if (options.submit === false) {
       // A quick paste only fills the input: no Enter is written and none is
       // awaited, so the text is already where the user wants it.
+      runtime.lastInputAt = Date.now();
       runtime.pty.write(chunks.body.replace(/\r$/, ''));
       this.nudgeDiscovery(sessionId);
       return Promise.resolve(true);
@@ -1118,9 +1241,11 @@ export class SessionService {
     // this point, otherwise an idle agent's stale `lastOutputAt` would look
     // quiet and the Enter would land in the middle of paste ingestion.
     const outputSeqBeforeWrite = runtime.outputSeq;
+    runtime.lastInputAt = Date.now();
     runtime.pty.write(chunks.body);
     const submit = chunks.submit;
     if (submit === null) {
+      this.markBusy(sessionId, runtime);
       this.nudgeDiscovery(sessionId, { submitted: true });
       return Promise.resolve(true);
     }
@@ -1201,6 +1326,8 @@ export class SessionService {
   private writeSubmit(sessionId: string, runtime: Runtime, submit: string): boolean {
     try {
       runtime.pty.write(submit);
+      runtime.lastInputAt = Date.now();
+      this.markBusy(sessionId, runtime);
       this.nudgeDiscovery(sessionId, { submitted: true });
       return true;
     } catch {
@@ -1265,6 +1392,7 @@ export class SessionService {
   resize(sessionId: string, cols: number, rows: number): void {
     const runtime = this.runtimes.get(sessionId);
     if (!runtime) return;
+    runtime.repaintUntil = Date.now() + this.repaintCooldownMs;
     try {
       runtime.pty.resize(cols, rows);
     } catch {
@@ -2095,6 +2223,7 @@ export class SessionService {
   handleHookEvent(dispatch: HarnessHookDispatch): void {
     const runtime = this.runtimes.get(dispatch.sessionId);
     if (!runtime || runtime.stopping) return;
+    runtime.hookDriven = true;
 
     switch (dispatch.kind) {
       case 'attention': {
@@ -2102,6 +2231,7 @@ export class SessionService {
           clearTimeout(runtime.idleTimer);
           runtime.idleTimer = null;
         }
+        runtime.burstStartAt = null;
         if (runtime.status !== 'needs_input') {
           this.setPtyActivity(dispatch.sessionId, 'needs_input');
           runtime.status = 'needs_input';
@@ -2110,37 +2240,100 @@ export class SessionService {
         return;
       }
       case 'busy': {
-        if (runtime.idleTimer) {
-          clearTimeout(runtime.idleTimer);
-          runtime.idleTimer = null;
-        }
-        if (runtime.status !== 'running') {
-          this.setPtyActivity(dispatch.sessionId, 'running');
-          runtime.status = 'running';
-        }
-        this.nudgeDiscovery(dispatch.sessionId, { submitted: true });
+        this.markBusy(dispatch.sessionId, runtime);
+        // Only a submitted prompt may start a new conversation; a tool call must
+        // not reschedule a discovery scan on every step of an agentic loop.
+        this.nudgeDiscovery(dispatch.sessionId, {
+          submitted: PROMPT_SUBMIT_HOOK_EVENTS.has(dispatch.rawEvent),
+        });
         return;
       }
       case 'idle': {
-        if (runtime.idleTimer) {
-          clearTimeout(runtime.idleTimer);
-          runtime.idleTimer = null;
-        }
-        if (runtime.status !== 'idle') {
-          this.setPtyActivity(dispatch.sessionId, 'idle');
-          runtime.status = 'idle';
-        }
+        this.markIdle(dispatch.sessionId, runtime);
         return;
       }
       case 'clear_attention': {
         if (runtime.status === 'needs_input') {
-          this.setPtyActivity(dispatch.sessionId, 'running');
-          runtime.status = 'running';
+          this.markBusy(dispatch.sessionId, runtime);
         }
         this.nudgeDiscovery(dispatch.sessionId, { submitted: true });
         return;
       }
     }
+  }
+
+  /** A turn started: the session is busy until it goes quiet or a hook says it stopped. */
+  private markBusy(sessionId: string, runtime: Runtime): void {
+    runtime.burstStartAt = null;
+    if (runtime.status !== 'running') {
+      this.setPtyActivity(sessionId, 'running');
+      runtime.status = 'running';
+    }
+    this.armIdleTimer(sessionId, runtime);
+  }
+
+  /** The turn ended: a hook reported it, or the output went quiet for the idle window. */
+  private markIdle(sessionId: string, runtime: Runtime): void {
+    if (runtime.idleTimer) {
+      clearTimeout(runtime.idleTimer);
+      runtime.idleTimer = null;
+    }
+    runtime.burstStartAt = null;
+    if (runtime.status === 'idle') return;
+    this.setPtyActivity(sessionId, 'idle');
+    runtime.status = 'idle';
+  }
+
+  /** (Re)starts the silence window after which a running session becomes idle. */
+  private armIdleTimer(sessionId: string, runtime: Runtime): void {
+    if (runtime.idleTimer) clearTimeout(runtime.idleTimer);
+    runtime.idleTimer = setTimeout(() => {
+      runtime.idleTimer = null;
+      const current = this.runtimes.get(sessionId);
+      if (!current) return;
+      this.settle(sessionId, current);
+    }, this.idleAfterMs);
+  }
+
+  /** The silence window elapsed: a program that reports its state decides, otherwise the turn is over. */
+  private settle(sessionId: string, runtime: Runtime): void {
+    if (runtime.programStatus.hasRecords()) {
+      // A program that says it is working stays running: the silence window
+      // must not end its turn, and nothing is re-armed, so there is no loop.
+      if (runtime.programStatus.summary() === 'working') return;
+      this.applyProgramStatus(sessionId, runtime);
+      return;
+    }
+    if (runtime.status !== 'running') return;
+    this.markIdle(sessionId, runtime);
+  }
+
+  /**
+   * Applies what the program itself reported. `blocked` is the agent waiting
+   * for the user, so it becomes `needs_input`; `working` is a turn; anything
+   * else means no turn is in progress.
+   */
+  private applyProgramStatus(sessionId: string, runtime: Runtime): void {
+    const summary = runtime.programStatus.summary();
+    if (summary === 'none') return;
+    if (summary === 'blocked') {
+      if (runtime.idleTimer) {
+        clearTimeout(runtime.idleTimer);
+        runtime.idleTimer = null;
+      }
+      runtime.burstStartAt = null;
+      if (runtime.status !== 'needs_input') {
+        this.setPtyActivity(sessionId, 'needs_input');
+        runtime.status = 'needs_input';
+        this.emit({ type: 'session:attention', sessionId });
+      }
+      return;
+    }
+    if (summary === 'working') {
+      this.markBusy(sessionId, runtime);
+      return;
+    }
+    this.markIdle(sessionId, runtime);
   }
 
   /**
@@ -2150,15 +2343,7 @@ export class SessionService {
    */
   private clearNeedsInput(sessionId: string, runtime: Runtime): void {
     if (runtime.status !== 'needs_input') return;
-    this.setPtyActivity(sessionId, 'running');
-    runtime.status = 'running';
-    if (runtime.idleTimer) clearTimeout(runtime.idleTimer);
-    runtime.idleTimer = setTimeout(() => {
-      const current = this.runtimes.get(sessionId);
-      if (!current || current.status !== 'running') return;
-      this.setPtyActivity(sessionId, 'idle');
-      current.status = 'idle';
-    }, IDLE_AFTER_MS);
+    this.markBusy(sessionId, runtime);
   }
 
   private setStatus(sessionId: string, status: SessionStatus, exitCode?: number): void {
@@ -2356,6 +2541,32 @@ function isDigitsOrSemicolons(value: string): boolean {
   if (value.length === 0) return false;
   for (const ch of value) if (!isParamChar(ch)) return false;
   return true;
+}
+
+/**
+ * True when a write submits a prompt: a CR or LF outside any bracketed-paste
+ * block. Newlines inside `CSI 200~ ... CSI 201~` are pasted text, not Enter.
+ */
+function isSubmitWrite(data: string): boolean {
+  const start = '\x1b[200~';
+  const end = '\x1b[201~';
+  let from = 0;
+  for (;;) {
+    const open = data.indexOf(start, from);
+    if (open < 0) return hasLineBreak(data, from);
+    if (hasLineBreak(data, from, open)) return true;
+    const close = data.indexOf(end, open + start.length);
+    if (close < 0) return false;
+    from = close + end.length;
+  }
+}
+
+function hasLineBreak(data: string, from: number, to: number = data.length): boolean {
+  for (let index = from; index < to; index += 1) {
+    const char = data[index];
+    if (char === '\r' || char === '\n') return true;
+  }
+  return false;
 }
 
 /** `\d+;\d+` — the two coordinates of a cursor-position report. */

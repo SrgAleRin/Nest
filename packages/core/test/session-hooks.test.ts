@@ -314,7 +314,7 @@ describe('hook-driven session status', () => {
   });
 
   it('keeps needs_input through passive PTY output', async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture({ sessions: { idleAfterMs: 100 } });
     const session = await fixture.sessions.start({
       taskId: fixture.taskId,
       harnessId: 'copilot',
@@ -328,8 +328,8 @@ describe('hook-driven session status', () => {
     pty.emit('spinner frame');
     expect(fixture.sessions.get(session.id).status).toBe('needs_input');
 
-    // And no idle timer may later overwrite it with `idle` (IDLE_AFTER_MS ~2s).
-    await sleep(2_300);
+    // And the idle timer must not overwrite it with `idle` either.
+    await sleep(300);
     expect(fixture.sessions.get(session.id).status).toBe('needs_input');
   });
 

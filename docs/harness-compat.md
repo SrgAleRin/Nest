@@ -15,29 +15,58 @@ A harness with a hook protocol reports the wait exactly instead, as the `needs_i
 runs a loopback HTTP hook server (`startHookServer` in `packages/core/src/harness/hookServer.ts`):
 it binds `127.0.0.1` on a random port, requires the per-process `x-nest-hook-token` header and takes
 the session from the `x-nest-session-id` header. A harness is wired by pointing its hooks at
-`/hook/<harnessId>/<event>`. Today that is the GitHub Copilot CLI only: Nest writes a `--plugin-dir`
+`/hook/<harnessId>/<event>`. Two CLIs are wired. GitHub Copilot CLI: Nest writes a `--plugin-dir`
 plugin (`ensureCopilotHookPlugin`, `plugin.json` + `hooks/hooks.json`), launches it with
 `--plugin-dir <dir>` and `COPILOT_HOOK_ALLOW_LOCALHOST=1`, and maps `permissionRequest` plus
 `notification` types `permission_prompt` / `elicitation_dialog` to `needs_input` — a permission or
 question dialog is as much a wait as a bell. `userPromptSubmitted` marks the session busy,
-`agentStop` and `sessionEnd` release it to `idle`, `sessionStart` clears a stale wait. Every other
-harness still relies on `BEL` / `OSC` or the 45-second idle timer. The hook path is covered by unit
-and integration tests (`packages/core/test/hook-server.test.ts`, `copilot-hooks.test.ts`,
+`agentStop` and `sessionEnd` release it to `idle`, `sessionStart` clears a stale wait. Claude Code:
+Nest writes a `--settings` file (`ensureClaudeHookSettings`) with `type: http` hooks on
+`UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Notification`, `Stop`,
+`StopFailure` and `Interrupt`, and launches the CLI with `--settings <path>`; `PermissionRequest`,
+a `PreToolUse` of `AskUserQuestion` and the `permission_prompt` / `elicitation_dialog` /
+`elicitation_url_dialog` / `agent_needs_input` notifications become `needs_input`, `Stop`,
+`StopFailure` and `Interrupt` release it to `idle`. Hook lists from `--settings` merge with the
+user's own settings. The hooks need Claude Code 2.1.63 or later and the folder's workspace trust.
+Every other harness still relies on `BEL` / `OSC` or the 15-second silence that ends a turn, unless
+it reports its state over OSC 7501 (see below). The hook path is covered by unit and integration
+tests (`packages/core/test/hook-server.test.ts`, `copilot-hooks.test.ts`,
 `session-hooks.test.ts`) and verified end-to-end against GitHub Copilot CLI 1.0.124.
 
 - **tested** — the author ran it manually and the scenario works.
 - **supported** — the profile exists and a basic PTY launch should work; no manual test has been done.
 - **generic** — launched as an arbitrary command, without an adapter.
 
+## Program status (OSC 7501)
+
+A harness that speaks the Program Status Protocol tells the terminal what it is doing: `working`,
+`blocked` (a permission prompt, a question or a login), `done`, `idle`, `error`. Nest reads those
+reports from the PTY stream and lets them drive the session status, so a `blocked` session is
+`needs_input` instead of `idle`, and a turn stays `running` for as long as the program says it
+works. Details: architecture §8.2.
+
+- **Codex** (current releases) — `working`, `blocked` (an approval as `kind=permission`, a question
+  as `kind=question`, a startup dialog such as folder trust or hook review as a child record),
+  `done`, `error`, `idle`. Reports are sent without detection.
+- **Claude Code** (2.1.295 and later) — `working`, `blocked` (waiting on you), `done`. Reports only
+  after the terminal answers `OSC 7501 ; ?`, which Windows ConPTY drops, so on Windows Claude Code
+  is wired through HTTP hooks instead (see above).
+- **pi** (since 1.1.0; tested 1.6.1) — `working` on a run or compaction, `blocked` on an extension
+  dialog or login, `done` when a run finishes, `idle` at start and after a cancel. Reports only
+  after the terminal answers `OSC 7501 ; ?`; Nest starts pi with `PI_PROGRAM_STATUS=1` because
+  Windows ConPTY drops that answer.
+- **dsh-tui** (tested 0.20.2) — `working`, `blocked` (questionnaires and tool approvals), `done`,
+  `error`, `idle`. Reports are sent without detection.
+
 ## Compatibility matrix
 
 | Harness            | id         | Command                                     | Launch | Resume                                                      | Hooks / status                                                                                                                     | Test                                   |
 | ------------------ | ---------- | ------------------------------------------- | ------ | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| Claude Code        | `claude`   | `claude`                                    | PTY    | `claude --resume <id>` / `claude --continue`                | best effort                                                                                                                        | supported                              |
-| Codex              | `codex`    | `codex`                                     | PTY    | `codex resume <id>` / `codex resume --last`                 | `notify`                                                                                                                           | tested                                 |
-| DeepSeek Harness   | `dsh`      | `dsh --profile <tui>`                       | PTY    | `dsh --profile <tui> --continue`; no automatic ID discovery | generic                                                                                                                            | tested                                 |
+| Claude Code        | `claude`   | `claude`                                    | PTY    | `claude --resume <id>` / `claude --continue`                | HTTP hooks (`--settings`): `PermissionRequest`, `PreToolUse` (`AskUserQuestion`), `Notification`; OSC 7501 since 2.1.295           | supported                              |
+| Codex              | `codex`    | `codex`                                     | PTY    | `codex resume <id>` / `codex resume --last`                 | OSC 7501: working / blocked (permission, question) / done / error / idle                                                              | tested                                 |
+| DeepSeek Harness   | `dsh`      | `dsh --profile <tui>`                       | PTY    | `dsh --profile <tui> --continue`; no automatic ID discovery | OSC 7501: working / blocked / done / error / idle                                                                                                                            | tested                                 |
 | OpenCode           | `opencode` | `opencode`                                  | PTY    | `opencode --session <id>` / `opencode --continue`           | generic                                                                                                                            | tested: exact resume verified manually |
-| pi                 | `pi`       | `pi`                                        | PTY    | `pi --session <id>` / `pi --continue`                       | generic                                                                                                                            | supported                              |
+| pi                 | `pi`       | `pi`                                        | PTY    | `pi --session <id>` / `pi --continue`                       | OSC 7501: working / blocked / done / idle                                                                                                                            | supported                              |
 | GitHub Copilot CLI | `copilot`  | `copilot`                                   | PTY    | `copilot --resume <id>` / `copilot --continue`              | HTTP hooks (`--plugin-dir`): `permissionRequest`, `notification`, `userPromptSubmitted`, `agentStop`, `sessionStart`, `sessionEnd` | supported                              |
 | ZCode              | `zcode`    | `zcode`                                     | PTY    | `zcode --resume <id>` / `zcode --continue`                  | generic                                                                                                                            | supported                              |
 | Qwen Code          | `qwen`     | `qwen`                                      | PTY    | `qwen --resume <id>` / `qwen --continue`                    | generic                                                                                                                            | supported                              |

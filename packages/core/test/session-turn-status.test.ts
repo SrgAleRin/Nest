@@ -1,0 +1,310 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { newId, nowIso, type NestEvent } from '@nest/shared';
+import { migrate, openDatabase, type Db } from '../src/db/database.js';
+import { HarnessDiscovery } from '../src/harness/discovery.js';
+import { HarnessRegistry } from '../src/harness/registry.js';
+import { ProjectService } from '../src/services/projects.js';
+import { SessionService, type PtyProcess } from '../src/services/sessions.js';
+import { TaskService } from '../src/services/tasks.js';
+
+/** In-process PTY: the test decides when output arrives. */
+class FakePty implements PtyProcess {
+  readonly written: string[] = [];
+  killed = false;
+  private dataListeners: Array<(data: string) => void> = [];
+  private exitListeners: Array<(event: { exitCode: number }) => void> = [];
+
+  onData(listener: (data: string) => void): void {
+    this.dataListeners.push(listener);
+  }
+
+  onExit(listener: (event: { exitCode: number }) => void): void {
+    this.exitListeners.push(listener);
+  }
+
+  write(data: string): void {
+    this.written.push(data);
+  }
+
+  resize(): void {}
+
+  kill(): void {
+    this.killed = true;
+  }
+
+  emit(data: string): void {
+    for (const listener of this.dataListeners) listener(data);
+  }
+}
+
+interface Fixture {
+  root: string;
+  db: Db;
+  sessions: SessionService;
+  ptys: FakePty[];
+  events: NestEvent[];
+  taskId: string;
+}
+
+const fakeHarnessScript = fileURLToPath(
+  new URL('../../../scripts/fake-harness.mjs', import.meta.url),
+);
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const step of cleanups.splice(0).reverse()) step();
+});
+
+function createFixture(): Fixture {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'nest-turn-status-'));
+  const db = openDatabase(path.join(root, 'nest.db'));
+  migrate(db);
+
+  const workspace = path.join(root, 'repo');
+  mkdirSync(workspace, { recursive: true });
+
+  const projectId = newId();
+  const taskId = newId();
+  const timestamp = nowIso();
+  db.prepare('INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)').run(
+    projectId,
+    'repo',
+    workspace,
+    timestamp,
+  );
+  db.prepare(
+    `INSERT INTO tasks (id, project_id, kind, slug, title, branch, workspace_path, status, created_at, updated_at)
+     VALUES (?, ?, 'checkout', '@main', 'repo', 'main', ?, 'active', ?, ?)`,
+  ).run(taskId, projectId, workspace, timestamp, timestamp);
+
+  const events: NestEvent[] = [];
+  const ptys: FakePty[] = [];
+  const projects = new ProjectService(db);
+  const tasks = new TaskService(db, projects, path.join(root, 'worktrees'));
+  const harnesses = new HarnessRegistry({ fakeHarnessScript });
+  const discovery = new HarnessDiscovery({ homeDir: root, env: {}, run: async () => '' });
+  const sessions = new SessionService(
+    db,
+    tasks,
+    harnesses,
+    discovery,
+    (event) => events.push(event),
+    {
+      snapshotIntervalMs: 0,
+      pasteSubmitDelayMs: 0,
+      idleAfterMs: 400,
+      outputPromoteMs: 200,
+      repaintCooldownMs: 150,
+      inputEchoMs: 300,
+      spawnPty: () => {
+        const pty = new FakePty();
+        ptys.push(pty);
+        return pty;
+      },
+    },
+  );
+
+  cleanups.push(() => {
+    try {
+      sessions.shutdownAll();
+    } catch {
+      // the database may already be closed
+    }
+    try {
+      db.close();
+    } catch {
+      // already closed
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  return { root, db, sessions, ptys, events, taskId };
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('waitFor timed out');
+    await sleep(10);
+  }
+}
+
+describe('turn-based session status', () => {
+  it('goes idle when a session never prints anything', async () => {
+    const fixture = createFixture();
+    const session = await fixture.sessions.start({
+      taskId: fixture.taskId,
+      harnessId: 'fake',
+    });
+
+    await waitFor(() => status(fixture, session.id) === 'idle');
+    expect(status(fixture, session.id)).toBe('idle');
+  });
+
+  it('stays running across a silent gap inside a turn', async () => {
+    const fixture = createFixture();
+    const { id, pty } = await startIdle(fixture);
+
+    fixture.sessions.write(id, 'go\r');
+    expect(status(fixture, id)).toBe('running');
+
+    await sleep(150);
+    expect(status(fixture, id)).toBe('running');
+
+    pty.emit('frame');
+    expect(status(fixture, id)).toBe('running');
+
+    await waitFor(() => status(fixture, id) === 'idle');
+  });
+
+  it('keeps an idle session idle for a one-off burst of output', async () => {
+    const fixture = createFixture();
+    const { id, pty } = await startIdle(fixture);
+
+    pty.emit('one');
+    pty.emit('two');
+    pty.emit('three');
+
+    await sleep(300);
+    expect(status(fixture, id)).toBe('idle');
+  });
+
+  it('marks an idle session busy when output keeps arriving', async () => {
+    const fixture = createFixture();
+    const { id, pty } = await startIdle(fixture);
+
+    const timer = setInterval(() => pty.emit('frame'), 20);
+    try {
+      await sleep(500);
+      expect(status(fixture, id)).toBe('running');
+    } finally {
+      clearInterval(timer);
+    }
+
+    await waitFor(() => status(fixture, id) === 'idle');
+  });
+
+  it('ignores the repaint after a resize', async () => {
+    const fixture = createFixture();
+    const { id, pty } = await startIdle(fixture);
+
+    fixture.sessions.resize(id, 120, 40);
+    pty.emit('one');
+    pty.emit('two');
+    pty.emit('three');
+
+    expect(status(fixture, id)).toBe('idle');
+  });
+
+  it('ignores the repaint after a terminal protocol reply', async () => {
+    const fixture = createFixture();
+    const { id, pty } = await startIdle(fixture);
+
+    fixture.sessions.write(id, '\x1b[I');
+    pty.emit('one');
+    pty.emit('two');
+    pty.emit('three');
+
+    expect(status(fixture, id)).toBe('idle');
+  });
+
+  it('ignores the echo of typed input', async () => {
+    const fixture = createFixture();
+    const { id, pty } = await startIdle(fixture);
+
+    for (let index = 0; index < 12; index += 1) {
+      fixture.sessions.write(id, 'x');
+      pty.emit('x');
+      await sleep(40);
+    }
+
+    expect(status(fixture, id)).toBe('idle');
+  });
+
+  it('treats a bracketed paste with newlines as text, not as a submission', async () => {
+    const fixture = createFixture();
+    const { id } = await startIdle(fixture);
+
+    fixture.sessions.write(id, '\x1b[200~a\rb\x1b[201~');
+    expect(status(fixture, id)).toBe('idle');
+
+    fixture.sessions.write(id, '\x1b[200~a\rb\x1b[201~\r');
+    expect(status(fixture, id)).toBe('running');
+  });
+
+  it('keeps a hook idle through the frames that follow', async () => {
+    const fixture = createFixture();
+    const { id, pty } = await startIdle(fixture);
+
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'busy',
+      rawEvent: 'userPromptSubmitted',
+    });
+    expect(status(fixture, id)).toBe('running');
+
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'idle',
+      rawEvent: 'agentStop',
+    });
+    expect(status(fixture, id)).toBe('idle');
+
+    const timer = setInterval(() => pty.emit('frame'), 20);
+    try {
+      await sleep(500);
+      expect(status(fixture, id)).toBe('idle');
+    } finally {
+      clearInterval(timer);
+    }
+  });
+
+  it('lets output promote a session no hook reported', async () => {
+    const fixture = createFixture();
+    const { id, pty } = await startIdle(fixture);
+
+    const timer = setInterval(() => pty.emit('frame'), 20);
+    try {
+      await sleep(500);
+      expect(status(fixture, id)).toBe('running');
+    } finally {
+      clearInterval(timer);
+    }
+  });
+
+  it('does not mark a quick paste busy, and marks a submitted prompt busy', async () => {
+    const fixture = createFixture();
+    const { id } = await startIdle(fixture);
+
+    await fixture.sessions.askAgent({
+      taskId: fixture.taskId,
+      sessionId: id,
+      prompt: 'hello',
+      submit: false,
+    });
+    expect(status(fixture, id)).toBe('idle');
+
+    await fixture.sessions.askAgent({ taskId: fixture.taskId, sessionId: id, prompt: 'hello' });
+    expect(status(fixture, id)).toBe('running');
+  });
+});
+
+const status = (fixture: Fixture, id: string): string => fixture.sessions.get(id).status;
+
+async function startIdle(fixture: Fixture): Promise<{ id: string; pty: FakePty }> {
+  const session = await fixture.sessions.start({
+    taskId: fixture.taskId,
+    harnessId: 'fake',
+  });
+  await waitFor(() => status(fixture, session.id) === 'idle');
+  return { id: session.id, pty: fixture.ptys[0]! };
+}

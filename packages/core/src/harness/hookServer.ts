@@ -44,6 +44,36 @@ const ATTENTION_NOTIFICATIONS: ReadonlySet<string> = new Set([
   'elicitation_dialog',
 ]);
 
+/** Hook events that mean the user submitted a prompt, as opposed to a tool call. */
+export const PROMPT_SUBMIT_HOOK_EVENTS: ReadonlySet<string> = new Set([
+  'userPromptSubmitted', // GitHub Copilot CLI
+  'UserPromptSubmit', // Claude Code
+]);
+
+/** Claude Code hook events Nest understands. Others are accepted and ignored. */
+const CLAUDE_EVENTS: ReadonlySet<string> = new Set([
+  'UserPromptSubmit',
+  'PreToolUse',
+  'PermissionRequest',
+  'PostToolUse',
+  'Notification',
+  'Stop',
+  'StopFailure',
+  'Interrupt',
+]);
+
+/**
+ * Claude Code notification types that mean the agent is waiting for the user.
+ * The `idle_prompt`, `auth_success` and `agent_completed` notifications carry
+ * nothing Nest acts on.
+ */
+const CLAUDE_ATTENTION_NOTIFICATIONS: ReadonlySet<string> = new Set([
+  'permission_prompt',
+  'elicitation_dialog',
+  'elicitation_url_dialog',
+  'agent_needs_input',
+]);
+
 type JsonObject = Record<string, unknown>;
 
 /**
@@ -87,6 +117,48 @@ export function normalizeCopilotHookEvent(
       return { sessionId, harnessId: 'copilot', kind: 'clear_attention', rawEvent: eventName };
     case 'sessionEnd':
       return { sessionId, harnessId: 'copilot', kind: 'idle', rawEvent: eventName };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Map one Claude Code hook event onto a Nest dispatch, or `null` when the event
+ * carries nothing actionable (unknown event, harmless notification).
+ */
+export function normalizeClaudeHookEvent(
+  eventName: string,
+  payload: JsonObject,
+  sessionId: string,
+): HarnessHookDispatch | null {
+  switch (eventName) {
+    case 'PermissionRequest':
+    case 'PreToolUse': {
+      // `AskUserQuestion` is the agent itself asking a multiple-choice question,
+      // so that tool call is a wait rather than work.
+      const asks = eventName === 'PermissionRequest' || payload['tool_name'] === 'AskUserQuestion';
+      const dispatch: HarnessHookDispatch = {
+        sessionId,
+        harnessId: 'claude',
+        kind: asks ? 'attention' : 'busy',
+        rawEvent: eventName,
+      };
+      if (typeof payload['tool_name'] === 'string') dispatch.detail = payload['tool_name'];
+      return dispatch;
+    }
+    case 'Notification': {
+      const notificationType = payload['notification_type'];
+      if (typeof notificationType !== 'string') return null;
+      if (!CLAUDE_ATTENTION_NOTIFICATIONS.has(notificationType)) return null;
+      return { sessionId, harnessId: 'claude', kind: 'attention', rawEvent: eventName };
+    }
+    case 'UserPromptSubmit':
+    case 'PostToolUse':
+      return { sessionId, harnessId: 'claude', kind: 'busy', rawEvent: eventName };
+    case 'Stop':
+    case 'StopFailure':
+    case 'Interrupt':
+      return { sessionId, harnessId: 'claude', kind: 'idle', rawEvent: eventName };
     default:
       return null;
   }
@@ -181,7 +253,7 @@ export async function startHookServer(options: HookServerOptions): Promise<HookS
     }
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const route = parseRoute(url);
-    if (route === null || route.harnessId !== 'copilot') {
+    if (route === null || (route.harnessId !== 'copilot' && route.harnessId !== 'claude')) {
       sendJson(res, 404, {});
       return;
     }
@@ -221,8 +293,11 @@ export async function startHookServer(options: HookServerOptions): Promise<HookS
       sendJson(res, 404, {});
       return;
     }
-    if (COPILOT_EVENTS.has(eventName)) {
+    if (route.harnessId === 'copilot' && COPILOT_EVENTS.has(eventName)) {
       const dispatch = normalizeCopilotHookEvent(eventName, payload, sessionId);
+      if (dispatch !== null) options.onHook(dispatch);
+    } else if (route.harnessId === 'claude' && CLAUDE_EVENTS.has(eventName)) {
+      const dispatch = normalizeClaudeHookEvent(eventName, payload, sessionId);
       if (dispatch !== null) options.onHook(dispatch);
     }
     sendJson(res, 200, {});

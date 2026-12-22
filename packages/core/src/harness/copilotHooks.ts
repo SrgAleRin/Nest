@@ -30,7 +30,7 @@ const FILE_MODE = 0o644;
  * Synchronous atomic replace. `atomic-file.ts` only offers an async writer and
  * the spawn path needs the plugin on disk before the process starts.
  */
-function writeFileSyncAtomically(target: string, text: string): void {
+export function writeFileSyncAtomically(target: string, text: string): void {
   const temporary = path.join(path.dirname(target), `.nest-${randomUUID()}.tmp`);
   try {
     writeFileSync(temporary, text, { encoding: 'utf8', mode: FILE_MODE, flag: 'wx' });
@@ -41,7 +41,7 @@ function writeFileSyncAtomically(target: string, text: string): void {
 }
 
 /** Write `text` only when the file is missing or holds different content. */
-function writeIfChanged(target: string, text: string): void {
+export function writeIfChanged(target: string, text: string): void {
   try {
     if (readFileSync(target, 'utf8') === text) return;
   } catch {
