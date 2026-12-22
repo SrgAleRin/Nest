@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import type { Dirent, Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { sanitizeTerminalText, type HarnessConversation, type HarnessId } from '@nest/shared';
 import { recordStartupSpawn } from '../startup-profile.js';
 import { conversationContext, openCodeContext, transcriptTurn } from './transcript.js';
@@ -203,11 +204,17 @@ export class HarnessDiscovery {
   private readonly homeDir: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly run: (command: string, args: string[], cwd: string) => Promise<string>;
+  /**
+   * True when a caller injected a stub runner without isolating `homeDir`:
+   * reading the host machine's real `opencode.db` would hide the stub.
+   */
+  private readonly skipOpenCodeDb: boolean;
 
   constructor(options: HarnessDiscoveryOptions = {}) {
     this.homeDir = options.homeDir ?? os.homedir();
     this.env = options.env ?? process.env;
     this.run = options.run ?? runCommand;
+    this.skipOpenCodeDb = options.run !== undefined && options.homeDir === undefined;
   }
 
   async find(
@@ -308,7 +315,7 @@ export class HarnessDiscovery {
   ): Promise<Conversation[]> {
     switch (harnessId) {
       case 'opencode':
-        return this.findOpenCode(cwd, windowStartMs, includeUpdated);
+        return this.findOpenCode(cwd, windowStartMs, includeUpdated, limits);
       case 'codex':
         return this.findCodex(cwd, windowStartMs, includeUpdated, limits);
       case 'pi':
@@ -330,7 +337,16 @@ export class HarnessDiscovery {
     cwd: string,
     sinceMs: number,
     includeUpdated: boolean,
+    limits: ScanLimits = {},
   ): Promise<Conversation[]> {
+    // Prefer reading OpenCode's local SQLite store directly: spawning
+    // `opencode session list` inside a workspace boots OpenCode's MCP servers
+    // with that workspace as cwd (locking worktrees on Windows and burning CPU).
+    const fromDb = this.skipOpenCodeDb
+      ? null
+      : this.readOpenCodeDb(cwd, sinceMs, includeUpdated, limits);
+    if (fromDb !== null) return fromDb;
+
     let output: string;
     try {
       output = await this.run('opencode', ['session', 'list', '--format', 'json', '-n', '50'], cwd);
@@ -374,12 +390,112 @@ export class HarnessDiscovery {
         (includeUpdated && updatedAtMs !== null && updatedAtMs >= sinceMs);
       if (!fresh) continue;
 
-      const rawTitle = typeof record.title === 'string' ? record.title.trim().slice(0, 160) : '';
-      const title =
-        rawTitle && !/^New session - \d{4}-\d{2}-\d{2}T/.test(rawTitle) ? rawTitle : undefined;
+      const title = cleanOpenCodeTitle(record.title);
       found.push({ id, createdAtMs, updatedAtMs, title });
     }
     return found;
+  }
+
+  /**
+   * Reads OpenCode sessions directly from `opencode.db` when present, returning
+   * `null` if the database or its session table is absent so callers fall back
+   * to the CLI.
+   */
+  private readOpenCodeDb(
+    cwd: string,
+    sinceMs: number,
+    includeUpdated: boolean,
+    limits: ScanLimits,
+  ): Conversation[] | null {
+    const dbPath = openCodeDbPath(this.homeDir, this.env);
+    if (!existsSync(dbPath)) return null;
+
+    let db: DatabaseSync | null = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        db.exec('PRAGMA busy_timeout = 1000');
+      } catch {
+        // Best effort: the read-only query still runs without a busy timeout.
+      }
+      const tables = new Set(
+        (
+          db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('session_v2', 'session')")
+            .all() as Array<{ name?: unknown }>
+        )
+          .map((row) => (typeof row.name === 'string' ? row.name : ''))
+          .filter(Boolean),
+      );
+      const table = tables.has('session_v2') ? 'session_v2' : tables.has('session') ? 'session' : null;
+      if (!table) return null;
+
+      const columns = new Set(
+        (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: unknown }>)
+          .map((row) => (typeof row.name === 'string' ? row.name : ''))
+          .filter(Boolean),
+      );
+      if (
+        !columns.has('id') ||
+        !columns.has('directory') ||
+        !columns.has('time_created') ||
+        !columns.has('time_updated')
+      ) {
+        return null;
+      }
+
+      const selectArchived = columns.has('time_archived') ? ', time_archived' : '';
+      const selectTitle = columns.has('title') ? ', title' : '';
+      const whereParts: string[] = [];
+      if (columns.has('parent_id')) whereParts.push('parent_id IS NULL');
+      if (columns.has('time_archived')) whereParts.push('time_archived IS NULL');
+      const params: number[] = [];
+      if (sinceMs > 0) {
+        if (includeUpdated) {
+          whereParts.push('(time_created >= ? OR time_updated >= ?)');
+          params.push(sinceMs, sinceMs);
+        } else {
+          whereParts.push('time_created >= ?');
+          params.push(sinceMs);
+        }
+      }
+      const whereClause = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+      const rows = db
+        .prepare(
+          `SELECT id, directory, time_created, time_updated${selectTitle}${selectArchived}
+             FROM ${table}
+             ${whereClause}
+            ORDER BY time_updated DESC`,
+        )
+        .all(...params) as Array<Record<string, unknown>>;
+
+      const found: Conversation[] = [];
+      for (const row of rows) {
+        const id = row.id;
+        const directory = row.directory;
+        if (typeof id !== 'string' || typeof directory !== 'string') continue;
+        if (!samePath(directory, cwd)) continue;
+        const createdAtMs = validTimestamp(row.time_created);
+        const updatedAtMs = validTimestamp(row.time_updated) ?? createdAtMs;
+        const fresh =
+          (createdAtMs !== null && createdAtMs >= sinceMs) ||
+          (includeUpdated && updatedAtMs !== null && updatedAtMs >= sinceMs);
+        if (!fresh) continue;
+
+        found.push({ id, createdAtMs, updatedAtMs, title: cleanOpenCodeTitle(row.title) });
+        if (limits.targetId !== undefined && id === limits.targetId) return found;
+        if (limits.limit !== undefined && found.length >= limits.limit) return found;
+      }
+      return found;
+    } catch {
+      return null;
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close errors on a failed read-only handle.
+      }
+    }
   }
 
   private async findCodex(
@@ -1421,6 +1537,18 @@ function yamlField(text: string, key: string): string | null {
   const match = new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(text);
   if (!match?.[1]) return null;
   return match[1].trim().replace(/^['"]|['"]$/g, '');
+}
+
+function cleanOpenCodeTitle(raw: unknown): string | undefined {
+  const text = typeof raw === 'string' ? raw.trim().slice(0, 160) : '';
+  return text && !/^New session - \d{4}-\d{2}-\d{2}T/.test(text) ? text : undefined;
+}
+
+function openCodeDbPath(homeDir: string, env: NodeJS.ProcessEnv): string {
+  const xdg = env.XDG_DATA_HOME?.trim();
+  const dataHome =
+    xdg && path.isAbsolute(xdg) ? xdg : path.join(homeDir, '.local', 'share');
+  return path.join(dataHome, 'opencode', 'opencode.db');
 }
 
 function validTimestamp(value: unknown): number | null {

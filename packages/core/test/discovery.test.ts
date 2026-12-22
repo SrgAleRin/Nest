@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { open } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { HarnessDiscovery, cleanConversationTitle, samePath } from '../src/harness/discovery.js';
 
@@ -1457,6 +1458,107 @@ describe('harness session discovery', () => {
       reason: 'unique_after_launch',
       title: 'Custom folder prompt',
     });
+  });
+
+  it('reads OpenCode sessions from opencode.db without spawning the CLI', async () => {
+    const home = path.join(root, 'opencode-db-home');
+    const dbPath = path.join(home, '.local', 'share', 'opencode', 'opencode.db');
+    mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new DatabaseSync(dbPath);
+    const now = Date.now();
+    try {
+      db.exec(`
+        CREATE TABLE session_v2 (
+          id TEXT PRIMARY KEY,
+          parent_id TEXT,
+          directory TEXT NOT NULL,
+          title TEXT,
+          time_created INTEGER NOT NULL,
+          time_updated INTEGER NOT NULL,
+          time_archived INTEGER
+        );
+      `);
+      const insert = db.prepare(
+        `INSERT INTO session_v2 (id, parent_id, directory, title, time_created, time_updated, time_archived)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insert.run('ses-other', null, otherRepo, 'Other workspace', now, now, null);
+      insert.run('ses-child', 'ses-fresh', repo, 'Subagent task', now, now, null);
+      insert.run('ses-archived', null, repo, 'Archived task', now, now, now);
+      insert.run('ses-old', null, repo, 'Older session', now - 3_600_000, now - 3_600_000, null);
+      insert.run(
+        'ses-resumed',
+        null,
+        repo,
+        'New session - 2026-12-22T10:00:00Z',
+        now - 3_600_000,
+        now,
+        null,
+      );
+      insert.run('ses-fresh', null, repo, 'Refactor auth', now - 1_000, now - 500, null);
+    } finally {
+      db.close();
+    }
+
+    const run = vi.fn(async () => {
+      throw new Error('opencode CLI must not be spawned when opencode.db is present');
+    });
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {}, run });
+
+    await expect(discovery.find('opencode', repo, since())).resolves.toMatchObject({
+      id: 'ses-fresh',
+      confidence: 'exact',
+      reason: 'unique_after_launch',
+      title: 'Refactor auth',
+    });
+    await expect(
+      discovery.find('opencode', repo, since(), { includeUpdated: true }),
+    ).resolves.toMatchObject({
+      id: 'ses-resumed',
+      confidence: 'heuristic',
+      reason: 'continued_latest',
+      title: null,
+    });
+    const history = await discovery.history('opencode', repo);
+    expect(history.map((entry) => entry.id)).toEqual(['ses-resumed', 'ses-fresh', 'ses-old']);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('reads legacy OpenCode session table when session_v2 is absent', async () => {
+    const home = path.join(root, 'opencode-legacy-db-home');
+    const dbPath = path.join(home, '.local', 'share', 'opencode', 'opencode.db');
+    mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new DatabaseSync(dbPath);
+    const now = Date.now();
+    try {
+      db.exec(`
+        CREATE TABLE session (
+          id TEXT PRIMARY KEY,
+          parent_id TEXT,
+          directory TEXT NOT NULL,
+          title TEXT,
+          time_created INTEGER NOT NULL,
+          time_updated INTEGER NOT NULL
+        );
+      `);
+      db.prepare(
+        `INSERT INTO session (id, parent_id, directory, title, time_created, time_updated)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run('ses-legacy', null, repo, 'Legacy session', now - 1_000, now);
+    } finally {
+      db.close();
+    }
+
+    const run = vi.fn(async () => '');
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {}, run });
+
+    await expect(discovery.find('opencode', repo, since())).resolves.toMatchObject({
+      id: 'ses-legacy',
+      confidence: 'exact',
+      reason: 'unique_after_launch',
+      title: 'Legacy session',
+    });
+    expect(run).not.toHaveBeenCalled();
   });
 });
 
