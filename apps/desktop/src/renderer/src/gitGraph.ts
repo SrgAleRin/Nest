@@ -101,12 +101,17 @@ export function buildGitGraph(
 
   const laneWaitingFor = (hash: string): number => lanes.findIndex((lane) => lane.hash === hash);
 
+  // Stamped marks instead of a Set per call: this runs for every commit and parent.
+  const colorMarks: number[] = [];
+  let stamp = 0;
   /** The lowest colour index no live lane uses, so colours stay few and stable. */
   const freeColor = (): number => {
-    const used = new Set<number>();
-    for (const lane of lanes) if (lane.hash !== null && lane.color >= 0) used.add(lane.color);
+    stamp += 1;
+    for (const lane of lanes) {
+      if (lane.hash !== null && lane.color >= 0) colorMarks[lane.color] = stamp;
+    }
     let color = 0;
-    while (used.has(color)) color += 1;
+    while (colorMarks[color] === stamp) color += 1;
     return color;
   };
 
@@ -116,7 +121,9 @@ export function buildGitGraph(
   };
 
   for (const commit of commits) {
-    const before = lanes.map((lane) => ({ ...lane }));
+    const previousLength = lanes.length;
+    // Lanes this row writes to; every other lane alive before it is untouched.
+    const changedLanes = new Set<number>();
     const expected: number[] = [];
     for (let index = 0; index < lanes.length; index += 1) {
       if (lanes[index]!.hash === commit.hash) expected.push(index);
@@ -125,6 +132,7 @@ export function buildGitGraph(
     // The leftmost lane that waits for the commit, or the first free one.
     const lane = expected[0] ?? firstFreeLane();
     const own = laneAt(lane);
+    changedLanes.add(lane);
     const continuesLane = own.hash === commit.hash;
 
     const incoming: GraphEdge[] = [];
@@ -137,6 +145,7 @@ export function buildGitGraph(
       incoming.push({ kind: 'incoming', fromLane: index, toLane: lane, color: collapsed.color });
       collapsed.hash = null;
       collapsed.color = -1;
+      changedLanes.add(index);
     }
 
     const color = continuesLane ? own.color : freeColor();
@@ -179,25 +188,27 @@ export function buildGitGraph(
       const opened = laneAt(index);
       opened.color = freeColor();
       opened.hash = parent;
+      changedLanes.add(index);
       outgoing.push({ kind: 'outgoing', fromLane: lane, toLane: index, color: opened.color });
     }
 
     // A lane alive before and after the row, out of the way of this dot, is a
     // straight line: it asks nothing of the commit and the commit asks nothing
-    // of it.
+    // of it. An untouched lane still waits for the same commit in the same
+    // colour, and lanes opened by this row are beyond `previousLength`.
     const through: GraphEdge[] = [];
-    for (let index = 0; index < Math.max(before.length, lanes.length); index += 1) {
-      if (index === lane) continue;
-      const was = before[index];
+    for (let index = 0; index < previousLength; index += 1) {
+      if (index === lane || changedLanes.has(index)) continue;
       const now = lanes[index];
-      if (!was || was.hash === null || !now || now.hash !== was.hash) continue;
-      through.push({ kind: 'through', fromLane: index, toLane: index, color: was.color });
+      if (now === undefined || now.hash === null) continue;
+      through.push({ kind: 'through', fromLane: index, toLane: index, color: now.color });
     }
 
     trim();
 
+    const edges = [...through, ...incoming, ...outgoing];
     const alive = new Set<number>();
-    for (const edge of [...through, ...incoming, ...outgoing]) {
+    for (const edge of edges) {
       alive.add(edge.fromLane);
       alive.add(edge.toLane);
     }
@@ -207,7 +218,7 @@ export function buildGitGraph(
       lane,
       color,
       lanes: [...alive].sort((left, right) => left - right),
-      edges: [...through, ...incoming, ...outgoing],
+      edges,
       parents: [...commit.parents],
       refs: [...commit.refs],
       onHeadPath: ancestry.has(commit.hash),

@@ -270,6 +270,80 @@ describe('git graph layout', () => {
     ]);
   });
 
+  it('never reports a lane opened in this row as a through line', () => {
+    const graph = buildGitGraph(
+      [
+        commit('a2', ['base']),
+        commit('m', ['p1', 'p2']),
+        commit('p1', ['base']),
+        commit('p2', ['base']),
+        commit('base'),
+      ],
+      { headHash: 'a2' },
+    );
+
+    const merge = row(graph, 'm');
+    // Lane 0 crosses the row untouched, `m` takes lane 1 and its second parent
+    // opens lane 2, which is an outgoing line and not one it inherited.
+    expect(merge.lanes).toEqual([0, 1, 2]);
+    expect(kinds(merge, 'through')).toEqual([
+      { kind: 'through', fromLane: 0, toLane: 0, color: 0 },
+    ]);
+    expect(kinds(merge, 'outgoing')).toEqual([
+      { kind: 'outgoing', fromLane: 1, toLane: 1, color: 1 },
+      { kind: 'outgoing', fromLane: 1, toLane: 2, color: 2 },
+    ]);
+    expect(kinds(merge, 'through').filter((edge) => edge.toLane === 2)).toEqual([]);
+  });
+
+  it("gives an octopus merge's three parents distinct colours", () => {
+    const graph = buildGitGraph(
+      [
+        commit('a2', ['base']),
+        commit('m', ['p1', 'p2', 'p3']),
+        commit('p1', ['base']),
+        commit('p2', ['base']),
+        commit('p3', ['base']),
+        commit('base'),
+      ],
+      { headHash: 'a2' },
+    );
+
+    const merge = row(graph, 'm');
+    expect(merge.lanes).toEqual([0, 1, 2, 3]);
+    const outgoing = kinds(merge, 'outgoing');
+    expect(outgoing.map((edge) => edge.toLane)).toEqual([1, 2, 3]);
+    const colors = outgoing.map((edge) => edge.color);
+    expect(new Set(colors).size).toBe(colors.length);
+
+    const liveColors = kinds(merge, 'through').map((edge) => edge.color);
+    expect(liveColors).toEqual([0]);
+    expect(colors.filter((color) => liveColors.includes(color))).toEqual([]);
+  });
+
+  it('keeps the node list one row per commit and the lanes ascending and unique', () => {
+    const depth = 300;
+    const commits: GitCommit[] = [];
+    for (let index = depth; index > 0; index -= 1) {
+      const parents = index === 1 ? [] : [`c${index - 1}`];
+      if (index > 1 && index % 10 === 0) {
+        parents.push(`s${index}`);
+        commits.push(commit(`c${index}`, parents));
+        commits.push(commit(`s${index}`, [`c${index - 1}`]));
+        continue;
+      }
+      commits.push(commit(`c${index}`, parents));
+    }
+
+    const graph = buildGitGraph(commits, { headHash: `c${depth}` });
+
+    expect(graph.length).toBe(commits.length);
+    expect(graph.map((node) => node.hash)).toEqual(commits.map((entry) => entry.hash));
+    for (const node of graph) {
+      expect(node.lanes).toEqual([...new Set(node.lanes)].sort((left, right) => left - right));
+    }
+  });
+
   it('marks the lanes still open at the end of a truncated page', () => {
     const page = [commit('m', ['b1', 'a1']), commit('b1', ['base'])];
     const truncated = buildGitGraph(page, { headHash: 'm', hasMore: true });
