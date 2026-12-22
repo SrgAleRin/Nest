@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
-import type { Stats } from 'node:fs';
+import type { Dirent, Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { sanitizeTerminalText, type HarnessConversation, type HarnessId } from '@nest/shared';
+import { recordStartupSpawn } from '../startup-profile.js';
 import { conversationContext, openCodeContext, transcriptTurn } from './transcript.js';
 
 /**
@@ -63,6 +64,13 @@ const MAX_CONVERSATION_TITLE = 8192;
 
 /** Longest title `history()` reports; the picker has always shown this much. */
 const HISTORY_TITLE_MAX = 160;
+
+/** One day in milliseconds; absorbs UTC/local date folder differences. */
+const DAY_MS = 86_400_000;
+
+/** Codex names its rollout folders `YYYY/MM/DD`. */
+const DATE_YEAR_DIR = /^\d{4}$/;
+const DATE_PART_DIR = /^\d{2}$/;
 
 export interface HarnessDiscoveryOptions {
   homeDir?: string;
@@ -302,7 +310,7 @@ export class HarnessDiscovery {
       case 'opencode':
         return this.findOpenCode(cwd, windowStartMs, includeUpdated);
       case 'codex':
-        return this.findCodex(cwd, windowStartMs, limits);
+        return this.findCodex(cwd, windowStartMs, includeUpdated, limits);
       case 'pi':
         return this.findPi(cwd, windowStartMs, limits);
       case 'copilot':
@@ -377,25 +385,49 @@ export class HarnessDiscovery {
   private async findCodex(
     cwd: string,
     sinceMs: number,
+    includeUpdated: boolean,
     limits: ScanLimits = {},
   ): Promise<Conversation[]> {
     const root = this.env.CODEX_HOME
       ? path.join(this.env.CODEX_HOME, 'sessions')
       : path.join(this.homeDir, '.codex', 'sessions');
-
-    const files = await recentFiles(
-      root,
-      sinceMs,
-      (filePath) => filePath.endsWith('.jsonl') && path.basename(filePath).startsWith('rollout-'),
-    );
-
-    return scanCandidates(files, limits, async (file) => {
+    const accept = (filePath: string) =>
+      filePath.endsWith('.jsonl') && path.basename(filePath).startsWith('rollout-');
+    const read = async (file: Candidate): Promise<Conversation | null> => {
       const scan = await readTranscriptMeta(file.path, (lines) => codexSessionId(lines, cwd));
       const header = scan?.verdict.value;
       if (!scan || scan.verdict.kind !== 'matched' || !header) return null;
       const title = await firstUserTitle('codex', file.path, scan.prefix);
       return transcriptConversation(header.id, file, title, header.createdAtMs);
-    });
+    };
+
+    const found: Conversation[] = [];
+    const satisfied = (): boolean =>
+      (limits.targetId !== undefined && found.some((item) => item.id === limits.targetId)) ||
+      (limits.limit !== undefined && found.length >= limits.limit);
+    const scanFiles = async (files: Candidate[]): Promise<void> => {
+      if (files.length === 0 || satisfied()) return;
+      const remaining: ScanLimits =
+        limits.limit !== undefined ? { ...limits, limit: limits.limit - found.length } : limits;
+      found.push(...(await scanCandidates(files, remaining, read)));
+    };
+
+    const plan = await planCodexScan(root, sinceMs, includeUpdated, accept);
+    // Newest date folders first, so a history page or an id lookup stops as
+    // soon as it has what it needs instead of stating every rollout ever written.
+    for (const dayDir of plan.dayDirs) {
+      if (satisfied()) return found;
+      await scanFiles(await recentFiles(dayDir, sinceMs, accept));
+    }
+    if (satisfied()) return found;
+
+    const looseFiles = [...plan.looseFiles];
+    for (const dir of plan.residualDirs) {
+      looseFiles.push(...(await recentFiles(dir, sinceMs, accept)));
+    }
+    looseFiles.sort((left, right) => right.mtimeMs - left.mtimeMs);
+    await scanFiles(looseFiles);
+    return found;
   }
 
   private async findPi(
@@ -470,21 +502,13 @@ export class HarnessDiscovery {
     limits: ScanLimits = {},
   ): Promise<Conversation[]> {
     const root = path.join(this.homeDir, '.claude', 'projects');
-    // Claude names each project directory after an encoded cwd, but a transcript
-    // may sit in a folder that does not encode this workspace (older layouts, a
-    // custom folder name) and still record the real cwd inside, so the whole tree
-    // is walked and the recorded `cwd` decides. Subagent transcripts live under
-    // `<sessionId>/subagents/agent-*.jsonl` and carry `isSidechain: true`; never
-    // adopt a subagent as the tab itself.
-    const files = await recentFiles(
-      root,
-      sinceMs,
-      (filePath) =>
-        filePath.endsWith('.jsonl') && path.basename(path.dirname(filePath)) !== 'subagents',
-    );
     const encodedDir = encodeCwd(cwd);
-
-    return scanCandidates(files, limits, async (file) => {
+    const preferredRoot = path.join(root, encodedDir);
+    // Subagent transcripts live under `<sessionId>/subagents/agent-*.jsonl`
+    // and carry `isSidechain: true`; never adopt a subagent as the tab itself.
+    const accept = (filePath: string) =>
+      filePath.endsWith('.jsonl') && path.basename(path.dirname(filePath)) !== 'subagents';
+    const read = async (file: Candidate): Promise<Conversation | null> => {
       const scan = await readTranscriptMeta(file.path, (lines, widened) =>
         claudeHeader(lines, cwd, widened),
       );
@@ -499,7 +523,35 @@ export class HarnessDiscovery {
       // file, and its text must not be exported.
       if (path.basename(path.dirname(file.path)) !== encodedDir) return null;
       return fileConversation(id, file);
-    });
+    };
+
+    // Phase one: the project folder that encodes this workspace, if any.
+    const preferredFiles = await recentFiles(preferredRoot, sinceMs, accept);
+    const preferredFound = await scanCandidates(preferredFiles, limits, read);
+    if (
+      limits.targetId !== undefined &&
+      preferredFound.some((item) => item.id === limits.targetId)
+    ) {
+      return preferredFound;
+    }
+    if (limits.limit !== undefined && preferredFound.length >= limits.limit) {
+      return preferredFound;
+    }
+    // A history page already has conversations from the encoded folder; other
+    // project folders are only scanned when it produced nothing, so a workspace
+    // with a handful of conversations never walks every project on the machine.
+    if (limits.limit !== undefined && preferredFound.length > 0) return preferredFound;
+
+    // Phase two: a transcript may sit in a folder that does not encode this
+    // workspace (older layouts, a custom folder name) and still record the real
+    // cwd inside. Skip the encoded folder so it is never scanned twice.
+    const fallbackLimits: ScanLimits =
+      limits.limit !== undefined
+        ? { ...limits, limit: limits.limit - preferredFound.length }
+        : limits;
+    const fallbackFiles = await recentFiles(root, sinceMs, accept, preferredRoot);
+    const fallbackFound = await scanCandidates(fallbackFiles, fallbackLimits, read);
+    return [...preferredFound, ...fallbackFound];
   }
 
   private async findQwen(
@@ -957,8 +1009,9 @@ async function recentFiles(
   root: string,
   sinceMs: number,
   acceptPath: PathFilter,
+  skipDir?: string,
 ): Promise<Candidate[]> {
-  const files = await walkFiles(root, 6, acceptPath);
+  const files = await walkFiles(root, 6, acceptPath, skipDir);
   return files
     .filter((candidate) => candidate.mtimeMs >= sinceMs)
     .sort((left, right) => right.mtimeMs - left.mtimeMs);
@@ -975,11 +1028,14 @@ async function walkFiles(
   root: string,
   maxDepth: number,
   acceptPath: PathFilter,
+  skipDir?: string,
 ): Promise<Candidate[]> {
   const result: Candidate[] = [];
+  const skipped = skipDir === undefined ? undefined : normalizeCwd(skipDir);
 
   const visit = async (dir: string, depth: number): Promise<void> => {
     if (depth > maxDepth) return;
+    if (skipped !== undefined && depth > 0 && normalizeCwd(dir) === skipped) return;
     let entries;
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
@@ -1011,6 +1067,118 @@ async function walkFiles(
 
   await visit(root, 0);
   return result;
+}
+
+interface CodexScanPlan {
+  /** Day folders in newest-first order. */
+  dayDirs: string[];
+  /** Folders that do not follow the YYYY/MM/DD layout. */
+  residualDirs: string[];
+  /** Rollout files sitting outside a day folder. */
+  looseFiles: Candidate[];
+}
+
+/**
+ * Plans the Codex sessions walk: date folders newest-first, pruning periods
+ * older than the scan window, and collecting loose rollout files and non-date
+ * folders as a fallback so flat and legacy layouts still work.
+ *
+ * Date pruning is only safe for a fresh-session search: a "continue latest"
+ * resume updates an existing rollout inside the folder of its creation date.
+ */
+async function planCodexScan(
+  root: string,
+  sinceMs: number,
+  includeUpdated: boolean,
+  acceptPath: PathFilter,
+): Promise<CodexScanPlan> {
+  const plan: CodexScanPlan = { dayDirs: [], residualDirs: [], looseFiles: [] };
+  const sinceDayFloor = !includeUpdated && sinceMs > 0 ? sinceMs - DAY_MS : null;
+  const tooOld = (periodEndMs: number): boolean =>
+    sinceDayFloor !== null && periodEndMs < sinceDayFloor;
+  const descending = (entries: Dirent[]): Dirent[] =>
+    [...entries].sort((left, right) => Number(right.name) - Number(left.name));
+
+  const collectLoose = async (dir: string, entries: Dirent[]): Promise<void> => {
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const filePath = path.join(dir, entry.name);
+      if (!acceptPath(filePath)) continue;
+      const stat = await statOrNull(filePath);
+      if (stat) plan.looseFiles.push({ path: filePath, mtimeMs: stat.mtimeMs });
+    }
+  };
+
+  const rootEntries = await readDirEntries(root);
+  await collectLoose(root, rootEntries);
+  for (const entry of rootEntries) {
+    if (entry.isDirectory() && !DATE_YEAR_DIR.test(entry.name)) {
+      plan.residualDirs.push(path.join(root, entry.name));
+    }
+  }
+  const years = descending(
+    rootEntries.filter((entry) => entry.isDirectory() && DATE_YEAR_DIR.test(entry.name)),
+  );
+  for (const yearEntry of years) {
+    const year = Number(yearEntry.name);
+    if (tooOld(Date.UTC(year + 1, 0, 1))) continue;
+    const yearPath = path.join(root, yearEntry.name);
+    const yearEntries = await readDirEntries(yearPath);
+    await collectLoose(yearPath, yearEntries);
+    for (const entry of yearEntries) {
+      if (entry.isDirectory() && !isMonthDir(entry.name)) {
+        plan.residualDirs.push(path.join(yearPath, entry.name));
+      }
+    }
+    const months = descending(
+      yearEntries.filter((entry) => entry.isDirectory() && isMonthDir(entry.name)),
+    );
+    for (const monthEntry of months) {
+      const month = Number(monthEntry.name);
+      if (tooOld(Date.UTC(year, month, 1))) continue;
+      const monthPath = path.join(yearPath, monthEntry.name);
+      const monthEntries = await readDirEntries(monthPath);
+      await collectLoose(monthPath, monthEntries);
+      for (const entry of monthEntries) {
+        if (entry.isDirectory() && !isDayDir(entry.name, year, month)) {
+          plan.residualDirs.push(path.join(monthPath, entry.name));
+        }
+      }
+      const days = descending(
+        monthEntries.filter((entry) => entry.isDirectory() && isDayDir(entry.name, year, month)),
+      );
+      for (const dayEntry of days) {
+        const day = Number(dayEntry.name);
+        if (tooOld(Date.UTC(year, month - 1, day + 1))) continue;
+        plan.dayDirs.push(path.join(monthPath, dayEntry.name));
+      }
+    }
+  }
+  return plan;
+}
+
+function isMonthDir(name: string): boolean {
+  if (!DATE_PART_DIR.test(name)) return false;
+  const month = Number(name);
+  return month >= 1 && month <= 12;
+}
+
+function isDayDir(name: string, year: number, month: number): boolean {
+  if (!DATE_PART_DIR.test(name)) return false;
+  const day = Number(name);
+  if (day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  );
+}
+
+async function readDirEntries(dir: string): Promise<Dirent[]> {
+  try {
+    return await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
 }
 
 async function statOrNull(filePath: string): Promise<Stats | null> {
@@ -1280,7 +1448,9 @@ function runCommand(command: string, args: string[], cwd: string): Promise<strin
         ? ['/d', '/s', '/c', [command, ...args].map(quoteArgument).join(' ')]
         : args;
 
+    const endProfile = recordStartupSpawn('cli', 'opencode');
     execFile(executable, execArgs, options, (error, stdout) => {
+      endProfile();
       if (error) reject(error);
       else resolve(stdout);
     });

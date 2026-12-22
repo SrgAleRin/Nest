@@ -3,6 +3,7 @@ import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import {
   createCore,
+  markStartupPhase,
   resolveWorktreesRoot,
   startHookServer,
   type Core,
@@ -67,6 +68,8 @@ let plugins: PluginRuntimeManager | null = null;
 let shuttingDown = false;
 let resourcesReleased = false;
 let quitting = false;
+const deferredStartupTimers: NodeJS.Timeout[] = [];
+let deferredStartupScheduled = false;
 
 /**
  * How long Quit waits for the workspace watches to release their native
@@ -134,6 +137,7 @@ function appearanceScript(
  * left and resolves at once.
  */
 function releaseResources(): Promise<void> {
+  for (const timer of deferredStartupTimers.splice(0)) clearTimeout(timer);
   updates?.stop();
   updates = null;
   plugins?.stopAll();
@@ -165,6 +169,55 @@ function reportWindowVisibility(): void {
   plugins?.setHostVisible(mainWindow.isVisible() && !mainWindow.isMinimized());
 }
 
+/**
+ * Startup work that is not needed to paint the first window: workspace
+ * watches, the plugin runtime and the background linked-worktree scan are
+ * staggered after `ready-to-show` so they never compete with the first paint.
+ */
+function scheduleDeferredStartup(): void {
+  markStartupPhase('ready-to-show');
+  if (deferredStartupScheduled) return;
+  deferredStartupScheduled = true;
+
+  const scheduleDeferred = (delayMs: number, work: () => void): void => {
+    const timer = setTimeout(() => {
+      const index = deferredStartupTimers.indexOf(timer);
+      if (index !== -1) deferredStartupTimers.splice(index, 1);
+      if (shuttingDown || quitting || !core) return;
+      work();
+    }, delayMs);
+    timer.unref();
+    deferredStartupTimers.push(timer);
+  };
+
+  scheduleDeferred(200, () => {
+    if (!core) return;
+    const activeTasks = core.tasks.list(undefined, { includeArchived: false });
+    const priorityTaskId =
+      activeTasks.find((task) => task.kind === 'checkout')?.id ?? activeTasks[0]?.id ?? null;
+    markStartupPhase('watcher-sync-start');
+    void watcher?.sync(activeTasks, { priorityTaskId });
+  });
+
+  scheduleDeferred(800, () => {
+    markStartupPhase('plugins-sync-start');
+    void plugins?.sync();
+  });
+
+  scheduleDeferred(1500, () => {
+    if (!core) return;
+    markStartupPhase('worktree-sync-start');
+    void core.tasks
+      .syncLinkedWorktrees()
+      .then((changed) => {
+        if (changed && core && watcher && !shuttingDown && !quitting) {
+          void watcher.sync(core.tasks.list(undefined, { includeArchived: false }));
+        }
+      })
+      .catch(() => {});
+  });
+}
+
 function createWindow(): void {
   const savedSettings = core?.settings.get();
   const activeThemes = core?.extensions.activeThemes() ?? [];
@@ -189,6 +242,7 @@ function createWindow(): void {
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
     reportWindowVisibility();
+    scheduleDeferredStartup();
   });
 
   // Minimizing or hiding the window must not leave plugins sampling a machine
@@ -333,6 +387,7 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    markStartupPhase('app-ready');
     Menu.setApplicationMenu(null);
 
     // Started before the core so an auto-resumed Copilot session already has a
@@ -357,6 +412,9 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       bundledExtensionsRoot,
       appVersion: app.getVersion(),
       customCommand: process.env.NEST_CUSTOM_COMMAND,
+      // Lazy resume: sessions that were live at shutdown stay paused on disk
+      // until the renderer selects their tab and asks for an automatic resume.
+      autoResumeSessions: false,
       sessions: {
         getCopilotHookContext: () =>
           hookServer
@@ -374,9 +432,9 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
         if (event.type === 'extensions:changed') void plugins?.sync();
       },
     });
+    markStartupPhase('core-created');
 
-    watcher = new WorkspaceWatcher(broadcast);
-    void watcher.sync(core.tasks.list(undefined, { includeArchived: false }));
+    watcher = new WorkspaceWatcher(broadcast, { subscribeYieldMs: 25 });
 
     const updateService = new UpdateService(() => core!.settings.get(), broadcast, {
       // The silent installer kills a Nest that is still running about a second
@@ -397,6 +455,7 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
     const pluginRuntime = new PluginRuntimeManager({
       core,
       safeMode: pluginSafeMode,
+      startStaggerMs: 250,
       onSnapshotChanged: (snapshot) => broadcast({ type: 'plugins:updated', snapshot }),
       showNotification: (input) =>
         showNotification(input, () => {
@@ -435,10 +494,9 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       plugins: pluginRuntime,
     });
     createWindow();
+    markStartupPhase('window-created');
     createTray();
     updates?.start();
-    // After the window exists so the first snapshot reaches a live renderer.
-    void pluginRuntime.sync();
 
     app.on('activate', () => {
       showWindow();

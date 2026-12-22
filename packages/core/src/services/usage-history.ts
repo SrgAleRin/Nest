@@ -8,16 +8,27 @@ import type {
   UsageSourceOptions,
 } from './usage-history-types.js';
 
+/** Delay before the first background scan: late enough to miss startup. */
+export const DEFAULT_USAGE_HISTORY_INITIAL_DELAY_MS = 25_000;
+/** How long one background pass may keep parsing before it yields. */
+export const DEFAULT_USAGE_HISTORY_BACKGROUND_BUDGET_MS = 400;
+/** Pause between background passes while files are still pending. */
+export const DEFAULT_USAGE_HISTORY_CONTINUE_DELAY_MS = 2_000;
+
 export interface UsageHistoryOptions extends UsageSourceOptions {
   sources: UsageSource[];
   /** Days of aggregates to keep, counted back from today. Defaults to 100. */
   retentionDays?: number;
-  /** Files parsed at once. Defaults to 8. */
+  /** Files parsed at once. Defaults to 4. */
   batchSize?: number;
-  /** Delay before the first background scan. Defaults to 5 seconds. */
+  /** Delay before the first background scan. Defaults to 25 seconds. */
   initialDelayMs?: number;
   /** Delay between background scans. Defaults to 5 minutes. */
   intervalMs?: number;
+  /** Time budget of one background pass before it yields. Defaults to 400 ms. */
+  backgroundBudgetMs?: number;
+  /** Pause before a follow-up pass while files are still pending. Defaults to 2 seconds. */
+  continueDelayMs?: number;
 }
 
 interface DiscoveredFile {
@@ -106,12 +117,15 @@ export class UsageHistoryService {
   private readonly batchSize: number;
   private readonly initialDelayMs: number;
   private readonly intervalMs: number;
+  private readonly backgroundBudgetMs: number;
+  private readonly continueDelayMs: number;
   private inflight: Promise<{ pending: number }> | null = null;
   private pendingFiles = 0;
   private scannedAt: string | null = null;
   private closed = false;
   private initialTimer: ReturnType<typeof setTimeout> | null = null;
   private intervalTimer: ReturnType<typeof setInterval> | null = null;
+  private continueTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(db: Db, options: UsageHistoryOptions) {
     this.db = db;
@@ -122,9 +136,17 @@ export class UsageHistoryService {
       now: options.now ?? (() => new Date()),
     };
     this.retentionDays = options.retentionDays ?? 100;
-    this.batchSize = Math.max(1, Math.floor(options.batchSize ?? 8));
-    this.initialDelayMs = options.initialDelayMs ?? 5_000;
+    this.batchSize = Math.max(1, Math.floor(options.batchSize ?? 4));
+    this.initialDelayMs = options.initialDelayMs ?? DEFAULT_USAGE_HISTORY_INITIAL_DELAY_MS;
     this.intervalMs = options.intervalMs ?? 5 * 60_000;
+    this.backgroundBudgetMs = Math.max(
+      0,
+      options.backgroundBudgetMs ?? DEFAULT_USAGE_HISTORY_BACKGROUND_BUDGET_MS,
+    );
+    this.continueDelayMs = Math.max(
+      0,
+      options.continueDelayMs ?? DEFAULT_USAGE_HISTORY_CONTINUE_DELAY_MS,
+    );
   }
 
   private now(): Date {
@@ -137,16 +159,35 @@ export class UsageHistoryService {
     if (this.initialTimer === null) {
       this.initialTimer = setTimeout(() => {
         this.initialTimer = null;
-        void this.refresh();
+        void this.runBackgroundPass();
       }, this.initialDelayMs);
       this.initialTimer.unref();
     }
     if (this.intervalTimer === null) {
       this.intervalTimer = setInterval(() => {
-        void this.refresh();
+        void this.runBackgroundPass();
       }, this.intervalMs);
       this.intervalTimer.unref();
     }
+  }
+
+  /**
+   * One background pass: bounded by `backgroundBudgetMs` so boot stays smooth.
+   * When files are still pending, a follow-up pass runs after `continueDelayMs`.
+   */
+  private async runBackgroundPass(): Promise<void> {
+    const { pending } = await this.refresh({ budgetMs: this.backgroundBudgetMs });
+    if (this.closed || pending === 0) return;
+    this.scheduleContinue();
+  }
+
+  private scheduleContinue(): void {
+    if (this.closed || this.continueTimer !== null) return;
+    this.continueTimer = setTimeout(() => {
+      this.continueTimer = null;
+      void this.runBackgroundPass();
+    }, this.continueDelayMs);
+    this.continueTimer.unref();
   }
 
   /** Scans new and changed files. Concurrent callers share one scan. */
@@ -397,6 +438,10 @@ export class UsageHistoryService {
     if (this.intervalTimer !== null) {
       clearInterval(this.intervalTimer);
       this.intervalTimer = null;
+    }
+    if (this.continueTimer !== null) {
+      clearTimeout(this.continueTimer);
+      this.continueTimer = null;
     }
   }
 }

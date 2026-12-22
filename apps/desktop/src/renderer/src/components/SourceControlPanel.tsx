@@ -386,7 +386,9 @@ export function SourceControlPanel({
 }: SourceControlPanelProps) {
   const taskId = task?.id ?? null;
   const store = useGitSnapshotStore();
-  const snapshot = useGitSnapshot(taskId);
+  // The panel is the only reader that needs line counts, so its holder claims
+  // them together with visibility: one counted read, never a plain one first.
+  const snapshot = useGitSnapshot(taskId, { counts: true });
   const memory = useGitTaskMemory(taskId);
   const [busy, setBusy] = useState(false);
   // The change list virtualizes long sections against this element.
@@ -451,14 +453,6 @@ export function SourceControlPanel({
     if (!taskId || branches || branchesLoading || branchesError) return;
     void store.requestBranches(taskId);
   }, [branches, branchesError, branchesLoading, store, taskId]);
-
-  // The line counts are the panel's own need: counting reads extra diffs, so
-  // the store only asks for them while this panel is on screen.
-  useEffect(() => {
-    if (!taskId) return;
-    store.retainCounts(taskId);
-    return () => store.releaseCounts(taskId);
-  }, [store, taskId]);
 
   // Back from a patch: the row that was open takes the focus again if it still
   // has a change on that side. The list may still be loading, so the focus is

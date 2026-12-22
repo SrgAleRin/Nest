@@ -15,6 +15,10 @@ import { asRecord, num, text } from './usage-net.js';
 const MAX_DEPTH = 5;
 /** A rollout nobody is reading anymore still should not be slurped into memory. */
 const MAX_FILE_BYTES = 128 * 1024 * 1024;
+/** The index keeps 100 days; two more cover local timezone and clock skew. */
+const RETENTION_MARGIN_DAYS = 102;
+const YEAR_DIR = /^\d{4}$/;
+const MONTH_OR_DAY_DIR = /^\d{2}$/;
 
 interface Totals {
   input: number;
@@ -41,7 +45,56 @@ function isRolloutFile(name: string): boolean {
   return name.startsWith('rollout-') && name.endsWith('.jsonl');
 }
 
-async function collect(directory: string, depth: number, files: UsageSourceFile[]): Promise<void> {
+/** Date parts of the `YYYY/MM/DD` chain walked so far. */
+interface DateCursor {
+  year?: number;
+  month?: number;
+}
+
+/**
+ * Whether a `YYYY/MM/DD` directory lies entirely before `cutoffMs`, skipping
+ * its `readdir` altogether. Non-date directories are always walked.
+ */
+function pruneDirectory(
+  name: string,
+  depth: number,
+  cursor: DateCursor,
+  cutoffMs: number,
+): { skip: boolean; next: DateCursor } {
+  if (depth === 0 && YEAR_DIR.test(name)) {
+    const year = Number(name);
+    return { skip: Date.UTC(year + 1, 0, 1) <= cutoffMs, next: { year } };
+  }
+  if (depth === 1 && cursor.year !== undefined && MONTH_OR_DAY_DIR.test(name)) {
+    const month = Number(name);
+    if (month >= 1 && month <= 12) {
+      return {
+        skip: Date.UTC(cursor.year, month, 1) <= cutoffMs,
+        next: { year: cursor.year, month },
+      };
+    }
+  }
+  if (depth === 2 && cursor.year !== undefined && cursor.month !== undefined) {
+    if (MONTH_OR_DAY_DIR.test(name)) {
+      const day = Number(name);
+      if (day >= 1 && day <= 31) {
+        return {
+          skip: Date.UTC(cursor.year, cursor.month - 1, day + 1) <= cutoffMs,
+          next: { year: cursor.year, month: cursor.month },
+        };
+      }
+    }
+  }
+  return { skip: false, next: {} };
+}
+
+async function collect(
+  directory: string,
+  depth: number,
+  files: UsageSourceFile[],
+  cutoffMs: number,
+  cursor: DateCursor = {},
+): Promise<void> {
   if (depth > MAX_DEPTH) return;
   let entries;
   try {
@@ -52,7 +105,8 @@ async function collect(directory: string, depth: number, files: UsageSourceFile[
   for (const entry of entries) {
     const entryPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
-      await collect(entryPath, depth + 1, files);
+      const branch = pruneDirectory(entry.name, depth, cursor, cutoffMs);
+      if (!branch.skip) await collect(entryPath, depth + 1, files, cutoffMs, branch.next);
       continue;
     }
     if (!entry.isFile() && !entry.isSymbolicLink()) continue;
@@ -70,7 +124,8 @@ async function collect(directory: string, depth: number, files: UsageSourceFile[
 async function discover(options: UsageSourceOptions): Promise<UsageSourceFile[]> {
   try {
     const files: UsageSourceFile[] = [];
-    await collect(resolveSessionsRoot(options), 0, files);
+    const cutoffMs = options.now().getTime() - RETENTION_MARGIN_DAYS * 86_400_000;
+    await collect(resolveSessionsRoot(options), 0, files, cutoffMs);
     files.sort((left, right) => right.mtimeMs - left.mtimeMs);
     return files;
   } catch {

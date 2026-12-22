@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { NestClient, PluginCommandArgs, Session } from '@nest/shared';
 import {
   DEFAULT_TERMINAL_PREFERENCES,
@@ -8,21 +17,13 @@ import {
 import { Badge, IconButton } from '@nest/ui';
 import { BootSkeleton, FatalScreen } from './components/Boot';
 import { CenterPane } from './components/CenterPane';
-import { CommandPalette } from './components/CommandPalette';
 import type { GraphActions } from './components/GitGraphPanel';
 import { GearIcon } from './components/Icons';
-import { NewTaskDialog } from './components/NewTaskDialog';
 import { LEFT_PANEL_RAIL_WIDTH, useLeftPanelLayout } from './leftPanelLayout';
 import { RightPanel, pluginTabOf, type RightTab } from './components/RightPanel';
-import { SettingsDialog } from './components/SettingsDialog';
 import { StatusBar } from './components/StatusBar';
 import { UpdateInstallOverlay } from './components/UpdateInstallOverlay';
-import { UsageStatsDialog } from './components/UsageStatsDialog';
 import { Sidebar } from './components/Sidebar';
-import { DeleteTaskDialog } from './components/sidebar/DeleteTaskDialog';
-import { ImportProjectsDialog } from './components/sidebar/ImportProjectsDialog';
-import { RemoveProjectDialog } from './components/sidebar/RemoveProjectDialog';
-import { ProjectSettingsDialog } from './components/sidebar/ProjectSettingsDialog';
 import { applyAppearance, useAppBootstrap, type NoticeAction } from './hooks/useAppBootstrap';
 import { usePaletteCommands } from './hooks/usePaletteCommands';
 import { useProjectBaseChecks } from './hooks/useProjectBaseChecks';
@@ -74,6 +75,43 @@ import {
 import { errorMessage, upsert } from './utils';
 import { parseFileReference } from './fileReference';
 import { resolveWorkspacePath } from './fileReferenceResolve';
+
+// Dialogs open only on demand: each one lives in its own chunk so the shell
+// does not pull its UI and dependencies into the startup bundle.
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((module) => ({ default: module.CommandPalette })),
+);
+const NewTaskDialog = lazy(() =>
+  import('./components/NewTaskDialog').then((module) => ({ default: module.NewTaskDialog })),
+);
+const SettingsDialog = lazy(() =>
+  import('./components/SettingsDialog').then((module) => ({ default: module.SettingsDialog })),
+);
+const UsageStatsDialog = lazy(() =>
+  import('./components/UsageStatsDialog').then((module) => ({
+    default: module.UsageStatsDialog,
+  })),
+);
+const DeleteTaskDialog = lazy(() =>
+  import('./components/sidebar/DeleteTaskDialog').then((module) => ({
+    default: module.DeleteTaskDialog,
+  })),
+);
+const ImportProjectsDialog = lazy(() =>
+  import('./components/sidebar/ImportProjectsDialog').then((module) => ({
+    default: module.ImportProjectsDialog,
+  })),
+);
+const RemoveProjectDialog = lazy(() =>
+  import('./components/sidebar/RemoveProjectDialog').then((module) => ({
+    default: module.RemoveProjectDialog,
+  })),
+);
+const ProjectSettingsDialog = lazy(() =>
+  import('./components/sidebar/ProjectSettingsDialog').then((module) => ({
+    default: module.ProjectSettingsDialog,
+  })),
+);
 
 interface Toast {
   id: number;
@@ -169,8 +207,10 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   } = useAppBootstrap(client, notify);
 
   // One base check per project for the sidebar header dot: read on start and
-  // whenever a project base or a main checkout branch changes.
-  const projectBaseChecks = useProjectBaseChecks(client, projects, tasks);
+  // whenever a project base or a main checkout branch changes. The active
+  // project is checked first, so its dot settles before the rest.
+  const priorityProjectId = tasks.find((task) => task.id === selectedTaskId)?.projectId ?? null;
+  const projectBaseChecks = useProjectBaseChecks(client, projects, tasks, { priorityProjectId });
 
   // The right column has three top-level sections; `compare` is a view inside
   // `Source Control`. Patches and history live in the center workbench.
@@ -1325,93 +1365,109 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
       />
 
       {newTaskProject ? (
-        <NewTaskDialog
-          client={client}
-          project={newTaskProject}
-          harnesses={visibleHarnesses}
-          newSessionDefault={settings?.newSessionDefault ?? 'ask'}
-          busy={newTaskBusy}
-          step={newTaskStep}
-          warning={newTaskWarning}
-          error={newTaskError}
-          retryStart={newTaskRetry}
-          initialBaseRef={newTaskBaseRef}
-          onCreate={(submission) => void createTask(submission)}
-          onCancel={cancelNewTask}
-          onClose={closeNewTask}
-          onRetryStart={() => void retryNewTaskStart()}
-        />
+        <Suspense fallback={null}>
+          <NewTaskDialog
+            client={client}
+            project={newTaskProject}
+            harnesses={visibleHarnesses}
+            newSessionDefault={settings?.newSessionDefault ?? 'ask'}
+            busy={newTaskBusy}
+            step={newTaskStep}
+            warning={newTaskWarning}
+            error={newTaskError}
+            retryStart={newTaskRetry}
+            initialBaseRef={newTaskBaseRef}
+            onCreate={(submission) => void createTask(submission)}
+            onCancel={cancelNewTask}
+            onClose={closeNewTask}
+            onRetryStart={() => void retryNewTaskStart()}
+          />
+        </Suspense>
       ) : null}
 
       {settingsOpen ? (
-        <SettingsDialog
-          client={client}
-          extensions={extensions}
-          activeExtensionThemes={activeExtensionThemes}
-          safeMode={pluginSnapshot.safeMode}
-          onClose={() => setSettingsOpen(false)}
-          onSaved={(nextSettings) => {
-            setSettings(nextSettings);
-            applyAppearance(nextSettings, activeExtensionThemes);
-            setSettingsOpen(false);
-            notify('info', 'Settings saved');
-            void refreshHarnesses();
-            void refreshExtensions();
-          }}
-        />
+        <Suspense fallback={null}>
+          <SettingsDialog
+            client={client}
+            extensions={extensions}
+            activeExtensionThemes={activeExtensionThemes}
+            safeMode={pluginSnapshot.safeMode}
+            onClose={() => setSettingsOpen(false)}
+            onSaved={(nextSettings) => {
+              setSettings(nextSettings);
+              applyAppearance(nextSettings, activeExtensionThemes);
+              setSettingsOpen(false);
+              notify('info', 'Settings saved');
+              void refreshHarnesses();
+              void refreshExtensions();
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {usageStatsOpen ? (
-        <UsageStatsDialog client={client} onClose={() => setUsageStatsOpen(false)} />
+        <Suspense fallback={null}>
+          <UsageStatsDialog client={client} onClose={() => setUsageStatsOpen(false)} />
+        </Suspense>
       ) : null}
 
       {deleteTaskTarget ? (
-        <DeleteTaskDialog
-          client={client}
-          task={deleteTaskTarget}
-          project={projects.find((project) => project.id === deleteTaskTarget.projectId) ?? null}
-          onConfirm={(options) => void confirmDeleteTask(options)}
-          onCancel={() => setDeleteTaskTarget(null)}
-        />
+        <Suspense fallback={null}>
+          <DeleteTaskDialog
+            client={client}
+            task={deleteTaskTarget}
+            project={projects.find((project) => project.id === deleteTaskTarget.projectId) ?? null}
+            onConfirm={(options) => void confirmDeleteTask(options)}
+            onCancel={() => setDeleteTaskTarget(null)}
+          />
+        </Suspense>
       ) : null}
 
       {removeProjectTarget ? (
-        <RemoveProjectDialog
-          project={removeProjectTarget}
-          busy={removeProjectBusy}
-          onConfirm={() => void confirmRemoveProject()}
-          onCancel={() => {
-            if (!removeProjectBusy) setRemoveProjectTarget(null);
-          }}
-        />
+        <Suspense fallback={null}>
+          <RemoveProjectDialog
+            project={removeProjectTarget}
+            busy={removeProjectBusy}
+            onConfirm={() => void confirmRemoveProject()}
+            onCancel={() => {
+              if (!removeProjectBusy) setRemoveProjectTarget(null);
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {projectSettingsTarget ? (
-        <ProjectSettingsDialog
-          client={client}
-          project={projectSettingsTarget}
-          busy={projectSettingsBusy}
-          error={projectSettingsError}
-          onSave={(patch) => void saveProjectSettings(patch)}
-          onCancel={() => {
-            if (projectSettingsBusy) return;
-            setProjectSettingsTarget(null);
-            setProjectSettingsError(null);
-          }}
-        />
+        <Suspense fallback={null}>
+          <ProjectSettingsDialog
+            client={client}
+            project={projectSettingsTarget}
+            busy={projectSettingsBusy}
+            error={projectSettingsError}
+            onSave={(patch) => void saveProjectSettings(patch)}
+            onCancel={() => {
+              if (projectSettingsBusy) return;
+              setProjectSettingsTarget(null);
+              setProjectSettingsError(null);
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {importProjects ? (
-        <ImportProjectsDialog
-          state={importProjects}
-          onConfirm={(selectedPaths) => void confirmImport(selectedPaths)}
-          onAddEnclosing={() => void addEnclosingRepository()}
-          onClose={closeImportDialog}
-        />
+        <Suspense fallback={null}>
+          <ImportProjectsDialog
+            state={importProjects}
+            onConfirm={(selectedPaths) => void confirmImport(selectedPaths)}
+            onAddEnclosing={() => void addEnclosingRepository()}
+            onClose={closeImportDialog}
+          />
+        </Suspense>
       ) : null}
 
       {paletteOpen ? (
-        <CommandPalette items={paletteCommands} onClose={() => setPaletteOpen(false)} />
+        <Suspense fallback={null}>
+          <CommandPalette items={paletteCommands} onClose={() => setPaletteOpen(false)} />
+        </Suspense>
       ) : null}
 
       <UpdateInstallOverlay status={updateStatus} />

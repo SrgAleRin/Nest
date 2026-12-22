@@ -53,7 +53,6 @@ function sandboxExtension(core: Core, id: string): ExtensionRecord {
 export function registerIpc(context: IpcContext): void {
   const { core } = context;
   const tasksChanged = (): void => context.onTasksChanged?.();
-  let initialWorktrees: Promise<void> | undefined;
 
   const handlers: RpcHandlers = {
     'app.info': () => context.info(),
@@ -127,13 +126,8 @@ export function registerIpc(context: IpcContext): void {
       core.projects.removeRoot(rootId);
     },
 
-    'tasks.list': async ({ projectId, includeArchived }) => {
-      initialWorktrees ??= core.tasks.syncLinkedWorktrees().then((changed) => {
-        if (changed) tasksChanged();
-      });
-      await initialWorktrees;
-      return core.tasks.list(projectId, { includeArchived });
-    },
+    'tasks.list': ({ projectId, includeArchived }) =>
+      core.tasks.list(projectId, { includeArchived }),
 
     'tasks.preview': ({ projectId, title, baseRef, parentDir, folderName, branch }) =>
       core.tasks.preview({ projectId, title, baseRef, parentDir, folderName, branch }),
@@ -437,7 +431,8 @@ export function registerIpc(context: IpcContext): void {
       core.sessions.close(sessionId);
     },
 
-    'sessions.resume': async ({ sessionId }) => core.sessions.resume(sessionId),
+    'sessions.resume': async ({ sessionId, auto }) =>
+      core.sessions.resume(sessionId, auto ? { auto: true } : undefined),
 
     'sessions.rename': ({ sessionId, title }) => core.sessions.rename(sessionId, title),
 

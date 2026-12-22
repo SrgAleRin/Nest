@@ -36,6 +36,7 @@ import { TerminalAttention } from '../harness/terminalAttention.js';
 import { stopSessionsAndWait, type SessionStopper, type StopSessionsOptions } from './lifecycle.js';
 import { toSession, type SessionMetaRow } from './rows.js';
 import type { TaskService } from './tasks.js';
+import { recordStartupSpawn } from '../startup-profile.js';
 
 /**
  * Re-exported so a caller that imported the pause from this module keeps
@@ -469,12 +470,22 @@ export class SessionService {
 
   async history(taskId: string): Promise<HarnessConversation[]> {
     const task = this.tasks.get(taskId);
-    const profiles = this.harnesses.list({ includeDisabled: true });
-    const groups = await Promise.all(
-      profiles
-        .filter(({ id, available }) => available && this.harnesses.supportsDiscovery(id))
-        .map(({ id }) => this.discovery.history(id, task.workspacePath)),
-    );
+    // Bounded concurrency: scanning every harness's transcript store at once
+    // multiplies disk I/O during startup, so at most two run in parallel.
+    const profiles = this.harnesses
+      .list({ includeDisabled: true })
+      .filter(({ id, available }) => available && this.harnesses.supportsDiscovery(id));
+    const groups: HarnessConversation[][] = [];
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < profiles.length) {
+        const profile = profiles[cursor];
+        cursor += 1;
+        if (!profile) continue;
+        groups.push(await this.discovery.history(profile.id, task.workspacePath));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(2, profiles.length) }, () => worker()));
     return groups.flat().sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
   }
 
@@ -622,6 +633,9 @@ export class SessionService {
     sessionId: string,
     options: { auto?: boolean; exactOnly?: boolean } = {},
   ): Promise<Session> {
+    // `NEST_AUTO_RESUME=0` disables automatic startup resume for both the eager
+    // startup pass and the lazy renderer-triggered one.
+    if (options.auto && process.env.NEST_AUTO_RESUME === '0') return this.get(sessionId);
     const session = this.get(sessionId);
     if (this.runtimes.has(sessionId) || isLiveSessionStatus(session.status)) {
       throw new NestError('session_running', 'Session is already running');
@@ -747,6 +761,7 @@ export class SessionService {
       keepExactId: options.exactOnly,
       harnessSessionId: exactResume ? storedId : null,
       exactId: exactResume,
+      deferDiscovery: Boolean(options.auto),
     });
 
     return this.get(sessionId);
@@ -848,6 +863,8 @@ export class SessionService {
     cols?: number;
     rows?: number;
     discovery?: { since: Date; includeUpdated: boolean };
+    /** Delay the first discovery scan instead of running it synchronously. */
+    deferDiscovery?: boolean;
     exactResume: boolean;
     keepExactId?: boolean;
     harnessSessionId: string | null;
@@ -897,6 +914,7 @@ export class SessionService {
 
     const { sessionId } = input;
     let child: PtyProcess;
+    const endProfile = recordStartupSpawn('pty', input.harness.id);
     try {
       child = this.spawnPty(
         input.harness.command,
@@ -912,6 +930,8 @@ export class SessionService {
         `Failed to start ${input.harness.label}`,
         (error as Error).message,
       );
+    } finally {
+      endProfile();
     }
 
     const runtime: Runtime = {
@@ -1025,13 +1045,15 @@ export class SessionService {
     this.setStatus(sessionId, 'running');
 
     if (this.harnesses.supportsDiscovery(input.harness.id)) {
+      const runNow = Boolean(input.discovery) && !input.deferDiscovery;
       this.startDiscovery(
         sessionId,
         input.harness.id,
         input.cwd,
         input.discovery?.since ?? new Date(),
         input.discovery?.includeUpdated ?? false,
-        Boolean(input.discovery),
+        runNow,
+        Boolean(input.discovery) && !runNow,
       );
     }
   }
@@ -1420,12 +1442,13 @@ export class SessionService {
     since: Date,
     includeUpdated: boolean,
     runNow = true,
+    scheduleDeferred = false,
   ): void {
     const runtime = this.runtimes.get(sessionId);
     if (!runtime || runtime.discovery) return;
     if (!this.harnesses.supportsDiscovery(harnessId)) return;
 
-    runtime.discovery = {
+    const state: DiscoveryState = {
       harnessId,
       cwd,
       since,
@@ -1437,8 +1460,14 @@ export class SessionService {
       watchNewConversation: false,
       rescanAfterCurrent: false,
     };
-    if (runNow && !(runtime.exactId && runtime.titleSource !== 'default')) {
+    runtime.discovery = state;
+    // A proven conversation with its own title already only watches for a new
+    // conversation after a submission; neither scan applies to it.
+    if (runtime.exactId && runtime.titleSource !== 'default') return;
+    if (runNow) {
       this.runDiscovery(sessionId);
+    } else if (scheduleDeferred) {
+      this.scheduleNextDiscovery(sessionId, runtime, state);
     }
   }
 

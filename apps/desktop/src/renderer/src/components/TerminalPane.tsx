@@ -582,6 +582,12 @@ export function harnessSubtitle(harness: HarnessProfile): string {
 const RECENT_LIMIT = 4;
 
 /**
+ * Delay before the start screen scans harness histories. Mounting it at app
+ * startup must not launch filesystem walks while the window is still settling.
+ */
+export const START_SCREEN_HISTORY_DELAY_MS = 600;
+
+/**
  * The saved conversations of the workspace, newest first. It is a start-screen
  * nicety only: a failure leaves the list empty and never blocks the cards.
  * The list comes from the shared cache, so opening the `Sessions` tab of the
@@ -598,8 +604,11 @@ function useRecentConversations(
   const cached = useSyncExternalStore(harnessHistoryCache.subscribe, readCached, readCached);
   useEffect(() => {
     if (!enabled || harnessHistoryCache.isFresh(taskId)) return;
-    // The rejection is not shown: a missing history must not block the cards.
-    void loadHarnessHistory(client, taskId).catch(() => {});
+    const timer = window.setTimeout(() => {
+      // The rejection is not shown: a missing history must not block the cards.
+      void loadHarnessHistory(client, taskId).catch(() => {});
+    }, START_SCREEN_HISTORY_DELAY_MS);
+    return () => window.clearTimeout(timer);
   }, [client, taskId, enabled]);
   return cached?.entries ?? [];
 }

@@ -382,6 +382,7 @@ describe('session metadata reads', () => {
       harnessId: 'fake',
       title: 'Fake harness',
       status: 'exited',
+      resumeOnStart: false,
       cwd: fixture.workspace,
       exitCode: null,
       harnessSessionId: null,

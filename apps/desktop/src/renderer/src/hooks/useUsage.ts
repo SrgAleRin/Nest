@@ -4,12 +4,78 @@ import type { NestClient, UsageSnapshot } from '@nest/shared';
 /** Quota readings move slowly, so five minutes is enough for a background poll. */
 export const USAGE_POLL_MS = 5 * 60 * 1000;
 
+/**
+ * Delay before the first background read. Startup must not spawn `gh`, read
+ * rollout files or start `codex app-server` while the window is still painting.
+ */
+export const USAGE_INITIAL_DELAY_MS = 8_000;
+
 export interface UsageOptions {
   /**
    * Hold every read until the app is usable. Usage is decoration: the first
    * paint must never wait for a provider that is offline.
    */
   enabled?: boolean;
+  /** Delay before the first background read after `enabled` turns true. */
+  initialDelayMs?: number;
+}
+
+export interface UsageScheduleDeps {
+  initialDelayMs: number;
+  pollIntervalMs: number;
+  isHidden: () => boolean;
+  onPoll: () => void;
+  setTimeoutFn?: typeof setTimeout;
+  clearTimeoutFn?: typeof clearTimeout;
+  setIntervalFn?: typeof setInterval;
+  clearIntervalFn?: typeof clearInterval;
+}
+
+/** Schedules the deferred initial read and the recurring poll; returns a cleanup disposer. */
+export function startUsageSchedule(deps: UsageScheduleDeps): () => void {
+  const setTimeoutFn = deps.setTimeoutFn ?? setTimeout;
+  const clearTimeoutFn = deps.clearTimeoutFn ?? clearTimeout;
+  const setIntervalFn = deps.setIntervalFn ?? setInterval;
+  const clearIntervalFn = deps.clearIntervalFn ?? clearInterval;
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let interval: ReturnType<typeof setInterval> | null = null;
+
+  // The interval starts with the first read, so the polls stay one full
+  // `pollIntervalMs` apart instead of bunching up next to a short initial delay.
+  const startInterval = () => {
+    if (disposed || interval !== null) return;
+    interval = setIntervalFn(() => {
+      if (disposed) return;
+      // A hidden window draws nothing; the next visible poll catches up.
+      if (deps.isHidden()) return;
+      deps.onPoll();
+    }, deps.pollIntervalMs);
+  };
+
+  if (deps.initialDelayMs <= 0) {
+    deps.onPoll();
+    startInterval();
+  } else {
+    timer = setTimeoutFn(() => {
+      timer = null;
+      if (disposed) return;
+      if (!deps.isHidden()) deps.onPoll();
+      startInterval();
+    }, deps.initialDelayMs);
+  }
+
+  return () => {
+    disposed = true;
+    if (timer !== null) {
+      clearTimeoutFn(timer);
+      timer = null;
+    }
+    if (interval !== null) {
+      clearIntervalFn(interval);
+      interval = null;
+    }
+  };
 }
 
 export interface UsageState {
@@ -29,6 +95,7 @@ export interface UsageState {
  */
 export function useUsage(client: NestClient, options: UsageOptions = {}): UsageState {
   const enabled = options.enabled ?? true;
+  const initialDelayMs = options.initialDelayMs ?? USAGE_INITIAL_DELAY_MS;
   const [usage, setUsage] = useState<UsageSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   // Each read owns a ticket: a slow poll can never overwrite a newer forced
@@ -67,14 +134,15 @@ export function useUsage(client: NestClient, options: UsageOptions = {}): UsageS
 
   useEffect(() => {
     if (!enabled) return;
-    void read(false);
-    const timer = window.setInterval(() => {
-      // A hidden window draws nothing; the next visible poll catches up.
-      if (document.hidden) return;
-      void read(false);
-    }, USAGE_POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [enabled, read]);
+    return startUsageSchedule({
+      initialDelayMs,
+      pollIntervalMs: USAGE_POLL_MS,
+      isHidden: () => document.hidden,
+      onPoll: () => {
+        void read(false);
+      },
+    });
+  }, [enabled, initialDelayMs, read]);
 
   return { usage, loading, refresh };
 }

@@ -160,6 +160,7 @@ export function toSession(row: SessionMetaRow): Session {
     harnessId: row.harness_id,
     title: row.title,
     status: row.status,
+    resumeOnStart: Boolean(row.resume_on_start),
     cwd: row.cwd,
     exitCode: row.exit_code === null ? null : Number(row.exit_code),
     harnessSessionId: row.harness_session_id,

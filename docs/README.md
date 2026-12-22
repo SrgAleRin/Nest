@@ -41,6 +41,7 @@ they stay in the language they were written in.
 | [branch-diff-fix-plan.md](branch-diff-fix-plan.md)                   | diagnosis and fix plan for the Branch Diff base detection and its per-tick git cost                                            |
 | [mixed-eol-diff-plan.md](mixed-eol-diff-plan.md)                     | diagnosis and fix plan for mixed-EOL files shown as fully rewritten in the diff                                                |
 | [usage-statistics-plan.md](usage-statistics-plan.md)                 | local token history: per-day index of agent session files and a statistics dialog (in / out / cache / total)                   |
+| [startup-optimization-plan.md](startup-optimization-plan.md)         | startup load diagnosis and optimization plan (git concurrency, lazy session resume, deferred background work, code splitting)  |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.

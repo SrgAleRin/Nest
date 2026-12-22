@@ -31,6 +31,26 @@ function encodeQwen(cwd: string): string {
   return normalized.replace(/[^a-zA-Z0-9]/g, '-');
 }
 
+/** Mirrors the Claude project-directory encoding from the discovery module. */
+function encodeClaude(cwd: string): string {
+  const normalized =
+    process.platform === 'win32' ? path.resolve(cwd).toLowerCase() : path.resolve(cwd);
+  return normalized.replace(/[^a-z0-9]/g, '-');
+}
+
+/** A Codex sessions day folder relative to now (0 = today, UTC date). */
+function codexDayDir(home: string, daysAgo = 0): string {
+  const stamp = new Date(Date.now() - daysAgo * 86_400_000);
+  return path.join(
+    home,
+    '.codex',
+    'sessions',
+    String(stamp.getUTCFullYear()),
+    String(stamp.getUTCMonth() + 1).padStart(2, '0'),
+    String(stamp.getUTCDate()).padStart(2, '0'),
+  );
+}
+
 /** Size of the fast metadata sniff a transcript scan starts with. */
 const META_BYTES = 16 * 1024;
 
@@ -66,7 +86,7 @@ describe('harness session discovery', () => {
 
   it('finds the newest Codex rollout for the workspace', async () => {
     const home = path.join(root, 'codex-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '02');
+    const directory = codexDayDir(home);
     writeFile(
       path.join(directory, 'rollout-old.jsonl'),
       `${JSON.stringify({ type: 'session_meta', payload: { id: 'codex-old', cwd: repo } })}\n`,
@@ -380,13 +400,17 @@ describe('harness session discovery', () => {
     let directory: string;
     let header: (name: string, offsetMs: number) => string;
     let fileName = (name: string) => `${id(name)}.jsonl`;
-    let prompt = (text: string) => line({ type: 'message', message: { role: 'user', content: text } });
+    let prompt = (text: string) =>
+      line({ type: 'message', message: { role: 'user', content: text } });
     switch (harness) {
       case 'codex':
-        directory = path.join(home, '.codex', 'sessions', '2026', '01', '04');
+        directory = codexDayDir(home);
         fileName = (name) => `rollout-${id(name)}.jsonl`;
         header = (name, offsetMs) =>
-          line({ type: 'session_meta', payload: { id: id(name), cwd: repo, timestamp: at(offsetMs) } });
+          line({
+            type: 'session_meta',
+            payload: { id: id(name), cwd: repo, timestamp: at(offsetMs) },
+          });
         prompt = (text) =>
           line({
             type: 'response_item',
@@ -401,7 +425,8 @@ describe('harness session discovery', () => {
         break;
       case 'claude':
         directory = path.join(home, '.claude', 'projects', repo.replace(/[^a-z0-9]/gi, '-'));
-        header = (name, offsetMs) => line({ sessionId: id(name), cwd: repo, timestamp: at(offsetMs) });
+        header = (name, offsetMs) =>
+          line({ sessionId: id(name), cwd: repo, timestamp: at(offsetMs) });
         break;
       case 'qwen':
         directory = path.join(home, 'projects', encodeQwen(repo), 'chats');
@@ -613,7 +638,7 @@ describe('harness session discovery', () => {
     expect(prompt.length).toBeGreaterThan(300);
 
     const home = path.join(root, 'codex-ask-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '02');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
     const message = (text: string) =>
       line({
@@ -650,7 +675,7 @@ describe('harness session discovery', () => {
 
   it('skips Codex AGENTS.md instruction wrapper before the first user prompt', async () => {
     const home = path.join(root, 'codex-agents-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '03');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
     const message = (text: string) =>
       line({
@@ -683,7 +708,7 @@ describe('harness session discovery', () => {
 
   it('keeps a real user prompt mentioning AGENTS.md when it is not the wrapper', async () => {
     const home = path.join(root, 'codex-user-agents-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '04');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
     const message = (text: string) =>
       line({
@@ -706,7 +731,7 @@ describe('harness session discovery', () => {
 
   it('prefers Codex UserMessage events over injected response_item user context', async () => {
     const home = path.join(root, 'codex-event-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '05');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
 
     writeFile(
@@ -764,7 +789,7 @@ describe('harness session discovery', () => {
 
   it('reads Codex legacy user_message events and prompts with large attached images', async () => {
     const home = path.join(root, 'codex-legacy-image-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '06');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
 
     writeFile(
@@ -810,7 +835,7 @@ describe('harness session discovery', () => {
 
   it('skips Codex AGENTS.md wrapper without directory path or with mixed content parts', async () => {
     const home = path.join(root, 'codex-nodir-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '07');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
 
     writeFile(
@@ -852,7 +877,7 @@ describe('harness session discovery', () => {
 
   it('returns null title when a Codex rollout only has synthetic wrappers so far', async () => {
     const home = path.join(root, 'codex-only-wrapper-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '08');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
 
     writeFile(
@@ -1011,7 +1036,7 @@ describe('harness session discovery', () => {
   });
   it('keeps a foreign transcript larger than the metadata window to one small read', async () => {
     const home = path.join(root, 'foreign-read-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '06');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
     const prompt = (text: string) =>
       line({
@@ -1046,7 +1071,7 @@ describe('harness session discovery', () => {
 
   it('widens the head when a transcript records its session behind a huge first record', async () => {
     const home = path.join(root, 'wide-header-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '07');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
     writeFile(
       path.join(directory, 'rollout-wide-header.jsonl'),
@@ -1071,7 +1096,7 @@ describe('harness session discovery', () => {
 
   it('reads the whole head at most once when the first prompt never appears', async () => {
     const home = path.join(root, 'wide-once-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '08');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
     const filePath = path.join(directory, 'rollout-no-prompt.jsonl');
     writeFile(
@@ -1182,7 +1207,7 @@ describe('harness session discovery', () => {
 
   it('ignores Codex subagent rollouts', async () => {
     const home = path.join(root, 'codex-subagent-home');
-    const directory = path.join(home, '.codex', 'sessions', '2026', '01', '09');
+    const directory = codexDayDir(home);
     const line = (value: object) => `${JSON.stringify(value)}\n`;
     const prompt = (text: string) =>
       line({
@@ -1241,6 +1266,196 @@ describe('harness session discovery', () => {
       confidence: 'exact',
       candidates: 1,
       title: null,
+    });
+  });
+
+  it('prunes old Codex date folders and returns recent rollouts only', async () => {
+    const home = path.join(root, 'codex-prune-home');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const rollout = (id: string, prompt: string) =>
+      line({ type: 'session_meta', payload: { id, cwd: repo } }) +
+      line({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] },
+      });
+    const oldPath = path.join(
+      home,
+      '.codex',
+      'sessions',
+      '2024',
+      '01',
+      '01',
+      'rollout-pruned.jsonl',
+    );
+    // The old folder holds a fresh mtime, so only date-folder pruning can skip it.
+    writeFile(oldPath, rollout('codex-pruned', 'Old date rollout'));
+    writeFile(
+      path.join(home, '.codex', 'sessions', '2026', '06', '15', 'rollout-recent.jsonl'),
+      rollout('codex-recent', 'Recent date rollout'),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    const reads = await recordReads(oldPath, async () => {
+      await expect(
+        discovery.find('codex', repo, new Date('2026-06-15T00:00:00.000Z')),
+      ).resolves.toMatchObject({
+        id: 'codex-recent',
+        confidence: 'exact',
+        reason: 'unique_after_launch',
+        candidates: 1,
+        title: 'Recent date rollout',
+      });
+    });
+    // Only the recent rollout was opened; the pruned folder's file was never read.
+    expect(reads).toEqual([META_BYTES]);
+  });
+
+  it('keeps older Codex date folders when continuing the latest conversation', async () => {
+    const home = path.join(root, 'codex-resume-home');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const rollout =
+      line({ type: 'session_meta', payload: { id: 'codex-resumed', cwd: repo } }) +
+      line({
+        type: 'response_item',
+        payload: {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Resumed old rollout' }],
+        },
+      });
+    // Created days ago but appended to now by `codex resume --last`.
+    writeFile(
+      path.join(home, '.codex', 'sessions', '2024', '01', '01', 'rollout-resumed.jsonl'),
+      rollout,
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(
+      discovery.find('codex', repo, since(), { includeUpdated: true }),
+    ).resolves.toMatchObject({
+      id: 'codex-resumed',
+      confidence: 'heuristic',
+      reason: 'continued_latest',
+      title: 'Resumed old rollout',
+    });
+  });
+
+  it('lists Codex history newest-first across date folders and flat rollouts', async () => {
+    const home = path.join(root, 'codex-history-home');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const rollout = (id: string, prompt: string) =>
+      line({ type: 'session_meta', payload: { id, cwd: repo } }) +
+      line({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] },
+      });
+    writeFile(
+      path.join(home, '.codex', 'sessions', '2026', '06', '15', 'rollout-a.jsonl'),
+      rollout('codex-date-a', 'Older date rollout'),
+      5_000,
+    );
+    writeFile(
+      path.join(home, '.codex', 'sessions', '2026', '06', '16', 'rollout-b.jsonl'),
+      rollout('codex-date-b', 'Newer date rollout'),
+      2_000,
+    );
+    writeFile(
+      path.join(home, '.codex', 'sessions', 'rollout-flat.jsonl'),
+      rollout('codex-flat', 'Flat rollout'),
+    );
+    writeFile(
+      path.join(home, '.codex', 'sessions', '2026', '06', '16', 'rollout-foreign.jsonl'),
+      `${JSON.stringify({ type: 'session_meta', payload: { id: 'codex-foreign', cwd: otherRepo } })}\n`,
+      1_000,
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    const entries = await discovery.history('codex', repo);
+    expect(entries.map((entry) => entry.id)).toEqual([
+      'codex-flat',
+      'codex-date-b',
+      'codex-date-a',
+    ]);
+    expect(entries.map((entry) => entry.title)).toEqual([
+      'Flat rollout',
+      'Newer date rollout',
+      'Older date rollout',
+    ]);
+  });
+
+  it('stops reading Codex history once the older date folders are not needed', async () => {
+    const home = path.join(root, 'codex-limit-home');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const today = codexDayDir(home);
+    for (let index = 0; index < 60; index += 1) {
+      writeFile(
+        path.join(today, `rollout-${String(index).padStart(2, '0')}.jsonl`),
+        line({ type: 'session_meta', payload: { id: `codex-limit-${index}`, cwd: repo } }),
+      );
+    }
+    const olderPath = path.join(codexDayDir(home, 1), 'rollout-beyond-limit.jsonl');
+    writeFile(
+      olderPath,
+      line({ type: 'session_meta', payload: { id: 'codex-beyond-limit', cwd: repo } }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    const reads = await recordReads(olderPath, async () => {
+      const entries = await discovery.history('codex', repo);
+      expect(entries).toHaveLength(50);
+      expect(entries.some((entry) => entry.id === 'codex-beyond-limit')).toBe(false);
+    });
+    // The 60 files of today fill the scan limit; the older folder is never opened.
+    expect(reads).toEqual(Array.from({ length: 60 }, () => META_BYTES));
+  });
+
+  it('looks up a Claude id in its encoded folder without reading other projects', async () => {
+    const home = path.join(root, 'claude-fast-home');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    const projectDir = path.join(home, '.claude', 'projects', encodeClaude(repo));
+    writeFile(
+      path.join(projectDir, 'claude-target.jsonl'),
+      line({ sessionId: 'claude-target', cwd: repo }) +
+        line({ type: 'user', message: { role: 'user', content: 'Fix the parser crash' } }),
+      1_000,
+    );
+    const otherPath = path.join(home, '.claude', 'projects', 'other-project', 'other.jsonl');
+    writeFile(
+      otherPath,
+      line({ sessionId: 'claude-other', cwd: repo }) +
+        line({ type: 'user', message: { role: 'user', content: 'Other project prompt' } }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    const reads = await recordReads(otherPath, async () => {
+      await expect(discovery.titleFor('claude', repo, 'claude-target')).resolves.toBe(
+        'Fix the parser crash',
+      );
+    });
+    expect(reads).toEqual([META_BYTES]);
+    await expect(discovery.context('claude', repo, 'claude-target')).resolves.toBe(
+      'User:\nFix the parser crash',
+    );
+  });
+
+  it('falls back to a non-encoded Claude folder when the conversation is not in encodedDir', async () => {
+    const home = path.join(root, 'claude-custom-home');
+    const line = (value: object) => `${JSON.stringify(value)}\n`;
+    writeFile(
+      path.join(home, '.claude', 'projects', 'custom-folder', 'custom.jsonl'),
+      line({ sessionId: 'claude-custom', cwd: repo }) +
+        line({ type: 'user', message: { role: 'user', content: 'Custom folder prompt' } }),
+    );
+
+    const discovery = new HarnessDiscovery({ homeDir: home, env: {} });
+    await expect(discovery.titleFor('claude', repo, 'claude-custom')).resolves.toBe(
+      'Custom folder prompt',
+    );
+    await expect(discovery.find('claude', repo, since())).resolves.toMatchObject({
+      id: 'claude-custom',
+      confidence: 'exact',
+      reason: 'unique_after_launch',
+      title: 'Custom folder prompt',
     });
   });
 });

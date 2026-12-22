@@ -82,6 +82,12 @@ interface Definition {
 
 export class HarnessRegistry {
   private readonly cache = new Map<string, boolean>();
+  /**
+   * Filenames of every `PATH` directory, read once with one `readdirSync`
+   * each. A lookup then costs no syscalls per candidate command instead of
+   * `PATH` directories × `PATHEXT` suffixes `statSync` calls.
+   */
+  private pathIndex: Map<string, Set<string> | null> | null = null;
   private readonly builtins: Definition[];
   private readonly fallbackCustomCommand: string;
   /**
@@ -249,6 +255,56 @@ export class HarnessRegistry {
   /** Drops cached PATH lookups, e.g. after the custom command changed. */
   invalidate(): void {
     this.cache.clear();
+    this.pathIndex = null;
+  }
+
+  /**
+   * Whether a command resolves on this registry's `PATH`, using the cached
+   * directory index for bare names and the plain lookup for explicit paths.
+   */
+  private commandExists(command: string): boolean {
+    const target = command.trim();
+    if (!target) return false;
+    const env = this.env();
+    const platform = this.platform();
+    if (/[\\/]/.test(target)) return commandExistsInEnv(target, env, platform);
+
+    const index = this.pathIndexMap();
+    if (platform !== 'win32') {
+      for (const [directory, names] of index) {
+        if (names === null || !names.has(target)) continue;
+        if (isExecutableFile(path.join(directory, target))) return true;
+      }
+      return false;
+    }
+
+    const extensions = pathExtensions(env);
+    const lower = target.toLowerCase();
+    const listed = extensions.some((extension) => lower.endsWith(extension.toLowerCase()));
+    const candidates = listed
+      ? [lower]
+      : [...extensions.map((extension) => lower + extension.toLowerCase())].concat(
+          /\.[^\\/]+$/.test(target) ? [lower] : [],
+        );
+    for (const names of index.values()) {
+      if (names === null) continue;
+      if (candidates.some((candidate) => names.has(candidate))) return true;
+    }
+    return false;
+  }
+
+  private pathIndexMap(): Map<string, Set<string> | null> {
+    if (this.pathIndex) return this.pathIndex;
+    const env = this.env();
+    const platform = this.platform();
+    const index = new Map<string, Set<string> | null>();
+    for (const directory of pathDirectories(env, platform)) {
+      if (!index.has(directory)) {
+        index.set(directory, readDirectoryNames(directory, platform === 'win32'));
+      }
+    }
+    this.pathIndex = index;
+    return index;
   }
 
   /**
@@ -446,14 +502,11 @@ export class HarnessRegistry {
   private isAvailable(definition: Definition): boolean {
     if (!definition.command) return false;
     if (definition.id === 'fake') {
-      return (
-        existsSync(this.options.fakeHarnessScript) &&
-        commandExistsInEnv(definition.command, this.env(), this.platform())
-      );
+      return existsSync(this.options.fakeHarnessScript) && this.commandExists(definition.command);
     }
     const cached = this.cache.get(definition.command);
     if (cached !== undefined) return cached;
-    const available = commandExistsInEnv(definition.command, this.env(), this.platform());
+    const available = this.commandExists(definition.command);
     this.cache.set(definition.command, available);
     return available;
   }
@@ -620,6 +673,29 @@ function isFile(target: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Names of the non-directory entries in one `PATH` folder, lowercased on
+ * Windows where the filesystem is case-insensitive. Links are followed once
+ * here so a lookup never touches the disk. `null` means the folder is missing
+ * or unreadable.
+ */
+function readDirectoryNames(directory: string, lowercase: boolean): Set<string> | null {
+  let entries;
+  try {
+    entries = readdirSync(directory, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const names = new Set<string>();
+  for (const entry of entries) {
+    const isCandidate =
+      entry.isFile() || (entry.isSymbolicLink() && isFile(path.join(directory, entry.name)));
+    if (!isCandidate) continue;
+    names.add(lowercase ? entry.name.toLowerCase() : entry.name);
+  }
+  return names;
 }
 
 function isExecutableFile(target: string): boolean {

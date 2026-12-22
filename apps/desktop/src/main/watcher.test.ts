@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isIgnoredGitDirEvent, routeGitDirEventTasks, WorkspaceWatcher } from './watcher';
 import type { Task } from '@nest/shared';
@@ -11,6 +14,16 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@parcel/watcher', () => ({ subscribe: mocks.subscribe }));
 vi.mock('@nest/core', () => ({ gitDir: mocks.gitDir }));
+
+// `vi.useFakeTimers` replaces `setTimeout` too; a real I/O turn still needs
+// the original timer when the watcher stats the filesystem under load.
+const realSetTimeout = globalThis.setTimeout;
+
+async function waitForReal(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 100 && !predicate(); attempt += 1) {
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 5));
+  }
+}
 
 const REPO_PATH = 'C:/repo';
 const GIT_DIR = 'C:/repo/.git';
@@ -87,6 +100,147 @@ describe('WorkspaceWatcher git dir cache', () => {
 
     expect(mocks.gitDir).toHaveBeenCalledTimes(2);
     expect(mocks.gitDir).toHaveBeenLastCalledWith(REPO_PATH);
+
+    await watcher.close();
+  });
+});
+
+describe('WorkspaceWatcher git dir fast path', () => {
+  const tempDirs: string[] = [];
+
+  function makeTempDir(): string {
+    const dir = mkdtempSync(path.join(tmpdir(), 'nest-watcher-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  beforeEach(() => {
+    mocks.subscribe.mockReset();
+    mocks.gitDir.mockReset();
+    mocks.subscribe.mockImplementation(async () => ({
+      unsubscribe: async () => {},
+    }));
+    mocks.gitDir.mockImplementation(async () => GIT_DIR);
+  });
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses a .git directory directly without asking git', async () => {
+    const dir = makeTempDir();
+    mkdirSync(path.join(dir, '.git'));
+    const watcher = new WorkspaceWatcher(() => {});
+
+    await watcher.sync([makeCheckout({ workspacePath: dir })]);
+
+    expect(mocks.gitDir).not.toHaveBeenCalled();
+    expect(mocks.subscribe).toHaveBeenCalledWith(
+      path.join(dir, '.git'),
+      expect.any(Function),
+      expect.any(Object),
+    );
+
+    await watcher.close();
+  });
+
+  it('falls back to git when .git is a pointer file', async () => {
+    const dir = makeTempDir();
+    writeFileSync(path.join(dir, '.git'), 'gitdir: C:/repo/.git/worktrees/linked\n');
+    const watcher = new WorkspaceWatcher(() => {});
+
+    await watcher.sync([makeCheckout({ workspacePath: dir })]);
+
+    expect(mocks.gitDir).toHaveBeenCalledTimes(1);
+    expect(mocks.gitDir).toHaveBeenCalledWith(dir);
+    expect(mocks.subscribe).toHaveBeenCalledWith(GIT_DIR, expect.any(Function), expect.any(Object));
+
+    await watcher.close();
+  });
+});
+
+describe('WorkspaceWatcher priority subscribe order', () => {
+  beforeEach(() => {
+    mocks.subscribe.mockReset();
+    mocks.gitDir.mockReset();
+    mocks.subscribe.mockImplementation(async () => ({
+      unsubscribe: async () => {},
+    }));
+    mocks.gitDir.mockImplementation(async (repoPath: string) => `${repoPath}/.git`);
+  });
+
+  it('subscribes the priority task and its project git dir first', async () => {
+    const watcher = new WorkspaceWatcher(() => {});
+    const tasks = [
+      makeCheckout({ id: 'task-1', projectId: 'project-1', workspacePath: 'C:/repo' }),
+      makeCheckout({ id: 'task-2', projectId: 'project-2', workspacePath: 'C:/repo-2' }),
+    ];
+
+    await watcher.sync(tasks, { priorityTaskId: 'task-2' });
+
+    expect(mocks.subscribe.mock.calls.map(([dir]) => dir)).toEqual([
+      'C:/repo-2',
+      'C:/repo-2/.git',
+      'C:/repo',
+      'C:/repo/.git',
+    ]);
+
+    await watcher.close();
+  });
+
+  it('keeps insertion order without a priority task', async () => {
+    const watcher = new WorkspaceWatcher(() => {});
+    const tasks = [
+      makeCheckout({ id: 'task-1', projectId: 'project-1', workspacePath: 'C:/repo' }),
+      makeCheckout({ id: 'task-2', projectId: 'project-2', workspacePath: 'C:/repo-2' }),
+    ];
+
+    await watcher.sync(tasks);
+
+    expect(mocks.subscribe.mock.calls.map(([dir]) => dir)).toEqual([
+      'C:/repo',
+      'C:/repo-2',
+      'C:/repo/.git',
+      'C:/repo-2/.git',
+    ]);
+
+    await watcher.close();
+  });
+
+  it('yields between subscriptions when subscribeYieldMs is set', async () => {
+    const watcher = new WorkspaceWatcher(() => {}, { subscribeYieldMs: 1 });
+    const tasks = [
+      makeCheckout({ id: 'task-1', projectId: 'project-1', workspacePath: 'C:/repo' }),
+      makeCheckout({ id: 'task-2', projectId: 'project-2', workspacePath: 'C:/repo-2' }),
+    ];
+
+    await watcher.sync(tasks, { priorityTaskId: 'task-2' });
+
+    expect(mocks.subscribe.mock.calls.map(([dir]) => dir)).toEqual([
+      'C:/repo-2',
+      'C:/repo-2/.git',
+      'C:/repo',
+      'C:/repo/.git',
+    ]);
+
+    await watcher.close();
+  });
+
+  it('passes the explicit windows backend on win32 to skip the Watchman probe', async () => {
+    const watcher = new WorkspaceWatcher(() => {});
+    await watcher.sync([makeCheckout()]);
+
+    expect(mocks.subscribe).toHaveBeenCalled();
+    for (const call of mocks.subscribe.mock.calls) {
+      const options = call[2] as { backend?: string; ignore?: string[] };
+      if (process.platform === 'win32') {
+        expect(options.backend).toBe('windows');
+      } else {
+        expect(options.backend).toBeUndefined();
+      }
+    }
 
     await watcher.close();
   });
@@ -723,7 +877,9 @@ describe('WorkspaceWatcher removal with a stalled native call', () => {
     const sync = watcher.sync([makeCheckout()]);
     // Let the reconcile reach the stalled native subscribe before the removal
     // starts: a sync queued behind the tombstone would not subscribe at all.
-    await vi.advanceTimersByTimeAsync(0);
+    // The git dir fast path stats `.git` on the real filesystem, so this needs
+    // a real event-loop turn even while fake timers are on.
+    await waitForReal(() => mocks.subscribe.mock.calls.length > 0);
     expect(mocks.subscribe).toHaveBeenCalled();
     let unwatched = false;
     const unwatch = watcher.unwatchTask('task-1').then(() => {

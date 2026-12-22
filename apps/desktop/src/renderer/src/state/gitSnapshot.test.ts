@@ -1012,6 +1012,72 @@ describe('git snapshot store', () => {
     expect(countedCalls(calls)).toHaveLength(2);
   });
 
+  it('reads the counted status once when the first holder also claims the counts', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    // The panel is the first holder of a newly selected task: visibility and
+    // counts are claimed together, so no plain read is ever spawned.
+    snapshots.retain('t1', { counts: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(countedCalls(calls)).toHaveLength(1);
+    expect(statusCalls(calls)).toHaveLength(0);
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.additions).toBe(1);
+  });
+
+  it('keeps one counted read when a plain holder joins the same commit', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    // Same React commit: the panel claims counts first, the shell joins plain.
+    snapshots.retain('t1', { counts: true });
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(countedCalls(calls)).toHaveLength(1);
+    expect(statusCalls(calls)).toHaveLength(0);
+  });
+
+  it('drops the counts claim of a released holder while a plain holder remains', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1', { counts: true });
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(countedCalls(calls)).toHaveLength(1);
+
+    // The panel unmounts but the shell still watches the task.
+    snapshots.release('t1', { counts: true });
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(countedCalls(calls)).toHaveLength(1);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(snapshots.getTask('t1')?.stale).toBe(false);
+  });
+
+  it('upgrades the read when counts join an already held task', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(countedCalls(calls)).toHaveLength(0);
+
+    snapshots.retain('t1', { counts: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(countedCalls(calls)).toHaveLength(1);
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.additions).toBe(1);
+  });
+
   it('forgets the counts holder together with the task', async () => {
     vi.useFakeTimers();
     const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));

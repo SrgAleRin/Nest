@@ -100,6 +100,7 @@ export function useSessionLifecycle({
   const viewingSessionId = terminalVisible ? selectedSessionId : null;
   const viewingSessionIdRef = useRef<string | null>(null);
   const sessionStatusRef = useRef<Map<string, SessionStatus>>(new Map());
+  const lazyResumedRef = useRef<Set<string>>(new Set());
   viewingSessionIdRef.current = viewingSessionId;
 
   const selectedSessions = useMemo(
@@ -109,6 +110,23 @@ export function useSessionLifecycle({
   const selectedSession =
     selectedSessions.find((session) => session.id === selectedSessionId) ?? null;
   const unreadCount = useMemo(() => Math.min(999, unreadTotal(unread)), [unread]);
+
+  // Lazy startup resume: previously live sessions stay paused on disk until
+  // their tab is actually selected, then resume automatically once.
+  useEffect(() => {
+    if (!selectedSession) return;
+    if (selectedSession.status !== 'exited' || !selectedSession.resumeOnStart) return;
+    if (lazyResumedRef.current.has(selectedSession.id)) return;
+    lazyResumedRef.current.add(selectedSession.id);
+    void client
+      .invoke('sessions.resume', { sessionId: selectedSession.id, auto: true })
+      .then((resumed) => {
+        setSessionState((prev) => upsertSession(prev, resumed));
+      })
+      .catch(() => {
+        // Leave the tab exited so the user can resume or restart it manually.
+      });
+  }, [client, selectedSession, setSessionState]);
 
   // Keep the transition map in sync with sessions loaded from the database, so
   // a session that was already running when the window opened still reports its
@@ -278,6 +296,7 @@ export function useSessionLifecycle({
     async (session: Session) => {
       try {
         await client.invoke('sessions.close', { sessionId: session.id });
+        lazyResumedRef.current.delete(session.id);
         // A closed session cannot be receiving a prompt: never leave it stuck.
         sessionSending.clear(session.id);
         // Functional updates: the row and the tab go away exactly once, no

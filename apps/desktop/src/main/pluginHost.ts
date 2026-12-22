@@ -23,6 +23,7 @@ import {
   NestError,
   SystemMetricsSampler,
   SystemProcessSampler,
+  recordStartupSpawn,
   type Core,
   type SystemMetricsBaseSample,
   type SystemProcessesSample,
@@ -445,6 +446,11 @@ export interface PluginRuntimeManagerOptions {
   metricsCacheMs?: number;
   /** Coalescing window for `system:processes`; a CIM query is not cheap. */
   processesCacheMs?: number;
+  /**
+   * Delay between two plugin windows started by one `sync()` call. Zero (the
+   * default) starts them on the same tick, which is what tests expect.
+   */
+  startStaggerMs?: number;
 }
 
 interface PendingCall {
@@ -468,6 +474,8 @@ interface PluginHostSlot {
   ready: boolean;
   stopped: boolean;
   startupTimer: NodeJS.Timeout | null;
+  /** Ends the startup profile span of this plugin; idempotent. */
+  endStartupProfile?: () => void;
 }
 
 function errorMessage(error: unknown): string {
@@ -492,7 +500,7 @@ export interface ElectronProcessMetricLike {
 const APP_METRIC_NAME_MAX = 120;
 const APP_METRIC_TYPE_MAX = 64;
 /** Coalescing window for `app.getAppMetrics()`, whose CPU deltas reset on call. */
-const SYSTEM_METRICS_CACHE_MS = 1000;/**
+const SYSTEM_METRICS_CACHE_MS = 1000; /**
  * Coalescing window for the process reading. Nothing on screen needs a fresher
  * reading than one second, and several plugins polling inside the window share
  * one query.
@@ -584,6 +592,14 @@ function isRunnableExtension(record: ExtensionRecord): boolean {
   return record.execution === 'sandbox' && record.consentGranted && record.status === 'active';
 }
 
+/** Waits `ms` without keeping the process alive on its own. */
+function staggerDelay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
 export class PluginRuntimeManager {
   private readonly core: Core;
   private readonly safeMode: boolean;
@@ -600,6 +616,9 @@ export class PluginRuntimeManager {
   private readonly systemProcessSampler: SystemProcessSampler;
   private readonly metricsCacheMs: number;
   private readonly processesCacheMs: number;
+  private readonly startStaggerMs: number;
+  /** Bumped by every `sync()` and `stopAll()`, so a staggered start can bail out. */
+  private syncGeneration = 0;
   private readonly hosts = new Map<string, PluginHostSlot>();
   /** Panels the window currently shows, as `extensionId/panelId`. */
   private readonly visiblePanels = new Set<string>();
@@ -628,6 +647,7 @@ export class PluginRuntimeManager {
     this.systemProcessSampler = options.systemProcessSampler ?? new SystemProcessSampler();
     this.metricsCacheMs = options.metricsCacheMs ?? SYSTEM_METRICS_CACHE_MS;
     this.processesCacheMs = options.processesCacheMs ?? SYSTEM_PROCESSES_CACHE_MS;
+    this.startStaggerMs = options.startStaggerMs ?? 0;
     ipcMain.on(PLUGIN_HOST_CHANNEL, this.handleHostMessage);
   }
 
@@ -701,6 +721,7 @@ export class PluginRuntimeManager {
       return;
     }
 
+    const generation = ++this.syncGeneration;
     const runnable = this.core.extensions.list().filter(isRunnableExtension);
     const runnableIds = new Set(runnable.map((record) => record.id));
 
@@ -708,6 +729,7 @@ export class PluginRuntimeManager {
       if (!runnableIds.has(slot.extension.id)) this.destroyHost(slot);
     }
 
+    let startedCount = 0;
     for (const record of runnable) {
       const running = this.hosts.get(record.id);
       if (running) {
@@ -717,7 +739,13 @@ export class PluginRuntimeManager {
         if (replaced) this.destroyHost(running);
         else continue;
       }
+      if (startedCount > 0 && this.startStaggerMs > 0) {
+        await staggerDelay(this.startStaggerMs);
+        // `stopAll()` or a newer `sync()` superseded this pass: drop the rest.
+        if (this.syncGeneration !== generation) return;
+      }
       this.startPluginHost(record);
+      startedCount += 1;
     }
 
     this.emitSnapshot();
@@ -743,6 +771,7 @@ export class PluginRuntimeManager {
       callback({ cancel: !isAllowedPluginHostRequest(details, hostUrl) });
     });
 
+    const endProfile = recordStartupSpawn('plugin', extension.id);
     const win = new BrowserWindow({
       show: false,
       webPreferences: {
@@ -772,6 +801,7 @@ export class PluginRuntimeManager {
       ready: false,
       stopped: false,
       startupTimer: null,
+      endStartupProfile: endProfile,
     };
     this.hosts.set(extension.id, slot);
 
@@ -893,6 +923,7 @@ export class PluginRuntimeManager {
 
   /** Stops every plugin window and aborts every transfer; used on quit. */
   stopAll(): void {
+    this.syncGeneration += 1;
     for (const slot of [...this.hosts.values()]) this.destroyHost(slot);
     // The process helper is a child process of ours: it must not outlive us.
     this.systemProcessSampler.stop();
@@ -1181,6 +1212,7 @@ export class PluginRuntimeManager {
   private markReady(slot: PluginHostSlot): void {
     if (slot.stopped || slot.ready) return;
     slot.ready = true;
+    slot.endStartupProfile?.();
     if (slot.startupTimer) {
       clearTimeout(slot.startupTimer);
       slot.startupTimer = null;
@@ -1257,6 +1289,7 @@ export class PluginRuntimeManager {
   private destroyHost(slot: PluginHostSlot): void {
     if (slot.stopped) return;
     slot.stopped = true;
+    slot.endStartupProfile?.();
     this.hosts.delete(slot.extension.id);
 
     if (slot.startupTimer) {
@@ -1281,11 +1314,7 @@ export class PluginRuntimeManager {
   private hasCapability(
     slot: PluginHostSlot,
     kind:
-      | 'storage:own'
-      | 'settings:own'
-      | 'notifications:show'
-      | 'system:metrics'
-      | 'system:processes',
+      'storage:own' | 'settings:own' | 'notifications:show' | 'system:metrics' | 'system:processes',
   ): boolean {
     return slot.manifest.capabilities.some((capability) => capability.kind === kind);
   }

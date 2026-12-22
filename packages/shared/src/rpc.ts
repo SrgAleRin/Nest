@@ -883,7 +883,10 @@ export const rpcMethods = {
   },
   'sessions.stop': { params: z.object({ sessionId: id }), result: z.void() },
   'sessions.close': { params: z.object({ sessionId: id }), result: z.void() },
-  'sessions.resume': { params: z.object({ sessionId: id }), result: SessionSchema },
+  'sessions.resume': {
+    params: z.object({ sessionId: id, auto: z.boolean().optional() }),
+    result: SessionSchema,
+  },
   /**
    * Renames one tab. The title is the user's own, so discovery never replaces
    * it afterwards; `updated_at` is left alone and the workspace keeps its place

@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { subscribe, type AsyncSubscription } from '@parcel/watcher';
 import { gitDir } from '@nest/core';
@@ -103,6 +103,15 @@ const SHARED_GIT_DIR_ROOTS = new Set([
   'shallow',
   'commondir',
 ]);
+
+/**
+ * Backend passed on every `subscribe()`. `@parcel/watcher` treats `default` as
+ * "probe for Watchman", and on Windows that probe is a blocking `popen` inside
+ * the native addon: it ran on every subscribe and froze the main process for
+ * seconds per task and per project at startup. Naming the Windows backend skips
+ * the probe; macOS defaults to FSEvents and Linux keeps the default.
+ */
+const SUBSCRIBE_BACKEND = process.platform === 'win32' ? ({ backend: 'windows' } as const) : {};
 
 /** `C:/repo/.git` style paths start with a drive letter, POSIX ones with `/`. */
 function isAbsolutePath(path: string): boolean {
@@ -225,6 +234,12 @@ export interface WorkspaceWatcherOptions {
   largeBurstThreshold?: number;
   /** Upper bound on one native subscribe or unsubscribe call. */
   nativeCallTimeoutMs?: number;
+  /**
+   * Delay between consecutive native `subscribe()` calls in one `sync` batch.
+   * `0` subscribes back to back; a positive value lets the event loop serve
+   * IPC and window paint between watches during startup.
+   */
+  subscribeYieldMs?: number;
 }
 
 /**
@@ -249,6 +264,14 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | und
         reject(error);
       },
     );
+  });
+}
+
+/** Resolves after `ms` without keeping the process alive on its own. */
+function sleepUnref(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
   });
 }
 
@@ -291,6 +314,7 @@ export class WorkspaceWatcher {
   private readonly largeBurstDebounceMs: number;
   private readonly largeBurstThreshold: number;
   private readonly nativeCallTimeoutMs: number;
+  private readonly subscribeYieldMs: number;
   private pending: Promise<void> = Promise.resolve();
   private closed = false;
 
@@ -302,11 +326,12 @@ export class WorkspaceWatcher {
     this.largeBurstDebounceMs = options.largeBurstDebounceMs ?? LARGE_BURST_DEBOUNCE_MS;
     this.largeBurstThreshold = options.largeBurstThreshold ?? LARGE_BURST_EVENTS;
     this.nativeCallTimeoutMs = options.nativeCallTimeoutMs ?? NATIVE_CALL_TIMEOUT_MS;
+    this.subscribeYieldMs = options.subscribeYieldMs ?? 0;
   }
 
   /** Reconciles the watched set with the current tasks; safe to call often. */
-  sync(tasks: Task[]): Promise<void> {
-    this.pending = this.pending.then(() => this.reconcile(tasks)).catch(() => {});
+  sync(tasks: Task[], options?: { priorityTaskId?: string | null }): Promise<void> {
+    this.pending = this.pending.then(() => this.reconcile(tasks, options)).catch(() => {});
     return this.pending;
   }
 
@@ -373,7 +398,10 @@ export class WorkspaceWatcher {
     await Promise.all(targets.map((target) => this.unsubscribe(target.subscription)));
   }
 
-  private async reconcile(allTasks: Task[]): Promise<void> {
+  private async reconcile(
+    allTasks: Task[],
+    options?: { priorityTaskId?: string | null },
+  ): Promise<void> {
     if (this.closed) return;
 
     // A task being removed is invisible here: no workspace watch is created for
@@ -459,7 +487,26 @@ export class WorkspaceWatcher {
       await this.unsubscribe(target.subscription);
     }
 
-    for (const [key, target] of desired) {
+    let entries = [...desired];
+    const priorityTaskId = options?.priorityTaskId;
+    if (priorityTaskId && entries.length > 1) {
+      const priorityProjectId = tasks.find((task) => task.id === priorityTaskId)?.projectId;
+      const priorityKey = `workspace:${priorityTaskId}`;
+      const priorityGitKey = priorityProjectId ? `git:${priorityProjectId}` : null;
+      const rank = (key: string): number => {
+        if (key === priorityKey) return 0;
+        if (priorityGitKey && key === priorityGitKey) return 1;
+        return 2;
+      };
+      // Array sort is stable, so unrelated targets keep their insertion order.
+      entries = entries.sort(([a], [b]) => rank(a) - rank(b));
+    }
+
+    for (let index = 0; index < entries.length; index += 1) {
+      if (index > 0 && this.subscribeYieldMs > 0 && !this.closed) {
+        await sleepUnref(this.subscribeYieldMs);
+      }
+      const [key, target] = entries[index]!;
       if (this.closed) return;
       const isGitDir = key.startsWith('git:');
       const entry: Target = {
@@ -490,7 +537,7 @@ export class WorkspaceWatcher {
             }
             for (const [taskId, count] of counts) this.schedule(taskId, count);
           },
-          { ignore: isGitDir ? GIT_DIR_IGNORE : WORKSPACE_IGNORE },
+          { ...SUBSCRIBE_BACKEND, ignore: isGitDir ? GIT_DIR_IGNORE : WORKSPACE_IGNORE },
         );
         const settled = await withTimeout(subscribing, this.nativeCallTimeoutMs);
         if (!settled) {
@@ -543,8 +590,25 @@ export class WorkspaceWatcher {
   private gitDirFor(repoPath: string): Promise<string | null> {
     const cached = this.gitDirs.get(repoPath);
     if (cached) return cached;
-    const resolved = gitDir(repoPath);
+    const resolved = this.resolveGitDir(repoPath);
     this.gitDirs.set(repoPath, resolved);
     return resolved;
+  }
+
+  /**
+   * A standard checkout keeps its git dir in a `.git` directory, so `lstat`
+   * avoids spawning `git rev-parse` on every project at startup. Linked
+   * worktrees and submodules have a `.git` file, symlinks must keep git's own
+   * resolution, and anything else falls back to git as before.
+   */
+  private async resolveGitDir(repoPath: string): Promise<string | null> {
+    const dotGit = path.join(repoPath, '.git');
+    try {
+      const info = await lstat(dotGit);
+      if (info.isDirectory() && !info.isSymbolicLink()) return dotGit;
+    } catch {
+      // Missing or unreadable `.git`: let git resolve it or report null.
+    }
+    return gitDir(repoPath);
   }
 }

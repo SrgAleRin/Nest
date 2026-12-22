@@ -1,6 +1,6 @@
-import type { Project, Task } from '@nest/shared';
+import type { Project, ProjectBaseCheck, Task } from '@nest/shared';
 import { describe, expect, it } from 'vitest';
-import { projectBaseCheckKey } from './useProjectBaseChecks';
+import { projectBaseCheckKey, runProjectBaseChecks } from './useProjectBaseChecks';
 
 /**
  * The key decides when the sidebar re-reads `projects.baseCheck`. It runs
@@ -99,5 +99,80 @@ describe('projectBaseCheckKey', () => {
     const a = checkout({ id: 'checkout-a', projectId: 'project-1', branch: 'main' });
     const b = checkout({ id: 'checkout-b', projectId: 'project-2', branch: 'develop' });
     expect(projectBaseCheckKey([project()], [a, b])).toBe(projectBaseCheckKey([project()], [b, a]));
+  });
+});
+
+function check(patch: Partial<ProjectBaseCheck> = {}): ProjectBaseCheck {
+  return {
+    defaultBaseRef: 'origin/main',
+    mainBranch: 'main',
+    mismatchedBranches: [],
+    matches: true,
+    ...patch,
+  };
+}
+
+describe('runProjectBaseChecks', () => {
+  it('caps concurrency and still checks every project', async () => {
+    const ids = ['project-1', 'project-2', 'project-3', 'project-4', 'project-5'];
+    let active = 0;
+    let peak = 0;
+    const started: string[] = [];
+    const results = await runProjectBaseChecks(
+      ids,
+      async (projectId) => {
+        started.push(projectId);
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active -= 1;
+        return check();
+      },
+      { concurrency: 2 },
+    );
+    expect(peak).toBe(2);
+    expect(started).toHaveLength(5);
+    expect(Object.keys(results).sort()).toEqual([...ids].sort());
+  });
+
+  it('checks the priority project before the rest', async () => {
+    const started: string[] = [];
+    await runProjectBaseChecks(
+      ['a', 'b', 'c'],
+      async (projectId) => {
+        started.push(projectId);
+        return check();
+      },
+      { concurrency: 1, priorityProjectId: 'c' },
+    );
+    expect(started).toEqual(['c', 'a', 'b']);
+  });
+
+  it('omits failed projects without aborting the rest', async () => {
+    const results = await runProjectBaseChecks(
+      ['a', 'b', 'c'],
+      async (projectId) => {
+        if (projectId === 'b') throw new Error('git failed');
+        return check();
+      },
+      { concurrency: 2 },
+    );
+    expect(Object.keys(results).sort()).toEqual(['a', 'c']);
+  });
+
+  it('stops starting new projects once cancelled', async () => {
+    let cancelled = false;
+    const started: string[] = [];
+    const results = await runProjectBaseChecks(
+      ['a', 'b', 'c', 'd'],
+      async (projectId) => {
+        started.push(projectId);
+        if (started.length === 1) cancelled = true;
+        return check();
+      },
+      { concurrency: 1, isCancelled: () => cancelled },
+    );
+    expect(started).toEqual(['a']);
+    expect(Object.keys(results)).toEqual(['a']);
   });
 });

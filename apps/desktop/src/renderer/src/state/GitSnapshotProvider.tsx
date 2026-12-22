@@ -6,7 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import type { GitSnapshot, GitSnapshotStore, GitTaskMemory } from './gitSnapshot';
+import type { GitRetainOptions, GitSnapshot, GitSnapshotStore, GitTaskMemory } from './gitSnapshot';
 
 const GitSnapshotContext = createContext<GitSnapshotStore | null>(null);
 
@@ -43,6 +43,7 @@ export function useGitSnapshotStore(): GitSnapshotStore {
 export function useGitSnapshotFor(
   store: GitSnapshotStore,
   taskId: string | null,
+  options?: GitRetainOptions,
 ): GitSnapshot | null {
   const subscribe = useMemo(
     () => (listener: () => void) =>
@@ -52,17 +53,22 @@ export function useGitSnapshotFor(
   const snapshot = useSyncExternalStore(subscribe, () =>
     taskId ? store.getTask(taskId) : null,
   );
+  const counts = options?.counts === true;
   useEffect(() => {
     if (!taskId) return;
-    store.retain(taskId);
-    return () => store.release(taskId);
-  }, [store, taskId]);
+    const retainOptions = counts ? { counts: true } : undefined;
+    store.retain(taskId, retainOptions);
+    return () => store.release(taskId, retainOptions);
+  }, [store, taskId, counts]);
   return snapshot;
 }
 
 /** The same read for a component under `GitSnapshotProvider`. */
-export function useGitSnapshot(taskId: string | null): GitSnapshot | null {
-  return useGitSnapshotFor(useGitSnapshotStore(), taskId);
+export function useGitSnapshot(
+  taskId: string | null,
+  options?: GitRetainOptions,
+): GitSnapshot | null {
+  return useGitSnapshotFor(useGitSnapshotStore(), taskId, options);
 }
 
 /**

@@ -1,12 +1,12 @@
 import type { DiffHunk } from '@nest/shared';
-import { createHighlighterCore, type HighlighterCore, type ThemedToken } from 'shiki/core';
-import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
+import type { HighlighterCore, ThemedToken } from 'shiki/core';
 
 /**
  * Syntax highlighting for the diff viewer. Only the grammars for file types
  * that actually show up are loaded, each through its own dynamic import, and
  * the highlighter uses Shiki's JavaScript regex engine so no WASM is needed in
- * the renderer.
+ * the renderer. The engine and the theme are imported dynamically as well, so
+ * nothing of Shiki is part of the renderer's startup bundle.
  */
 const GRAMMARS = {
   typescript: () => import('@shikijs/langs/typescript'),
@@ -106,7 +106,13 @@ let highlighterPromise: Promise<HighlighterHandle> | null = null;
 function getHighlighter(): Promise<HighlighterHandle> {
   if (!highlighterPromise) {
     highlighterPromise = (async () => {
-      const theme = await import('@shikijs/themes/vitesse-dark');
+      const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, theme] = await Promise.all(
+        [
+          import('shiki/core'),
+          import('shiki/engine/javascript'),
+          import('@shikijs/themes/vitesse-dark'),
+        ],
+      );
       const highlighter = await createHighlighterCore({
         themes: [theme.default],
         langs: [],

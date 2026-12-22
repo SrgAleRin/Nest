@@ -204,17 +204,35 @@ test('runs the fake harness, persists scrollback and recovers after restart', as
   page = await app.firstWindow();
   await page.waitForSelector('.app', { timeout: 60_000 });
 
-  // Sessions that were live at shutdown resume automatically, in the same tab.
+  // Sessions that were live at shutdown resume lazily once the renderer
+  // selects their tab, so the active tab becomes live shortly after startup.
+  const initialAfter = await page.evaluate(async () => {
+    const list = await window.nest!.invoke('sessions.list', {});
+    if (!list.ok) throw new Error(list.error.message);
+    return list.data;
+  });
+  expect(initialAfter).toHaveLength(1);
+  await expect(page.locator('.terminal-tab')).toHaveCount(1);
+  await expect
+    .poll(
+      async () => {
+        const list = await page.evaluate(async () => {
+          const result = await window.nest!.invoke('sessions.list', {});
+          if (!result.ok) throw new Error(result.error.message);
+          return result.data;
+        });
+        return list[0]?.status ?? '';
+      },
+      { timeout: 30_000 },
+    )
+    .toMatch(/^(running|idle)$/);
   const after = await page.evaluate(async () => {
     const list = await window.nest!.invoke('sessions.list', {});
     if (!list.ok) throw new Error(list.error.message);
     return list.data;
   });
-  expect(after).toHaveLength(1);
-  expect(['running', 'idle']).toContain(after[0]?.status ?? '');
   expect(after[0]?.harnessSessionId).toBe(harnessSessionId);
   expect(after[0]?.resumeMode).toBe('exact');
-  await expect(page.locator('.terminal-tab')).toHaveCount(1);
 
   // Previous output is kept in scrollback above the resumed PTY's fresh screen.
   const restored = await page.evaluate(async () => {

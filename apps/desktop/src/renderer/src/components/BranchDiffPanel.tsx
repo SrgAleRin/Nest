@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useMemo,
@@ -59,7 +61,6 @@ import type { BranchDiffTarget, FilePreviewTarget } from '../state/centerTabs';
 import { basename, diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
 import { AskAgentDialog } from './AskAgentDialog';
 import { CompareRefPicker } from './CompareRefPicker';
-import { CodeMirrorDiffEditor } from './CodeMirrorDiffEditor';
 import type {
   CodeMirrorDiffChunksInfo,
   CodeMirrorDiffHandle,
@@ -78,6 +79,14 @@ import {
   WhitespaceIcon,
 } from './Icons';
 import { useAskAgent } from './useAskAgent';
+
+// The CodeMirror editor lives in its own chunk, so this panel does not pull
+// `@codemirror/*` into the startup bundle.
+const CodeMirrorDiffEditor = lazy(() =>
+  import('./CodeMirrorDiffEditor').then((module) => ({
+    default: module.CodeMirrorDiffEditor,
+  })),
+);
 
 /**
  * The `Branch Diff` tab: every changed file of the branch on the left, the
@@ -1108,27 +1117,29 @@ export function BranchDiffView({
     }
     return (
       <div className="branch-diff-editor">
-        <CodeMirrorDiffEditor
-          client={client}
-          taskId={taskId}
-          path={selectedFile.path}
-          oldPath={selectedFile.oldPath}
-          mode="base"
-          refreshKey={refreshKey}
-          externalSnapshot={snapshot}
-          hideBar
-          wordWrap={wordWrap}
-          showWhitespace={showWhitespace}
-          collapseUnchanged
-          editorHandleRef={editorHandleRef}
-          onChunksChange={onChunksChange}
-          onSelectionChange={onSelectionChange}
-          onOpenAtLine={
-            onOpenFile !== undefined && selectedFile.status !== 'deleted'
-              ? (lineNumber) => openFileAt(lineNumber)
-              : undefined
-          }
-        />
+        <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
+          <CodeMirrorDiffEditor
+            client={client}
+            taskId={taskId}
+            path={selectedFile.path}
+            oldPath={selectedFile.oldPath}
+            mode="base"
+            refreshKey={refreshKey}
+            externalSnapshot={snapshot}
+            hideBar
+            wordWrap={wordWrap}
+            showWhitespace={showWhitespace}
+            collapseUnchanged
+            editorHandleRef={editorHandleRef}
+            onChunksChange={onChunksChange}
+            onSelectionChange={onSelectionChange}
+            onOpenAtLine={
+              onOpenFile !== undefined && selectedFile.status !== 'deleted'
+                ? (lineNumber) => openFileAt(lineNumber)
+                : undefined
+            }
+          />
+        </Suspense>
         <BranchDiffOverview
           marks={chunksInfo.marks}
           onJump={(line) => editorHandleRef.current?.scrollToLine(line)}

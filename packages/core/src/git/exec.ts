@@ -2,11 +2,110 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { NestError } from '../errors.js';
+import { recordStartupSpawn } from '../startup-profile.js';
 
 const execFileAsync = promisify(execFile);
 
 /** Default stdout cap of a git command, in bytes. */
 const DEFAULT_MAX_BUFFER = 64 * 1024 * 1024;
+
+/** How many background (read-only) git commands may run at once. */
+export const DEFAULT_BACKGROUND_GIT_CONCURRENCY = 3;
+
+/** How many git commands of any priority may run at once. */
+export const DEFAULT_TOTAL_GIT_CONCURRENCY = 6;
+
+export type GitPriority = 'foreground' | 'background';
+
+export interface GitConcurrencyLimiter {
+  run<T>(priority: GitPriority, task: () => Promise<T>): Promise<T>;
+  activeCount(): number;
+  pendingCount(): number;
+}
+
+interface QueuedGitTask {
+  start: () => void;
+}
+
+/**
+ * Two-tier limiter: background read-only polls may not fill every slot, and a
+ * foreground user action always jumps ahead of queued background work.
+ */
+export function createGitConcurrencyLimiter(limits?: {
+  background?: number;
+  total?: number;
+}): GitConcurrencyLimiter {
+  const backgroundLimit = Math.max(
+    1,
+    Math.floor(limits?.background ?? DEFAULT_BACKGROUND_GIT_CONCURRENCY),
+  );
+  const totalLimit = Math.max(
+    backgroundLimit,
+    Math.floor(limits?.total ?? DEFAULT_TOTAL_GIT_CONCURRENCY),
+  );
+  const foregroundQueue: QueuedGitTask[] = [];
+  const backgroundQueue: QueuedGitTask[] = [];
+  let active = 0;
+
+  const pump = (): void => {
+    while (active < totalLimit && foregroundQueue.length > 0) {
+      const next = foregroundQueue.shift();
+      if (next === undefined) break;
+      active += 1;
+      next.start();
+    }
+    while (active < backgroundLimit && backgroundQueue.length > 0) {
+      const next = backgroundQueue.shift();
+      if (next === undefined) break;
+      active += 1;
+      next.start();
+    }
+  };
+
+  const run = <T>(priority: GitPriority, task: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const start = (): void => {
+        const release = (): void => {
+          active -= 1;
+          pump();
+        };
+        let outcome: Promise<T>;
+        try {
+          outcome = Promise.resolve(task());
+        } catch (error) {
+          release();
+          reject(error);
+          return;
+        }
+        outcome.then(
+          (value) => {
+            release();
+            resolve(value);
+          },
+          (error: unknown) => {
+            release();
+            reject(error);
+          },
+        );
+      };
+      const queue = priority === 'foreground' ? foregroundQueue : backgroundQueue;
+      queue.push({ start });
+      pump();
+    });
+
+  return {
+    run,
+    activeCount: () => active,
+    pendingCount: () => foregroundQueue.length + backgroundQueue.length,
+  };
+}
+
+let gitLimiter = createGitConcurrencyLimiter();
+
+/** Replaces the module limiter. Calling with `undefined` restores defaults. */
+export function setGitConcurrencyLimits(limits?: { background?: number; total?: number }): void {
+  gitLimiter = createGitConcurrencyLimiter(limits);
+}
 
 export interface GitResult {
   stdout: string;
@@ -37,6 +136,11 @@ export interface GitOptions {
    * {@link DEFAULT_MAX_BUFFER}.
    */
   maxBuffer?: number;
+  /**
+   * Scheduling tier for the shared git limiter. Defaults to `background` for
+   * read-only commands (`noOptionalLocks`) and `foreground` otherwise.
+   */
+  priority?: GitPriority;
 }
 
 /**
@@ -87,25 +191,32 @@ export async function git(
 ): Promise<GitResult> {
   assertWorkspace(cwd);
   const fullArgs = options.noOptionalLocks ? ['--no-optional-locks', ...args] : args;
-  try {
-    const process = execFileAsync('git', fullArgs, {
-      cwd,
-      encoding: 'utf8',
-      maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
-      windowsHide: true,
-      ...(options.timeout ? { timeout: options.timeout } : {}),
-      ...(options.env ? { env: options.env } : {}),
-    });
-    if (options.input !== undefined && process.child.stdin) {
-      // Git can reject a patch before it finishes reading stdin.
-      process.child.stdin.on('error', () => {});
-      process.child.stdin.end(options.input);
+  const priority: GitPriority =
+    options.priority ?? (options.noOptionalLocks ? 'background' : 'foreground');
+  return gitLimiter.run(priority, async () => {
+    const endProfile = recordStartupSpawn('git', args[0] ?? 'git');
+    try {
+      const process = execFileAsync('git', fullArgs, {
+        cwd,
+        encoding: 'utf8',
+        maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
+        windowsHide: true,
+        ...(options.timeout ? { timeout: options.timeout } : {}),
+        ...(options.env ? { env: options.env } : {}),
+      });
+      if (options.input !== undefined && process.child.stdin) {
+        // Git can reject a patch before it finishes reading stdin.
+        process.child.stdin.on('error', () => {});
+        process.child.stdin.end(options.input);
+      }
+      const { stdout, stderr } = await process;
+      return { stdout, stderr };
+    } catch (error) {
+      throw toGitError(fullArgs, error, options.timeout);
+    } finally {
+      endProfile();
     }
-    const { stdout, stderr } = await process;
-    return { stdout, stderr };
-  } catch (error) {
-    throw toGitError(fullArgs, error, options.timeout);
-  }
+  });
 }
 
 /**
@@ -136,24 +247,31 @@ export async function gitBuffer(
 ): Promise<Buffer> {
   assertWorkspace(cwd);
   const fullArgs = options.noOptionalLocks ? ['--no-optional-locks', ...args] : args;
-  try {
-    const process = execFileAsync('git', fullArgs, {
-      cwd,
-      encoding: 'buffer',
-      maxBuffer: 64 * 1024 * 1024,
-      windowsHide: true,
-      ...(options.timeout ? { timeout: options.timeout } : {}),
-    });
-    if (options.input !== undefined && process.child.stdin) {
-      // Git can reject a request before it finishes reading stdin.
-      process.child.stdin.on('error', () => {});
-      process.child.stdin.end(options.input);
+  const priority: GitPriority =
+    options.priority ?? (options.noOptionalLocks ? 'background' : 'foreground');
+  return gitLimiter.run(priority, async () => {
+    const endProfile = recordStartupSpawn('git', args[0] ?? 'git');
+    try {
+      const process = execFileAsync('git', fullArgs, {
+        cwd,
+        encoding: 'buffer',
+        maxBuffer: 64 * 1024 * 1024,
+        windowsHide: true,
+        ...(options.timeout ? { timeout: options.timeout } : {}),
+      });
+      if (options.input !== undefined && process.child.stdin) {
+        // Git can reject a request before it finishes reading stdin.
+        process.child.stdin.on('error', () => {});
+        process.child.stdin.end(options.input);
+      }
+      const result = (await process) as unknown as { stdout: Buffer };
+      return result.stdout;
+    } catch (error) {
+      throw toGitError(fullArgs, error, options.timeout);
+    } finally {
+      endProfile();
     }
-    const result = (await process) as unknown as { stdout: Buffer };
-    return result.stdout;
-  } catch (error) {
-    throw toGitError(fullArgs, error, options.timeout);
-  }
+  });
 }
 
 /** {@link gitBuffer} for a read-only command that must not take the index lock. */

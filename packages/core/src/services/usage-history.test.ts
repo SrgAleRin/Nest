@@ -3,7 +3,11 @@ import { UsageHistorySchema } from '@nest/shared';
 import type { UsageSourceId } from '@nest/shared';
 import { migrate, openDatabase, type Db } from '../db/database.js';
 import { migrations } from '../db/migrations.js';
-import { UsageHistoryService } from './usage-history.js';
+import {
+  DEFAULT_USAGE_HISTORY_CONTINUE_DELAY_MS,
+  DEFAULT_USAGE_HISTORY_INITIAL_DELAY_MS,
+  UsageHistoryService,
+} from './usage-history.js';
 import type { UsageSlice, UsageSource, UsageSourceOptions } from './usage-history-types.js';
 
 interface FakeFile {
@@ -779,6 +783,128 @@ describe('UsageHistoryService', () => {
       service.close();
       await vi.advanceTimersByTimeAsync(60 * 60 * 1_000);
       expect(discover).not.toHaveBeenCalled();
+    } finally {
+      service.close();
+      db.close();
+    }
+  });
+
+  it('waits the default 25 seconds before the first background scan', async () => {
+    vi.useFakeTimers();
+    const db = openMemoryDb();
+    const now = new Date(2026, 5, 15, 12, 0, 0);
+    const discover = vi.fn(async () => []);
+    const source: UsageSource = {
+      id: 'codex',
+      discover,
+      parse: async () => ({ slices: [] }),
+    };
+    const service = new UsageHistoryService(db, {
+      ...makeOptions(() => now),
+      sources: [source],
+    });
+
+    try {
+      expect(DEFAULT_USAGE_HISTORY_INITIAL_DELAY_MS).toBe(25_000);
+      service.start();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(discover).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(discover).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(discover).toHaveBeenCalledTimes(1);
+    } finally {
+      service.close();
+      db.close();
+    }
+  });
+
+  it('continues background passes until pending reaches zero and stops on close', async () => {
+    vi.useFakeTimers();
+    const db = openMemoryDb();
+    const now = new Date(2026, 5, 15, 12, 0, 0);
+    const files = new Map<string, FakeFile>();
+    for (let index = 0; index < 3; index += 1) {
+      files.set(`/sessions/${String(index).padStart(2, '0')}.jsonl`, {
+        size: 10 + index,
+        mtimeMs: 100 + index,
+        slices: [makeSlice({ day: '2026-06-15', inputTokens: 1 })],
+      });
+    }
+    const fake = createFakeSource('codex', files);
+    const discover = vi.spyOn(fake.source, 'discover');
+    const service = new UsageHistoryService(db, {
+      ...makeOptions(() => now),
+      sources: [fake.source],
+      initialDelayMs: 1_000,
+      intervalMs: 60 * 60_000,
+      batchSize: 1,
+      backgroundBudgetMs: 0,
+      continueDelayMs: DEFAULT_USAGE_HISTORY_CONTINUE_DELAY_MS,
+    });
+
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fake.totalParses()).toBe(1);
+      expect(service.query({ from: '2026-06-01', to: '2026-06-30' }).indexing).toBe(true);
+
+      // Nothing happens before the continue delay elapses.
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(fake.totalParses()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.totalParses()).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(DEFAULT_USAGE_HISTORY_CONTINUE_DELAY_MS);
+      expect(fake.totalParses()).toBe(3);
+
+      const history = service.query({ from: '2026-06-01', to: '2026-06-30' });
+      expect(history.indexing).toBe(false);
+      expect(history.scannedAt).toBe(now.toISOString());
+
+      // Complete: no further background pass is scheduled.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(discover).toHaveBeenCalledTimes(3);
+    } finally {
+      service.close();
+      db.close();
+    }
+  });
+
+  it('cancels a pending continue timer on close', async () => {
+    vi.useFakeTimers();
+    const db = openMemoryDb();
+    const now = new Date(2026, 5, 15, 12, 0, 0);
+    const files = new Map<string, FakeFile>();
+    for (let index = 0; index < 4; index += 1) {
+      files.set(`/sessions/${String(index).padStart(2, '0')}.jsonl`, {
+        size: 10 + index,
+        mtimeMs: 100 + index,
+        slices: [makeSlice({ day: '2026-06-15', inputTokens: 1 })],
+      });
+    }
+    const fake = createFakeSource('codex', files);
+    const discover = vi.spyOn(fake.source, 'discover');
+    const service = new UsageHistoryService(db, {
+      ...makeOptions(() => now),
+      sources: [fake.source],
+      initialDelayMs: 1_000,
+      intervalMs: 60 * 60_000,
+      batchSize: 1,
+      backgroundBudgetMs: 0,
+      continueDelayMs: DEFAULT_USAGE_HISTORY_CONTINUE_DELAY_MS,
+    });
+
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fake.totalParses()).toBe(1);
+
+      service.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(discover).toHaveBeenCalledTimes(1);
+      expect(fake.totalParses()).toBe(1);
     } finally {
       service.close();
       db.close();

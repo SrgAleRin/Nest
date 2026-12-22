@@ -37,6 +37,12 @@ export interface CoreOptions {
   customCommand?: string;
   /** Test seams: PTY factory and crash-snapshot tuning. */
   sessions?: SessionServiceOptions;
+  /**
+   * `true` (default) eagerly resumes `resume_on_start` rows inside
+   * `createCore()`. `false` defers resume until the user or UI opens a tab
+   * (lazy resume), so startup does not spawn every previous session at once.
+   */
+  autoResumeSessions?: boolean;
   /** Test seams for the usage monitor: cache TTL, clock, fetch and exec. */
   usage?: UsageServiceOptions;
   onEvent?: (event: NestEvent) => void;
@@ -95,7 +101,7 @@ export function createCore(options: CoreOptions): Core {
   const discovery = new HarnessDiscovery();
   const sessions = new SessionService(db, tasks, harnesses, discovery, emit, options.sessions);
   sessions.recoverStale();
-  sessions.resumePending();
+  if (options.autoResumeSessions !== false) sessions.resumePending();
   const comments = new CommentsService(db, tasks, sessions, git);
   const extensions = new ExtensionService({
     db,
@@ -210,6 +216,26 @@ export type {
   SystemProcessesSample,
 } from './services/systemProcesses.js';
 export { parseUnifiedDiff, buildUntrackedDiff } from './git/diff.js';
-export { gitDir } from './git/exec.js';
+export {
+  DEFAULT_BACKGROUND_GIT_CONCURRENCY,
+  DEFAULT_TOTAL_GIT_CONCURRENCY,
+  createGitConcurrencyLimiter,
+  gitDir,
+  setGitConcurrencyLimits,
+} from './git/exec.js';
+export type { GitConcurrencyLimiter, GitPriority } from './git/exec.js';
+export {
+  getStartupProfileSummary,
+  isStartupProfileEnabled,
+  markStartupPhase,
+  recordStartupSpawn,
+  resetStartupProfile,
+} from './startup-profile.js';
+export type {
+  StartupPhaseMark,
+  StartupProfileSummary,
+  StartupSpawnKind,
+  StartupSpawnStats,
+} from './startup-profile.js';
 export { detectOperation } from './git/conflicts.js';
 export type { ConflictOperationInfo } from './git/conflicts.js';

@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useRef,
@@ -14,13 +16,28 @@ import type {
   Session,
   Task,
 } from '@nest/shared';
-import { ComparePanel } from './ComparePanel';
-import { BranchesPanel } from './BranchesPanel';
-import { FilesPanel } from './FilesPanel';
-import { HarnessHistory } from './HarnessHistory';
-import { PluginPanelView } from './PluginPanelView';
-import { SessionsPanel } from './SessionsPanel';
 import { SourceControlPanel } from './SourceControlPanel';
+
+// Source Control is the default open tab and stays eager; every other view is
+// rendered only when its tab is selected, so it lives in its own chunk.
+const ComparePanel = lazy(() =>
+  import('./ComparePanel').then((module) => ({ default: module.ComparePanel })),
+);
+const BranchesPanel = lazy(() =>
+  import('./BranchesPanel').then((module) => ({ default: module.BranchesPanel })),
+);
+const FilesPanel = lazy(() =>
+  import('./FilesPanel').then((module) => ({ default: module.FilesPanel })),
+);
+const SessionsPanel = lazy(() =>
+  import('./SessionsPanel').then((module) => ({ default: module.SessionsPanel })),
+);
+const HarnessHistory = lazy(() =>
+  import('./HarnessHistory').then((module) => ({ default: module.HarnessHistory })),
+);
+const PluginPanelView = lazy(() =>
+  import('./PluginPanelView').then((module) => ({ default: module.PluginPanelView })),
+);
 import { ChevronIcon, FolderIcon, PluginIcon, SourceControlIcon, TerminalIcon } from './Icons';
 import type {
   CompareDiffTarget,
@@ -409,86 +426,98 @@ export function RightPanel(props: RightPanelProps) {
         ) : null}
 
         {section === 'files' ? (
-          <FilesPanel
-            key={`${taskId ?? 'none'}:files`}
-            client={props.client}
-            task={props.task}
-            refreshKey={props.refreshKey}
-            activeFile={props.activeFile ?? null}
-            onOpenFile={props.onOpenFile}
-            onNotify={props.onNotify}
-          />
+          <Suspense fallback={null}>
+            <FilesPanel
+              key={`${taskId ?? 'none'}:files`}
+              client={props.client}
+              task={props.task}
+              refreshKey={props.refreshKey}
+              activeFile={props.activeFile ?? null}
+              onOpenFile={props.onOpenFile}
+              onNotify={props.onNotify}
+            />
+          </Suspense>
         ) : null}
 
         {section === 'sessions' ? (
-          <SessionsPanel
-            hasTask={props.task !== null}
-            history={
-              taskId ? (
-                <HarnessHistory
-                  key={taskId}
-                  taskId={taskId}
-                  client={props.client}
-                  harnesses={props.harnesses}
-                  busy={props.sessionBusy}
-                  onOpen={props.onOpenConversation}
-                />
-              ) : null
-            }
-          />
+          <Suspense fallback={null}>
+            <SessionsPanel
+              hasTask={props.task !== null}
+              history={
+                taskId ? (
+                  <Suspense fallback={null}>
+                    <HarnessHistory
+                      key={taskId}
+                      taskId={taskId}
+                      client={props.client}
+                      harnesses={props.harnesses}
+                      busy={props.sessionBusy}
+                      onOpen={props.onOpenConversation}
+                    />
+                  </Suspense>
+                ) : null
+              }
+            />
+          </Suspense>
         ) : null}
 
         {subview === 'compare' ? (
-          <ComparePanel
-            key={`${taskId ?? 'none'}:compare`}
-            client={props.client}
-            task={props.task}
-            refreshKey={props.refreshKey}
-            onOpenCommit={(hash) => props.onOpenGraph({ commitHash: hash })}
-            onOpenDiff={props.onOpenCompareDiff}
-            onNotify={props.onNotify}
-          />
+          <Suspense fallback={null}>
+            <ComparePanel
+              key={`${taskId ?? 'none'}:compare`}
+              client={props.client}
+              task={props.task}
+              refreshKey={props.refreshKey}
+              onOpenCommit={(hash) => props.onOpenGraph({ commitHash: hash })}
+              onOpenDiff={props.onOpenCompareDiff}
+              onNotify={props.onNotify}
+            />
+          </Suspense>
         ) : null}
 
         {subview === 'branches' ? (
-          <BranchesPanel
-            key={`${taskId ?? 'none'}:branches`}
-            client={props.client}
-            task={props.task}
-            refreshKey={props.refreshKey}
-            onChanged={props.onGitChanged}
-            onNotify={props.onNotify}
-            sessions={props.sessions}
-            selectedSessionId={props.selectedSessionId}
-            harnesses={props.harnesses}
-            newSessionDefault={props.newSessionDefault ?? 'ask'}
-            onSelectSession={props.onSelectSession}
-            onStartSession={props.onStartSession}
-            onActivateSurface={props.onActivateSurface}
-            onOpenGraph={props.onOpenGraph}
-            onOpenCompare={(base, head) => {
-              if (taskId) rightPanelActions.requestCompare(taskId, base, head);
-              setTab('compare');
-            }}
-            {...(props.onOpenConflict ? { onOpenConflict: props.onOpenConflict } : {})}
-          />
+          <Suspense fallback={null}>
+            <BranchesPanel
+              key={`${taskId ?? 'none'}:branches`}
+              client={props.client}
+              task={props.task}
+              refreshKey={props.refreshKey}
+              onChanged={props.onGitChanged}
+              onNotify={props.onNotify}
+              sessions={props.sessions}
+              selectedSessionId={props.selectedSessionId}
+              harnesses={props.harnesses}
+              newSessionDefault={props.newSessionDefault ?? 'ask'}
+              onSelectSession={props.onSelectSession}
+              onStartSession={props.onStartSession}
+              onActivateSurface={props.onActivateSurface}
+              onOpenGraph={props.onOpenGraph}
+              onOpenCompare={(base, head) => {
+                if (taskId) rightPanelActions.requestCompare(taskId, base, head);
+                setTab('compare');
+              }}
+              {...(props.onOpenConflict ? { onOpenConflict: props.onOpenConflict } : {})}
+            />
+          </Suspense>
         ) : null}
 
         {activePlugin ? (
-          <PluginPanelView
-            key={activePlugin.fullId}
-            panel={activePlugin}
-            onRunCommand={(command, args) =>
-              props.onRunPluginCommand?.(activePlugin.extensionId, command, args)
-            }
-            onVisibleChange={(visible) =>
-              props.onPluginPanelVisibility?.(
-                activePlugin.extensionId,
-                activePlugin.panelId,
-                visible,
-              )
-            }
-          />
+          <Suspense fallback={null}>
+            <PluginPanelView
+              key={activePlugin.fullId}
+              panel={activePlugin}
+              onRunCommand={(command, args) =>
+                props.onRunPluginCommand?.(activePlugin.extensionId, command, args)
+              }
+              onVisibleChange={(visible) =>
+                props.onPluginPanelVisibility?.(
+                  activePlugin.extensionId,
+                  activePlugin.panelId,
+                  visible,
+                )
+              }
+            />
+          </Suspense>
         ) : null}
       </div>
     </aside>

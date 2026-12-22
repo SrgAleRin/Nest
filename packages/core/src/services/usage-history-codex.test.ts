@@ -234,6 +234,41 @@ describe('codexUsageSource', () => {
     expect(found[0]?.mtimeMs).toBeGreaterThan(found[1]?.mtimeMs ?? 0);
   });
 
+  it('skips YYYY/MM/DD directories older than the retention cutoff', async () => {
+    const home = makeTemp();
+    const codexHome = makeTemp();
+    const sessions = path.join(codexHome, 'sessions');
+    // `optionsFor` pins now to 2026-12-05 local, so the cutoff is ~2026-08-25.
+    writeLines(path.join(sessions, '2025', '01', '15', 'rollout-old-year.jsonl'), [
+      sessionMeta('/p'),
+    ]);
+    writeLines(path.join(sessions, '2026', '05', '20', 'rollout-old-month.jsonl'), [
+      sessionMeta('/p'),
+    ]);
+    writeLines(path.join(sessions, '2026', '08', '20', 'rollout-old-day.jsonl'), [
+      sessionMeta('/p'),
+    ]);
+    writeLines(path.join(sessions, '2026', '08', '28', 'rollout-recent-day.jsonl'), [
+      sessionMeta('/p'),
+    ]);
+    writeLines(path.join(sessions, '2026', '12', '01', 'rollout-recent.jsonl'), [
+      sessionMeta('/p'),
+    ]);
+    writeLines(
+      path.join(sessions, 'rollout-flat.jsonl'),
+      [sessionMeta('/p')],
+      new Date(2020, 0, 1),
+    );
+
+    const found = await codexUsageSource.discover(optionsFor(home, { CODEX_HOME: codexHome }));
+
+    expect(found.map((file) => path.basename(file.path)).sort()).toEqual([
+      'rollout-flat.jsonl',
+      'rollout-recent-day.jsonl',
+      'rollout-recent.jsonl',
+    ]);
+  });
+
   it('returns an empty list when the sessions root does not exist', async () => {
     const home = makeTemp();
     const found = await codexUsageSource.discover(optionsFor(home));

@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { commandExistsInEnv } from '../src/harness/registry.js';
+import { commandExistsInEnv, HarnessRegistry } from '../src/harness/registry.js';
 
 /**
  * `list()` asks whether every harness command exists, so the lookup must not
@@ -134,6 +134,41 @@ describe('command lookup on POSIX', () => {
 
     expect(commandExistsInEnv('run', env, 'linux')).toBe(true);
     expect(commandExistsInEnv('plain', env, 'linux')).toBe(false);
+  });
+});
+
+describe('HarnessRegistry PATH index', () => {
+  it('finds commands across PATH folders and refreshes after invalidate', () => {
+    const first = binFolder({ 'Claude.EXE': '' });
+    const second = binFolder({ 'pi.CMD': '@echo off\r\n', 'copilot.EXE': null });
+    const missing = path.join(tempRoot, `missing-${(counter += 1)}`);
+    const registry = new HarnessRegistry({
+      fakeHarnessScript: path.join(tempRoot, 'fake-harness.mjs'),
+      platform: 'win32',
+      env: {
+        PATH: `"${first}";${missing};"${second}"`,
+        PATHEXT: DEFAULT_PATHEXT,
+        ComSpec: 'cmd.exe',
+      },
+      getSettings: () => ({
+        disabledHarnesses: [],
+        customCommand: '',
+        harnessArgs: {},
+        shellCommand: 'cmd.exe',
+        customShells: [],
+      }),
+    });
+
+    expect(registry.isActive('claude')).toBe(true);
+    expect(registry.isActive('pi')).toBe(true);
+    // A directory carrying the command name is not an executable.
+    expect(registry.isActive('copilot')).toBe(false);
+    expect(registry.isActive('codex')).toBe(false);
+
+    // A new command appears on PATH: picked up once the cache is dropped.
+    writeFileSync(path.join(second, 'codex.EXE'), '', 'utf8');
+    registry.invalidate();
+    expect(registry.isActive('codex')).toBe(true);
   });
 });
 

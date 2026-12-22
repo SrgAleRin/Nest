@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   FILE_ENCODING_LABELS,
   parseConflictBlocks,
@@ -8,7 +17,6 @@ import {
   type Session,
 } from '@nest/shared';
 import { ErrorState } from '@nest/ui';
-import { CodeMirrorDiffEditor } from './CodeMirrorDiffEditor';
 import { ConfirmAction } from './ConfirmAction';
 import { ConflictDelegationDialog } from './ConflictDelegationDialog';
 import type { ConfirmRequest } from '../confirm';
@@ -29,6 +37,14 @@ import {
 import { useConflictDelegation } from './useConflictDelegation';
 import type { Notify } from '../hooks/useAppBootstrap';
 import { basename, errorCode, errorMessage } from '../utils';
+
+// The CodeMirror editor lives in its own chunk, so this panel does not pull
+// `@codemirror/*` into the startup bundle.
+const CodeMirrorDiffEditor = lazy(() =>
+  import('./CodeMirrorDiffEditor').then((module) => ({
+    default: module.CodeMirrorDiffEditor,
+  })),
+);
 
 /** What the panel says about a conflict it cannot edit here. */
 const UNSUPPORTED_HINT: Record<ConflictUnsupportedReason, string> = {
@@ -831,16 +847,18 @@ export function ConflictResolvePanel({
                     ))}
                   </div>
                   <div className="conflict-review-editor">
-                    <CodeMirrorDiffEditor
-                      client={client}
-                      taskId={taskId}
-                      path={path}
-                      mode="base"
-                      refreshKey={refreshKey}
-                      externalSnapshot={reviewSnapshot}
-                      hideBar
-                      collapseUnchanged
-                    />
+                    <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
+                      <CodeMirrorDiffEditor
+                        client={client}
+                        taskId={taskId}
+                        path={path}
+                        mode="base"
+                        refreshKey={refreshKey}
+                        externalSnapshot={reviewSnapshot}
+                        hideBar
+                        collapseUnchanged
+                      />
+                    </Suspense>
                   </div>
                 </>
               ) : (

@@ -97,6 +97,16 @@ export interface GitCheckoutParams {
   from?: string;
 }
 
+/**
+ * What a `retain`/`release` pair claims on the task. `counts` folds the line
+ * counts claim (`retainCounts`) into the same holder, so the panel's first read
+ * already asks for the counted status instead of spawning a plain one and a
+ * counted upgrade in the same React commit.
+ */
+export interface GitRetainOptions {
+  counts?: boolean;
+}
+
 export interface GitSnapshotStore {
   /**
    * Every change, snapshot or memory. Kept for callers that read both; a
@@ -128,12 +138,12 @@ export interface GitSnapshotStore {
    * them is mounted, so the first `retain` reads it and catches up on a reload
    * it missed, and the later ones only raise the count.
    */
-  retain(taskId: string): void;
+  retain(taskId: string, options?: GitRetainOptions): void;
   /**
    * Drops one holder. An invalidation for a task nobody holds only marks it
    * stale; the read that shows it again refetches it.
    */
-  release(taskId: string): void;
+  release(taskId: string, options?: GitRetainOptions): void;
   /**
    * Marks one on-screen holder that needs the line counts. Only the `Source
    * Control` panel asks for them: counting reads extra numstat diffs, so the
@@ -760,12 +770,24 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       if (hadSnapshot) emitSnapshotListeners(taskId);
       if (hadMemory) emitMemoryListeners();
     },
-    retain(taskId) {
-      const holders = visible.get(taskId) ?? 0;
-      visible.set(taskId, holders + 1);
+    retain(taskId, options) {
+      const prevHolders = visible.get(taskId) ?? 0;
+      const prevCounts = countsVisible.get(taskId) ?? 0;
+      visible.set(taskId, prevHolders + 1);
+      // The counts claim is taken in the same step: the read started below
+      // already sees the holder and asks for `git.statusWithCounts` at once,
+      // so a newly selected task never spawns a plain and a counted read.
+      if (options?.counts) countsVisible.set(taskId, prevCounts + 1);
       // A second holder must not start a second read: the task is already on
       // screen, so it is loaded and caught up.
-      if (holders > 0) return;
+      if (prevHolders > 0) {
+        // Counts arriving on an already held task upgrade the read exactly as
+        // `retainCounts` does; a counted read already in flight covers it.
+        if (options?.counts && prevCounts === 0 && !hasCountedRead(taskId)) {
+          void requestStatus(taskId);
+        }
+        return;
+      }
       // Reading a task loads it, and a reload missed while it was hidden
       // happens now instead of while the panel was off screen. Revision 0
       // means no status was ever requested for it.
@@ -776,7 +798,12 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
         branches: missedBranches,
       });
     },
-    release(taskId) {
+    release(taskId, options) {
+      if (options?.counts) {
+        const countsHolders = countsVisible.get(taskId) ?? 0;
+        if (countsHolders > 1) countsVisible.set(taskId, countsHolders - 1);
+        else if (countsHolders === 1) countsVisible.delete(taskId);
+      }
       const holders = visible.get(taskId) ?? 0;
       if (holders <= 0) return;
       if (holders > 1) {

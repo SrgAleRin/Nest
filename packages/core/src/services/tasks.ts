@@ -355,9 +355,9 @@ export class TaskService {
   async syncLinkedWorktrees(): Promise<boolean> {
     const projects = this.projects.list();
     let changed = false;
-    for (let index = 0; index < projects.length; index += 4) {
+    for (let index = 0; index < projects.length; index += 2) {
       const results = await Promise.all(
-        projects.slice(index, index + 4).map((project) => this.registerLinkedWorktrees(project)),
+        projects.slice(index, index + 2).map((project) => this.registerLinkedWorktrees(project)),
       );
       changed = results.some(Boolean) || changed;
     }
@@ -378,8 +378,9 @@ export class TaskService {
       for (const worktree of linked) {
         const title = path.basename(worktree.path);
         const slug = nextTaskSlug(title, slugs);
+        const id = newId();
         insertWorktreeTask(this.db, {
-          id: newId(),
+          id,
           projectId: project.id,
           slug,
           title,
@@ -387,6 +388,7 @@ export class TaskService {
           baseRef: null,
           workspacePath: worktree.path,
         });
+        this.emit({ type: 'task:updated', task: this.get(id) });
         slugs.add(slug);
       }
       return true;

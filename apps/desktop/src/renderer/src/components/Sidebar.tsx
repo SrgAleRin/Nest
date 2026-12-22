@@ -189,9 +189,7 @@ const ROW_HEIGHT_SCALE: Record<SidebarTextSize, number> = {
 const EMPTY_SESSIONS: Session[] = [];
 
 /** Background git reads wait for the panel to settle, never for the first paint. */
-const GIT_BATCH_DELAY_MS = 250;
-/** Statuses fetched in one deferred batch. */
-const GIT_BATCH_SIZE = 8;
+const GIT_BATCH_DELAY_MS = 600;
 /**
  * How often the cards of an open list are checked again outside the watcher.
  * It catches what `git:changed` missed: a remote update, or a `git push` whose
@@ -673,28 +671,6 @@ export function Sidebar(props: SidebarProps) {
     };
   }, [hiddenMenuOpen]);
 
-  // Git facts of the list are a background nicety: only a list that actually
-  // shows them asks for statuses, and only after the first paint. The main
-  // checkout card and the merged indicator read the same snapshot.
-  useEffect(() => {
-    if (!open || archiveOpen) return;
-    if (!view.shownProperties.gitChanges) return;
-
-    const missing: string[] = [];
-    for (const item of plan.visibleItems) {
-      const slice = gitState[item.task.id]?.status;
-      if (slice?.data || slice?.loading || slice?.error) continue;
-      missing.push(item.task.id);
-      if (missing.length >= GIT_BATCH_SIZE) break;
-    }
-    if (missing.length === 0) return;
-
-    const timer = window.setTimeout(() => {
-      for (const taskId of missing) void gitStore.requestStatus(taskId);
-    }, GIT_BATCH_DELAY_MS);
-    return () => window.clearTimeout(timer);
-  }, [archiveOpen, gitState, gitStore, open, plan.visibleItems, view.shownProperties.gitChanges]);
-
   /** The cards the list shows, in list order. */
   const visibleTaskIds = useMemo(
     () => plan.visibleItems.map((item) => item.task.id),
@@ -704,6 +680,8 @@ export function Sidebar(props: SidebarProps) {
   // The listed cards are watched in the background: a watcher event for a
   // workspace the user is not looking at refreshes its counters on its own, so
   // a `git push` in a terminal of another branch shows up without a click.
+  // This runs before the initial warming effect below, so the queue already
+  // knows which cards it may read.
   useEffect(() => {
     if (!open || archiveOpen || !view.shownProperties.gitChanges) {
       gitStore.setBackgroundTasks([]);
@@ -714,6 +692,39 @@ export function Sidebar(props: SidebarProps) {
 
   // Unmounting the list drops its background watch with it.
   useEffect(() => () => gitStore.setBackgroundTasks([]), [gitStore]);
+
+  // Git facts of the list are a background nicety: only a list that actually
+  // shows them asks for statuses, and only after the first paint. The main
+  // checkout card and the merged indicator read the same snapshot. The cards
+  // queue into the store's throttled background queue instead of spawning one
+  // `git status` per card at once; the selected task is already read in the
+  // foreground by its `retain`.
+  useEffect(() => {
+    if (!open || archiveOpen) return;
+    if (!view.shownProperties.gitChanges) return;
+
+    const missing: string[] = [];
+    for (const item of plan.visibleItems) {
+      if (item.task.id === selectedTaskId) continue;
+      const slice = gitState[item.task.id]?.status;
+      if (slice?.data || slice?.loading || slice?.error) continue;
+      missing.push(item.task.id);
+    }
+    if (missing.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      gitStore.scheduleBackgroundRefresh(missing);
+    }, GIT_BATCH_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [
+    archiveOpen,
+    gitState,
+    gitStore,
+    open,
+    plan.visibleItems,
+    selectedTaskId,
+    view.shownProperties.gitChanges,
+  ]);
 
   // The slow fallback reads the newest list and snapshots through a ref, so the
   // timer survives the status answers it causes instead of restarting on each.

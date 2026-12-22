@@ -1,5 +1,7 @@
 import {
   Fragment,
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -48,7 +50,6 @@ import {
   WhitespaceIcon,
 } from './Icons';
 import { ConfirmAction } from './ConfirmAction';
-import { CodeMirrorDiffEditor } from './CodeMirrorDiffEditor';
 import { UnavailableDiffDrafts } from './UnavailableDiffDrafts';
 import type { CodeMirrorDiffChunksInfo, CodeMirrorDiffHandle } from './CodeMirrorDiffEditor';
 import { DiffPanelSkeleton } from './PanelSkeletons';
@@ -140,8 +141,17 @@ import {
   commentSendActionLabel,
   commentSentBadgeLabel,
   resetDiffComposerDrafts,
-} from '../diffEditor/commentsExtension';
+} from '../diffEditor/commentLabels';
 import '../diffTarget.css';
+
+// CodeMirror is only needed once a file is edited in place: keeping the editor
+// in its own chunk leaves `@codemirror/*` and `@lezer/*` out of the startup
+// bundle.
+const CodeMirrorDiffEditor = lazy(() =>
+  import('./CodeMirrorDiffEditor').then((module) => ({
+    default: module.CodeMirrorDiffEditor,
+  })),
+);
 
 /**
  * Highlighting a whole diff is wasted work for generated files with tens of
@@ -1867,51 +1877,54 @@ function WorkingDiffPanel({
       case 'file-editor': {
         if (request === null || editableMode === null) return null;
         return (
-          <CodeMirrorDiffEditor
-            key={row.fileKey}
-            embedded
-            client={client}
-            taskId={request.taskId}
-            path={row.file.path}
-            oldPath={row.file.oldPath}
-            mode={editableMode}
-            refreshKey={refreshKey}
-            showWhitespace={showWhitespace}
-            wordWrap={wordWrap}
-            comments={placedComments.filter(
-              (comment) =>
-                comment.scope === 'line' &&
-                comment.filePath === row.file.path &&
-                comment.placement.kind === 'inline' &&
-                comment.status === 'open',
-            )}
-            composer={
-              composer?.scope === 'line' && composer.filePath === row.file.path ? composer : null
-            }
-            commentCallbacks={{
-              activeSessionTitle: activeSession?.title ?? null,
-              busy,
-              onOpenComposer: (line, extend) => openComposerForLine(row.file, line, 'new', extend),
-              onSubmitComposer: (body) => void addComment(body),
-              onCancelComposer: () => setComposer(null),
-              onSend: (comment) => void sendComments([comment]),
-              onResolve: (comment) =>
-                void updateComment(comment, {
-                  status: comment.status === 'resolved' ? 'open' : 'resolved',
-                }),
-              onSaveEdit: (comment, body) => void updateComment(comment, { body }),
-              onDelete: (comment) => void removeComment(comment),
-            }}
-            onSaved={finishCmSave}
-            onOpenAtLine={
-              onOpenFile && row.file.status !== 'deleted'
-                ? (line) => onOpenFile({ path: row.file.path, ref: null, line })
-                : undefined
-            }
-            onUnsupported={(_code, message) =>
-              setEmbeddedUnsupported((current) => ({ ...current, [row.fileKey]: message }))
-            }
-          />
+          <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
+            <CodeMirrorDiffEditor
+              key={row.fileKey}
+              embedded
+              client={client}
+              taskId={request.taskId}
+              path={row.file.path}
+              oldPath={row.file.oldPath}
+              mode={editableMode}
+              refreshKey={refreshKey}
+              showWhitespace={showWhitespace}
+              wordWrap={wordWrap}
+              comments={placedComments.filter(
+                (comment) =>
+                  comment.scope === 'line' &&
+                  comment.filePath === row.file.path &&
+                  comment.placement.kind === 'inline' &&
+                  comment.status === 'open',
+              )}
+              composer={
+                composer?.scope === 'line' && composer.filePath === row.file.path ? composer : null
+              }
+              commentCallbacks={{
+                activeSessionTitle: activeSession?.title ?? null,
+                busy,
+                onOpenComposer: (line, extend) =>
+                  openComposerForLine(row.file, line, 'new', extend),
+                onSubmitComposer: (body) => void addComment(body),
+                onCancelComposer: () => setComposer(null),
+                onSend: (comment) => void sendComments([comment]),
+                onResolve: (comment) =>
+                  void updateComment(comment, {
+                    status: comment.status === 'resolved' ? 'open' : 'resolved',
+                  }),
+                onSaveEdit: (comment, body) => void updateComment(comment, { body }),
+                onDelete: (comment) => void removeComment(comment),
+              }}
+              onSaved={finishCmSave}
+              onOpenAtLine={
+                onOpenFile && row.file.status !== 'deleted'
+                  ? (line) => onOpenFile({ path: row.file.path, ref: null, line })
+                  : undefined
+              }
+              onUnsupported={(_code, message) =>
+                setEmbeddedUnsupported((current) => ({ ...current, [row.fileKey]: message }))
+              }
+            />
+          </Suspense>
         );
       }
       case 'empty':
@@ -2206,71 +2219,73 @@ function WorkingDiffPanel({
                 </div>
               ) : null}
               <div className="diff-cm-wrap">
-                <CodeMirrorDiffEditor
-                  key={targetFileKey}
-                  client={client}
-                  taskId={inPlace.request.taskId}
-                  path={inPlace.file.path}
-                  // The file header sits right above the editor: the bar does not
-                  // repeat the path a third time.
-                  showPath={false}
-                  oldPath={inPlace.file.oldPath}
-                  mode={inPlace.mode}
-                  refreshKey={refreshKey}
-                  showWhitespace={showWhitespace}
-                  wordWrap={wordWrap}
-                  comments={inPlaceComments}
-                  composer={
-                    composer?.scope === 'line' && composer.filePath === inPlace.file.path
-                      ? composer
-                      : null
-                  }
-                  commentCallbacks={{
-                    activeSessionTitle: activeSession?.title ?? null,
-                    busy,
-                    onOpenComposer: (line, extend) =>
-                      openComposerForLine(inPlace.file, line, 'new', extend),
-                    onSubmitComposer: (body) => void addComment(body),
-                    onCancelComposer: () => setComposer(null),
-                    onSend: (comment) => void sendComments([comment]),
-                    onResolve: (comment) =>
-                      void updateComment(comment, {
-                        status: comment.status === 'resolved' ? 'open' : 'resolved',
-                      }),
-                    onSaveEdit: (comment, body) => void updateComment(comment, { body }),
-                    onDelete: (comment) => void removeComment(comment),
-                  }}
-                  renderStaleComments={(stale) =>
-                    stale.map((comment) => (
-                      <CommentThread
-                        key={comment.id}
-                        comment={comment}
-                        activeSession={activeSession}
-                        busy={busy}
-                        onSend={() => void sendComments([comment])}
-                        onResolve={() =>
-                          void updateComment(comment, {
-                            status: comment.status === 'resolved' ? 'open' : 'resolved',
-                          })
-                        }
-                        onSaveEdit={(body) => void updateComment(comment, { body })}
-                        onDelete={() => void removeComment(comment)}
-                      />
-                    ))
-                  }
-                  editorHandleRef={cmHandleRef}
-                  onSaved={finishCmSave}
-                  onOpenAtLine={
-                    onOpenFile
-                      ? (line) => onOpenFile({ path: inPlace.file.path, ref: null, line })
-                      : undefined
-                  }
-                  onUnsupported={(_code, message) => {
-                    if (targetFileKey !== null)
-                      setUnsupportedNotice({ key: targetFileKey, message });
-                  }}
-                  onChunksChange={setCmChunksInfo}
-                />
+                <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
+                  <CodeMirrorDiffEditor
+                    key={targetFileKey}
+                    client={client}
+                    taskId={inPlace.request.taskId}
+                    path={inPlace.file.path}
+                    // The file header sits right above the editor: the bar does not
+                    // repeat the path a third time.
+                    showPath={false}
+                    oldPath={inPlace.file.oldPath}
+                    mode={inPlace.mode}
+                    refreshKey={refreshKey}
+                    showWhitespace={showWhitespace}
+                    wordWrap={wordWrap}
+                    comments={inPlaceComments}
+                    composer={
+                      composer?.scope === 'line' && composer.filePath === inPlace.file.path
+                        ? composer
+                        : null
+                    }
+                    commentCallbacks={{
+                      activeSessionTitle: activeSession?.title ?? null,
+                      busy,
+                      onOpenComposer: (line, extend) =>
+                        openComposerForLine(inPlace.file, line, 'new', extend),
+                      onSubmitComposer: (body) => void addComment(body),
+                      onCancelComposer: () => setComposer(null),
+                      onSend: (comment) => void sendComments([comment]),
+                      onResolve: (comment) =>
+                        void updateComment(comment, {
+                          status: comment.status === 'resolved' ? 'open' : 'resolved',
+                        }),
+                      onSaveEdit: (comment, body) => void updateComment(comment, { body }),
+                      onDelete: (comment) => void removeComment(comment),
+                    }}
+                    renderStaleComments={(stale) =>
+                      stale.map((comment) => (
+                        <CommentThread
+                          key={comment.id}
+                          comment={comment}
+                          activeSession={activeSession}
+                          busy={busy}
+                          onSend={() => void sendComments([comment])}
+                          onResolve={() =>
+                            void updateComment(comment, {
+                              status: comment.status === 'resolved' ? 'open' : 'resolved',
+                            })
+                          }
+                          onSaveEdit={(body) => void updateComment(comment, { body })}
+                          onDelete={() => void removeComment(comment)}
+                        />
+                      ))
+                    }
+                    editorHandleRef={cmHandleRef}
+                    onSaved={finishCmSave}
+                    onOpenAtLine={
+                      onOpenFile
+                        ? (line) => onOpenFile({ path: inPlace.file.path, ref: null, line })
+                        : undefined
+                    }
+                    onUnsupported={(_code, message) => {
+                      if (targetFileKey !== null)
+                        setUnsupportedNotice({ key: targetFileKey, message });
+                    }}
+                    onChunksChange={setCmChunksInfo}
+                  />
+                </Suspense>
               </div>
               <CodeMirrorOverview
                 marks={cmChunksInfo.marks}

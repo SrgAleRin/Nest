@@ -570,6 +570,8 @@ export const SessionSchema = z.object({
   harnessId: HarnessIdSchema,
   title: z.string().min(1),
   status: SessionStatusSchema,
+  /** True when the tab was live at shutdown and should resume when opened. */
+  resumeOnStart: z.boolean().optional(),
   cwd: z.string().min(1),
   exitCode: z.number().int().nullable(),
   harnessSessionId: z.string().min(1).nullable(),

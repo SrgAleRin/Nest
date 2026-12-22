@@ -113,8 +113,8 @@ const projects = {
   baseCheck: vi.fn(),
 };
 
-/** Session tabs; the router only forwards the stored order and renames. */
-const sessions = { reorder: vi.fn(), rename: vi.fn() };
+/** Session tabs; the router only forwards the stored order, renames and resumes. */
+const sessions = { reorder: vi.fn(), rename: vi.fn(), resume: vi.fn() };
 
 /** Watcher reconciliation the router asks for after a mutation. */
 const tasksChanged = vi.fn();
@@ -124,11 +124,13 @@ const afterRemoveTask = vi.fn();
 
 /** Task creation, preview, adoption and rescan; the router only forwards to it. */
 const tasks = {
+  list: vi.fn(),
   preview: vi.fn(),
   create: vi.fn(),
   remove: vi.fn(),
   adoptWorktree: vi.fn(),
   syncWorktrees: vi.fn(),
+  syncLinkedWorktrees: vi.fn(),
 };
 
 /** File reveal; the router only forwards to it. */
@@ -250,13 +252,16 @@ beforeEach(() => {
   projects.baseCheck.mockReset();
   sessions.reorder.mockReset();
   sessions.rename.mockReset();
+  sessions.resume.mockReset();
   tasksChanged.mockReset();
   afterRemoveTask.mockReset();
+  tasks.list.mockReset();
   tasks.preview.mockReset();
   tasks.create.mockReset();
   tasks.remove.mockReset();
   tasks.adoptWorktree.mockReset();
   tasks.syncWorktrees.mockReset();
+  tasks.syncLinkedWorktrees.mockReset();
   usage.getSnapshot.mockReset();
   usageHistory.refresh.mockReset();
   usageHistory.query.mockReset();
@@ -896,6 +901,45 @@ const discoveryResult: ProjectDiscoveryResult = {
 function addedEntry(project: Project, checkout: Task, relativePath: string) {
   return { path: project.path, relativePath, project, checkout };
 }
+
+describe('nest:rpc task listing', () => {
+  it('lists tasks immediately without waiting for a worktree sync', async () => {
+    tasks.list.mockReturnValue([demoCheckout]);
+
+    await expect(router()(event(windowFrame), 'tasks.list', {})).resolves.toEqual({
+      ok: true,
+      data: [demoCheckout],
+    });
+    expect(tasks.list).toHaveBeenCalledTimes(1);
+    expect(tasks.list).toHaveBeenCalledWith(undefined, { includeArchived: undefined });
+    expect(tasks.syncLinkedWorktrees).not.toHaveBeenCalled();
+  });
+});
+
+describe('nest:rpc session resume', () => {
+  it('forwards an automatic resume when the renderer asks for one', async () => {
+    sessions.resume.mockResolvedValue(demoSession);
+
+    await expect(
+      router()(event(windowFrame), 'sessions.resume', {
+        sessionId: demoSession.id,
+        auto: true,
+      }),
+    ).resolves.toEqual({ ok: true, data: demoSession });
+    expect(sessions.resume).toHaveBeenCalledTimes(1);
+    expect(sessions.resume).toHaveBeenCalledWith(demoSession.id, { auto: true });
+  });
+
+  it('passes undefined when auto is omitted', async () => {
+    sessions.resume.mockResolvedValue(demoSession);
+
+    await expect(
+      router()(event(windowFrame), 'sessions.resume', { sessionId: demoSession.id }),
+    ).resolves.toEqual({ ok: true, data: demoSession });
+    expect(sessions.resume).toHaveBeenCalledTimes(1);
+    expect(sessions.resume).toHaveBeenCalledWith(demoSession.id, undefined);
+  });
+});
 
 describe('nest:rpc session tabs', () => {
   it('forwards a dragged tab order to the session service', async () => {

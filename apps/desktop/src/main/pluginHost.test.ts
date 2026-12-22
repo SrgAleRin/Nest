@@ -536,6 +536,7 @@ function createManager(config: {
   appMetrics?: readonly ElectronProcessMetricLike[];
   metricsCacheMs?: number;
   processes?: SystemProcessesSample | null;
+  startStaggerMs?: number;
 }): {
   manager: InstanceType<typeof PluginRuntimeManager>;
   sampleCalls: () => number;
@@ -570,6 +571,7 @@ function createManager(config: {
     systemProcessSampler: processSampler,
     appMetrics: () => config.appMetrics ?? DEFAULT_APP_METRICS,
     metricsCacheMs: config.metricsCacheMs ?? 500,
+    ...(config.startStaggerMs === undefined ? {} : { startStaggerMs: config.startStaggerMs }),
   });
   return {
     manager,
@@ -921,5 +923,69 @@ describe('PluginRuntimeManager statusBar:set panel wiring', () => {
       text: 'Hi',
       panel: 'demo-panel',
     });
+  });
+});
+
+describe('PluginRuntimeManager start stagger', () => {
+  function prepare(records: ExtensionRecord[], startStaggerMs: number) {
+    const { manager } = createManager({ records, startStaggerMs });
+    const started: string[] = [];
+    // The window itself is not under test here: the order and the timing of
+    // the starts are.
+    manager.startPluginHost = (extension) => {
+      started.push(extension.id);
+    };
+    return { manager, started };
+  }
+
+  it('starts runnable plugins one stagger interval apart', async () => {
+    vi.useFakeTimers();
+    try {
+      const records = [makeRecord({ id: 'plugin-a' }), makeRecord({ id: 'plugin-b' })];
+      const { manager, started } = prepare(records, 250);
+
+      const syncing = manager.sync();
+      expect(started).toEqual(['plugin-a']);
+
+      await vi.advanceTimersByTimeAsync(249);
+      expect(started).toEqual(['plugin-a']);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await syncing;
+      expect(started).toEqual(['plugin-a', 'plugin-b']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels the pending start when stopAll() runs mid-sync', async () => {
+    vi.useFakeTimers();
+    try {
+      const records = [
+        makeRecord({ id: 'plugin-a' }),
+        makeRecord({ id: 'plugin-b' }),
+        makeRecord({ id: 'plugin-c' }),
+      ];
+      const { manager, started } = prepare(records, 250);
+
+      const syncing = manager.sync();
+      expect(started).toEqual(['plugin-a']);
+
+      manager.stopAll();
+      await vi.advanceTimersByTimeAsync(1000);
+      await syncing;
+      expect(started).toEqual(['plugin-a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('starts every runnable plugin on the same tick by default', async () => {
+    const records = [makeRecord({ id: 'plugin-a' }), makeRecord({ id: 'plugin-b' })];
+    const { manager, started } = prepare(records, 0);
+
+    await manager.sync();
+
+    expect(started).toEqual(['plugin-a', 'plugin-b']);
   });
 });
