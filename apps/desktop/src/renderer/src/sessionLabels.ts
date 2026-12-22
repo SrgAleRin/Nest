@@ -18,6 +18,7 @@ export const SESSION_STATUS_LABEL: Record<Session['status'], string> = {
   running: 'running',
   idle: 'idle',
   needs_input: 'needs input',
+  ready: 'ready',
   exited: 'exited',
   failed: 'failed',
 };

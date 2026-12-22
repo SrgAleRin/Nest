@@ -81,7 +81,7 @@ afterEach(() => {
   for (const step of cleanups.splice(0).reverse()) step();
 });
 
-function createFixture(): Fixture {
+function createFixture(options: { readyMinTurnMs?: number } = {}): Fixture {
   const root = mkdtempSync(path.join(os.tmpdir(), 'nest-program-status-'));
   const db = openDatabase(path.join(root, 'nest.db'));
   migrate(db);
@@ -123,6 +123,7 @@ function createFixture(): Fixture {
       outputPromoteMs: 100,
       repaintCooldownMs: 150,
       inputEchoMs: 300,
+      readyMinTurnMs: options.readyMinTurnMs,
       spawnPty: (command, args, cwd, input) => {
         spawnEnvs.push(input.env);
         const pty = new FakePty();
@@ -246,6 +247,65 @@ describe('program-reported session status (OSC 7501)', () => {
     expect(status(fixture, id)).toBe('running');
 
     report(pty, 'state=done');
+    expect(status(fixture, id)).toBe('idle');
+  });
+
+  it('turns a long finished turn ready and keeps output from clearing it', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id, pty } = await startIdle(fixture);
+
+    fixture.sessions.write(id, 'go\r');
+    await sleep(120);
+    report(pty, 'state=working');
+    report(pty, 'state=done');
+    expect(status(fixture, id)).toBe('ready');
+    expect(fixture.events.filter((event) => event.type === 'session:attention')).toHaveLength(1);
+
+    const timer = setInterval(() => pty.emit('frame'), 20);
+    try {
+      await sleep(250);
+      expect(status(fixture, id)).toBe('ready');
+    } finally {
+      clearInterval(timer);
+    }
+  });
+
+  it('keeps a cancelled, errored or untracked report idle instead of ready', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id, pty } = await startIdle(fixture);
+
+    // A startup done report has no observed turn behind it.
+    report(pty, 'state=done');
+    expect(status(fixture, id)).toBe('idle');
+
+    // A long turn cancelled to idle or ended in error is not ready.
+    fixture.sessions.write(id, 'go\r');
+    await sleep(120);
+    report(pty, 'state=working');
+    report(pty, 'state=idle');
+    expect(status(fixture, id)).toBe('idle');
+
+    fixture.sessions.write(id, 'again\r');
+    await sleep(120);
+    report(pty, 'state=working');
+    report(pty, 'state=error');
+    expect(status(fixture, id)).toBe('idle');
+  });
+
+  it('clears a ready session when the program later reports an error', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id, pty } = await startIdle(fixture);
+
+    fixture.sessions.write(id, 'go\r');
+    await sleep(120);
+    report(pty, 'state=working');
+    report(pty, 'state=done');
+    expect(status(fixture, id)).toBe('ready');
+
+    // A repeated `done` keeps it ready; a failure has to clear it.
+    report(pty, 'state=done');
+    expect(status(fixture, id)).toBe('ready');
+    report(pty, 'state=error');
     expect(status(fixture, id)).toBe('idle');
   });
 

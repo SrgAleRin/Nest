@@ -317,7 +317,7 @@ describe('baseline migration', () => {
     db.close();
   });
 
-  it('accepts the needs_input session status on a fresh database', () => {
+  it('accepts the needs_input and ready session statuses on a fresh database', () => {
     const db = openDatabase(':memory:');
     migrate(db);
     db.prepare('INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)').run(
@@ -343,7 +343,7 @@ describe('baseline migration', () => {
     expect(row.status).toBe('needs_input');
 
     // Every other status still works, and anything else is rejected.
-    for (const status of ['starting', 'running', 'idle', 'exited', 'failed']) {
+    for (const status of ['starting', 'running', 'idle', 'ready', 'exited', 'failed']) {
       db.prepare("UPDATE sessions SET status = ? WHERE id = 's1'").run(status);
     }
     expect(() =>

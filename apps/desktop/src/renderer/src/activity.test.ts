@@ -63,6 +63,14 @@ describe('collectActivity', () => {
     expect(result.working).toEqual([]);
   });
 
+  it('groups a session whose turn finished as alive, not working', () => {
+    const sessions = [session({ id: 'done', status: 'ready' })];
+    const result = collectActivity({ sessions, unread: {}, selectedSessionId: null });
+    expect(result.idle.map((item) => item.session.id)).toEqual(['done']);
+    expect(result.working).toEqual([]);
+    expect(result.finished).toEqual([]);
+  });
+
   it('sorts each group newest first', () => {
     const sessions = [
       session({ id: 'older', status: 'running', updatedAt: '2026-01-01T00:00:01.000Z' }),

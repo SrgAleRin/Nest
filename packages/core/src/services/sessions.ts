@@ -78,6 +78,11 @@ const SQL_SCROLLBACK_BY_ID =
 
 /** Silence that ends a turn when no hook reported its end. */
 const IDLE_AFTER_MS = 15_000;
+/**
+ * Shortest observed turn that may end as `ready`. A harness that reports a
+ * finished turn after a blip must not claim a long background task is done.
+ */
+const READY_MIN_TURN_MS = 3000;
 /** Output must keep arriving this long before an idle session counts as busy. */
 const OUTPUT_PROMOTE_MS = 500;
 /** Output right after a resize or a terminal protocol reply is a repaint. */
@@ -196,6 +201,12 @@ export interface SessionServiceOptions {
    * read as idle.
    */
   idleAfterMs?: number;
+  /**
+   * Shortest turn, in milliseconds, an explicit harness turn-end may report as
+   * `ready`. Shorter turns settle in `idle`, so a startup blip is not a ready
+   * task. Defaults to `READY_MIN_TURN_MS`.
+   */
+  readyMinTurnMs?: number;
   /**
    * How long output must keep arriving before an idle session is promoted to
    * `running`, in milliseconds. One repaint burst must not light the tab up.
@@ -318,6 +329,12 @@ interface Runtime {
   outputSeq: number;
   /** True once a harness hook reported this session's state; hook state then outranks PTY output. */
   hookDriven: boolean;
+  /**
+   * When the current turn started, in ms; `null` while no turn is tracked. Only
+   * an explicit harness turn-end may turn a tracked turn into `ready`, and both
+   * that report and the idle window close it.
+   */
+  turnStartedAt: number | null;
   /** What the program reported over OSC 7501; it outranks PTY output. */
   programStatus: ProgramStatusTracker;
 }
@@ -354,6 +371,7 @@ export class SessionService {
   private readonly pasteEchoWaitMs: number;
   private readonly pasteQuietMs: number;
   private readonly idleAfterMs: number;
+  private readonly readyMinTurnMs: number;
   private readonly outputPromoteMs: number;
   private readonly repaintCooldownMs: number;
   private readonly inputEchoMs: number;
@@ -382,6 +400,7 @@ export class SessionService {
         : Math.min(DEFAULT_PASTE_ECHO_MAX_WAIT_MS, Math.max(this.pasteSubmitDelayMs * 4, 120)));
     this.pasteQuietMs = options.pasteQuietMs ?? DEFAULT_PASTE_QUIET_MS;
     this.idleAfterMs = options.idleAfterMs ?? IDLE_AFTER_MS;
+    this.readyMinTurnMs = options.readyMinTurnMs ?? READY_MIN_TURN_MS;
     this.outputPromoteMs = options.outputPromoteMs ?? OUTPUT_PROMOTE_MS;
     this.repaintCooldownMs = options.repaintCooldownMs ?? REPAINT_COOLDOWN_MS;
     this.inputEchoMs = options.inputEchoMs ?? INPUT_ECHO_MS;
@@ -509,7 +528,8 @@ export class SessionService {
         runtime.taskId === taskId &&
         (runtime.status === 'running' ||
           runtime.status === 'idle' ||
-          runtime.status === 'needs_input')
+          runtime.status === 'needs_input' ||
+          runtime.status === 'ready')
       ) {
         const session = this.get(id);
         if (!options.agentOnly || !isShellHarnessId(session.harnessId)) return session;
@@ -1044,6 +1064,7 @@ export class SessionService {
       lastInputAt: 0,
       outputSeq: 0,
       hookDriven: false,
+      turnStartedAt: null,
       programStatus: new ProgramStatusTracker(),
     };
     this.runtimes.set(sessionId, runtime);
@@ -1104,7 +1125,7 @@ export class SessionService {
               active.burstStartAt = now;
             }
             if (now - active.burstStartAt >= this.outputPromoteMs) {
-              this.markBusy(sessionId, active);
+              this.markBusy(sessionId, active, false);
             }
           }
         }
@@ -1180,7 +1201,7 @@ export class SessionService {
     if (data.length > 0 && !protocolReply) {
       runtime.lastInputAt = Date.now();
       this.clearNeedsInput(sessionId, runtime);
-      if (submitted) this.markBusy(sessionId, runtime);
+      if (submitted) this.markBusy(sessionId, runtime, true);
     } else if (data.length > 0) {
       runtime.repaintUntil = Date.now() + this.repaintCooldownMs;
     }
@@ -1245,7 +1266,7 @@ export class SessionService {
     runtime.pty.write(chunks.body);
     const submit = chunks.submit;
     if (submit === null) {
-      this.markBusy(sessionId, runtime);
+      this.markBusy(sessionId, runtime, true);
       this.nudgeDiscovery(sessionId, { submitted: true });
       return Promise.resolve(true);
     }
@@ -1327,7 +1348,7 @@ export class SessionService {
     try {
       runtime.pty.write(submit);
       runtime.lastInputAt = Date.now();
-      this.markBusy(sessionId, runtime);
+      this.markBusy(sessionId, runtime, true);
       this.nudgeDiscovery(sessionId, { submitted: true });
       return true;
     } catch {
@@ -1505,13 +1526,13 @@ export class SessionService {
     this.db
       .prepare(
         `UPDATE sessions SET resume_on_start = CASE WHEN stop_requested = 1 THEN 0 ELSE 1 END
-         WHERE status IN ('starting', 'running', 'idle', 'needs_input')`,
+         WHERE status IN ('starting', 'running', 'idle', 'needs_input', 'ready')`,
       )
       .run();
     this.db
       .prepare(
         `UPDATE sessions SET status = 'exited', exit_code = NULL, updated_at = ?
-         WHERE status IN ('starting', 'running', 'idle', 'needs_input')`,
+         WHERE status IN ('starting', 'running', 'idle', 'needs_input', 'ready')`,
       )
       .run(nowIso());
   }
@@ -2005,7 +2026,7 @@ export class SessionService {
   ): boolean {
     const pending = options.pendingOnly
       ? `AND other.harness_session_id IS NULL
-            AND other.status IN ('starting', 'running', 'idle', 'needs_input')`
+            AND other.status IN ('starting', 'running', 'idle', 'needs_input', 'ready')`
       : '';
     const row = this.db
       .prepare(
@@ -2209,7 +2230,10 @@ export class SessionService {
     }
   }
 
-  private setPtyActivity(sessionId: string, status: 'running' | 'idle' | 'needs_input'): void {
+  private setPtyActivity(
+    sessionId: string,
+    status: 'running' | 'idle' | 'needs_input' | 'ready',
+  ): void {
     // PTY chatter must not move the workspace in the sidebar's recent sort.
     this.db.prepare(SQL_SESSION_STATUS_BY_ID).run(status, sessionId);
     this.emitSession(sessionId);
@@ -2240,21 +2264,24 @@ export class SessionService {
         return;
       }
       case 'busy': {
-        this.markBusy(dispatch.sessionId, runtime);
+        const submitted = PROMPT_SUBMIT_HOOK_EVENTS.has(dispatch.rawEvent);
+        this.markBusy(dispatch.sessionId, runtime, submitted);
         // Only a submitted prompt may start a new conversation; a tool call must
         // not reschedule a discovery scan on every step of an agentic loop.
-        this.nudgeDiscovery(dispatch.sessionId, {
-          submitted: PROMPT_SUBMIT_HOOK_EVENTS.has(dispatch.rawEvent),
-        });
+        this.nudgeDiscovery(dispatch.sessionId, { submitted });
+        return;
+      }
+      case 'ready': {
+        this.markTurnEnd(dispatch.sessionId, runtime, true);
         return;
       }
       case 'idle': {
-        this.markIdle(dispatch.sessionId, runtime);
+        this.markTurnEnd(dispatch.sessionId, runtime, false);
         return;
       }
       case 'clear_attention': {
         if (runtime.status === 'needs_input') {
-          this.markBusy(dispatch.sessionId, runtime);
+          this.markBusy(dispatch.sessionId, runtime, true);
         }
         this.nudgeDiscovery(dispatch.sessionId, { submitted: true });
         return;
@@ -2262,9 +2289,14 @@ export class SessionService {
     }
   }
 
-  /** A turn started: the session is busy until it goes quiet or a hook says it stopped. */
-  private markBusy(sessionId: string, runtime: Runtime): void {
+  /**
+   * A turn started: the session is busy until it goes quiet or a hook says it
+   * stopped. `newTurn` marks a user submission (or a new conversation), which
+   * starts the clock again; other signals only set it when no turn was tracked.
+   */
+  private markBusy(sessionId: string, runtime: Runtime, newTurn: boolean): void {
     runtime.burstStartAt = null;
+    if (newTurn || runtime.turnStartedAt === null) runtime.turnStartedAt = Date.now();
     if (runtime.status !== 'running') {
       this.setPtyActivity(sessionId, 'running');
       runtime.status = 'running';
@@ -2272,16 +2304,50 @@ export class SessionService {
     this.armIdleTimer(sessionId, runtime);
   }
 
-  /** The turn ended: a hook reported it, or the output went quiet for the idle window. */
+  /**
+   * The output went quiet for the idle window, so the turn is over as far as
+   * Nest can tell. The tracked turn is closed with it: a report that arrives
+   * later belongs to no turn Nest observed, so it can no longer claim `ready`,
+   * and the next burst of output starts a fresh clock instead of inheriting a
+   * stale one.
+   */
   private markIdle(sessionId: string, runtime: Runtime): void {
     if (runtime.idleTimer) {
       clearTimeout(runtime.idleTimer);
       runtime.idleTimer = null;
     }
     runtime.burstStartAt = null;
+    runtime.turnStartedAt = null;
     if (runtime.status === 'idle') return;
     this.setPtyActivity(sessionId, 'idle');
     runtime.status = 'idle';
+  }
+
+  /**
+   * A harness explicitly ended the turn. Only a completed turn that lasted at
+   * least `readyMinTurnMs` becomes `ready`, so a cancelled or failed turn, a
+   * startup idle report, a blip or a report for a turn the silence window
+   * already closed never claims the task is ready. Silence alone never reaches
+   * this path: it settles in `idle` (`markIdle`).
+   */
+  private markTurnEnd(sessionId: string, runtime: Runtime, completed: boolean): void {
+    if (runtime.idleTimer) {
+      clearTimeout(runtime.idleTimer);
+      runtime.idleTimer = null;
+    }
+    runtime.burstStartAt = null;
+    const startedAt = runtime.turnStartedAt;
+    runtime.turnStartedAt = null;
+    // A repeated completed-turn report must not turn an already `ready` session
+    // back into `idle`; an explicit abort, failure or session end still has to
+    // clear it, because `ready` outranks every other live state in the UI.
+    if (startedAt === null && completed && runtime.status === 'ready') return;
+    const ready = completed && startedAt !== null && Date.now() - startedAt >= this.readyMinTurnMs;
+    const next = ready ? 'ready' : 'idle';
+    if (runtime.status === next) return;
+    this.setPtyActivity(sessionId, next);
+    runtime.status = next;
+    if (next === 'ready') this.emit({ type: 'session:attention', sessionId });
   }
 
   /** (Re)starts the silence window after which a running session becomes idle. */
@@ -2330,10 +2396,10 @@ export class SessionService {
       return;
     }
     if (summary === 'working') {
-      this.markBusy(sessionId, runtime);
+      this.markBusy(sessionId, runtime, false);
       return;
     }
-    this.markIdle(sessionId, runtime);
+    this.markTurnEnd(sessionId, runtime, summary === 'done');
   }
 
   /**
@@ -2343,7 +2409,7 @@ export class SessionService {
    */
   private clearNeedsInput(sessionId: string, runtime: Runtime): void {
     if (runtime.status !== 'needs_input') return;
-    this.markBusy(sessionId, runtime);
+    this.markBusy(sessionId, runtime, true);
   }
 
   private setStatus(sessionId: string, status: SessionStatus, exitCode?: number): void {

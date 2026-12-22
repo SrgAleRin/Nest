@@ -237,7 +237,7 @@ describe('startHookServer copilot normalization', () => {
     expect(dispatches).toHaveLength(0);
   });
 
-  it('maps status events to busy, idle and clear_attention', async () => {
+  it('maps status events to busy, ready, idle and clear_attention', async () => {
     const dispatches: HarnessHookDispatch[] = [];
     const server = track(await startHookServer({ onHook: (d) => dispatches.push(d) }));
 
@@ -253,7 +253,7 @@ describe('startHookServer copilot normalization', () => {
         kind: 'busy',
         rawEvent: 'userPromptSubmitted',
       },
-      { sessionId: 'session-1', harnessId: 'copilot', kind: 'idle', rawEvent: 'agentStop' },
+      { sessionId: 'session-1', harnessId: 'copilot', kind: 'ready', rawEvent: 'agentStop' },
       {
         sessionId: 'session-1',
         harnessId: 'copilot',
@@ -286,7 +286,7 @@ describe('startHookServer copilot normalization', () => {
     expect(queryEvent.status).toBe(200);
     expect(bodyEvent.status).toBe(200);
     expect(dispatches).toEqual([
-      { sessionId: 'session-1', harnessId: 'copilot', kind: 'idle', rawEvent: 'agentStop' },
+      { sessionId: 'session-1', harnessId: 'copilot', kind: 'ready', rawEvent: 'agentStop' },
       {
         sessionId: 'session-1',
         harnessId: 'copilot',

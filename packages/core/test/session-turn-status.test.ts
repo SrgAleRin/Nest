@@ -60,7 +60,7 @@ afterEach(() => {
   for (const step of cleanups.splice(0).reverse()) step();
 });
 
-function createFixture(): Fixture {
+function createFixture(options: { readyMinTurnMs?: number } = {}): Fixture {
   const root = mkdtempSync(path.join(os.tmpdir(), 'nest-turn-status-'));
   const db = openDatabase(path.join(root, 'nest.db'));
   migrate(db);
@@ -101,6 +101,7 @@ function createFixture(): Fixture {
       outputPromoteMs: 200,
       repaintCooldownMs: 150,
       inputEchoMs: 300,
+      readyMinTurnMs: options.readyMinTurnMs,
       spawnPty: () => {
         const pty = new FakePty();
         ptys.push(pty);
@@ -295,6 +296,139 @@ describe('turn-based session status', () => {
 
     await fixture.sessions.askAgent({ taskId: fixture.taskId, sessionId: id, prompt: 'hello' });
     expect(status(fixture, id)).toBe('running');
+  });
+
+  it('marks a long turn ready only when the harness reports it completed', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id, pty } = await startIdle(fixture);
+
+    fixture.sessions.write(id, 'go\r');
+    expect(status(fixture, id)).toBe('running');
+    await sleep(120);
+
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'ready',
+      rawEvent: 'agentStop',
+    });
+    expect(status(fixture, id)).toBe('ready');
+    expect(fixture.events.filter((event) => event.type === 'session:attention')).toHaveLength(1);
+
+    // Frames after the turn must not turn it back into running.
+    pty.emit('frame');
+    await sleep(200);
+    expect(status(fixture, id)).toBe('ready');
+
+    // A new submission starts the next turn.
+    fixture.sessions.write(id, 'more\r');
+    expect(status(fixture, id)).toBe('running');
+  });
+
+  it('keeps a short, cancelled or untracked turn idle instead of ready', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id } = await startIdle(fixture);
+
+    // No turn was observed: a stray end-of-turn report is not a ready task.
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'ready',
+      rawEvent: 'agentStop',
+    });
+    expect(status(fixture, id)).toBe('idle');
+
+    // A blip shorter than the ready window settles in idle.
+    fixture.sessions.write(id, 'quick\r');
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'ready',
+      rawEvent: 'agentStop',
+    });
+    expect(status(fixture, id)).toBe('idle');
+
+    // A long turn that was interrupted or failed is not ready either.
+    fixture.sessions.write(id, 'cancel\r');
+    await sleep(120);
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'claude',
+      kind: 'idle',
+      rawEvent: 'Interrupt',
+    });
+    expect(status(fixture, id)).toBe('idle');
+  });
+
+  it('never reports ready from silence alone', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id } = await startIdle(fixture);
+
+    fixture.sessions.write(id, 'go\r');
+    await waitFor(() => status(fixture, id) === 'idle');
+    expect(status(fixture, id)).toBe('idle');
+  });
+
+  it('clears ready when the harness later reports an aborted turn or a session end', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id } = await startIdle(fixture);
+
+    fixture.sessions.write(id, 'go\r');
+    await sleep(120);
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'ready',
+      rawEvent: 'agentStop',
+    });
+    expect(status(fixture, id)).toBe('ready');
+
+    // A repeated completed-turn report keeps the session ready.
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'ready',
+      rawEvent: 'agentStop',
+    });
+    expect(status(fixture, id)).toBe('ready');
+
+    // The session then ends: `ready` must not survive it.
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'idle',
+      rawEvent: 'sessionEnd',
+    });
+    expect(status(fixture, id)).toBe('idle');
+  });
+
+  it('keeps a report that arrives after the silence window closed the turn idle', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id } = await startIdle(fixture);
+
+    fixture.sessions.write(id, 'go\r');
+    await waitFor(() => status(fixture, id) === 'idle');
+    await sleep(120);
+
+    // The turn is over as far as Nest can tell, so a late report has no turn
+    // behind it and must not claim the task is ready.
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'ready',
+      rawEvent: 'agentStop',
+    });
+    expect(status(fixture, id)).toBe('idle');
+
+    // The next turn is measured from its own start, not from the stale one.
+    fixture.sessions.write(id, 'again\r');
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'ready',
+      rawEvent: 'agentStop',
+    });
+    expect(status(fixture, id)).toBe('idle');
   });
 });
 

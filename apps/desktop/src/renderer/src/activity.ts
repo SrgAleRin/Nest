@@ -18,12 +18,13 @@ export interface ActivityGroups {
  *
  * - `working`: a turn is in progress; the agent has not gone quiet yet.
  * - `idle`: an agent went quiet while still alive, including one that reported
- *   `needs_input` (it waits on the user, which reads as idle in this list).
- *   Without a harness hook or a program-status report we cannot always tell a
- *   pending question from a finished turn, so the group is labelled "Idle"
- *   rather than claiming the user is waited on. The open tab and plain shells
- *   are skipped, since the user is already looking at the former and the
- *   latter never asks anything.
+ *   `needs_input` (it waits on the user, which reads as idle in this list) or
+ *   `ready` (it finished a turn and waits for the next instruction). Without a
+ *   harness hook or a program-status report we cannot always tell a pending
+ *   question from a finished turn, so the group is labelled "Idle" rather than
+ *   claiming the user is waited on. The open tab and plain shells are skipped,
+ *   since the user is already looking at the former and the latter never asks
+ *   anything.
  * - `finished`: the process ended while the user was elsewhere.
  */
 export function collectActivity(input: {
@@ -42,7 +43,9 @@ export function collectActivity(input: {
     }
 
     if (
-      (session.status === 'idle' || session.status === 'needs_input') &&
+      (session.status === 'idle' ||
+        session.status === 'needs_input' ||
+        session.status === 'ready') &&
       session.id !== input.selectedSessionId &&
       !isShellHarnessId(session.harnessId)
     ) {

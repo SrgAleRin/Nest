@@ -11,6 +11,13 @@ becomes unread when its CLI sends a live terminal bell (`BEL`) or a terminal not
 (`OSC 9` or `OSC 777;notify`). The exact events depend on the harness and its notification
 settings. A CLI that does not emit these signals may still be waiting for input without a badge.
 
+A harness with a hook protocol also reports a completed turn exactly, as the `ready` status: a
+normal end of turn (`Stop`, `agentStop`, or OSC 7501 `done`) that lasted at least 3 seconds. Silence
+alone never becomes `ready` — the 15-second window only ends a turn as `idle`, because a quiet
+agent may still be working — and a cancelled or failed turn is `idle` too. That window also closes
+the tracked turn, so a report that arrives after it stays `idle`, and a later abort, failure or
+session end clears `ready` again.
+
 A harness with a hook protocol reports the wait exactly instead, as the `needs_input` status. Nest
 runs a loopback HTTP hook server (`startHookServer` in `packages/core/src/harness/hookServer.ts`):
 it binds `127.0.0.1` on a random port, requires the per-process `x-nest-hook-token` header and takes
@@ -20,13 +27,15 @@ plugin (`ensureCopilotHookPlugin`, `plugin.json` + `hooks/hooks.json`), launches
 `--plugin-dir <dir>` and `COPILOT_HOOK_ALLOW_LOCALHOST=1`, and maps `permissionRequest` plus
 `notification` types `permission_prompt` / `elicitation_dialog` to `needs_input` — a permission or
 question dialog is as much a wait as a bell. `userPromptSubmitted` marks the session busy,
-`agentStop` and `sessionEnd` release it to `idle`, `sessionStart` clears a stale wait. Claude Code:
+`agentStop` reports a completed turn (`ready` when it lasted at least 3 seconds, else `idle`),
+`sessionEnd` releases it to `idle`, `sessionStart` clears a stale wait. Claude Code:
 Nest writes a `--settings` file (`ensureClaudeHookSettings`) with `type: http` hooks on
 `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Notification`, `Stop`,
 `StopFailure` and `Interrupt`, and launches the CLI with `--settings <path>`; `PermissionRequest`,
 a `PreToolUse` of `AskUserQuestion` and the `permission_prompt` / `elicitation_dialog` /
-`elicitation_url_dialog` / `agent_needs_input` notifications become `needs_input`, `Stop`,
-`StopFailure` and `Interrupt` release it to `idle`. Hook lists from `--settings` merge with the
+`elicitation_url_dialog` / `agent_needs_input` notifications become `needs_input`, `Stop` reports a
+completed turn (`ready` when it lasted at least 3 seconds, else `idle`), and `StopFailure` and
+`Interrupt` release it to `idle`. Hook lists from `--settings` merge with the
 user's own settings. The hooks need Claude Code 2.1.63 or later and the folder's workspace trust.
 Every other harness still relies on `BEL` / `OSC` or the 15-second silence that ends a turn, unless
 it reports its state over OSC 7501 (see below). The hook path is covered by unit and integration
@@ -42,8 +51,9 @@ tests (`packages/core/test/hook-server.test.ts`, `copilot-hooks.test.ts`,
 A harness that speaks the Program Status Protocol tells the terminal what it is doing: `working`,
 `blocked` (a permission prompt, a question or a login), `done`, `idle`, `error`. Nest reads those
 reports from the PTY stream and lets them drive the session status, so a `blocked` session is
-`needs_input` instead of `idle`, and a turn stays `running` for as long as the program says it
-works. Details: architecture §8.2.
+`needs_input` instead of `idle`, a turn stays `running` for as long as the program says it works,
+and `done` marks a turn of at least 3 seconds as `ready` (`idle` otherwise); `idle` and `error` are
+`idle`. Details: architecture §8.2.
 
 - **Codex** (current releases) — `working`, `blocked` (an approval as `kind=permission`, a question
   as `kind=question`, a startup dialog such as folder trust or hook review as a child record),

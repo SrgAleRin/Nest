@@ -82,13 +82,21 @@ export function WorkspaceStatusSlot({
       );
     }
     const modifier =
-      agentState === 'running' ? ' ws-dot-running' : agentState === 'idle' ? ' ws-dot-idle' : '';
+      agentState === 'running'
+        ? ' ws-dot-running'
+        : agentState === 'ready'
+          ? ' ws-dot-ready'
+          : agentState === 'idle'
+            ? ' ws-dot-idle'
+            : '';
     const title =
       agentState === 'running'
         ? 'Running session'
-        : agentState === 'idle'
-          ? 'Idle session'
-          : 'Live session';
+        : agentState === 'ready'
+          ? 'Ready for the next instruction'
+          : agentState === 'idle'
+            ? 'Idle session'
+            : 'Live session';
     return (
       <span className="ws-status-slot">
         <span className={`ws-status-dot ws-dot-live${modifier}`} title={title} />

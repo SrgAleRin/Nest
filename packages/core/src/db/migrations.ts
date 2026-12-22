@@ -456,4 +456,55 @@ export const migrations: Migration[] = [
       CREATE INDEX IF NOT EXISTS usage_daily_day ON usage_daily (day);
     `,
   },
+  {
+    id: 26,
+    name: 'session_ready_status',
+    sql: `
+      -- A session whose agent explicitly finished a turn is 'ready': alive and
+      -- waiting for the next instruction. SQLite cannot alter a CHECK
+      -- constraint in place, so the table is rebuilt with every column,
+      -- default, check and index collected from migrations 1 to 25. Nothing
+      -- references sessions by foreign key, so dropping it cascades nowhere.
+
+      CREATE TABLE sessions_new (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        harness_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (
+          status IN ('starting', 'running', 'idle', 'needs_input', 'ready', 'exited', 'failed')
+        ),
+        cwd TEXT NOT NULL,
+        exit_code INTEGER,
+        scrollback TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        resume_on_start INTEGER NOT NULL DEFAULT 0,
+        harness_session_id TEXT,
+        resume_mode TEXT NOT NULL DEFAULT 'latest',
+        stream_position INTEGER NOT NULL DEFAULT 0,
+        stop_requested INTEGER NOT NULL DEFAULT 0,
+        sort_order REAL NOT NULL DEFAULT 0,
+        title_source TEXT NOT NULL DEFAULT 'default'
+          CHECK (title_source IN ('default', 'auto', 'user'))
+      );
+
+      INSERT INTO sessions_new (
+        id, task_id, harness_id, title, status, cwd, exit_code, scrollback,
+        created_at, updated_at, resume_on_start, harness_session_id, resume_mode,
+        stream_position, stop_requested, sort_order, title_source
+      )
+      SELECT
+        id, task_id, harness_id, title, status, cwd, exit_code, scrollback,
+        created_at, updated_at, resume_on_start, harness_session_id, resume_mode,
+        stream_position, stop_requested, sort_order, title_source
+      FROM sessions;
+
+      DROP TABLE sessions;
+      ALTER TABLE sessions_new RENAME TO sessions;
+
+      CREATE INDEX sessions_task ON sessions (task_id);
+      CREATE INDEX sessions_task_status ON sessions (task_id, status);
+    `,
+  },
 ];

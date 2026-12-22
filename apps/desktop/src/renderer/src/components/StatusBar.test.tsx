@@ -247,6 +247,7 @@ describe('summarizeSessions', () => {
     expect(summarizeSessions([])).toEqual({
       total: 0,
       running: 0,
+      ready: 0,
       idle: 0,
       waiting: 0,
       failed: 0,
@@ -261,7 +262,7 @@ describe('summarizeSessions', () => {
       session('d', 'failed'),
       session('e', 'exited'),
     ]);
-    expect(counts).toEqual({ total: 5, running: 2, idle: 1, waiting: 0, failed: 1 });
+    expect(counts).toEqual({ total: 5, running: 2, ready: 0, idle: 1, waiting: 0, failed: 1 });
   });
 
   it('counts a session that waits for input as waiting', () => {
@@ -270,7 +271,16 @@ describe('summarizeSessions', () => {
       session('b', 'running'),
       session('c', 'failed'),
     ]);
-    expect(counts).toEqual({ total: 3, running: 1, idle: 0, waiting: 1, failed: 1 });
+    expect(counts).toEqual({ total: 3, running: 1, ready: 0, idle: 0, waiting: 1, failed: 1 });
+  });
+
+  it('counts a finished turn as ready, separate from idle', () => {
+    const counts = summarizeSessions([
+      session('a', 'ready'),
+      session('b', 'idle'),
+      session('c', 'ready'),
+    ]);
+    expect(counts).toEqual({ total: 3, running: 0, ready: 2, idle: 1, waiting: 0, failed: 0 });
   });
 });
 
@@ -534,6 +544,12 @@ describe('StatusBarView workspace side', () => {
     expect(html).toContain('1 session');
     expect(html).toContain('1 waiting');
     expect(html).toContain('status-session-dot tone-warn');
+  });
+
+  it('keeps a finished turn neutral, because nothing is working', () => {
+    const html = markup({ sessions: [session('a', 'ready')] });
+    expect(html).toContain('1 ready');
+    expect(html).toContain('status-session-dot tone-neutral');
   });
 });
 

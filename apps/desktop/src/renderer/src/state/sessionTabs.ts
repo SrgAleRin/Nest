@@ -1,4 +1,4 @@
-import type { Session } from '@nest/shared';
+import { isLiveSessionStatus, type Session } from '@nest/shared';
 
 /**
  * The tab selected in each task. A single global id loses A's tab as soon as B
@@ -27,12 +27,12 @@ export function forgetSession(
   return next;
 }
 
+/**
+ * A session the tab strip may restore as the default. `starting` is left out on
+ * purpose: the PTY is not attached yet, so the newest ready-to-read tab wins.
+ */
 function isLive(session: Session): boolean {
-  return (
-    session.status === 'running' ||
-    session.status === 'idle' ||
-    session.status === 'needs_input'
-  );
+  return isLiveSessionStatus(session.status) && session.status !== 'starting';
 }
 
 /**

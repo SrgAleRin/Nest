@@ -422,6 +422,20 @@ describe('buildTaskActivitySummary', () => {
     ).toBe('running');
   });
 
+  it('reports ready for a finished turn, below a session still working', () => {
+    expect(
+      summaryFor({ sessions: [session({ id: 'a', taskId: 't1', status: 'ready' })] }).agentState,
+    ).toBe('ready');
+    expect(
+      summaryFor({
+        sessions: [
+          session({ id: 'a', taskId: 't1', status: 'ready' }),
+          session({ id: 'b', taskId: 't1', status: 'running' }),
+        ],
+      }).agentState,
+    ).toBe('running');
+  });
+
   it('reports waiting when a live session has unread output', () => {
     expect(
       summaryFor({
@@ -555,6 +569,19 @@ describe('sortWorkspaceItems', () => {
     const ids = sorted.map((item) => item.task.id);
     expect(ids.slice(0, 2).sort()).toEqual(['failed', 'unread']);
     expect(ids.slice(2)).toEqual(['idle', 'working', 'inactive']);
+  });
+
+  it('ranks a ready card with failed and unread in Agent Activity', () => {
+    expect(summaryAttentionRank(makeItem({ id: 'r' }, [{ status: 'ready' }]).summary)).toBe(0);
+    const sorted = sortWorkspaceItems(
+      [
+        makeItem({ id: 'inactive' }),
+        makeItem({ id: 'working' }, [{ status: 'running' }]),
+        makeItem({ id: 'ready' }, [{ status: 'ready' }]),
+      ],
+      'smart',
+    );
+    expect(sorted.map((item) => item.task.id)).toEqual(['ready', 'working', 'inactive']);
   });
 
   it('keeps a card whose agent asked for input with the live ones', () => {

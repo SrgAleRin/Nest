@@ -81,21 +81,24 @@ const PROVIDER_SHORT_NAMES: Record<string, string> = {
 export function summarizeSessions(sessions: readonly Session[]): {
   total: number;
   running: number;
+  ready: number;
   idle: number;
   waiting: number;
   failed: number;
 } {
   let running = 0;
+  let ready = 0;
   let idle = 0;
   let waiting = 0;
   let failed = 0;
   for (const session of sessions) {
     if (session.status === 'running' || session.status === 'starting') running += 1;
+    else if (session.status === 'ready') ready += 1;
     else if (session.status === 'idle') idle += 1;
     else if (session.status === 'needs_input') waiting += 1;
     else if (session.status === 'failed') failed += 1;
   }
-  return { total: sessions.length, running, idle, waiting, failed };
+  return { total: sessions.length, running, ready, idle, waiting, failed };
 }
 
 /** `1234` → `1.2K`, `1250000` → `1.3M`: a status bar has no room for digits. */
@@ -562,6 +565,7 @@ export function StatusBarView({
 function sessionBreakdown(counts: ReturnType<typeof summarizeSessions>): string {
   const parts: string[] = [];
   if (counts.running > 0) parts.push(`${counts.running} running`);
+  if (counts.ready > 0) parts.push(`${counts.ready} ready`);
   if (counts.idle > 0) parts.push(`${counts.idle} idle`);
   if (counts.waiting > 0) parts.push(`${counts.waiting} waiting`);
   if (counts.failed > 0) parts.push(`${counts.failed} failed`);
@@ -571,6 +575,8 @@ function sessionBreakdown(counts: ReturnType<typeof summarizeSessions>): string 
 function sessionTone(counts: ReturnType<typeof summarizeSessions>): UsageTone {
   if (counts.failed > 0) return 'critical';
   if (counts.waiting > 0) return 'warn';
+  // Only work in progress reads as healthy: a finished turn awaits the user, so
+  // it stays neutral instead of painting the bar green.
   if (counts.running > 0) return 'ok';
   return 'neutral';
 }

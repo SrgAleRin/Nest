@@ -52,9 +52,10 @@ export interface SessionAttentionNotification {
 }
 
 /**
- * Policy for a session that just moved into `needs_input`: a background window
- * raises a system toast so the user knows an agent is waiting for an answer.
- * Focused windows stay quiet; the card and the tab already show `needs_input`.
+ * Policy for a session that just moved into `needs_input` or `ready`: a
+ * background window raises a system toast so the user knows an agent waits for
+ * an answer or finished a turn. Focused windows stay quiet; the card and the
+ * tab already show the status.
  */
 export function sessionAttentionEffect(
   input: SessionAttentionInput,
@@ -63,7 +64,8 @@ export function sessionAttentionEffect(
   const { session, task } = input;
   const where = task ? (task.kind === 'checkout' ? 'main checkout' : task.title) : session.taskId;
   return {
-    title: `${session.title} needs input`,
+    title:
+      session.status === 'ready' ? `${session.title} is ready` : `${session.title} needs input`,
     body: task ? `${where} · ${task.branch}` : where,
     urgent: false,
   };

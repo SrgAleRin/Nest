@@ -1,8 +1,12 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
-/** What a harness hook tells Nest about a session. */
-export type HarnessHookEventKind = 'attention' | 'busy' | 'idle' | 'clear_attention';
+/**
+ * What a harness hook tells Nest about a session. `ready` is a completed turn
+ * (a normal stop), `idle` any other release of the turn (session end, abort,
+ * failure).
+ */
+export type HarnessHookEventKind = 'attention' | 'busy' | 'ready' | 'idle' | 'clear_attention';
 
 /** Normalized hook event handed to the main process. */
 export interface HarnessHookDispatch {
@@ -112,7 +116,7 @@ export function normalizeCopilotHookEvent(
     case 'userPromptSubmitted':
       return { sessionId, harnessId: 'copilot', kind: 'busy', rawEvent: eventName };
     case 'agentStop':
-      return { sessionId, harnessId: 'copilot', kind: 'idle', rawEvent: eventName };
+      return { sessionId, harnessId: 'copilot', kind: 'ready', rawEvent: eventName };
     case 'sessionStart':
       return { sessionId, harnessId: 'copilot', kind: 'clear_attention', rawEvent: eventName };
     case 'sessionEnd':
@@ -156,6 +160,7 @@ export function normalizeClaudeHookEvent(
     case 'PostToolUse':
       return { sessionId, harnessId: 'claude', kind: 'busy', rawEvent: eventName };
     case 'Stop':
+      return { sessionId, harnessId: 'claude', kind: 'ready', rawEvent: eventName };
     case 'StopFailure':
     case 'Interrupt':
       return { sessionId, harnessId: 'claude', kind: 'idle', rawEvent: eventName };

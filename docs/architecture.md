@@ -224,7 +224,7 @@ export const SessionSchema = z.object({
   taskId: z.string(),
   harnessId: z.string(),
   title: z.string(),
-  status: z.enum(['starting', 'running', 'idle', 'needs_input', 'exited', 'failed']),
+  status: z.enum(['starting', 'running', 'idle', 'needs_input', 'ready', 'exited', 'failed']),
   pid: z.number().optional(),
   startedAt: z.number(),
   endedAt: z.number().optional(),
@@ -658,7 +658,9 @@ separate improvement: today a snapshot is a raw ANSI tail, not a screen.
   attention (`Agent Activity`) without duplicating finished tabs under every task. `Idle` still means
   "the agent went quiet, the process is alive"; a harness that reports a hook event while it waits for
   a permission or a question moves the session to `needs_input` (migration 22), and the card, the tab
-  and the status bar then say "waiting" instead of guessing from silence.
+  and the status bar then say "waiting" instead of guessing from silence. A harness that reports a
+  completed turn moves the session to `ready` (migration 26): the turn ran at least 3 seconds, so the
+  card, the tab and the status bar distinguish a finished background task from plain silence.
 
 ### 6.5.1 The left workspace panel (ADR-012)
 
@@ -764,7 +766,8 @@ survival without restarting the CLI after a quit is a separate stage with `nestd
 The policy lives in the renderer: only it knows whether this session is open and whether the window has
 focus. Main owns the system notifications and the click routing.
 
-- a session moved from `starting`/`running`/`idle` to `exited`/`failed` → `notifications.show` is called
+- a session moved from any live status (`starting`/`running`/`idle`/`needs_input`/`ready`) to
+  `exited`/`failed` → `notifications.show` is called
   if the window is not focused (or is minimized); `failed` is marked `urgent` and carries the
   exit code;
 - if the session that finished is not the open one, its unread counter grows: a badge on the terminal
@@ -778,10 +781,11 @@ focus. Main owns the system notifications and the click routing.
 - `NEST_DISABLE_NOTIFICATIONS=1` disables only the system toasts (e2e and silent mode), unread badges
   keep working;
 - notifications are best effort: `Notification.isSupported()` is checked, errors do not break a session;
-- a session that moves to `needs_input` gets its own toast (`sessionAttentionEffect`): only while the
-  window is not focused, never `urgent`. `session:attention` also increments the unread counter when
-  the session is not the open one or the window is not focused, so the badge survives the user reading
-  the card while the card keeps showing the wait.
+- a session that moves to `needs_input` or `ready` gets its own toast (`sessionAttentionEffect`):
+  only while the window is not focused, never `urgent` (`is ready` instead of `needs input`).
+  `session:attention` also increments the unread counter when the session is not the open one or the
+  window is not focused, so the badge survives the user reading the card while the card keeps showing
+  the wait or the finished turn.
 
 On Windows toasts require an AppUserModelID; main sets `dev.nest.desktop` (it matches `appId` in
 `electron-builder.yml`).
@@ -1463,16 +1467,20 @@ conversation.
 ### 8.2 Status detection
 
 ```
-spawn ──► starting ──► running
+spawn ──► starting ──► running (no turn tracked yet)
 running ──(user submission, hook: userPromptSubmitted, needs_input answered)──► running
 running ──(15 s without output)──► idle
-idle ──(output that keeps arriving for 0.5 s)──► running
+idle ──(output that keeps arriving for 0.5 s, no hook or OSC 7501 report yet)──► running
+ready ──(user submission, or a hook / OSC 7501 report that starts a turn)──► running
 any live status ──(hook: permissionRequest or question dialog)──► needs_input
 any live status ──(OSC 7501: state=blocked)──► needs_input
 running ──(OSC 7501: state=working)──► running
 needs_input ──(user input, or hook sessionStart)──► running
-running | needs_input ──(hook: agentStop / sessionEnd)──► idle
-running | needs_input ──(OSC 7501: state=done / idle / error)──► idle
+running | needs_input ──(hook: agentStop / Stop)──► ready when the turn lasted ≥ 3 s, else idle
+running | needs_input ──(hook: sessionEnd / StopFailure / Interrupt)──► idle
+running | needs_input ──(OSC 7501: state=done after a turn ≥ 3 s)──► ready
+running | needs_input ──(OSC 7501: state=idle / error, or a short turn)──► idle
+ready ──(hook or OSC 7501: an aborted, failed or ended turn)──► idle
 any live status ──(process exit)──► exited (code 0) / failed (code != 0)
 ```
 
@@ -1487,11 +1495,19 @@ A status describes the agent's turn, not PTY traffic.
   (focus-in, DA/DSR) is that repaint, and output within 1 s of the user's own keystrokes is their
   echo; neither counts;
 - **idle** — the process is alive and no turn is in progress: 15 s without output, or the harness
-  reported `agentStop` / `sessionEnd`; that does not necessarily mean "waiting for input";
+  ended a turn that was aborted, failed, too short to be `ready`, or that the silence window had
+  already closed; that does not necessarily mean "waiting for input";
 - **needs_input** — the harness waits for a human: a hook said so (Copilot's `permissionRequest`
   or a `notification` of type `permission_prompt` / `elicitation_dialog`; migration 22 adds the
   value to the `sessions` status check), or the program reported `state=blocked` over OSC 7501
   (a permission prompt, a question or a login);
+- **ready** — the harness explicitly reported a completed turn (Claude `Stop`, Copilot `agentStop`,
+  OSC 7501 `done`) and that turn lasted at least 3 s (`READY_MIN_TURN_MS`; migration 26 adds the
+  value to the `sessions` status check). A session that never showed a turn, a cancelled or failed
+  turn, and any silence that settles in `idle` never become `ready`, so a background task on its
+  way cannot be called ready from silence alone. The silence window closes the tracked turn, so a
+  report that arrives after it belongs to no observed turn and stays `idle`; a repeated
+  completed-turn report keeps `ready`, while a later abort, failure or session end clears it;
 - **exited/failed** — the process ended.
 
 `needs_input` is authoritative. The prompt is drawn in the PTY as well, so frames keep arriving after
@@ -1505,9 +1521,11 @@ Status Protocol: `ESC ] 7501 ; state=<state> : key=value ... (BEL | ESC \)` with
 (`packages/core/src/harness/programStatus.ts`), answers the detection query `OSC 7501 ; ?` as a
 terminal that supports the protocol, and lets the reports drive the status of a session that has
 reported at least once: `working` is `running` (the silence window no longer ends such a turn),
-`blocked` is `needs_input` plus `session:attention`, and `done`, `idle` and `error` are `idle`. A
-`blocked` record outranks a `working` one, so a session with a blocked worker reads as waiting.
-Until the first report, and after `state=clear`, the turn rules above apply. pi reports only after
+`blocked` is `needs_input` plus `session:attention`; `done` is a completed turn, so it becomes
+`ready` when the turn lasted at least 3 s and `idle` otherwise, while `idle` and `error` are `idle`.
+A `blocked` record outranks a `working` one, so a session with a blocked worker reads as waiting;
+`done` outranks `rest` (`idle`/`error`). Until the first report, and after `state=clear`, the turn
+rules above apply. pi reports only after
 the detection answer, and Windows ConPTY drops an OSC written to the PTY input, so Nest starts pi
 with `PI_PROGRAM_STATUS=1`; dsh-tui reports without detection.
 
@@ -1523,9 +1541,11 @@ attention hooks and `NEST_DISABLE_HOOK_SERVER=1` skips the server. Every request
 per-process token in `x-nest-hook-token` (constant-time compare) and the session in
 `x-nest-session-id`; the body is JSON, capped at 64 KiB, and the event name comes from the path
 `/hook/<harnessId>/<event>`, the query string or the body. An unknown harness, token or an oversized
-body is a 4xx the harness ignores; an event the server does not know is accepted and dropped. A normalized dispatch (`attention`, `busy`, `idle`,
-`clear_attention`) goes to `sessions.handleHookEvent`, which writes the status; `attention` also emits
-`session:attention` so the renderer can raise a toast and an unread badge.
+body is a 4xx the harness ignores; an event the server does not know is accepted and dropped. A normalized dispatch (`attention`, `busy`, `ready`,
+`idle`, `clear_attention`) goes to `sessions.handleHookEvent`, which writes the status; `attention`
+and `ready` also emit `session:attention` so the renderer can raise a toast and an unread badge.
+`ready` is a completed turn and only turns a long-enough tracked turn into the `ready` status;
+`idle` releases a turn without claiming completion.
 
 Two CLIs are wired to it. Copilot reads hooks from a plugin directory, so Nest
 materializes one in `<userData>/hooks/copilot` (`ensureCopilotHookPlugin`): `plugin.json` plus
@@ -1545,7 +1565,8 @@ event — `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, 
 the environment. `PermissionRequest`, a `PreToolUse` of `AskUserQuestion` and a `Notification` of
 type `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog` or `agent_needs_input`
 become `needs_input`; `UserPromptSubmit`, `PostToolUse` and any other `PreToolUse` are `busy`;
-`Stop`, `StopFailure` and `Interrupt` are `idle`. `SubagentStop` is deliberately not subscribed to.
+`Stop` is `ready` (a completed turn), while `StopFailure` and `Interrupt` are `idle`: a failed or
+interrupted turn is not a completed one. `SubagentStop` is deliberately not subscribed to.
 The hooks need Claude Code 2.1.63 or later (HTTP hooks) and the folder's workspace trust; a
 sandboxed session needs `127.0.0.1` in `sandbox.network.allowedDomains`.
 
@@ -1708,8 +1729,8 @@ taken before a migration.
 - on start we read projects/tasks/sessions;
 - the main checkout is restored as the project's singleton task, its `branch` is re-read from git;
 - diff comments are restored from SQLite and re-anchored to file/line;
-- sessions with the status `running`/`idle` are marked `exited` — in the MVP a PTY does not survive an
-  app restart;
+- sessions with the status `running`/`idle`/`needs_input`/`ready` are marked `exited` — in the MVP a
+  PTY does not survive an app restart;
 - the scrollback is restored from the snapshot/log;
 - `harness_session_id` and `resume_mode` (`exact` / `heuristic` / `latest`) allow continuing exactly that
   conversation; without an id the latest fallback remains. Migration 7 downgrades previously saved

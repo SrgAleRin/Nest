@@ -99,6 +99,20 @@ describe('session attention policy', () => {
     });
   });
 
+  it('raises a ready toast when a turn finished in the background', () => {
+    expect(
+      sessionAttentionEffect({
+        ...attention,
+        session: { ...attention.session, status: 'ready' },
+        focused: false,
+      }),
+    ).toEqual({
+      title: 'Fake harness 1 is ready',
+      body: 'Fix terminal · nest/fix-terminal',
+      urgent: false,
+    });
+  });
+
   it('falls back to the workspace id and main checkout wording', () => {
     const checkout = sessionAttentionEffect({
       ...attention,

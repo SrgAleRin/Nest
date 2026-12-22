@@ -43,7 +43,8 @@ The sidebar and the tab strip use a dot and a label, never colour alone:
 | `starting`    | The process is being launched.                                                                           |
 | `running`     | The agent is writing output or thinking.                                                                 |
 | `idle`        | The agent is silent. Nest does not guess that it is waiting for you.                                     |
-| `needs_input` | Only with a hook protocol (today GitHub Copilot CLI): the agent asked a question or a permission prompt. |
+| `needs_input` | A hook protocol or OSC 7501 reported a question or a permission prompt.                                   |
+| `ready`       | The harness reported a completed turn that lasted at least 3 seconds; alive for the next instruction.    |
 | `exited`      | The process ended; the exit code is kept.                                                                |
 | `failed`      | The process could not start or crashed.                                                                  |
 
@@ -113,7 +114,8 @@ Nest не встраивает собственный чат. Каждая се�
 | `starting`    | Процесс запускается.                                                                                        |
 | `running`     | Агент пишет вывод или работает.                                                                             |
 | `idle`        | Агент молчит. Nest не угадывает, что он ждёт вас.                                                           |
-| `needs_input` | Только с протоколом хуков (сегодня — GitHub Copilot CLI): агент задал вопрос или показал запрос разрешения. |
+| `needs_input` | Протокол хуков или OSC 7501 сообщил о вопросе или запросе разрешения.                                        |
+| `ready`       | Харнес сообщил о завершённом ходе длительностью не меньше 3 секунд; процесс ждёт следующую инструкцию.     |
 | `exited`      | Процесс завершился; код возврата сохранён.                                                                  |
 | `failed`      | Процесс не стартовал или упал.                                                                              |
 

@@ -109,10 +109,15 @@ describe('Program Status Protocol (OSC 7501)', () => {
     expect(tracker.summary()).toBe('working');
   });
 
-  it('treats idle, done and error as rest', () => {
+  it('treats done as a completed turn and idle and error as rest', () => {
     const tracker = new ProgramStatusTracker();
 
-    for (const state of ['idle', 'done', 'error']) {
+    expect(feed(tracker, '\x1b]7501;state=done\x1b\\')).toEqual([
+      { type: 'report', summary: 'done' },
+    ]);
+    expect(tracker.summary()).toBe('done');
+
+    for (const state of ['idle', 'error']) {
       expect(feed(tracker, `\x1b]7501;state=${state}\x1b\\`)).toEqual([
         { type: 'report', summary: 'rest' },
       ]);

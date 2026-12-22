@@ -533,6 +533,7 @@ export const SessionStatusSchema = z.enum([
   'running',
   'idle',
   'needs_input',
+  'ready',
   'exited',
   'failed',
 ]);
@@ -541,7 +542,11 @@ export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 /** True while the session still owns a live PTY process. */
 export function isLiveSessionStatus(status: SessionStatus): boolean {
   return (
-    status === 'starting' || status === 'running' || status === 'idle' || status === 'needs_input'
+    status === 'starting' ||
+    status === 'running' ||
+    status === 'idle' ||
+    status === 'needs_input' ||
+    status === 'ready'
   );
 }
 

@@ -22,7 +22,7 @@ The right side of the status bar shows a pill for each provider present on this 
 
 - An agent session that finishes writing while its tab is not focused becomes **unread**: the card gets an unread dot, the tab a badge, and the attention bar at the bottom of the sidebar lists every unread session with **Next →**.
 - The **Attention** quick filter narrows the sidebar to sessions that need a look (unread or failed).
-- A system toast appears when a background session exits or fails; clicking it brings Nest to the front. A session that moves to `needs_input` — an exact status only a hook protocol reports, today GitHub Copilot CLI — raises a toast only when you are not looking at Nest, so a visible window is not interrupted.
+- A system toast appears when a background session exits or fails; clicking it brings Nest to the front. A session that moves to `needs_input` or to `ready` (the harness reported a completed turn that lasted at least 3 seconds) raises a toast only when you are not looking at Nest, so a visible window is not interrupted.
 - Closing the window quits Nest and ends the terminals; live sessions then resume through harness resume on the next start.
 
 ## Updates
@@ -65,7 +65,7 @@ Next: [Privacy and data](./Privacy-and-data.md).
 
 - Сессия агента, которая писала, пока её вкладка была не в фокусе, становится **непрочитанной**: точка на карточке, бейдж на вкладке и полоса внимания внизу боковой панели перечисляет все непрочитанные сессии с кнопкой **Next →**.
 - Быстрый фильтр **Attention** сужает боковую панель до сессий, которым нужен взгляд (непрочитанные или упавшие).
-- Системный тост появляется, когда фоновая сессия завершилась или упала; клик выводит Nest вперёд. Сессия, перешедшая в `needs_input` — точный статус, который сообщает только протокол хуков, сегодня GitHub Copilot CLI, — поднимает тост только когда вы не смотрите на Nest, чтобы не прерывать видимое окно.
+- Системный тост появляется, когда фоновая сессия завершилась или упала; клик выводит Nest вперёд. Сессия, перешедшая в `needs_input` или в `ready` (харнес сообщил о завершённом ходе длительностью не меньше 3 секунд), поднимает тост только когда вы не смотрите на Nest, чтобы не прерывать видимое окно.
 - Закрытие окна завершает Nest и терминалы; живые сессии затем поднимаются через resume при следующем запуске.
 
 ### Обновления

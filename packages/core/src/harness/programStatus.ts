@@ -9,7 +9,7 @@
 export type ProgramStatusState = 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'clear';
 export type ProgramStatusKind = 'permission' | 'question' | 'auth';
 /** What the stored records say about the program as a whole. */
-export type ProgramStatusSummary = 'none' | 'rest' | 'working' | 'blocked';
+export type ProgramStatusSummary = 'none' | 'rest' | 'done' | 'working' | 'blocked';
 export type ProgramStatusEvent =
   { type: 'query' } | { type: 'report'; summary: ProgramStatusSummary };
 
@@ -120,15 +120,21 @@ export class ProgramStatusTracker {
     return events;
   }
 
-  /** `blocked` outranks `working`, which outranks everything else. */
+  /**
+   * `blocked` outranks `working`, which outranks `done` (a turn that finished
+   * normally), which outranks everything else (`idle`, `error`).
+   */
   summary(): ProgramStatusSummary {
     if (this.records.size === 0) return 'none';
     let working = false;
+    let done = false;
     for (const record of this.records.values()) {
       if (record.state === 'blocked') return 'blocked';
       if (record.state === 'working') working = true;
+      else if (record.state === 'done') done = true;
     }
-    return working ? 'working' : 'rest';
+    if (working) return 'working';
+    return done ? 'done' : 'rest';
   }
 
   /** True while at least one record exists. */

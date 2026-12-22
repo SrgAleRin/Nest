@@ -823,11 +823,14 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
                 .catch(() => {});
             }
           }
-          // An agent that starts waiting for an answer raises a toast while the
-          // window is in the background. The unread badge comes from the
-          // `session:attention` event, so the card keeps saying `needs_input`
-          // even after the user reads it.
-          if (session.status === 'needs_input' && previous !== 'needs_input') {
+          // An agent that starts waiting for an answer or finishes a turn
+          // raises a toast while the window is in the background. The unread
+          // badge comes from the `session:attention` event, so the card keeps
+          // saying `needs_input` / `ready` even after the user reads it.
+          if (
+            (session.status === 'needs_input' || session.status === 'ready') &&
+            previous !== session.status
+          ) {
             // Same policy as `sessionEndEffect`: a focused window never raises
             // an OS toast, because the card and the tab already say it.
             const attention = sessionAttentionEffect({

@@ -716,6 +716,13 @@ code,
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 18%, transparent);
 }
 
+/* A turn the harness explicitly finished: solid green with a calm halo, so it
+   reads as done rather than the hollow idle ring or the running spinner. */
+.dot-ready {
+  background: var(--green);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent);
+}
+
 /* Hollow ring: a live process that is not working right now. The empty centre
    tells it apart from the solid animated spinner by shape, not just by hue. */
 .dot-idle {
@@ -9579,6 +9586,17 @@ code,
   line-height: 16px;
 }
 
+/* Ready shares the green traffic-light hue with running, but reads as a calm
+   solid dot and this pill; running keeps its animated ring. */
+.ws-live-session-status[data-session-status='ready'] {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--green) 15%, transparent);
+  color: var(--green);
+  font-weight: 500;
+  line-height: 16px;
+}
+
 .ws-live-session-unread {
   flex: 0 0 auto;
   margin-left: auto;
@@ -11391,19 +11409,22 @@ button.status-plugin-item:hover {
   background: transparent;
 }
 
-/* Without motion a ring would be too subtle, so both running indicators fall
-   back to a solid green dot with a halo: still solid-versus-hollow against idle.
-   The geometry resets to the standard 7px dot so the static fallback sits in the
-   same visual rhythm as `.dot-waiting` and `.ws-status-dot`. */
+/* Ready: a finished turn, solid green with the same calm halo as `.dot-ready`. */
+.ws-dot-ready {
+  background: var(--green);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent);
+}
+
+/* Without motion the running indicator keeps its ring shape: a static green
+   ring must stay distinct from the solid green `ready` dot (and from the hollow
+   teal `idle` ring), never collapse into the same solid dot. */
 @media (prefers-reduced-motion: reduce) {
   .dot-running,
   .ws-dot-running {
-    width: 7px;
-    height: 7px;
-    border: 0;
-    background: var(--green);
+    border: 1.75px solid var(--green);
+    background: transparent;
+    box-shadow: none;
     animation: none;
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 28%, transparent);
   }
 }
 
@@ -11499,9 +11520,10 @@ button.status-plugin-item:hover {
   white-space: nowrap;
 }
 
-/* The meta row states the agent state in colour: green while work happens,
-   amber while the agent waits on the user. */
-.ws-agents-state[data-agent-state='running'] {
+/* The meta row states the agent state in colour: green while work happens or
+   a turn is ready, amber while the agent waits on the user. */
+.ws-agents-state[data-agent-state='running'],
+.ws-agents-state[data-agent-state='ready'] {
   color: var(--green);
   font-weight: 500;
 }

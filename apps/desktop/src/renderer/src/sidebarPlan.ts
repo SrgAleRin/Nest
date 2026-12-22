@@ -64,7 +64,7 @@ export const TASK_CARD_STATUS_RANK: Record<TaskCardStatus, number> = {
  */
 export interface TaskActivitySummary {
   status: TaskCardStatus;
-  /** Sessions that still own a process: `starting`, `running`, `idle` or `needs_input`. */
+  /** Sessions that still own a process: `starting`, `running`, `idle`, `needs_input` or `ready`. */
   liveSessions: Session[];
   /** Live sessions whose status is `running` or `starting`, so the agent works now. */
   runningSessionCount: number;
@@ -86,10 +86,10 @@ export interface TaskActivitySummary {
   /** Harness name, live session count, or null without live sessions. */
   agentLabel: string | null;
   /**
-   * Whether the agent is working, waiting for the user or merely alive; `null`
-   * without a live session. A card says `waiting` as soon as output is unread
-   * or a session reported `needs_input`, because that is what the user has to
-   * act on.
+   * Whether the agent is working, waiting for the user, finished a turn
+   * (`ready`) or merely alive; `null` without a live session. A card says
+   * `waiting` as soon as output is unread or a session reported `needs_input`,
+   * because that is what the user has to act on.
    */
   agentState: TaskAgentState | null;
   /** `lastActivityAt` as a short label (`now`, `5m`, `3h`, `2d`, `1w`). */
@@ -97,7 +97,7 @@ export interface TaskActivitySummary {
 }
 
 /** How alive a task's agent sessions look from the sidebar. */
-export type TaskAgentState = 'running' | 'waiting' | 'idle';
+export type TaskAgentState = 'running' | 'waiting' | 'ready' | 'idle';
 
 /** A task as the sidebar shows it: task, its project, its sessions, its activity. */
 export interface WorkspaceItem {
@@ -208,7 +208,10 @@ function agentStateOf(liveSessions: Session[], hasUnread: boolean): TaskAgentSta
     return 'waiting';
   }
   const busy = liveSessions.some((session) => isRunningStatus(session.status));
-  return busy ? 'running' : 'idle';
+  if (busy) return 'running';
+  // A completed turn is the user's cue to review or answer; plain silence is not.
+  if (liveSessions.some((session) => session.status === 'ready')) return 'ready';
+  return 'idle';
 }
 
 /**
@@ -253,7 +256,7 @@ export function attentionRank(status: TaskCardStatus): number {
  * keeps `smart` sorting consistent with `isAttentionCandidate`.
  */
 export function summaryAttentionRank(summary: TaskActivitySummary): number {
-  if (summary.agentState === 'waiting') return 0;
+  if (summary.agentState === 'waiting' || summary.agentState === 'ready') return 0;
   return attentionRank(summary.status);
 }
 
@@ -1075,14 +1078,16 @@ function isActiveCandidate(item: WorkspaceItem): boolean {
 }
 
 /**
- * `attention` means the user owes the card an answer: unread, failed, or a live
- * agent that explicitly asked for input while its unread badge is already gone.
+ * `attention` means the user owes the card an answer: unread, failed, a live
+ * agent that explicitly asked for input, or one that finished a turn, while its
+ * unread badge is already gone.
  */
 function isAttentionCandidate(item: WorkspaceItem): boolean {
   return (
     item.summary.status === 'unread' ||
     item.summary.status === 'failed' ||
-    item.summary.agentState === 'waiting'
+    item.summary.agentState === 'waiting' ||
+    item.summary.agentState === 'ready'
   );
 }
 
