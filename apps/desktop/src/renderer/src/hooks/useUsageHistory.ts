@@ -15,11 +15,10 @@ export interface UsageHistoryState {
   reload: () => void;
 }
 
-const RETRY_MS = 1000;
-
 /**
- * One `usage.history` read per query key, plus a one-second retry while the
- * core is still indexing local sessions. Nothing here throws.
+ * One read-only `usage.history` call per query key: it never scans and never
+ * retries, so an index that is still building simply shows as indexing. Call
+ * `reload` (or `usage.refresh`) to read again. Nothing here throws.
  */
 export function useUsageHistory(
   client: NestClient,
@@ -33,29 +32,18 @@ export function useUsageHistory(
   // and a response that lands after unmount is dropped.
   const ticketRef = useRef(0);
   const aliveRef = useRef(true);
-  const timerRef = useRef<number | null>(null);
   const queryRef = useRef(query);
   queryRef.current = query;
-  const readRef = useRef<() => void>(() => {});
-
-  const clearTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
       ticketRef.current += 1;
-      clearTimer();
     };
-  }, [clearTimer]);
+  }, []);
 
   const read = useCallback(async () => {
-    clearTimer();
     const ticket = (ticketRef.current += 1);
     setLoading(true);
     setError(null);
@@ -65,28 +53,17 @@ export function useUsageHistory(
         from: current.from,
         to: current.to,
         groupBy: current.groupBy,
-        refresh: true,
       });
       if (!aliveRef.current || ticketRef.current !== ticket) return;
       setData(response);
       setError(null);
       setLoading(false);
-      if (response.indexing) {
-        timerRef.current = window.setTimeout(() => {
-          timerRef.current = null;
-          readRef.current();
-        }, RETRY_MS);
-      }
     } catch (readError) {
       if (!aliveRef.current || ticketRef.current !== ticket) return;
       setError(errorMessage(readError));
       setLoading(false);
     }
-  }, [client, clearTimer]);
-
-  readRef.current = () => {
-    void read();
-  };
+  }, [client]);
 
   const key = `${query.from}|${query.to}|${query.groupBy.join(',')}`;
 

@@ -39,6 +39,7 @@
 .usage-stats-preset,
 .usage-stats-chip,
 .usage-stats-toggle,
+.usage-stats-refresh,
 .usage-stats-copy {
   display: inline-flex;
   align-items: center;
@@ -58,6 +59,7 @@
 .usage-stats-preset:hover,
 .usage-stats-chip:hover,
 .usage-stats-toggle:hover,
+.usage-stats-refresh:hover,
 .usage-stats-copy:hover {
   background: var(--surface-hover);
   color: var(--text);
@@ -73,17 +75,20 @@
 .usage-stats-preset:focus-visible,
 .usage-stats-chip:focus-visible,
 .usage-stats-toggle:focus-visible,
+.usage-stats-refresh:focus-visible,
 .usage-stats-copy:focus-visible {
   outline: calc(1px * var(--density)) solid var(--border-strong);
   outline-offset: calc(1px * var(--density));
 }
 
-.usage-stats-copy:disabled {
+.usage-stats-copy:disabled,
+.usage-stats-refresh:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-.usage-stats-copy:disabled:hover {
+.usage-stats-copy:disabled:hover,
+.usage-stats-refresh:disabled:hover {
   background: var(--surface-elevated);
   color: var(--muted);
 }

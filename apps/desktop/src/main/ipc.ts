@@ -570,6 +570,7 @@ export function registerIpc(context: IpcContext): void {
       if (refresh) await core.usageHistory.refresh({ budgetMs: 1_500 });
       return core.usageHistory.query({ from, to, groupBy: groupBy ?? ['day'] });
     },
+    'usage.refresh': async () => core.usageHistory.refresh({ budgetMs: 1_500 }),
 
     'notifications.show': (input) => ({ shown: context.showNotification?.(input) ?? false }),
 

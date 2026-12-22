@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { UsageHistoryRow } from '@nest/shared';
 import {
   dailySeries,
+  forceUsageRefresh,
   formatDelta,
   listDays,
   localDay,
@@ -274,5 +275,38 @@ describe('labels and deltas', () => {
     expect(formatDelta(100, 100)).toBe('0%');
     expect(formatDelta(1, 3)).toBe('-67%');
     expect(formatDelta(100, 200)).toBe('-50%');
+  });
+});
+
+describe('forceUsageRefresh', () => {
+  it('refreshes once and then reloads every query in order', async () => {
+    const calls: string[] = [];
+    const refresh = async (): Promise<{ pending: number }> => {
+      calls.push('refresh');
+      return { pending: 0 };
+    };
+    const reloads = [
+      () => calls.push('first'),
+      () => calls.push('second'),
+      () => calls.push('third'),
+    ];
+
+    await expect(forceUsageRefresh(refresh, reloads)).resolves.toBeNull();
+    expect(calls).toEqual(['refresh', 'first', 'second', 'third']);
+  });
+
+  it('returns the message and skips the reloads when the refresh rejects', async () => {
+    const reload = vi.fn();
+
+    await expect(
+      forceUsageRefresh(async () => {
+        throw new Error('index unavailable');
+      }, [reload]),
+    ).resolves.toBe('index unavailable');
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('returns null when the refresh resolves', async () => {
+    await expect(forceUsageRefresh(async () => ({ pending: 2 }), [])).resolves.toBeNull();
   });
 });

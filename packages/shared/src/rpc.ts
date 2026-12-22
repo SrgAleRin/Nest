@@ -1026,6 +1026,10 @@ export const rpcMethods = {
     }),
     result: UsageHistorySchema,
   },
+  'usage.refresh': {
+    params: empty,
+    result: z.object({ pending: z.number().int().nonnegative() }),
+  },
 
   'notifications.show': {
     params: z.object({

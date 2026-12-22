@@ -9,6 +9,7 @@ import { CloseIcon } from './Icons';
 import { useUsageHistory } from '../hooks/useUsageHistory';
 import {
   dailySeries,
+  forceUsageRefresh,
   formatDelta,
   previousRange,
   projectLabel,
@@ -41,6 +42,8 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
   const [showAllModels, setShowAllModels] = useState(false);
   const [showAllProjects, setShowAllProjects] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const aliveRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -143,6 +146,19 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
     } catch {
       // Clipboard access is optional; the button stays quiet on failure.
     }
+  };
+
+  const refresh = async (): Promise<void> => {
+    if (refreshing) return;
+    setRefreshing(true);
+    setRefreshError(null);
+    const error = await forceUsageRefresh(
+      () => client.invoke('usage.refresh', {}),
+      [daily.reload, models.reload, projects.reload, previousUsage.reload],
+    );
+    if (!aliveRef.current) return;
+    setRefreshing(false);
+    setRefreshError(error);
   };
 
   const chartWidth = 600;
@@ -418,9 +434,28 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
         </div>
 
         <footer className="usage-stats-foot">
+          {refreshError ? (
+            <span className="usage-stats-foot-status usage-stats-error" role="alert">
+              {refreshError}
+            </span>
+          ) : null}
           <span className="usage-stats-foot-status" role="status">
-            {indexing ? 'Indexing local sessions…' : updated ? `Updated ${updated}` : ''}
+            {refreshing
+              ? 'Refreshing…'
+              : indexing
+                ? 'Indexing local sessions… Refresh to update'
+                : updated
+                  ? `Updated ${updated}`
+                  : ''}
           </span>
+          <button
+            type="button"
+            className="usage-stats-refresh"
+            disabled={refreshing}
+            onClick={() => void refresh()}
+          >
+            {refreshing ? 'Refreshing…' : 'Refresh'}
+          </button>
           <button
             type="button"
             className="usage-stats-copy"

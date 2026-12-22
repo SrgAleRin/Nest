@@ -551,6 +551,18 @@ describe('nest:rpc usage', () => {
     expect(usageHistory.refresh).not.toHaveBeenCalled();
     expect(usageHistory.query).not.toHaveBeenCalled();
   });
+
+  it('rescans the history index on usage.refresh', async () => {
+    usageHistory.refresh.mockResolvedValue({ pending: 3 });
+
+    await expect(router()(event(windowFrame), 'usage.refresh', {})).resolves.toEqual({
+      ok: true,
+      data: { pending: 3 },
+    });
+
+    expect(usageHistory.refresh).toHaveBeenCalledTimes(1);
+    expect(usageHistory.refresh).toHaveBeenCalledWith({ budgetMs: 1_500 });
+  });
 });
 
 describe('nest:rpc extensions', () => {

@@ -14,6 +14,8 @@ export const DEFAULT_USAGE_HISTORY_INITIAL_DELAY_MS = 25_000;
 export const DEFAULT_USAGE_HISTORY_BACKGROUND_BUDGET_MS = 400;
 /** Pause between background passes while files are still pending. */
 export const DEFAULT_USAGE_HISTORY_CONTINUE_DELAY_MS = 2_000;
+/** Delay between background scans: hourly is plenty for local token history. */
+export const DEFAULT_USAGE_HISTORY_INTERVAL_MS = 60 * 60_000;
 
 export interface UsageHistoryOptions extends UsageSourceOptions {
   sources: UsageSource[];
@@ -23,7 +25,7 @@ export interface UsageHistoryOptions extends UsageSourceOptions {
   batchSize?: number;
   /** Delay before the first background scan. Defaults to 25 seconds. */
   initialDelayMs?: number;
-  /** Delay between background scans. Defaults to 5 minutes. */
+  /** Delay between background scans. Defaults to one hour. */
   intervalMs?: number;
   /** Time budget of one background pass before it yields. Defaults to 400 ms. */
   backgroundBudgetMs?: number;
@@ -121,6 +123,10 @@ export class UsageHistoryService {
   private readonly continueDelayMs: number;
   private inflight: Promise<{ pending: number }> | null = null;
   private pendingFiles = 0;
+  /** Files a budget-limited pass left behind; the next pass continues them. */
+  private pendingTodo: DiscoveredFile[] = [];
+  /** Paths the last discovery reported, for retention when a resumed pass finishes. */
+  private discoveredPaths: Set<string> | null = null;
   private scannedAt: string | null = null;
   private closed = false;
   private initialTimer: ReturnType<typeof setTimeout> | null = null;
@@ -138,7 +144,7 @@ export class UsageHistoryService {
     this.retentionDays = options.retentionDays ?? 100;
     this.batchSize = Math.max(1, Math.floor(options.batchSize ?? 4));
     this.initialDelayMs = options.initialDelayMs ?? DEFAULT_USAGE_HISTORY_INITIAL_DELAY_MS;
-    this.intervalMs = options.intervalMs ?? 5 * 60_000;
+    this.intervalMs = options.intervalMs ?? DEFAULT_USAGE_HISTORY_INTERVAL_MS;
     this.backgroundBudgetMs = Math.max(
       0,
       options.backgroundBudgetMs ?? DEFAULT_USAGE_HISTORY_BACKGROUND_BUDGET_MS,
@@ -205,46 +211,59 @@ export class UsageHistoryService {
 
   private async runScan(budgetMs?: number): Promise<{ pending: number }> {
     const startedAt = this.now().getTime();
-    const discovered = new Map<string, DiscoveredFile>();
+    let todo: DiscoveredFile[];
 
-    for (const source of this.options.sources ?? []) {
-      try {
-        const files = await source.discover(this.sourceOptions);
-        for (const file of files) {
-          discovered.set(file.path, { file, source });
+    if (this.pendingTodo.length > 0) {
+      // A follow-up pass must not re-walk every session directory: it just resumes the
+      // files the budget-limited pass left behind.
+      todo = this.pendingTodo;
+    } else {
+      const discovered = new Map<string, DiscoveredFile>();
+
+      for (const source of this.options.sources ?? []) {
+        try {
+          const files = await source.discover(this.sourceOptions);
+          for (const file of files) {
+            discovered.set(file.path, { file, source });
+          }
+        } catch {
+          // A broken source contributes no files; the rest of the scan goes on.
         }
-      } catch {
-        // A broken source contributes no files; the rest of the scan goes on.
       }
-    }
 
-    const stored = new Map<string, StoredFileRow>();
-    const storedRows = this.db
-      .prepare('SELECT path, size, mtime_ms FROM usage_files')
-      .all() as unknown as StoredFileRow[];
-    for (const row of storedRows) {
-      stored.set(row.path, row);
-    }
-
-    const todo: DiscoveredFile[] = [];
-    for (const entry of discovered.values()) {
-      const row = stored.get(entry.file.path);
-      if (!row || row.size !== entry.file.size || row.mtime_ms !== entry.file.mtimeMs) {
-        todo.push(entry);
+      const stored = new Map<string, StoredFileRow>();
+      const storedRows = this.db
+        .prepare('SELECT path, size, mtime_ms FROM usage_files')
+        .all() as unknown as StoredFileRow[];
+      for (const row of storedRows) {
+        stored.set(row.path, row);
       }
+
+      todo = [];
+      for (const entry of discovered.values()) {
+        const row = stored.get(entry.file.path);
+        if (!row || row.size !== entry.file.size || row.mtime_ms !== entry.file.mtimeMs) {
+          todo.push(entry);
+        }
+      }
+      todo.sort((a, b) => b.file.mtimeMs - a.file.mtimeMs);
+      this.discoveredPaths = new Set(discovered.keys());
     }
-    todo.sort((a, b) => b.file.mtimeMs - a.file.mtimeMs);
 
     let processed = 0;
-    for (let index = 0; index < todo.length; index += this.batchSize) {
+    let index = 0;
+    while (index < todo.length) {
       if (this.closed) break;
       const batch = todo.slice(index, index + this.batchSize);
       const results = await Promise.all(batch.map((entry) => this.indexFile(entry)));
       processed += results.filter(Boolean).length;
+      // Advance past the finished batch so a budget break leaves the untried tail.
+      index += this.batchSize;
       if (this.closed) break;
       if (budgetMs !== undefined && this.now().getTime() - startedAt >= budgetMs) break;
     }
 
+    const remaining = todo.slice(index);
     const pending = todo.length - processed;
     if (this.closed) {
       // A closed service writes nothing more, including pending state.
@@ -253,14 +272,16 @@ export class UsageHistoryService {
 
     if (pending === 0) {
       try {
-        this.applyRetention(new Set(discovered.keys()));
+        this.applyRetention(this.discoveredPaths ?? new Set<string>());
       } catch {
         // Retention is best effort; the pass itself is still complete.
       }
       this.scannedAt = this.now().toISOString();
       this.pendingFiles = 0;
+      this.pendingTodo = [];
     } else {
       this.pendingFiles = pending;
+      this.pendingTodo = remaining;
     }
     return { pending };
   }
@@ -443,5 +464,7 @@ export class UsageHistoryService {
       clearTimeout(this.continueTimer);
       this.continueTimer = null;
     }
+    this.pendingTodo = [];
+    this.discoveredPaths = null;
   }
 }

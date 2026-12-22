@@ -1517,6 +1517,8 @@ export function createMockClient(): NestClient {
         return usageSnapshot();
       case 'usage.history':
         return usageHistory(params as RpcParams<'usage.history'>);
+      case 'usage.refresh':
+        return { pending: 0 };
       case 'notifications.show':
         return { shown: false };
       case 'notifications.badge':

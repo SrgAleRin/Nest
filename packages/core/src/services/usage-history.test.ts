@@ -6,6 +6,7 @@ import { migrations } from '../db/migrations.js';
 import {
   DEFAULT_USAGE_HISTORY_CONTINUE_DELAY_MS,
   DEFAULT_USAGE_HISTORY_INITIAL_DELAY_MS,
+  DEFAULT_USAGE_HISTORY_INTERVAL_MS,
   UsageHistoryService,
 } from './usage-history.js';
 import type { UsageSlice, UsageSource, UsageSourceOptions } from './usage-history-types.js';
@@ -819,6 +820,78 @@ describe('UsageHistoryService', () => {
     }
   });
 
+  it('waits the default hour before the next background scan', async () => {
+    vi.useFakeTimers();
+    const db = openMemoryDb();
+    const now = new Date(2026, 5, 15, 12, 0, 0);
+    const discover = vi.fn(async () => []);
+    const source: UsageSource = {
+      id: 'codex',
+      discover,
+      parse: async () => ({ slices: [] }),
+    };
+    const service = new UsageHistoryService(db, {
+      ...makeOptions(() => now),
+      sources: [source],
+      initialDelayMs: 1_000,
+    });
+
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(discover).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60 * 60_000 - 1_000 - 1);
+      expect(discover).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(discover).toHaveBeenCalledTimes(2);
+    } finally {
+      service.close();
+      db.close();
+    }
+  });
+
+  it('finds a file that appeared after a complete scan', async () => {
+    const db = openMemoryDb();
+    const now = new Date(2026, 5, 15, 12, 0, 0);
+    const files = new Map<string, FakeFile>([
+      [
+        '/sessions/a.jsonl',
+        {
+          size: 10,
+          mtimeMs: 100,
+          slices: [makeSlice({ day: '2026-06-15', inputTokens: 5 })],
+        },
+      ],
+    ]);
+    const fake = createFakeSource('codex', files);
+    const service = new UsageHistoryService(db, {
+      ...makeOptions(() => now),
+      sources: [fake.source],
+    });
+
+    try {
+      expect(await service.refresh()).toEqual({ pending: 0 });
+      expect(fake.parseCounts.get('/sessions/a.jsonl')).toBe(1);
+
+      files.set('/sessions/b.jsonl', {
+        size: 20,
+        mtimeMs: 200,
+        slices: [makeSlice({ day: '2026-06-15', inputTokens: 7 })],
+      });
+
+      expect(await service.refresh()).toEqual({ pending: 0 });
+      expect(fake.parseCounts.get('/sessions/b.jsonl')).toBe(1);
+      expect(fake.parseCounts.get('/sessions/a.jsonl')).toBe(1);
+    } finally {
+      service.close();
+      db.close();
+    }
+  });
+
+  it('exports the hourly default', () => {
+    expect(DEFAULT_USAGE_HISTORY_INTERVAL_MS).toBe(60 * 60_000);
+  });
+
   it('continues background passes until pending reaches zero and stops on close', async () => {
     vi.useFakeTimers();
     const db = openMemoryDb();
@@ -865,7 +938,8 @@ describe('UsageHistoryService', () => {
 
       // Complete: no further background pass is scheduled.
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(discover).toHaveBeenCalledTimes(3);
+      // The follow-up passes continue the pending list, so discovery runs once.
+      expect(discover).toHaveBeenCalledTimes(1);
     } finally {
       service.close();
       db.close();

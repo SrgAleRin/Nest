@@ -1,4 +1,5 @@
 import type { UsageHistoryRow, UsageSourceId } from '@nest/shared';
+import { errorMessage } from './utils';
 
 export type UsageRangePreset = '7d' | '30d' | '60d' | '90d' | 'thisMonth' | 'lastMonth';
 
@@ -206,4 +207,22 @@ export function formatDelta(current: number, previous: number): string {
   const change = Math.round(((current - previous) / previous) * 100);
   if (change > 0) return `+${change}%`;
   return `${change}%`;
+}
+
+/**
+ * Forces one scan of the local usage index and then re-reads every query of the
+ * statistics dialog. Returns `null` on success, or the message to show when the
+ * scan failed (the reads are then left alone).
+ */
+export async function forceUsageRefresh(
+  refresh: () => Promise<{ pending: number }>,
+  reloads: readonly (() => void)[],
+): Promise<string | null> {
+  try {
+    await refresh();
+  } catch (error) {
+    return errorMessage(error);
+  }
+  for (const reload of reloads) reload();
+  return null;
 }
