@@ -85,6 +85,17 @@ export interface GitSnapshot {
 
 export type GitSnapshotMap = Readonly<Record<string, GitSnapshot>>;
 
+/**
+ * What a list of workspace cards reads: the status plus whether it is known to be
+ * out of date. `loading`, `revision`, branches and the log are deliberately not
+ * part of it, so a read that is only starting up never wakes a card list.
+ */
+export interface GitCardStatus {
+  data: GitStatus | null;
+  error: string | null;
+  stale: boolean;
+}
+
 export interface GitCommitParams {
   message: string;
   stageAll?: boolean;
@@ -127,6 +138,18 @@ export interface GitSnapshotStore {
   getState(): GitSnapshotMap;
   /** The snapshot of a task, `null` when the store never touched it. */
   getTask(taskId: string): GitSnapshot | null;
+  /**
+   * Card-view changes only: the task's `status.data`, `status.error` and
+   * `stale`. A `loading` flip, a revision bump, a branch or log answer and a
+   * memory write never reach these listeners.
+   */
+  subscribeCards(listener: () => void): () => void;
+  /**
+   * The card view of every task. The reference changes only when some task's
+   * data, error or stale actually changed, so `useSyncExternalStore` skips the
+   * render for everything else.
+   */
+  getCards(): Readonly<Record<string, GitCardStatus>>;
   /** Per-task memory; a stable empty value when the task has none yet. */
   getMemory(taskId: string): GitTaskMemory;
   updateMemory(taskId: string, patch: Partial<GitTaskMemory>): GitTaskMemory;
@@ -230,8 +253,12 @@ function emptySnapshot(taskId: string): GitSnapshot {
  */
 export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore {
   let state: GitSnapshotMap = {};
+  /** The card view of the snapshot map, replaced only when a card really changed. */
+  let cards: Readonly<Record<string, GitCardStatus>> = {};
   /** Every change, snapshots and memory: the backward-compatible surface. */
   const listeners = new Set<() => void>();
+  /** Card-view changes only; loading flips and other slices never wake these. */
+  const cardListeners = new Set<() => void>();
   /** Snapshot changes only; memory updates never wake these. */
   const snapshotListeners = new Set<() => void>();
   /** Memory changes only; a status read never wakes these. */
@@ -325,6 +352,43 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     emitSnapshotListeners(taskId);
   }
 
+  function cardOf(entry: GitSnapshot): GitCardStatus {
+    return { data: entry.status.data, error: entry.status.error, stale: entry.stale };
+  }
+
+  function sameCard(left: GitCardStatus | undefined, right: GitCardStatus): boolean {
+    return (
+      left !== undefined &&
+      Object.is(left.data, right.data) &&
+      Object.is(left.error, right.error) &&
+      Object.is(left.stale, right.stale)
+    );
+  }
+
+  function emitCard(): void {
+    for (const listener of cardListeners) listener();
+  }
+
+  /**
+   * Keeps the card view in step with the status slice: `null` drops the task.
+   * Only a change to the data, the error or the stale flag replaces the map, so
+   * a `loading` flip or a branch/log answer never wakes a card list.
+   */
+  function publishCard(taskId: string, entry: GitSnapshot | null): void {
+    if (entry === null) {
+      if (cards[taskId] === undefined) return;
+      const next: Record<string, GitCardStatus> = { ...cards };
+      delete next[taskId];
+      cards = next;
+      emitCard();
+      return;
+    }
+    const next = cardOf(entry);
+    if (sameCard(cards[taskId], next)) return;
+    cards = { ...cards, [taskId]: next };
+    emitCard();
+  }
+
   /** Memory-only listeners; a snapshot read never wakes them. */
   function emitMemoryListeners(): void {
     for (const listener of memoryListeners) listener();
@@ -394,6 +458,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   function write(taskId: string, next: (entry: GitSnapshot) => GitSnapshot): GitSnapshot {
     const entry = next(entryOf(taskId) ?? emptySnapshot(taskId));
     state = { ...state, [taskId]: entry };
+    publishCard(taskId, entry);
     emitSnapshot(taskId);
     return entry;
   }
@@ -674,6 +739,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     const next: Record<string, GitSnapshot> = { ...state };
     delete next[taskId];
     state = next;
+    publishCard(taskId, null);
     emitSnapshot(taskId);
   }
 
@@ -730,11 +796,20 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
         memoryListeners.delete(listener);
       };
     },
+    subscribeCards(listener) {
+      cardListeners.add(listener);
+      return () => {
+        cardListeners.delete(listener);
+      };
+    },
     getState() {
       return state;
     },
     getTask(taskId) {
       return entryOf(taskId);
+    },
+    getCards() {
+      return cards;
     },
     getMemory(taskId) {
       return memories.get(taskId) ?? EMPTY_GIT_MEMORY;
@@ -767,7 +842,10 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       // One change for `subscribe`, and only the slice that really changed:
       // forgetting a task that only had a draft must not look like git data.
       emitAll();
-      if (hadSnapshot) emitSnapshotListeners(taskId);
+      if (hadSnapshot) {
+        publishCard(taskId, null);
+        emitSnapshotListeners(taskId);
+      }
       if (hadMemory) emitMemoryListeners();
     },
     retain(taskId, options) {
@@ -929,6 +1007,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       memories.clear();
       listeners.clear();
       snapshotListeners.clear();
+      cardListeners.clear();
       memoryListeners.clear();
       taskListeners.clear();
     },

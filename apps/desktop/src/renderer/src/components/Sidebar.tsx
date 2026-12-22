@@ -405,9 +405,10 @@ export function Sidebar(props: SidebarProps) {
   const handledRenameNonce = useRef(0);
 
   const gitStore = useGitSnapshotStore();
-  // Snapshots only: a keystroke in a commit box or in the change filter writes
-  // memory, and the sidebar must not re-render for it.
-  const gitState = useSyncExternalStore(gitStore.subscribeSnapshot, gitStore.getState);
+  // Card view only: a keystroke in a commit box or in the change filter writes
+  // memory, and a `loading` flip or a branch/log answer changes nothing a card
+  // shows, so none of them re-renders the sidebar.
+  const gitCards = useSyncExternalStore(gitStore.subscribeCards, gitStore.getCards);
 
   const plan = useMemo(
     () =>
@@ -482,10 +483,11 @@ export function Sidebar(props: SidebarProps) {
   /**
    * Merged worktrees per project, for the header badge and the project menu.
    *
-   * `gitState` moves for things that cannot change this map: a `loading` flip
-   * or a status whose `mergedIntoBase` stays put. The map is rebuilt (one pass
-   * over the tasks) but the previous one is kept when it reads the same, so no
-   * consumer sees a new reference for news that is not about merges.
+   * `gitCards` moves only when a card's data, error or stale changes; a
+   * `loading` flip, a revision bump or a branch/log answer never reaches it.
+   * The map is rebuilt (one pass over the tasks) but the previous one is kept
+   * when it reads the same, so no consumer sees a new reference for news that
+   * is not about merges.
    */
   const mergedMemo = useRef<{ signature: string; tasks: Task[]; groups: Map<string, Task[]> }>({
     signature: '',
@@ -494,8 +496,8 @@ export function Sidebar(props: SidebarProps) {
   });
   const mergedByProject = useMemo(() => {
     const gitStatusByTaskId: Record<string, GitStatus | null> = {};
-    for (const [taskId, snapshot] of Object.entries(gitState)) {
-      gitStatusByTaskId[taskId] = snapshot.status.data;
+    for (const [taskId, card] of Object.entries(gitCards)) {
+      gitStatusByTaskId[taskId] = card.data;
     }
     const groups = mergedWorktreesByProject(tasks, gitStatusByTaskId);
     const signature = mergedSignature(groups);
@@ -505,7 +507,7 @@ export function Sidebar(props: SidebarProps) {
     if (previous.tasks === tasks && previous.signature === signature) return previous.groups;
     mergedMemo.current = { signature, tasks, groups };
     return groups;
-  }, [gitState, tasks]);
+  }, [gitCards, tasks]);
 
   /** The first top-level header keeps its spacing; the ones after it separate. */
   const firstTopLevelHeaderKey = useMemo(
@@ -706,8 +708,8 @@ export function Sidebar(props: SidebarProps) {
     const missing: string[] = [];
     for (const item of plan.visibleItems) {
       if (item.task.id === selectedTaskId) continue;
-      const slice = gitState[item.task.id]?.status;
-      if (slice?.data || slice?.loading || slice?.error) continue;
+      const card = gitCards[item.task.id];
+      if (card?.data || card?.error) continue;
       missing.push(item.task.id);
     }
     if (missing.length === 0) return;
@@ -718,7 +720,7 @@ export function Sidebar(props: SidebarProps) {
     return () => window.clearTimeout(timer);
   }, [
     archiveOpen,
-    gitState,
+    gitCards,
     gitStore,
     open,
     plan.visibleItems,
@@ -728,10 +730,10 @@ export function Sidebar(props: SidebarProps) {
 
   // The slow fallback reads the newest list and snapshots through a ref, so the
   // timer survives the status answers it causes instead of restarting on each.
-  const backgroundRefreshSource = useRef({ items: plan.visibleItems, gitState, selectedTaskId });
+  const backgroundRefreshSource = useRef({ items: plan.visibleItems, gitCards, selectedTaskId });
   useEffect(() => {
-    backgroundRefreshSource.current = { items: plan.visibleItems, gitState, selectedTaskId };
-  }, [gitState, plan.visibleItems, selectedTaskId]);
+    backgroundRefreshSource.current = { items: plan.visibleItems, gitCards, selectedTaskId };
+  }, [gitCards, plan.visibleItems, selectedTaskId]);
 
   useEffect(() => {
     if (!open || archiveOpen || !view.shownProperties.gitChanges) return;
@@ -741,9 +743,9 @@ export function Sidebar(props: SidebarProps) {
       const ids: string[] = [];
       for (const item of source.items) {
         if (item.task.id === source.selectedTaskId) continue;
-        const snapshot = source.gitState[item.task.id];
-        const status = snapshot?.status.data;
-        const stale = snapshot?.stale === true;
+        const card = source.gitCards[item.task.id];
+        const status = card?.data;
+        const stale = card?.stale === true;
         if (onlyStale && !stale) continue;
         const worthReading =
           stale ||
@@ -1361,7 +1363,7 @@ export function Sidebar(props: SidebarProps) {
           depth={row.depth}
           manualSortable={view.sortBy === 'manual'}
           startFailure={startFailures[task.id]}
-          gitStatus={gitState[task.id]?.status.data ?? null}
+          gitStatus={gitCards[task.id]?.data ?? null}
           selectedSessionId={selectedSessionId}
           unread={unread}
           sessionsExpanded={areTaskSessionsExpanded(view, task.id, task.id === selectedTaskId)}

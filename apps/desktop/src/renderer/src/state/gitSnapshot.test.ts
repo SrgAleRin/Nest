@@ -1430,6 +1430,88 @@ describe('git snapshot store', () => {
     expect(snapshots.getTask('b')?.status.data?.branch).toBe('main');
   });
 
+  it('keeps the card view stable while a read is loading', async () => {
+    const first = status('main', ['a.ts']);
+    const second = status('main', ['a.ts', 'b.ts']);
+    const pending = deferred<GitStatus>();
+    let reads = 0;
+    const { invoke } = createInvoke(() => {
+      reads += 1;
+      return reads === 1 ? first : pending.promise;
+    });
+    const snapshots = makeStore(invoke);
+
+    // Nothing was read yet: the card view is empty.
+    expect(snapshots.getCards()).toEqual({});
+
+    await snapshots.requestStatus('t1');
+    const before = snapshots.getCards();
+    expect(before['t1']?.data).toBe(first);
+
+    // A second read starts: the snapshot now says `loading`, the card view does not.
+    const loading = snapshots.requestStatus('t1');
+    expect(snapshots.getTask('t1')?.status.loading).toBe(true);
+    expect(snapshots.getCards()).toBe(before);
+
+    pending.resolve(second);
+    await loading;
+    expect(snapshots.getCards()).not.toBe(before);
+    expect(snapshots.getCards()['t1']?.data).toBe(second);
+  });
+
+  it('wakes card listeners only when data, error or stale changes', async () => {
+    let answer = status('main', ['a.ts']);
+    const { invoke } = createInvoke(() => answer);
+    const snapshots = makeStore(invoke);
+
+    await snapshots.requestStatus('t1');
+    let changes = 0;
+    snapshots.subscribeCards(() => {
+      changes += 1;
+    });
+
+    // Branches, the log and memory are outside the card view.
+    await snapshots.requestBranches('t1');
+    await snapshots.requestLog('t1');
+    snapshots.updateMemory('t1', { draft: 'wip' });
+    expect(changes).toBe(0);
+
+    // An invalidation only marks the snapshot stale, and `stale` is part of the
+    // card view, so it wakes the card listeners exactly once.
+    snapshots.invalidate('t1');
+    expect(changes).toBe(1);
+    expect(snapshots.getCards()['t1']?.stale).toBe(true);
+
+    // The read starts with a `loading` flip (no card change) and lands with the
+    // same status object: only `stale` going back to false is a card change.
+    await snapshots.requestStatus('t1');
+    expect(changes).toBe(2);
+    expect(snapshots.getCards()['t1']?.stale).toBe(false);
+    expect(snapshots.getCards()['t1']?.data).toBe(answer);
+
+    // A new status object notifies again.
+    const next = status('main', ['a.ts', 'c.ts']);
+    answer = next;
+    await snapshots.requestStatus('t1');
+    expect(changes).toBe(3);
+    expect(snapshots.getCards()['t1']?.data).toBe(next);
+  });
+
+  it('drops a forgotten task from the card view', async () => {
+    const { invoke } = createInvoke(() => status('main', ['a.ts']));
+    const snapshots = makeStore(invoke);
+
+    await snapshots.requestStatus('t1');
+    let changes = 0;
+    snapshots.subscribeCards(() => {
+      changes += 1;
+    });
+
+    snapshots.forgetTask('t1');
+    expect(snapshots.getCards()['t1']).toBeUndefined();
+    expect(changes).toBe(1);
+  });
+
   it('reloads a task whose removal failed and the workspace stayed', async () => {
     vi.useFakeTimers();
     const { invoke, calls } = createInvoke(() => status('main'));
