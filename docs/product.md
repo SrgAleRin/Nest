@@ -186,7 +186,8 @@ conversations from supported CLIs separately from that scrollback.
 3. When the agent goes quiet, the status and the badge say `Idle`, without claiming "waiting for you".
 4. A second session can be opened on the same task (Codex for review, for example) — it lives in the
    same worktree.
-5. When the agent prints a file reference (`src/a.ts:12`, `src/a.ts:12:5`, `src/a.ts(12,5)`), holding
+5. When the agent prints a file reference (`src/a.ts:12`, `src/a.ts:12:5`, `src/a.ts(12,5)`,
+   `src/a.ts#L12`), holding
    **Ctrl** turns it into a link; Ctrl+click reveals the file in the `Files` tree and opens it at that
    line. A reference that matches no file or several files only shows a notice.
 

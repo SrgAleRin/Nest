@@ -746,7 +746,8 @@ survival without restarting the CLI after a quit is a separate stage with `nestd
   and the app never executes code from the PTY stream as an API;
 - links in the output go through `@xterm/addon-web-links` and open on Ctrl/Cmd+click through
   `app.openExternal`, which allows only `http:`, `https:` and `mailto:`;
-- a `path:line` reference printed by a harness (`src/a.ts:12`, `src/a.ts:12:5`, `src/a.ts(12,5)`) becomes a
+- a `path:line` reference printed by a harness (`src/a.ts:12`, `src/a.ts:12:5`, `src/a.ts(12,5)`,
+  `src/a.ts#L12` / `src/a.ts#L12-L20`) becomes a
   link only while Ctrl is held, so a plain hover and a drag selection look exactly as before. Ctrl+click
   resolves it against the task's `files.list` (`fileReference.ts` parses, `fileReferenceResolve.ts`
   matches: exact, unique suffix, ambiguous or missing), reveals the path in the `Files` tree and opens the

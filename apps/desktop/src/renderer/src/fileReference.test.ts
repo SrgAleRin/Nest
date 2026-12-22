@@ -59,6 +59,34 @@ describe('findFileReferences', () => {
     expect(findFileReferences('src/a.ts(12, 5)')[0]).toMatchObject({ line: 12, column: 5 });
   });
 
+  it('parses a GitHub-style #L anchor, range and column', () => {
+    expect(findFileReferences('NetTools/PX.Data/BQL/BqlCommand.cs#L1170')).toEqual([
+      {
+        path: 'NetTools/PX.Data/BQL/BqlCommand.cs',
+        line: 1170,
+        column: null,
+        text: 'NetTools/PX.Data/BQL/BqlCommand.cs#L1170',
+        start: 0,
+        end: 40,
+      },
+    ]);
+    expect(findFileReferences('src/a.ts#L12-L20')[0]).toMatchObject({
+      path: 'src/a.ts',
+      line: 12,
+      column: null,
+      text: 'src/a.ts#L12-L20',
+    });
+    expect(findFileReferences('src/a.ts#L12C5')[0]).toMatchObject({
+      path: 'src/a.ts',
+      line: 12,
+      column: 5,
+      text: 'src/a.ts#L12C5',
+    });
+    expect(finds('(NetTools/PX.Data/BQL/BqlCommand.cs#L1170)')).toEqual([
+      'NetTools/PX.Data/BQL/BqlCommand.cs#L1170',
+    ]);
+  });
+
   it('parses a bare file name with an extension and no separator', () => {
     expect(findFileReferences('README.md:3')).toEqual([
       { path: 'README.md', line: 3, column: null, text: 'README.md:3', start: 0, end: 11 },
@@ -156,6 +184,10 @@ describe('findFileReferences rejections', () => {
     ['an inner parent segment', 'a/../b.ts:2'],
     ['a backslash parent segment', 'a\\..\\b.ts:2'],
     ['a suffix glued to a longer word', 'src/a.ts:12abc'],
+    ['a zero #L anchor', 'src/a.ts#L0'],
+    ['a zero #L range end', 'src/a.ts#L10-L0'],
+    ['a zero #L column', 'src/a.ts#L10C0'],
+    ['an empty #L anchor', 'src/a.ts#L'],
     ['an empty string', ''],
   ])('rejects %s', (_name, text) => {
     expect(findFileReferences(text)).toEqual([]);

@@ -112,6 +112,13 @@ describe('findTerminalFileLinks', () => {
     ]);
   });
 
+  it('reports a GitHub-style #L anchor as one link', () => {
+    const ref = 'src/BqlCommand.cs#L1170';
+    expect(findTerminalFileLinks(fakeLine([...`see ${ref} now`]))).toEqual([
+      { startX: 5, endX: 4 + ref.length, text: ref },
+    ]);
+  });
+
   it('returns nothing for a line without a reference', () => {
     expect(findTerminalFileLinks(fakeLine([...'just some output']))).toEqual([]);
   });

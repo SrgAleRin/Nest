@@ -28,16 +28,18 @@ const MAX_PATH_LENGTH = 512;
  * - The path is segments of `[\p{L}\p{N}_@.+-]` (any Unicode letter or digit)
  *   joined by `/` or `\`. A separator needs a segment after it, so `a.ts(:1`
  *   never matches. A path may not contain spaces.
- * - The suffix is `:line`, `:line:column`, `(line)` or `(line, column)`. Only
- *   the digits are captured, so the path group never swallows a colon. A
- *   reference always needs this line suffix; that is a deliberate limit.
+ * - The suffix is `:line`, `:line:column`, `(line)`, `(line, column)` or the
+ *   GitHub-style `#Lline` (also `#Lline-Lend`, optionally with `Ccolumn`).
+ *   Only the digits are captured, so the path group never swallows a colon or a
+ *   hash. A reference always needs this line suffix; that is a deliberate
+ *   limit.
  * - The trailing lookahead rejects a letter, digit or path character that would
  *   extend the token (`src/a.ts:12abc`, `src/a.ts:12.x`), while a lone trailing
  *   `.` is punctuation and stays outside the match, so `src/a.ts:12.` matches
  *   `src/a.ts:12`.
  */
 const REFERENCE_PATTERN =
-  /(?:[A-Za-z]:[\\/])?(?:\.\.?[\\/])?[\p{L}\p{N}_@.+-]+(?:[\\/][\p{L}\p{N}_@.+-]+)*(?::(\d{1,6})(?::(\d{1,4}))?|\((\d{1,6})(?:,\s*(\d{1,4}))?\))(?!\.?[\p{L}\p{N}_@+-])(?!\.[\p{L}\p{N}_@.+-])/gu;
+  /(?:[A-Za-z]:[\\/])?(?:\.\.?[\\/])?[\p{L}\p{N}_@.+-]+(?:[\\/][\p{L}\p{N}_@.+-]+)*(?::(\d{1,6})(?::(\d{1,4}))?|\((\d{1,6})(?:,\s*(\d{1,4}))?\)|#L(\d{1,6})(?:C(\d{1,4}))?(?:-L(\d{1,6})(?:C(\d{1,4}))?)?)(?!\.?[\p{L}\p{N}_@+-])(?!\.[\p{L}\p{N}_@.+-])/gu;
 
 /** A character that may not directly precede a match: a path segment character. */
 const WORD_CHAR = /[\p{L}\p{N}_@.+-]/u;
@@ -78,15 +80,15 @@ function positive(raw: string | undefined): number | null {
 }
 
 /**
- * Where the path stops inside a candidate: at the suffix, which starts with `:`
- * or `(`, skipping the `C:` of a drive prefix.
+ * Where the path stops inside a candidate: at the suffix, which starts with `:`,
+ * `(` or `#L`, skipping the `C:` of a drive prefix.
  */
 function pathLength(raw: string): number {
   const from = /^[A-Za-z]:[\\/]/.test(raw) ? 2 : 0;
-  const colon = raw.indexOf(':', from);
-  const paren = raw.indexOf('(', from);
-  if (colon < 0) return paren < 0 ? raw.length : paren;
-  return paren < 0 ? colon : Math.min(colon, paren);
+  const stops = [raw.indexOf(':', from), raw.indexOf('(', from), raw.indexOf('#L', from)].filter(
+    (index) => index >= 0,
+  );
+  return stops.length === 0 ? raw.length : Math.min(...stops);
 }
 
 /** Every non-overlapping reference in `text`, left to right. */
@@ -100,11 +102,17 @@ export function findFileReferences(text: string): FileReference[] {
     const start = match.index;
     const raw = match[0];
     const path = qualifiedPath(raw.slice(0, pathLength(raw)));
-    const line = positive(match[1] ?? match[3]);
-    const column = positive(match[2] ?? match[4]);
+    const lineRaw = match[1] ?? match[3] ?? match[5];
+    const columnRaw = match[2] ?? match[4] ?? match[6];
+    const line = positive(lineRaw);
+    const column = positive(columnRaw);
     // A `:0` column (`:12:0`) is digit-shaped but names nothing, so it is refused
-    // rather than silently dropped; a zero line falls into `line === null`.
-    const zeroColumn = (match[2] ?? match[4]) !== undefined && column === null;
+    // rather than silently dropped; a zero line falls into `line === null`. The
+    // range end of `#L10-L20` follows the same rule.
+    const badSuffix =
+      (columnRaw !== undefined && column === null) ||
+      (match[7] !== undefined && positive(match[7]) === null) ||
+      (match[8] !== undefined && positive(match[8]) === null);
     // The drive letter is part of the match, so the character before the match
     // is prose; a word character there means a longer word is being cut.
     const previous = start > 0 ? (text[start - 1] ?? '') : '';
@@ -116,7 +124,7 @@ export function findFileReferences(text: string): FileReference[] {
     // yields nothing even though `b.ts:2` looks valid on its own.
     const escapes = token.replace(/\\/g, '/').split('/').includes('..');
 
-    if (path === null || line === null || zeroColumn || cutWord || isUrl || escapes) {
+    if (path === null || line === null || badSuffix || cutWord || isUrl || escapes) {
       // Resume one character later, so a rejected candidate cannot hide a good
       // reference that starts inside it, but never inside a `..` token.
       REFERENCE_PATTERN.lastIndex = escapes || isUrl ? end : start + 1;

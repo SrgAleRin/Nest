@@ -75,7 +75,8 @@ Per CLI, Nest reads these conversations from the agent's own storage (Claude Cod
 - Full xterm terminal: colours, TUI apps, resizing, mouse selection.
 - `Ctrl+F` searches the scrollback and highlights matches; `Esc` closes the search.
 - `Ctrl+Shift+C` / `Ctrl+Shift+V` (or `Ctrl+V`) copy and paste. `Ctrl+C` stays the interrupt signal; it copies only when there is a selection.
-- `Ctrl`+click on a `path:line` reference printed in the terminal (for example `src/cart.js:12`) opens the file in the centre at that line and reveals it in **Files**. While `Ctrl` is held, references under the pointer become links; a reference that matches no file or several files only shows a notice instead of guessing.
+- `Ctrl`+click on a `path:line` reference printed in the terminal (for example `src/cart.js:12` or
+  `src/cart.js#L12`) opens the file in the centre at that line and reveals it in **Files**. While `Ctrl` is held, references under the pointer become links; a reference that matches no file or several files only shows a notice instead of guessing.
 - A multi-line paste or a review note is written to the PTY in the way the CLI expects (bracketed paste for agents, line-by-line for the shell), then submitted once — after the CLI echoed the block, so a slow TUI does not swallow the Enter.
 
 ## When the agent is not found
@@ -167,7 +168,8 @@ Nest читает эти диалоги из хранилищ самих аге�
 - Полноценный xterm: цвета, TUI-приложения, изменение размера, выделение мышью.
 - `Ctrl+F` ищет по скроллбеку и подсвечивает совпадения, `Esc` закрывает поиск.
 - `Ctrl+Shift+C` / `Ctrl+Shift+V` (или `Ctrl+V`) копируют и вставляют. `Ctrl+C` остаётся сигналом прерывания и копирует только при наличии выделения.
-- `Ctrl`+клик по ссылке `path:line` в выводе терминала (например `src/cart.js:12`) открывает файл в центре на этой строке и подсвечивает его в **Files**. Пока зажат `Ctrl`, ссылки под курсором становятся кликабельными; ссылка, не совпавшая ни с одним файлом или с несколькими, показывает уведомление вместо догадки.
+- `Ctrl`+клик по ссылке `path:line` в выводе терминала (например `src/cart.js:12` или
+  `src/cart.js#L12`) открывает файл в центре на этой строке и подсвечивает его в **Files**. Пока зажат `Ctrl`, ссылки под курсором становятся кликабельными; ссылка, не совпавшая ни с одним файлом или с несколькими, показывает уведомление вместо догадки.
 - Многострочная вставка или заметка ревью пишется в PTY так, как ждёт CLI: bracketed paste для агентов, построчно для shell, а затем отправляется один раз — после эха от CLI, чтобы медленный TUI не проглотил Enter.
 
 ### Если агент не найден
