@@ -10,6 +10,7 @@
     "start": "electron-vite preview",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run --passWithNoTests",
+    "bench": "vitest bench --run",
     "test:e2e": "pnpm package && playwright test",
     "test:e2e:dev": "pnpm build && playwright test",
     "db:reset": "tsx scripts/db-reset.ts",

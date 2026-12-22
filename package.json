@@ -14,6 +14,7 @@
     "start": "pnpm --filter @nest/desktop start",
     "typecheck": "pnpm -r --workspace-concurrency=1 typecheck",
     "test": "pnpm -r --workspace-concurrency=1 test",
+    "bench": "pnpm -r --workspace-concurrency=1 bench",
     "test:e2e": "pnpm --filter @nest/desktop test:e2e",
     "test:e2e:dev": "pnpm --filter @nest/desktop test:e2e:dev",
     "lint": "eslint .",
