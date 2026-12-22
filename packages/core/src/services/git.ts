@@ -481,6 +481,71 @@ export class GitService {
     return (await differs()) ? { ...answer, eolOnly: true } : answer;
   }
 
+  /**
+   * One diff restricted to the given paths, read with the whole-tree context
+   * (3 lines). The review panel places the notes of many files at once: one
+   * process pair over the noted paths replaces one pair per file.
+   */
+  async diffPaths(
+    taskId: string,
+    request: { mode?: DiffMode; paths: readonly string[] },
+  ): Promise<GitDiff> {
+    this.assertNotRemoving(taskId);
+    const task = this.tasks.get(taskId);
+    const cwd = task.workspacePath;
+    const mode = request.mode ?? DEFAULT_DIFF_MODE;
+    // The paths come from stored notes, so they are checked before git sees them.
+    for (const filePath of request.paths) assertInsideWorkspace(cwd, filePath);
+    const options = ['diff', ...DIFF_ARGS, '--unified=3'];
+    const pathspec = ['--', ...request.paths];
+
+    const readPath = (extra: string[], staged: boolean): Promise<DiffFile[]> =>
+      this.readDiff(cwd, [...options, ...extra, ...pathspec], staged);
+
+    /** Untracked files are missing from `git diff`; one status read covers the set. */
+    const addUntracked = async (files: DiffFile[]): Promise<void> => {
+      appendUntracked(cwd, files, (await readStatusResult(cwd)).status);
+    };
+
+    const descriptor = async (): Promise<DiffDescriptor> =>
+      descriptorFor(mode, mode === 'base' ? await this.resolveDiffBase(cwd, task) : null);
+
+    if (request.paths.length === 0) {
+      return { descriptor: await descriptor(), files: [] };
+    }
+
+    switch (mode) {
+      case 'staged':
+        return {
+          descriptor: await descriptor(),
+          files: sortDiffFiles(await readPath(['--cached'], true)),
+        };
+
+      case 'base': {
+        const ref = await this.resolveDiffBase(cwd, task);
+        const files = await readPath([ref], false);
+        await addUntracked(files);
+        return { descriptor: descriptorFor('base', ref), files: sortDiffFiles(files) };
+      }
+
+      case 'unstaged': {
+        const files = await readPath([], false);
+        await addUntracked(files);
+        return { descriptor: await descriptor(), files: sortDiffFiles(files) };
+      }
+
+      case 'both': {
+        const [unstaged, staged] = await Promise.all([
+          readPath([], false),
+          readPath(['--cached'], true),
+        ]);
+        const files = [...unstaged, ...staged];
+        await addUntracked(files);
+        return { descriptor: await descriptor(), files: sortDiffFiles(files) };
+      }
+    }
+  }
+
   private async readDiff(cwd: string, args: string[], staged: boolean): Promise<DiffFile[]> {
     const { stdout } = await gitRead(cwd, args);
     return parseUnifiedDiff(stdout, { staged });

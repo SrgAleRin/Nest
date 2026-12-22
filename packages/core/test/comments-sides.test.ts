@@ -710,13 +710,17 @@ describe('W4 · placement diffs only the files that carry notes', () => {
 
   it('answers one exact reason per file and reuses the both patch', async () => {
     const diff = vi.spyOn(core!.git, 'diff');
+    const diffPaths = vi.spyOn(core!.git, 'diffPaths');
     let list: CommentView[];
     let requests: Array<{ mode?: DiffMode; path?: string }>;
+    let batches: Array<{ mode?: DiffMode; paths: readonly string[] }>;
     try {
       list = await core!.comments.list(placeTaskId, { mode: 'both', path: 'wide.txt' });
       requests = diff.mock.calls.map(([, request]) => request ?? {});
+      batches = diffPaths.mock.calls.map(([, request]) => request);
     } finally {
       diff.mockRestore();
+      diffPaths.mockRestore();
     }
 
     expect(placementOf(list, outsideId)).toEqual({ kind: 'outside', reason: 'not_in_patch' });
@@ -726,21 +730,17 @@ describe('W4 · placement diffs only the files that carry notes', () => {
     // The staged side of `both` draws this one, so it needs no reason.
     expect(placementOf(list, stagedId)).toEqual({ kind: 'inline' });
 
-    // One diff per file that carries a note: no whole-repository diff, and no
-    // file asked twice (a `both` answer already tells the local change).
-    expect(requests!.map((request) => request.mode)).toEqual([
-      'both',
-      'both',
-      'both',
-      'both',
-      'both',
-    ]);
-    expect(requests!.map((request) => request.path).sort()).toEqual([
+    // The viewed file keeps its own diff, and the other noted files travel in
+    // one batched pathspec call: no per-file diff, no whole-repository diff, and
+    // no file asked twice (a `both` answer already tells the local change).
+    expect(requests).toEqual([{ mode: 'both', path: 'wide.txt' }]);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.mode).toBe('both');
+    expect([...(batches[0]?.paths ?? [])].sort()).toEqual([
       'far.txt',
       'history.txt',
       'indexed.txt',
       'mode.txt',
-      'wide.txt',
     ]);
 
     // In the unstaged view the same file has nothing left to draw locally.

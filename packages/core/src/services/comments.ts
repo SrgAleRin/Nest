@@ -35,12 +35,6 @@ import type { SessionService } from './sessions.js';
 import type { TaskService } from './tasks.js';
 
 /**
- * A note outside the viewed file still needs to know whether its own file is on
- * the patch. Up to this many such files are read one by one; beyond it a single
- * whole-tree diff is the cheaper answer.
- */
-const MAX_PLACEMENT_FILE_DIFFS = 5;
-/**
  * Context rows a whole-tree diff leaves around a change (`--unified=3`). A
  * single-file diff draws eighty, so its anchors are narrowed back to this.
  */
@@ -566,40 +560,26 @@ export class CommentsService {
     }
 
     const otherPaths = [...livePaths].filter((filePath) => filePath !== path);
-    // The viewed file is read alone, as the panel asks for it. The other files
-    // with notes are read one by one instead of paying a whole-repository diff;
-    // only a large set of them falls back to that single call.
-    const perFileOthers = path !== undefined && otherPaths.length <= MAX_PLACEMENT_FILE_DIFFS;
+    // The viewed file keeps the wide per-file context the panel draws, so it is
+    // read alone. The other files with notes are read together in one bounded
+    // pathspec diff, which keeps the number of git processes independent of how
+    // many files carry notes.
+    const viewedPath = path !== undefined && livePaths.has(path) ? path : undefined;
     const selectedRequest =
-      path !== undefined && livePaths.has(path)
-        ? this.git.diff(taskId, { mode, path }).catch(() => null)
+      viewedPath !== undefined
+        ? this.git.diff(taskId, { mode, path: viewedPath }).catch(() => null)
         : null;
-    const perFileRequests = perFileOthers
-      ? otherPaths.map((filePath) =>
-          this.git.diff(taskId, { mode, path: filePath }).catch(() => null),
-        )
-      : [];
-    const overviewRequest =
-      otherPaths.length === 0 || perFileOthers
-        ? null
-        : this.git.diff(taskId, { mode }).catch(() => null);
-    const [selected, overview, perFileDiffs] = await Promise.all([
-      selectedRequest,
-      overviewRequest,
-      Promise.all(perFileRequests),
-    ]);
-    const otherAnswers: Array<GitDiff | null> = perFileOthers ? perFileDiffs : [overview];
+    const othersRequest =
+      otherPaths.length > 0
+        ? this.git.diffPaths(taskId, { mode, paths: otherPaths }).catch((): GitDiff | null => null)
+        : null;
+    const [selected, othersDiff] = await Promise.all([selectedRequest, othersRequest]);
 
     // Without a diff nothing can be matched to a row; notes stay reachable in
     // the outside-patch area instead of disappearing.
     const ownFiles = selected?.files.filter((file) => file.path === path) ?? [];
-    const otherFiles: DiffFile[] = [];
-    for (const answer of otherAnswers) {
-      for (const file of answer?.files ?? []) {
-        // The viewed file keeps the context its own diff gave it.
-        if (file.path !== path) otherFiles.push(file);
-      }
-    }
+    // The pathspec diff returns exactly the requested files.
+    const otherFiles = othersDiff?.files ?? [];
     const anchors = visibleAnchors(ownFiles);
     // A one-file diff draws eighty context rows where the whole-tree diff drew
     // three. Narrowing them back keeps a note that far from a hunk off the
@@ -608,30 +588,60 @@ export class CommentsService {
     const onPatch = new Set([...ownFiles, ...otherFiles].map((file) => file.path));
     // A `both` patch already says which side of each file it touched, so the
     // local change of a note's file needs no second diff in that mode. A file
-    // the answer left out has no local change, which is an answer too.
-    const knownChanges = mode === 'both' ? stagedByPath([...ownFiles, ...otherFiles]) : null;
+    // the answer listed is in the map; a file it left out has no local change,
+    // but only when that answer actually arrived.
+    const knownChanges: Map<string, LocalChange> | null =
+      mode === 'both' ? stagedByPath([...ownFiles, ...otherFiles]) : null;
+    const noChange = (): LocalChange => ({ staged: false, unstaged: false });
     if (knownChanges) {
-      if (selected && path !== undefined && !knownChanges.has(path)) {
-        knownChanges.set(path, { staged: false, unstaged: false });
+      if (selected && viewedPath !== undefined && !knownChanges.has(viewedPath)) {
+        knownChanges.set(viewedPath, noChange());
       }
-      const noChange = (): LocalChange => ({ staged: false, unstaged: false });
-      if (perFileOthers) {
-        for (const [index, filePath] of otherPaths.entries()) {
-          if (otherAnswers[index] && !knownChanges.has(filePath)) {
-            knownChanges.set(filePath, noChange());
-          }
-        }
-      } else if (overview && !overview.truncated) {
+      if (othersDiff) {
         for (const filePath of otherPaths) {
           if (!knownChanges.has(filePath)) knownChanges.set(filePath, noChange());
         }
       }
     }
+
+    let localAnswer = knownChanges;
+    // Only a note the patch cannot place needs the local change: a file note the
+    // patch does not list, and a line note whose anchor left the patch. Every
+    // other note is already `inline` or `stale` and asks for nothing.
+    const needsLocal = [
+      ...new Set(
+        comments
+          .filter((comment) =>
+            comment.scope === 'file'
+              ? !onPatch.has(comment.filePath)
+              : !comment.stale &&
+                !anchors.has(anchorKey(comment.filePath, comment.side, comment.line)),
+          )
+          .map((comment) => comment.filePath),
+      ),
+    ];
+    const unresolved = needsLocal.filter((filePath) => !knownChanges?.has(filePath));
+    // What the answers above left unresolved is probed together: one `both`
+    // pathspec diff over those files instead of one per file. A rejected batch
+    // leaves them unanswered, so the per-file probe still runs.
+    if (unresolved.length > 0) {
+      const batch = await this.git
+        .diffPaths(taskId, { mode: 'both', paths: unresolved })
+        .catch((): GitDiff | null => null);
+      if (batch) {
+        const changes = localAnswer ?? new Map<string, LocalChange>();
+        const answered = stagedByPath(batch.files);
+        for (const filePath of unresolved) {
+          changes.set(filePath, answered.get(filePath) ?? noChange());
+        }
+        localAnswer = changes;
+      }
+    }
     const localChanges = new Map<string, Promise<LocalChange>>();
     const indexText = new Map<string, Promise<string[] | null>>();
 
-    // Notes are placed in parallel; the caches above keep that to one diff and
-    // one side read per file.
+    // Notes are placed in parallel; the diffs are already read above and the
+    // cache below keeps that to one side read per file.
     return Promise.all(
       comments.map(async (comment): Promise<CommentPlacement> => {
         if (comment.scope === 'file') {
@@ -642,7 +652,7 @@ export class CommentsService {
           const local = await this.localChangeOf(
             comment.filePath,
             taskId,
-            knownChanges,
+            localAnswer,
             localChanges,
           );
           return { kind: 'outside', reason: fileNoteOutsideReason(local) };
@@ -652,12 +662,7 @@ export class CommentsService {
           return { kind: 'inline' };
         }
 
-        const local = await this.localChangeOf(
-          comment.filePath,
-          taskId,
-          knownChanges,
-          localChanges,
-        );
+        const local = await this.localChangeOf(comment.filePath, taskId, localAnswer, localChanges);
 
         const reason = await this.outsideReason({
           comment,
