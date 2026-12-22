@@ -196,11 +196,28 @@ export class UsageHistoryService {
     this.continueTimer.unref();
   }
 
-  /** Scans new and changed files. Concurrent callers share one scan. */
-  async refresh(options: { budgetMs?: number } = {}): Promise<{ pending: number }> {
+  /**
+   * Scans new and changed files. Concurrent callers share one scan.
+   *
+   * A pass that follows a budget-limited one continues the files it left behind
+   * instead of walking every session directory again. A caller that needs a
+   * fresh look at the sources — the manual refresh — passes `rediscover`, which
+   * waits for a running pass and then walks them again.
+   */
+  async refresh(
+    options: { budgetMs?: number; rediscover?: boolean } = {},
+  ): Promise<{ pending: number }> {
     if (this.closed) return { pending: 0 };
-    if (this.inflight) return this.inflight;
-    const scan = this.runScan(options.budgetMs).catch(() => ({ pending: this.pendingFiles }));
+    if (this.inflight) {
+      if (options.rediscover !== true) return this.inflight;
+      // The running pass may be continuing an old list, which cannot know about
+      // a file that appeared since it was discovered.
+      await this.inflight;
+      if (this.closed) return { pending: 0 };
+    }
+    const scan = this.runScan(options.budgetMs, options.rediscover === true).catch(() => ({
+      pending: this.pendingFiles,
+    }));
     this.inflight = scan;
     try {
       return await scan;
@@ -209,13 +226,13 @@ export class UsageHistoryService {
     }
   }
 
-  private async runScan(budgetMs?: number): Promise<{ pending: number }> {
+  private async runScan(budgetMs?: number, rediscover = false): Promise<{ pending: number }> {
     const startedAt = this.now().getTime();
     let todo: DiscoveredFile[];
 
-    if (this.pendingTodo.length > 0) {
+    if (!rediscover && this.pendingTodo.length > 0) {
       // A follow-up pass must not re-walk every session directory: it just resumes the
-      // files the budget-limited pass left behind.
+      // files the budget-limited pass left behind. A manual refresh walks them again.
       todo = this.pendingTodo;
     } else {
       const discovered = new Map<string, DiscoveredFile>();

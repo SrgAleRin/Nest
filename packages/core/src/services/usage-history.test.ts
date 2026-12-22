@@ -631,6 +631,50 @@ describe('UsageHistoryService', () => {
     }
   });
 
+  it('re-discovers the sources for a manual refresh while a pass is pending', async () => {
+    const db = openMemoryDb();
+    const now = new Date(2026, 5, 15, 12, 0, 0);
+    const files = new Map<string, FakeFile>();
+    for (let index = 0; index < 10; index += 1) {
+      files.set(`/sessions/${String(index).padStart(2, '0')}.jsonl`, {
+        size: 10 + index,
+        mtimeMs: 100 + index,
+        slices: [makeSlice({ day: '2026-06-15', inputTokens: 1 })],
+      });
+    }
+    const fake = createFakeSource('codex', files);
+    const service = new UsageHistoryService(db, {
+      ...makeOptions(() => now),
+      sources: [fake.source],
+      batchSize: 2,
+    });
+
+    try {
+      // A budget-limited pass leaves a tail behind.
+      const partial = await service.refresh({ budgetMs: 0 });
+      expect(partial.pending).toBeGreaterThan(0);
+
+      // A session file appears after that discovery ran.
+      files.set('/sessions/new.jsonl', {
+        size: 99,
+        mtimeMs: 999,
+        slices: [makeSlice({ day: '2026-06-15', inputTokens: 3 })],
+      });
+
+      // A follow-up pass continues the tail, so it cannot know about the file.
+      const resumed = await service.refresh({ budgetMs: 0 });
+      expect(resumed.pending).toBeGreaterThan(0);
+      expect(fake.parseCounts.get('/sessions/new.jsonl')).toBeUndefined();
+
+      // The manual refresh walks the sources again and indexes it.
+      await service.refresh({ budgetMs: 0, rediscover: true });
+      expect(fake.parseCounts.get('/sessions/new.jsonl')).toBe(1);
+    } finally {
+      service.close();
+      db.close();
+    }
+  });
+
   it('applies retention only at the end of a complete pass', async () => {
     const db = openMemoryDb();
     let now = new Date(2026, 0, 1, 12, 0, 0);

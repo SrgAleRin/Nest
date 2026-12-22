@@ -567,10 +567,10 @@ export function registerIpc(context: IpcContext): void {
     },
     'usage.history': async ({ from, to, groupBy, refresh }) => {
       assertUsageRange(from, to);
-      if (refresh) await core.usageHistory.refresh({ budgetMs: 1_500 });
+      if (refresh) await core.usageHistory.refresh({ budgetMs: 1_500, rediscover: true });
       return core.usageHistory.query({ from, to, groupBy: groupBy ?? ['day'] });
     },
-    'usage.refresh': async () => core.usageHistory.refresh({ budgetMs: 1_500 }),
+    'usage.refresh': async () => core.usageHistory.refresh({ budgetMs: 1_500, rediscover: true }),
 
     'notifications.show': (input) => ({ shown: context.showNotification?.(input) ?? false }),
 

@@ -512,7 +512,7 @@ describe('nest:rpc usage', () => {
     ).resolves.toEqual({ ok: true, data: history });
 
     expect(order).toEqual(['refresh', 'query']);
-    expect(usageHistory.refresh).toHaveBeenCalledWith({ budgetMs: 1_500 });
+    expect(usageHistory.refresh).toHaveBeenCalledWith({ budgetMs: 1_500, rediscover: true });
     expect(usageHistory.query).toHaveBeenCalledWith({
       from: '2026-12-01',
       to: '2026-12-31',
@@ -561,7 +561,7 @@ describe('nest:rpc usage', () => {
     });
 
     expect(usageHistory.refresh).toHaveBeenCalledTimes(1);
-    expect(usageHistory.refresh).toHaveBeenCalledWith({ budgetMs: 1_500 });
+    expect(usageHistory.refresh).toHaveBeenCalledWith({ budgetMs: 1_500, rediscover: true });
   });
 });
 
