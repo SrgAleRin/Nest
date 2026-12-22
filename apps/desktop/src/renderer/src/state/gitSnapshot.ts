@@ -146,8 +146,9 @@ export interface GitSnapshotStore {
   subscribeCards(listener: () => void): () => void;
   /**
    * The card view of every task. The reference changes only when some task's
-   * data, error or stale actually changed, so `useSyncExternalStore` skips the
-   * render for everything else.
+   * data, error or stale actually changed — an answer that reads the same as
+   * the one before it keeps the previous card — so `useSyncExternalStore` skips
+   * the render for everything else.
    */
   getCards(): Readonly<Record<string, GitCardStatus>>;
   /** Per-task memory; a stable empty value when the task has none yet. */
@@ -228,6 +229,34 @@ function emptySnapshot(taskId: string): GitSnapshot {
     branches: { data: null, loading: false, error: null },
     log: { data: null, loading: false, error: null },
   };
+}
+
+/**
+ * Structural equality of two JSON-shaped values. A status answer is a fresh
+ * object on every read, so a card that reads the same as the one before it must
+ * not look like news to the list that shows it.
+ */
+function sameJson(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+      if (!sameJson(left[index], right[index])) return false;
+    }
+    return true;
+  }
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftRecord);
+  if (leftKeys.length !== Object.keys(rightRecord).length) return false;
+  for (const key of leftKeys) {
+    if (!Object.hasOwn(rightRecord, key)) return false;
+    if (!sameJson(leftRecord[key], rightRecord[key])) return false;
+  }
+  return true;
 }
 
 /**
@@ -359,7 +388,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   function sameCard(left: GitCardStatus | undefined, right: GitCardStatus): boolean {
     return (
       left !== undefined &&
-      Object.is(left.data, right.data) &&
+      sameJson(left.data, right.data) &&
       Object.is(left.error, right.error) &&
       Object.is(left.stale, right.stale)
     );
@@ -372,7 +401,8 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   /**
    * Keeps the card view in step with the status slice: `null` drops the task.
    * Only a change to the data, the error or the stale flag replaces the map, so
-   * a `loading` flip or a branch/log answer never wakes a card list.
+   * a `loading` flip, a branch/log answer or a status that reads the same as the
+   * one before it never wakes a card list.
    */
   function publishCard(taskId: string, entry: GitSnapshot | null): void {
     if (entry === null) {

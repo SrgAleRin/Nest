@@ -1497,6 +1497,31 @@ describe('git snapshot store', () => {
     expect(snapshots.getCards()['t1']?.data).toBe(next);
   });
 
+  it('keeps the card view when an answer reads the same as the one before it', async () => {
+    // Every read answers with a fresh object, as the main process does.
+    let paths = ['a.ts'];
+    const { invoke } = createInvoke(() => status('main', paths));
+    const snapshots = makeStore(invoke);
+
+    await snapshots.requestStatus('t1');
+    const before = snapshots.getCards();
+    let changes = 0;
+    snapshots.subscribeCards(() => {
+      changes += 1;
+    });
+
+    await snapshots.requestStatus('t1');
+    expect(changes).toBe(0);
+    expect(snapshots.getCards()).toBe(before);
+    // The snapshot itself still carries the newest answer.
+    expect(snapshots.getTask('t1')?.status.data).not.toBe(before['t1']?.data);
+
+    // One more changed path is a real change.
+    paths = ['a.ts', 'b.ts'];
+    await snapshots.requestStatus('t1');
+    expect(changes).toBe(1);
+  });
+
   it('drops a forgotten task from the card view', async () => {
     const { invoke } = createInvoke(() => status('main', ['a.ts']));
     const snapshots = makeStore(invoke);
