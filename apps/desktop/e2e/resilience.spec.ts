@@ -160,7 +160,12 @@ test('shows inline panel errors and recovers after a retry', async () => {
   await page.keyboard.press('Escape');
   await expect(centerTab(page, 'diff')).toHaveCount(0);
   const retryBranches = branchesNote.getByRole('button', { name: 'Retry' });
-  if (await retryBranches.count()) await retryBranches.click();
+  if (await retryBranches.count()) {
+    // The watcher can recover the repository and drop the note between the
+    // count and the click, so a failed click here is not a failure by itself:
+    // the assertions below are the real check that the column is whole.
+    await retryBranches.click({ timeout: 10_000 }).catch(() => undefined);
+  }
   await expect(page.locator('.source-control-note.warn')).toHaveCount(0, { timeout: 30_000 });
   await expect(readmeRow).toBeVisible();
   await expect(syncAction).toHaveAttribute('title', 'This repository has no remotes');

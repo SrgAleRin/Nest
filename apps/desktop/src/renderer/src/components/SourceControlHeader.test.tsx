@@ -199,6 +199,16 @@ describe('source control head markup', () => {
     expect(render({})).not.toContain('source-control-stale-note');
   });
 
+  it('keeps the branches retry reachable while a stale read is running', () => {
+    // The stale note is absolutely positioned over the note line: over a
+    // branches error it would swallow the click on `Retry`.
+    const html = render({ stale: true, branchesError: 'git said no' });
+    expect(html).toContain('Branches could not be read');
+    expect(html).toContain('>Retry<');
+    expect(html).not.toContain('source-control-stale-note');
+    expect(html).not.toContain('Showing the last snapshot');
+  });
+
   it('offers a copy of the current branch only when the panel can copy', () => {
     // Without a clipboard there is no button: the panel never promises a copy.
     expect(render({})).not.toContain('data-testid="copy-current-branch"');

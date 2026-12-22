@@ -183,7 +183,9 @@ export function SourceControlHeader({
         ))}
       </div>
 
-      {stale ? (
+      {/* The stale note sits on top of the note line, so it must never cover a
+          note the user has to act on: a branches error with its `Retry` wins. */}
+      {stale && !branchesError ? (
         <div className="source-control-note warn source-control-stale-note" role="status">
           Showing the last snapshot: git reported changes and it is being read again.
         </div>
