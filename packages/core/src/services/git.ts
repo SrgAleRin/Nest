@@ -107,6 +107,8 @@ const MAX_COMPARE_FILES = 2000;
 const MAX_BRANCH_DIFF_SEARCH_MATCHES = 200;
 /** Reading untracked files costs IO; a huge untracked tree only needs a sample. */
 const MAX_UNTRACKED_FILES = 200;
+/** Pathspecs one `git ls-files` call carries: a long command line is a Windows limit. */
+const LS_FILES_PATHS_PER_CALL = 50;
 /**
  * A status answer is capped. The panel virtualizes its rows, but a 61,000-entry
  * answer still costs a JSON round trip and a re-render on every poll, and no
@@ -502,9 +504,9 @@ export class GitService {
     const readPath = (extra: string[], staged: boolean): Promise<DiffFile[]> =>
       this.readDiff(cwd, [...options, ...extra, ...pathspec], staged);
 
-    /** Untracked files are missing from `git diff`; one status read covers the set. */
+    /** Untracked files are missing from `git diff`; only the requested paths are listed. */
     const addUntracked = async (files: DiffFile[]): Promise<void> => {
-      appendUntracked(cwd, files, (await readStatusResult(cwd)).status);
+      await appendUntrackedPaths(cwd, files, request.paths);
     };
 
     const descriptor = async (): Promise<DiffDescriptor> =>
@@ -2842,6 +2844,41 @@ async function addListed(cwd: string, prefix: string, targets: string[]): Promis
   }
 }
 
+/**
+ * Untracked entries of a pathspec diff, listed from git for exactly those paths.
+ *
+ * A whole-repository status answers with every untracked file of the workspace,
+ * and each of them is then read from disk to build its patch. A diff over the
+ * handful of files that carry review notes must not pay for the whole tree, so
+ * the pathspecs are listed instead — in chunks, because a long command line is
+ * a Windows limit.
+ */
+async function appendUntrackedPaths(
+  cwd: string,
+  files: DiffFile[],
+  paths: readonly string[],
+): Promise<string[]> {
+  // A directory pathspec already carries the tracked entries inside it, so a
+  // listed path the diff reports on a live unstaged side is never added twice.
+  const present = new Set(
+    files.filter((entry) => !entry.staged && entry.status !== 'deleted').map((entry) => entry.path),
+  );
+  const targets: string[] = [];
+  const seen = new Set<string>();
+  for (let index = 0; index < paths.length; index += LS_FILES_PATHS_PER_CALL) {
+    if (targets.length >= MAX_UNTRACKED_FILES) break;
+    const chunk = paths.slice(index, index + LS_FILES_PATHS_PER_CALL);
+    for (const entry of await listUntrackedPaths(cwd, chunk)) {
+      if (targets.length >= MAX_UNTRACKED_FILES) break;
+      // Two pathspecs can name the same file; its synthetic entry is built once.
+      if (seen.has(entry) || present.has(entry)) continue;
+      seen.add(entry);
+      targets.push(entry);
+    }
+  }
+  return buildUntrackedEntries(cwd, files, targets);
+}
+
 /** Builds the synthetic entries of `targets`, skipping files the diff cannot show. */
 async function buildUntrackedEntries(
   cwd: string,
@@ -2865,13 +2902,18 @@ function isUntrackedDir(file: GitFile): boolean {
 
 /** Files `git ls-files --others` reports under an untracked path. */
 async function listUntrackedFiles(cwd: string, prefix: string): Promise<string[]> {
+  return listUntrackedPaths(cwd, [prefix]);
+}
+
+/** Files `git ls-files --others` reports for a set of pathspecs, in one call. */
+async function listUntrackedPaths(cwd: string, paths: readonly string[]): Promise<string[]> {
   const { stdout } = await gitRead(cwd, [
     'ls-files',
     '-z',
     '--others',
     '--exclude-standard',
     '--',
-    prefix,
+    ...paths,
   ]);
   return stdout.split('\0').filter(Boolean);
 }
