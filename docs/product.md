@@ -67,9 +67,8 @@ The main scenario: "I start an agent on a task, go do something else, come back 
   installer under 30 MB or a mobile client is needed, a spike can compare the numbers.
 - **Windows-first.** The packaged release targets Windows 10 and 11 x64.
 - **The main checkout is supported.** One singleton workspace per project, without a worktree.
-- **No daemon in the MVP.** Closing the window hides Nest in the tray and the CLI/PTY keep working; a
-  full quit ends the PTYs, and sessions that were alive resume automatically on the next start through
-  harness resume. The scrollback is preserved.
+- **No daemon in the MVP.** Closing the window quits Nest and ends the CLI/PTY; sessions that were alive
+  resume automatically on the next start through harness resume. The scrollback is preserved.
 - **Diff comments are in the MVP.** A diff line → a comment → sending it to the active session.
 - **PR providers later.** The MVP has commit/push only; GitHub/GitLab PRs and checks are out.
 - **Remote/SSH/mobile is a long box.** There is no scenario; we do not design a UI for it and do not
@@ -257,9 +256,8 @@ The target scenario:
 1. `Ctrl+Shift+P` → the name of a task or a session.
 2. The last active session of the task opens, the right panel keeps its tab.
 3. If the app was restarted, the metadata and the scrollback are restored; sessions that were alive at a
-   full quit resume automatically in the same tabs through harness resume. Closing the window does not
-   restart sessions: Nest stays in the tray. Full PTY survival after Quit comes later with a background
-   daemon.
+   quit resume automatically in the same tabs through harness resume. Closing the window quits Nest.
+   Full PTY survival after closing the window comes later with a background daemon.
 
 ### 5.8 Working in the main checkout
 
@@ -469,7 +467,7 @@ Priorities: **P0** — no MVP without it, **P1** — right after the MVP, **P2**
 | NFR-08 | Git/PTY errors do not crash the app; the session and the task stay in a consistent state |
 | NFR-09 | Updates over HTTPS |
 | NFR-10 | Keyboard navigation for the main scenarios; focus is visible |
-| NFR-11 | The MVP has no background daemon: closing the window hides the app in the tray and the PTYs keep working; a full quit ends the PTYs, live sessions resume automatically through resume, metadata and scrollback are preserved |
+| NFR-11 | The MVP has no background daemon: closing the window quits Nest and ends the PTYs; live sessions resume automatically through resume, metadata and scrollback are preserved |
 
 ## 8. UX rules
 

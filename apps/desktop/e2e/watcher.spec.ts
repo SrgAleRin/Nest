@@ -52,7 +52,6 @@ test('refreshes git status and shows line counts for files changed on disk', asy
       NEST_DB_PATH: path.join(tempRoot, 'nest.db'),
       NEST_WORKTREES_ROOT: path.join(tempRoot, 'worktrees'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
     },
   });
 

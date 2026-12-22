@@ -75,7 +75,6 @@ test('picks a Windows Terminal colour scheme, overrides background/selection, an
       NEST_WORKTREES_ROOT: path.join(root, 'worktrees'),
       NEST_FAKE_SESSION_DIR: path.join(root, 'fake-sessions'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       NEST_DISABLE_UPDATES: '1',
     },
   });
@@ -149,7 +148,9 @@ test('picks a Windows Terminal colour scheme, overrides background/selection, an
     );
     await openTerminalSettings(page);
     await expect(page.getByTestId('terminal-overrides-panel')).toBeVisible();
-    await expect(page.getByLabel('Background colour value', { exact: true })).toHaveValue('#1a1026');
+    await expect(page.getByLabel('Background colour value', { exact: true })).toHaveValue(
+      '#1a1026',
+    );
 
     // Reset background override: returns to Ubuntu (#300a24) and saves cleanly.
     await page.getByRole('button', { name: 'Reset Background' }).click();
@@ -181,7 +182,6 @@ test('sends terminal text selection to same agent, another agent, and Ask Agent 
       NEST_WORKTREES_ROOT: path.join(root, 'worktrees'),
       NEST_FAKE_SESSION_DIR: path.join(root, 'fake-sessions'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       NEST_DISABLE_UPDATES: '1',
     },
   });

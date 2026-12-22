@@ -24,7 +24,7 @@ One git repository, several isolated tasks, each with its own agent terminal, gi
 - **Usage.** Status bar pills show the remaining Codex, Copilot and Claude quota, read from the CLIs installed on the machine.
 - **Notifications.** A system toast when a session finishes, and unread badges on projects, tabs and the session list.
 - **Command palette.** `Ctrl+Shift+P` — jump to a task, launch an agent, switch panels, open settings and run git actions.
-- **Tray.** Closing the window does not kill the terminals. A full exit is **Quit Nest** in the tray menu.
+- **Closing the window** quits Nest and ends the terminals; sessions that were live resume on the next start through harness resume.
 
 ## Installation
 

@@ -59,7 +59,6 @@ async function launchOnce(): Promise<Fixture> {
       NEST_WORKTREES_ROOT: path.join(root, 'worktrees'),
       NEST_FAKE_SESSION_DIR: path.join(root, 'fake-sessions'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       NEST_DISABLE_NOTIFICATIONS: '1',
       NEST_DISABLE_UPDATES: '1',
       NEST_ENABLE_FAKE_HARNESS: '1',
@@ -277,20 +276,23 @@ test('the installing overlay covers the window while an update is applied', asyn
 
     // The real updater only reaches `installing` in a packaged build, so the
     // spec sends the very event the main process broadcasts for a status change.
-    await app.evaluate(({ BrowserWindow }, status) => {
-      for (const window of BrowserWindow.getAllWindows()) {
-        window.webContents.send('nest:event', { type: 'updates:status', status });
-      }
-    }, {
-      state: 'installing',
-      currentVersion: '0.24.0',
-      enabled: true,
-      feedUrl: 'https://updates.example.com/nest/',
-      availableVersion: '0.25.0',
-      percent: null,
-      message: 'Installing version 0.25.0. Nest will restart automatically.',
-      checkedAt: '2026-01-01T00:00:00.000Z',
-    });
+    await app.evaluate(
+      ({ BrowserWindow }, status) => {
+        for (const window of BrowserWindow.getAllWindows()) {
+          window.webContents.send('nest:event', { type: 'updates:status', status });
+        }
+      },
+      {
+        state: 'installing',
+        currentVersion: '0.24.0',
+        enabled: true,
+        feedUrl: 'https://updates.example.com/nest/',
+        availableVersion: '0.25.0',
+        percent: null,
+        message: 'Installing version 0.25.0. Nest will restart automatically.',
+        checkedAt: '2026-01-01T00:00:00.000Z',
+      },
+    );
 
     const overlay = page.locator('.update-install-overlay');
     await expect(overlay).toBeVisible();

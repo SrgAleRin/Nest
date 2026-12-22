@@ -200,7 +200,9 @@ test('asks about one commit from the inspector menu and opens the session afterw
     await expect.poll(() => preview.inputValue()).toContain(`Commit: ${renameHash}`);
     await expect.poll(() => preview.inputValue()).toContain(`Parent: ${parentHash}`);
     await expect.poll(() => preview.inputValue()).toContain(`Subject: ${RENAME_SUBJECT}`);
-    await expect.poll(() => preview.inputValue()).toContain('renamed src/legacy.ts -> src/modern.ts');
+    await expect
+      .poll(() => preview.inputValue())
+      .toContain('renamed src/legacy.ts -> src/modern.ts');
     // The default carries the ref and the file summary, never the patch.
     await expect.poll(() => preview.inputValue()).not.toContain('@@');
     await expect.poll(() => preview.inputValue()).not.toContain('-// legacy helper');

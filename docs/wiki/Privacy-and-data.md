@@ -35,7 +35,7 @@ CLI agents are launched as ordinary processes in a terminal. Nest passes your in
 
 ## Removing your data
 
-1. Quit Nest from the tray.
+1. Quit Nest.
 2. Delete `%APPDATA%\Nest`.
 3. Optionally delete the worktrees under your worktrees directory; the main checkouts are your own repositories and stay where they are.
 
@@ -80,7 +80,7 @@ CLI-агенты запускаются обычными процессами в
 
 ### Как удалить данные
 
-1. Выйдите из Nest через трей.
+1. Выйдите из Nest.
 2. Удалите `%APPDATA%\Nest`.
 3. При желании удалите worktree в вашем каталоге worktree; main checkout — это ваши репозитории, они остаются на месте.
 

@@ -1066,7 +1066,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Coming back to the window (Alt+Tab, a taskbar click, a tray restore) hands
+  // Coming back to the window (Alt+Tab, a taskbar click) hands
   // the caret back to the terminal the user was typing in. The surface is never
   // switched here: a tool tab keeps the center, and only a terminal that is
   // already on screen may take the focus.

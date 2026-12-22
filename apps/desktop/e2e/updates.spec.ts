@@ -112,7 +112,6 @@ test('packaged app checks a generic feed and reports up to date', async () => {
       NEST_WORKTREES_ROOT: path.join(tempRoot, 'worktrees'),
       NEST_UPDATE_URL: feedUrl,
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       NEST_DISABLE_NOTIFICATIONS: '1',
     },
   });
@@ -150,7 +149,6 @@ test('rejects a plain HTTP feed and shows the error in settings and statusbar', 
       NEST_DB_PATH: path.join(tempRoot, 'nest-http.db'),
       NEST_WORKTREES_ROOT: path.join(tempRoot, 'worktrees-http'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       NEST_DISABLE_NOTIFICATIONS: '1',
     },
   });

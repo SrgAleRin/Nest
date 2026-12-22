@@ -31,7 +31,7 @@ pnpm format       # prettier --write
 
 ## Layout
 
-- `apps/desktop/src/main` — BrowserWindow, IPC router, watcher, tray, notifications, updates.
+- `apps/desktop/src/main` — BrowserWindow, IPC router, watcher, notifications, updates.
 - `apps/desktop/src/preload` — contextBridge surface only: `invoke`, `on`, `platform`.
 - `apps/desktop/src/renderer` — React UI.
 - `apps/desktop/e2e` — Playwright specs.

@@ -43,7 +43,7 @@ export function showNotification(
 
 /**
  * Dock/taskbar badge on platforms that support it. Windows ignores the count,
- * so the tray tooltip is updated separately by the caller.
+ * so the renderer's own badges carry the unread state there.
  */
 export function setAppBadge(count: number): void {
   try {

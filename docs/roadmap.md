@@ -16,7 +16,7 @@ current workflow and the [release notes](releases/) for shipped changes.
 ## Not committed
 
 PR providers and checks, split terminal panes, a background daemon, native chat, browser tools,
-plugins, remote/SSH workspaces and mobile are outside the current scope. Closing the window keeps
-PTYs running in the tray; fully quitting ends them.
+plugins, remote/SSH workspaces and mobile are outside the current scope. Closing the window quits
+Nest and ends the PTYs; live sessions resume on the next start.
 
 See the [documentation index](README.md) for historical plans.

@@ -35,7 +35,7 @@ CPU and RAM meters use the theme accent while healthy and switch to amber/red at
 ## Behaviour and settings
 
 - **Pause** / **Resume** stop and restart the polling loop and keep the last snapshot on screen with a `Paused` caption; **Refresh** takes one sample without changing the pause state.
-- **Sampling follows the screen.** While the window is minimised or sits in the tray, polling stops completely; the expensive machine-wide process query runs only while the `Resources` panel is on screen, while the cheap CPU/memory/disk reading keeps the status bar pill live.
+- **Sampling follows the screen.** While the window is minimised, polling stops completely; the expensive machine-wide process query runs only while the `Resources` panel is on screen, while the cheap CPU/memory/disk reading keeps the status bar pill live.
 - No reading is faster than once per second; the poll intervals are in seconds and the first process table shows `0` rates until a second sample exists.
 - **Plugin settings** (**Settings → Extensions → System Monitor → Plugin settings**): poll interval and process poll interval, CPU and RAM warning/danger thresholds, how many process rows to show, toggles for the process table and the Nest section, and **Notify on high load** — one desktop notification when CPU or RAM first crosses its danger threshold, with a 60-second cooldown.
 - Everything is read locally and nothing is sent anywhere.
@@ -81,7 +81,7 @@ Next: [Privacy and data](./Privacy-and-data.md).
 ### Поведение и настройки
 
 - **Pause** / **Resume** останавливают и возобновляют опрос, оставляя последний снимок на экране с подписью `Paused`; **Refresh** делает один отсчёт, не меняя состояние паузы.
-- **Опрос следует за экраном.** Пока окно свёрнуто или лежит в трее, опрос останавливается совсем; дорогой запрос процессов всей машины идёт только пока панель `Resources` на экране, а дешёвое чтение CPU/памяти/диска держит пилюлю в статус-баре живой.
+- **Опрос следует за экраном.** Пока окно свёрнуто, опрос останавливается совсем; дорогой запрос процессов всей машины идёт только пока панель `Resources` на экране, а дешёвое чтение CPU/памяти/диска держит пилюлю в статус-баре живой.
 - Ни один отсчёт не чаще раза в секунду; интервалы опроса задаются в секундах, и первая таблица процессов показывает `0` в скоростях, пока не появится второй отсчёт.
 - **Настройки плагина** (**Settings → Extensions → System Monitor → Plugin settings**): интервал опроса и интервал опроса процессов, пороги предупреждения/опасности для CPU и RAM, сколько строк процессов показывать, переключатели таблицы процессов и секции Nest, и **Notify on high load** — одно системное уведомление, когда CPU или RAM впервые пересекает порог опасности, с паузой 60 секунд.
 - Всё читается локально и никуда не отправляется.

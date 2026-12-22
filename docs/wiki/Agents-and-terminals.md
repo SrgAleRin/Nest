@@ -57,7 +57,7 @@ Nest remembers the conversation id of a session when the CLI exposes it. An exit
 - **Resume latest** falls back to the CLI's "last conversation" flag when the id is unknown;
 - **View log** reopens the stored scrollback.
 
-Closing the window hides Nest in the tray and the PTYs keep running. A full exit (**Quit Nest** in the tray menu) ends the PTYs; on the next start, sessions that were alive resume automatically in the same tabs through harness resume, with their scrollback above. The one exception is the plain **Terminal**: a shell has no conversation to continue, so reopening it starts a fresh shell in the same tab.
+Closing the window quits Nest and ends the PTYs; on the next start, sessions that were alive resume automatically in the same tabs through harness resume, with their scrollback above. The one exception is the plain **Terminal**: a shell has no conversation to continue, so reopening it starts a fresh shell in the same tab.
 
 Resume support per CLI, flags and limitations are in [docs/harness-compat.md](https://github.com/SrgAleRin/Nest/blob/main/docs/harness-compat.md).
 
@@ -126,7 +126,7 @@ Nest запоминает id диалога, когда CLI его отдаёт.
 - **Resume latest** откатывается к флагу CLI «последний диалог», если id неизвестен;
 - **View log** снова показывает сохранённый скроллбек.
 
-Закрытие окна прячет Nest в трей, PTY продолжают работать. Полный выход (**Quit Nest** в меню трея) завершает PTY; при следующем запуске живые сессии поднимаются сами в тех же вкладках через resume, а скроллбек остаётся сверху. Исключение — обычный **Terminal**: у shell нет диалога, поэтому он открывается свежим в той же вкладке.
+Закрытие окна завершает Nest и PTY; при следующем запуске живые сессии поднимаются сами в тех же вкладках через resume, а скроллбек остаётся сверху. Исключение — обычный **Terminal**: у shell нет диалога, поэтому он открывается свежим в той же вкладке.
 
 Поддержка resume по CLI, флаги и ограничения — в [docs/harness-compat.md](https://github.com/SrgAleRin/Nest/blob/main/docs/harness-compat.md).
 

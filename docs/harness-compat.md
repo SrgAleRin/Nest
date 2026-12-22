@@ -132,8 +132,8 @@ the ID, the tool state and attachments are not carried over.
 
 A finished session continues **in the same tab and the same database row**; no new session is created:
 
-1. closing the window does not end the session: Nest stays in the tray and the PTY keeps running;
-2. sessions alive at a **full quit** are eligible for automatic resume on the next start if the
+1. closing the window quits Nest and ends the PTY, like a full quit;
+2. sessions alive at that moment are eligible for automatic resume on the next start if the
    profile supports it and Nest can choose a resume command without claiming another tab's conversation;
 3. other finished sessions get a **Resume exact**, **Resume unverified** (a heuristic id) or
    **Resume latest** button;

@@ -54,7 +54,7 @@ Notes:
   carry the attribute, and the selectors of an open panel win.
 - A focus outside every column (the document body, a dialog) starts at the edge the step points to:
   `F6` lands on the left panel, `Shift+F6` on the right one.
-- Returning to the window (`Alt+Tab`, a taskbar click, a tray restore) is a separate rule, not `F6`:
+- Returning to the window (`Alt+Tab`, a taskbar click) is a separate rule, not `F6`:
   the caret goes back into the active terminal unless a dialog or an editable control outside the
   terminal has it (`terminalFocus.ts`).
 

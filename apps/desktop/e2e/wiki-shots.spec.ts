@@ -29,7 +29,6 @@ function launchWikiApp(root: string, appDir: string): Promise<ElectronApplicatio
       NEST_DB_PATH: path.join(root, 'nest.db'),
       NEST_WORKTREES_ROOT: path.join(root, 'worktrees'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       NEST_DISABLE_NOTIFICATIONS: '1',
       NEST_DISABLE_UPDATES: '1',
       NEST_SHELL: 'powershell.exe',

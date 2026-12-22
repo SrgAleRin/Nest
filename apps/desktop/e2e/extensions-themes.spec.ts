@@ -67,7 +67,6 @@ async function launch(profile: string): Promise<ElectronApplication> {
       NEST_WORKTREES_ROOT: path.join(root, 'worktrees'),
       NEST_FAKE_SESSION_DIR: path.join(root, 'fake-sessions'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       NEST_DISABLE_UPDATES: '1',
     },
   });

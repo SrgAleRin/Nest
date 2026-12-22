@@ -622,7 +622,7 @@ export class PluginRuntimeManager {
   private readonly hosts = new Map<string, PluginHostSlot>();
   /** Panels the window currently shows, as `extensionId/panelId`. */
   private readonly visiblePanels = new Set<string>();
-  /** False while the app window is minimized or hidden in the tray. */
+  /** False while the app window is minimized or hidden. */
   private hostVisible = true;
   private metricsCache: { at: number; value: PluginSystemMetrics } | null = null;
   private metricsInFlight: Promise<PluginSystemMetrics> | null = null;
@@ -931,7 +931,7 @@ export class PluginRuntimeManager {
 
   /**
    * Tells every plugin whether the app window is on screen. A plugin that
-   * samples the machine must stop while the window is minimized or in the tray:
+   * samples the machine must stop while the window is minimized:
    * nothing it draws can be seen, and the helper process it would keep busy is
    * released here as well.
    */

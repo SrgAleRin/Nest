@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, Menu, shell } from 'electron';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import {
@@ -23,7 +23,6 @@ import { setAppBadge, showNotification } from './notifications';
 import { PluginRuntimeManager } from './pluginHost';
 import { createBoundedRelease } from './release';
 import { resolveProfileName } from './profile';
-import { trayIconDataUrl } from './trayIcon';
 import { UpdateService } from './updates';
 import { WorkspaceWatcher } from './watcher';
 
@@ -59,7 +58,6 @@ const bundledExtensionsRoot = app.isPackaged
   : path.resolve(app.getAppPath(), '../../examples/plugins');
 
 let mainWindow: BrowserWindow | null = null;
-let tray: Tray | null = null;
 let core: Core | null = null;
 let hookServer: HookServer | null = null;
 let watcher: WorkspaceWatcher | null = null;
@@ -160,8 +158,8 @@ const releaseWithinBound = createBoundedRelease(releaseResources, RELEASE_TIMEOU
 
 /**
  * Tells the plugin runtimes whether the window can be seen, so a plugin that
- * samples the machine stops while Nest sits minimized or in the tray. Called
- * on every Electron visibility event; `isVisible()` and `isMinimized()` decide,
+ * samples the machine stops while Nest sits minimized. Called on every
+ * Electron visibility event; `isVisible()` and `isMinimized()` decide,
  * so an occluded or hidden window counts as off screen.
  */
 function reportWindowVisibility(): void {
@@ -252,18 +250,9 @@ function createWindow(): void {
   mainWindow.on('minimize', reportWindowVisibility);
   mainWindow.on('restore', reportWindowVisibility);
 
-  mainWindow.on('close', (event) => {
-    // Closing the window keeps Nest and its PTYs alive in the tray. The tray
-    // menu (or a second launch) brings the same window back with the same
-    // terminals; only explicit Quit stops the sessions.
-    if (quitting || !tray) return;
-    event.preventDefault();
-    mainWindow?.hide();
-  });
-
   mainWindow.on('closed', () => {
-    // No window means nothing to watch: the tray keeps the app alive, the
-    // plugins stop sampling until a new window is shown.
+    // No window means nothing to watch: the plugins stop sampling while the
+    // quit sequence releases the rest.
     plugins?.setHostVisible(false);
     mainWindow = null;
   });
@@ -323,35 +312,6 @@ function showWindow(): void {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
-}
-
-function createTray(): void {
-  if (process.env.NEST_DISABLE_TRAY === '1') return;
-  try {
-    const icon = nativeImage.createFromDataURL(trayIconDataUrl());
-    // Electron accepts an empty image and draws nothing, so a broken icon is
-    // not a startup error: the tray slot stays blank and Nest looks as if it
-    // had no tray icon at all. Keep the tray (close-to-tray depends on it) and
-    // leave a trace for the next bug report.
-    if (icon.isEmpty()) {
-      console.warn('Nest: the tray icon did not decode; the tray slot will be blank.');
-    }
-    tray = new Tray(icon);
-    tray.setToolTip('Nest');
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: 'Open Nest', click: () => showWindow() },
-        { type: 'separator' },
-        { label: 'Quit Nest', click: () => app.quit() },
-      ]),
-    );
-    tray.on('click', () => showWindow());
-    tray.on('double-click', () => showWindow());
-  } catch {
-    // Without a tray the window close must quit, otherwise the app would
-    // become unreachable.
-    tray = null;
-  }
 }
 
 function info(): AppInfo {
@@ -489,13 +449,11 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
         }),
       setBadge: (count) => {
         setAppBadge(count);
-        tray?.setToolTip(count > 0 ? `Nest — ${count} unread` : 'Nest');
       },
       plugins: pluginRuntime,
     });
     createWindow();
     markStartupPhase('window-created');
-    createTray();
     updates?.start();
 
     app.on('activate', () => {
@@ -504,14 +462,13 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
   });
 
   app.on('window-all-closed', () => {
-    // Stay alive in the tray so running harness sessions survive a window
-    // close. app.quit() from the tray still exits normally.
+    // No tray and no background daemon: closing the window quits Nest and the
+    // before-quit path releases PTYs, watches and plugin sandboxes.
+    app.quit();
   });
 
   app.on('before-quit', (event) => {
     quitting = true;
-    tray?.destroy();
-    tray = null;
     if (resourcesReleased) return;
     // Quit waits for the release to finish, so the process does not exit while
     // a watch on a workspace it was told to leave is still open. A second Quit
@@ -521,12 +478,14 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
     shuttingDown = true;
     // The release can fail outright (a watch handle that is already gone); the
     // quit must still happen, or the window could never be closed.
-    void releaseWithinBound().then(
-      () => undefined,
-      () => undefined,
-    ).then(() => {
-      resourcesReleased = true;
-      app.quit();
-    });
+    void releaseWithinBound()
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .then(() => {
+        resourcesReleased = true;
+        app.quit();
+      });
   });
 }

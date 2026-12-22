@@ -53,7 +53,6 @@ function launchAppWithoutRootOverride(): Promise<ElectronApplication> {
       NEST_DB_PATH: path.join(tempRoot, 'nest.db'),
       NEST_FAKE_SESSION_DIR: path.join(tempRoot, 'fake-sessions'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       NEST_DISABLE_UPDATES: '1',
     },
   });

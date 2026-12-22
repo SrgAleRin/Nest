@@ -63,7 +63,6 @@ export async function launchNest(options: LaunchNestOptions): Promise<ElectronAp
       NEST_WORKTREES_ROOT: path.join(options.root, 'worktrees'),
       NEST_FAKE_SESSION_DIR: path.join(options.root, 'fake-sessions'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       NEST_DISABLE_NOTIFICATIONS: '1',
       NEST_DISABLE_UPDATES: '1',
     },

@@ -205,7 +205,7 @@ A checklist for a machine without Node.js and dev tools:
 - [ ] install `Nest-Setup-<version>.exe` (not silently, to check the wizard and the directory);
 - [ ] launch: the window opens, no `node-pty`/`node:sqlite` errors;
 - [ ] add a git repository, open the main checkout, launch a harness;
-- [ ] close the window — Nest stays in the tray, the session is alive; Quit ends it;
+- [ ] close the window — Nest quits, live sessions resume on the next start;
 - [ ] restart Nest — the project and the session are there;
 - [ ] install the previous version, publish the new one to the feed, check the update and
       **Install and restart**;

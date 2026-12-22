@@ -61,7 +61,7 @@ interface PluginApi {
   onSettingsChange(handler: (settings: PluginSettingValues) => void): void;
   /**
    * Reports whether the app window is on screen. A plugin that samples the
-   * machine should stop while Nest is minimized or in the tray: the host sends
+   * machine should stop while Nest is minimized: the host sends
    * the current state once the plugin is ready and every change after that.
    */
   onWindowVisibilityChange(handler: (visible: boolean) => void): void;

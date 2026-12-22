@@ -61,8 +61,6 @@ test('keeps at most sixteen terminals mounted and replays scrollback for the res
       NEST_WORKTREES_ROOT: path.join(tempRoot, 'worktrees'),
       NEST_FAKE_SESSION_DIR: path.join(tempRoot, 'fake-sessions'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      // Without this the window hides to the tray and app.close() never exits.
-      NEST_DISABLE_TRAY: '1',
     },
   });
 
@@ -115,7 +113,6 @@ test('opens a plain terminal and closes tabs for good', async () => {
       NEST_WORKTREES_ROOT: path.join(closeRoot, 'worktrees'),
       NEST_FAKE_SESSION_DIR: path.join(closeRoot, 'fake-sessions'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
     },
   });
 
@@ -230,7 +227,6 @@ test('the plus button follows the configured default', async () => {
       NEST_WORKTREES_ROOT: path.join(defaultRoot, 'worktrees'),
       NEST_FAKE_SESSION_DIR: path.join(defaultRoot, 'fake-sessions'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
     },
   });
 

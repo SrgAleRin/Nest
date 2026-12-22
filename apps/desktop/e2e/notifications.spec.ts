@@ -52,7 +52,6 @@ test('marks finished sessions unread and routes notification clicks', async () =
       NEST_DB_PATH: path.join(tempRoot, 'nest.db'),
       NEST_WORKTREES_ROOT: path.join(tempRoot, 'worktrees'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       // Keep the developer's notification center quiet; the toggle is also the
       // switch the renderer observes through `shown`.
       NEST_DISABLE_NOTIFICATIONS: '1',

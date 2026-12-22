@@ -70,7 +70,6 @@ test('lists installed fonts and remembers the selected families', async () => {
       ...env,
       NEST_USER_DATA: path.join(tempRoot, 'fonts-profile'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
     },
   });
 
@@ -120,7 +119,6 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
       NEST_WORKTREES_ROOT: path.join(tempRoot, 'worktrees'),
       NEST_FAKE_SESSION_DIR: path.join(tempRoot, 'fake-sessions'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
     },
   });
 
@@ -271,7 +269,6 @@ test('previews, saves, and restores UI appearance settings (theme, density, acce
       NEST_WORKTREES_ROOT: path.join(tempRoot, 'worktrees-appearance'),
       NEST_FAKE_SESSION_DIR: path.join(tempRoot, 'fake-sessions-appearance'),
       NEST_DISABLE_SINGLE_INSTANCE: '1',
-      NEST_DISABLE_TRAY: '1',
       NEST_DISABLE_UPDATES: '1',
     },
   });

@@ -9,7 +9,7 @@
 | ADR-001 | **Electron**, not Tauri                                       | a proven `node-pty` + `xterm` stack on Windows; Tauri 2 stays a future experiment, not the MVP                                                                                                                                                                                                                                                                          |
 | ADR-002 | **Windows-first**                                             | Windows 11 is the primary target for CI and manual tests; macOS is secondary; Linux is best effort                                                                                                                                                                                                                                                                      |
 | ADR-003 | **The main checkout is the project's singleton workspace**    | you can work without a worktree; one per project, never deleted, sessions and git stay available                                                                                                                                                                                                                                                                        |
-| ADR-004 | **No daemon in the MVP**                                      | closing the window hides Nest in the tray and PTYs keep running; a full quit ends the PTYs and live sessions resume automatically through harness resume; scrollback is preserved                                                                                                                                                                                       |
+| ADR-004 | **No daemon in the MVP**                                      | closing the window quits Nest and ends the PTYs; sessions that were alive resume automatically through harness resume; scrollback is preserved                                                                                                                                                                                                                           |
 | ADR-005 | **MVP harness profiles**                                      | [CC], Codex, [DSH], OpenCode, pi, GitHub Copilot CLI, ZCode, Qwen Code, the built-in terminal, custom                                                                                                                                                                                                                                                                   |
 | ADR-006 | **Diff comments are in the MVP**                              | stored in SQLite, anchored to task/file/line, sent to the active PTY session                                                                                                                                                                                                                                                                                            |
 | ADR-007 | **No PR providers in the MVP**                                | commit/push only; GitHub/GitLab PRs and checks come later                                                                                                                                                                                                                                                                                                               |
@@ -49,7 +49,7 @@ and on numbers, not by default.
 | Tests           | Vitest + Playwright                                                                                                                                                                               |
 | Platforms       | Windows-first; macOS secondary; Linux best effort                                                                                                                                                 |
 | Task kinds      | `worktree` (default) + `checkout` (the singleton main checkout)                                                                                                                                   |
-| Sessions        | no daemon in the MVP: closing the window hides the app in the tray and the PTYs live on; a full quit ends the PTYs and live sessions resume through `--continue`/`resume`                         |
+| Sessions        | no daemon in the MVP: closing the window quits Nest and ends the PTYs; live sessions resume through `--continue`/`resume`                                                                          |
 
 A pnpm monorepo. The core (`packages/core`) is plain Node code that lives in the main process today
 and can later be moved into a separate daemon without rewriting the UI.
@@ -158,8 +158,8 @@ keeps dependencies external, so `packages/core` stays plain Node code without na
   debounce and `git:changed`;
 - `PluginHost`: one hidden `BrowserWindow` and session partition per sandboxed plugin, message
   validation, rate limits and the HTTPS allowlist behind `net:https`;
-- tray and system notifications: a click on a notification shows the window and opens the session;
-  deep links later;
+- system notifications: a click on a notification shows the window and opens the session; deep links
+  later;
 - graceful shutdown: stop the PTYs, close the watcher, checkpoint the database.
 
 ### `apps/desktop/src/preload`
@@ -713,11 +713,9 @@ up` / `Move down` in the card's context menu and `Alt+↑` / `Alt+↓` on a focu
 
 ### 6.6 Lifecycle and the app
 
-The MVP has **no background daemon**, but closing the window does not kill the work:
+The MVP has **no background daemon**: closing the window quits Nest and ends the work in flight.
 
-- when the window closes Nest hides in the tray, the PTY processes and xterms keep living; clicking the
-  icon again or starting Nest shows the same window and the same terminals;
-- a full exit (**Quit Nest** in the tray menu) ends every PTY process;
+- closing the window ends every PTY process;
 - sessions that were alive at that moment are marked `resume_on_start = 1`;
 - on the next start they resume automatically in the same tabs: by the saved `harness_session_id` if it
   is `exact`, otherwise through `--continue` / `resume --last` (latest); a `heuristic` id is never
@@ -739,9 +737,8 @@ The MVP has **no background daemon**, but closing the window does not kill the w
   the id and leaves the session for a latest retry;
 - `NEST_AUTO_RESUME=0` disables auto-start.
 
-This is a deliberate simplification: a PTY survives the window closing while the app lives in the tray,
-but not a full process exit or a reboot. Full PTY survival without restarting the CLI after Quit is a
-separate stage with `nestd`, after the MVP.
+This is a deliberate simplification: a PTY does not survive the window closing or a reboot. Full PTY
+survival without restarting the CLI after a quit is a separate stage with `nestd`, after the MVP.
 
 ### 6.7 Terminal security
 
@@ -767,14 +764,14 @@ The policy lives in the renderer: only it knows whether this session is open and
 focus. Main owns the system notifications and the click routing.
 
 - a session moved from `starting`/`running`/`idle` to `exited`/`failed` → `notifications.show` is called
-  if the window is not focused (or is hidden in the tray); `failed` is marked `urgent` and carries the
+  if the window is not focused (or is minimized); `failed` is marked `urgent` and carries the
   exit code;
 - if the session that finished is not the open one, its unread counter grows: a badge on the terminal
   tab, in the session row, on the task (a sum) and on the Sessions card;
 - unread is cleared when the session is selected, when focus returns to the window or on a notification
   click;
-- the unread sum goes to `notifications.badge`: `app.setBadgeCount` for the dock/taskbar and the tray
-  tooltip; on Windows no counter is drawn on the icon — the UI badge remains;
+- the unread sum goes to `notifications.badge`: `app.setBadgeCount` for the dock/taskbar; on Windows no
+  counter is drawn on the icon — the UI badge remains;
 - a notification click shows the window, focuses it and sends `notification:activated`, and the renderer
   opens the matching session;
 - `NEST_DISABLE_NOTIFICATIONS=1` disables only the system toasts (e2e and silent mode), unread badges

@@ -47,7 +47,7 @@ RAM used/total, disk read, disk free and Nest RAM, and clicking it opens the
   load and one sample is taken, so the status bar shows a value even before the
   panel is ever opened. Nothing waits on the timer.
 - **The window decides whether anything is read at all.** While Nest is
-  minimized or sits in the tray, `nest.onWindowVisibilityChange` stops the loop
+  minimized, `nest.onWindowVisibilityChange` stops the loop
   completely — nothing drawn can be seen, and the host releases its query helper
   process. The first reading after the window comes back is fresh.
 - **The expensive reading follows the panel.** While the `Resources` tab is off

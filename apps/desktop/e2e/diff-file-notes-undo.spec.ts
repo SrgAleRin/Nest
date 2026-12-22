@@ -2,7 +2,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
-import { addProject, centerTab, commit, git, launchNest, removeTempRoot, runPaletteCommand } from './helpers';
+import {
+  addProject,
+  centerTab,
+  commit,
+  git,
+  launchNest,
+  removeTempRoot,
+  runPaletteCommand,
+} from './helpers';
 
 /**
  * The two Diff panel features that only exist in the working diff: a note on a
