@@ -1,5 +1,6 @@
 import type { DiffHunk } from '@nest/shared';
 import type { HighlighterCore, ThemedToken } from 'shiki/core';
+import { createLruCache } from './lruCache';
 
 /**
  * Syntax highlighting for the diff viewer. Only the grammars for file types
@@ -143,28 +144,41 @@ async function ensureGrammar(id: GrammarId): Promise<void> {
   }
 }
 
-/** Highlighting caches by hunk text, so a watcher refresh does not re-tokenize. */
+/** Highlighting caches by hunk content, so a watcher refresh does not re-tokenize. */
 const MAX_CACHED_HUNKS = 500;
-const cache = new Map<string, Promise<HunkHighlight | null>>();
+const cache = createLruCache<string, Promise<HunkHighlight | null>>(MAX_CACHED_HUNKS);
 
-function cacheKey(hunk: DiffHunk, spec: LanguageSpec): string {
-  return `${spec.lang}\u0000${hunk.header}\u0000${hunk.lines.map((line) => line.text).join('\n')}`;
+/**
+ * Key of a highlighted hunk: language, hunk header, line count and a 32-bit
+ * FNV-1a hash of the hunk's text. The text itself stays out of the key, so the
+ * cache does not hold a second copy of every highlighted line.
+ */
+export function hunkCacheKey(hunk: DiffHunk, language: string): string {
+  let hash = 0x811c9dc5;
+  let length = 0;
+  for (const line of hunk.lines) {
+    length += line.text.length;
+    // A separator keeps consecutive lines from hashing as one run of text.
+    hash ^= 0x1f;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+    for (let index = 0; index < line.text.length; index += 1) {
+      hash ^= line.text.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+  }
+  return `${language}\u0000${hunk.header}\u0000${hunk.lines.length}:${length}:${hash.toString(16)}`;
 }
 
 export function highlightHunk(hunk: DiffHunk, filePath: string): Promise<HunkHighlight | null> {
   const spec = languageForPath(filePath);
   if (!spec) return Promise.resolve(null);
 
-  const key = cacheKey(hunk, spec);
+  const key = hunkCacheKey(hunk, spec.lang);
   const cached = cache.get(key);
   if (cached) return cached;
 
   const pending = run(hunk, spec).catch(() => null);
   cache.set(key, pending);
-  if (cache.size > MAX_CACHED_HUNKS) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
   return pending;
 }
 
@@ -213,7 +227,7 @@ async function run(hunk: DiffHunk, spec: LanguageSpec): Promise<HunkHighlight | 
 
 /** Highlighting a whole file caches by text, so a watcher refresh does not re-tokenize. */
 const MAX_CACHED_FILES = 2;
-const fileCache = new Map<string, Promise<ThemedToken[][] | null>>();
+const fileCache = createLruCache<string, Promise<ThemedToken[][] | null>>(MAX_CACHED_FILES);
 
 /** Tokenize a whole file for the read-only preview; null for unknown languages. */
 export function highlightLines(text: string, filePath: string): Promise<ThemedToken[][] | null> {
@@ -226,10 +240,6 @@ export function highlightLines(text: string, filePath: string): Promise<ThemedTo
 
   const pending = runLines(text, spec).catch(() => null);
   fileCache.set(key, pending);
-  if (fileCache.size > MAX_CACHED_FILES) {
-    const oldest = fileCache.keys().next().value;
-    if (oldest !== undefined) fileCache.delete(oldest);
-  }
   return pending;
 }
 
