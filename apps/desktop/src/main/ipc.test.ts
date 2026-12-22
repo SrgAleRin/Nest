@@ -18,7 +18,7 @@ import type {
   UsageSnapshot,
 } from '@nest/shared';
 import { TaskPreviewSchema, UsageSnapshotSchema, type TaskPreview } from '@nest/shared';
-import { NestError, type Core } from '@nest/core';
+import { NestError, getRuntimeProfileSummary, resetRuntimeProfile, type Core } from '@nest/core';
 import type { PluginRuntimeManager } from './pluginHost';
 import type { UpdateService } from './updates';
 
@@ -1400,5 +1400,23 @@ describe('nest:rpc files.reveal', () => {
 
     expect(state.showItemInFolder).not.toHaveBeenCalled();
     expect(state.openPath).not.toHaveBeenCalled();
+  });
+});
+
+describe('nest:rpc runtime profile', () => {
+  it('counts a routed call while NEST_PROFILE_RUNTIME is 1', async () => {
+    const original = process.env.NEST_PROFILE_RUNTIME;
+    process.env.NEST_PROFILE_RUNTIME = '1';
+    resetRuntimeProfile();
+    try {
+      await expect(router()(event(windowFrame), 'app.info', {})).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(getRuntimeProfileSummary().rpcs['app.info']?.calls).toBe(1);
+    } finally {
+      resetRuntimeProfile();
+      if (original === undefined) delete process.env.NEST_PROFILE_RUNTIME;
+      else process.env.NEST_PROFILE_RUNTIME = original;
+    }
   });
 });

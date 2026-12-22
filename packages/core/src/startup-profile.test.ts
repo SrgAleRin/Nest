@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getStartupProfileSummary,
+  isSpawnCountingEnabled,
   isStartupProfileEnabled,
   markStartupPhase,
   recordStartupSpawn,
@@ -97,6 +98,32 @@ describe('startup profile', () => {
     expect(getStartupProfileSummary().spawns.pty.inFlight).toBe(1);
     ptyEnd();
     expect(getStartupProfileSummary().spawns.pty.inFlight).toBe(0);
+  });
+
+  it('counts spawns while only NEST_PROFILE_RUNTIME is 1', () => {
+    const originalRuntime = process.env.NEST_PROFILE_RUNTIME;
+    try {
+      delete process.env.NEST_PROFILE_STARTUP;
+      process.env.NEST_PROFILE_RUNTIME = '1';
+      resetStartupProfile();
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+      expect(isStartupProfileEnabled()).toBe(false);
+      expect(isSpawnCountingEnabled()).toBe(true);
+
+      const end = recordStartupSpawn('git', 'status');
+      expect(getStartupProfileSummary().spawns.git).toMatchObject({ total: 1, inFlight: 1 });
+      end();
+      expect(getStartupProfileSummary().spawns.git.inFlight).toBe(0);
+
+      // Startup-only work stays off: no phases and no startup summary line.
+      markStartupPhase('boot');
+      expect(getStartupProfileSummary().phases).toEqual([]);
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      if (originalRuntime === undefined) delete process.env.NEST_PROFILE_RUNTIME;
+      else process.env.NEST_PROFILE_RUNTIME = originalRuntime;
+    }
   });
 
   it('resets phases and counters', () => {

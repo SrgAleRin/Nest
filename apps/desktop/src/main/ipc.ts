@@ -12,7 +12,7 @@ import {
   type RpcMethod,
   type RpcResponse,
 } from '@nest/shared';
-import { NestError, type Core } from '@nest/core';
+import { NestError, recordRpcCall, type Core } from '@nest/core';
 import { currentAppUrl } from './appUrl';
 import { decideExternalLink, isTrustedSenderFrame } from './boundaries';
 import type { NotificationInput } from './notifications';
@@ -628,6 +628,7 @@ export function registerIpc(context: IpcContext): void {
         };
       }
 
+      const startedAt = performance.now();
       try {
         const handler = handlers[key] as (value: unknown) => unknown;
         const data = await handler(parsed.data);
@@ -645,6 +646,8 @@ export function registerIpc(context: IpcContext): void {
         return { ok: true, data: result.data };
       } catch (error) {
         return { ok: false, error: toRpcError(key, error) };
+      } finally {
+        recordRpcCall(key, performance.now() - startedAt);
       }
     },
   );

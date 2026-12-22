@@ -82,6 +82,11 @@ export function isStartupProfileEnabled(): boolean {
   return process.env.NEST_PROFILE_STARTUP === '1';
 }
 
+/** The spawn counters feed both profiles: a runtime profile without them cannot say what spawned. */
+export function isSpawnCountingEnabled(): boolean {
+  return process.env.NEST_PROFILE_STARTUP === '1' || process.env.NEST_PROFILE_RUNTIME === '1';
+}
+
 /** Records a named point in time and logs it. No-op when profiling is off. */
 export function markStartupPhase(name: string): void {
   if (!isStartupProfileEnabled()) return;
@@ -97,13 +102,14 @@ export function markStartupPhase(name: string): void {
  * allocating anything.
  */
 export function recordStartupSpawn(kind: StartupSpawnKind, detail?: string): () => void {
-  if (!isStartupProfileEnabled()) return noop;
+  if (!isSpawnCountingEnabled()) return noop;
   const stats = spawns[kind];
   stats.total += 1;
   stats.inFlight += 1;
   if (stats.inFlight > stats.peakConcurrent) stats.peakConcurrent = stats.inFlight;
   if (detail !== undefined) lastDetail.set(kind, detail);
-  ensureSummaryTimer();
+  // A runtime-only run must not print a startup summary 15 seconds after boot.
+  if (isStartupProfileEnabled()) ensureSummaryTimer();
   const startedAt = performance.now();
   let ended = false;
   return (): void => {

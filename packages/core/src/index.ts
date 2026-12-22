@@ -237,5 +237,12 @@ export type {
   StartupSpawnKind,
   StartupSpawnStats,
 } from './startup-profile.js';
+export {
+  getRuntimeProfileSummary,
+  isRuntimeProfileEnabled,
+  recordRpcCall,
+  resetRuntimeProfile,
+} from './runtime-profile.js';
+export type { RpcStat, RuntimeProfileSummary } from './runtime-profile.js';
 export { detectOperation } from './git/conflicts.js';
 export type { ConflictOperationInfo } from './git/conflicts.js';
