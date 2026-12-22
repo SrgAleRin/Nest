@@ -1,5 +1,6 @@
 import type { BaseRefSource } from '@nest/shared';
 import { gitReadOrNull } from './exec.js';
+import { mapLimited } from './map-limited.js';
 
 /**
  * Answers "from which branch was this branch cut?" for the branch diff base.
@@ -197,27 +198,6 @@ function preferenceIndex(name: string, input: BranchOriginInput): number {
   if (input.projectBaseRef && name === input.projectBaseRef) return 1;
   const fixed = PREFERRED_BASES.indexOf(name);
   return fixed === -1 ? 6 : 2 + fixed;
-}
-
-/** Runs `probe` over every item, at most `limit` in flight. */
-async function mapLimited<T, R>(
-  items: T[],
-  limit: number,
-  probe: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = [];
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    for (;;) {
-      const index = next;
-      next += 1;
-      const item = items[index];
-      if (item === undefined) return;
-      results[index] = await probe(item);
-    }
-  });
-  await Promise.all(workers);
-  return results;
 }
 
 /**

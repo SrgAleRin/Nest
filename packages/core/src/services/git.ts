@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { lstat, open, readFile, realpath, type FileHandle } from 'node:fs/promises';
+import { lstat, open, readFile, realpath, stat, type FileHandle } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import {
   decodeUtf8Normalized,
@@ -75,6 +75,7 @@ import { resolveInsideWorkspace } from '../paths.js';
 import { sidesFor } from '../git/sides.js';
 import { parseStatus, type StatusFile } from '../git/status.js';
 import { readBranchOriginRefs, resolveBranchOrigin } from '../git/branch-origin.js';
+import { mapLimited } from '../git/map-limited.js';
 import { readOriginHead } from '../git/base.js';
 import { readConflict, saveConflict, stageConflict, detectOperation } from '../git/conflicts.js';
 import { analyzeDrop, recoveryRefName, restoreCommand, runDropRebase } from '../git/drop.js';
@@ -84,6 +85,11 @@ const BINARY_CHECK_BYTES = 8000;
 const MAX_UNTRACKED_BYTES = 1024 * 1024;
 /** Counting untracked lines reads files; a huge untracked tree only needs a hint. */
 const MAX_COUNTED_UNTRACKED = 200;
+/** Counting reads up to 1 MB per file; hundreds at once is a disk burst and as many open handles. */
+const UNTRACKED_COUNT_CONCURRENCY = 8;
+/** Line counts of untracked files by path, valid while size and mtime are unchanged. */
+const UNTRACKED_COUNT_CACHE_LIMIT = 256;
+const untrackedCountCache = new Map<string, { size: number; mtimeMs: number; additions: number }>();
 const REMOTE_TIMEOUT_MS = 60_000;
 const PULL_TIMEOUT_MS = 120_000;
 const DEFAULT_LOG_LIMIT = 50;
@@ -312,16 +318,20 @@ export class GitService {
   async statusWithCounts(taskId: string): Promise<GitStatus> {
     this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
+    // The probe runs beside the status read: it only needs refs and commits.
+    const merged = beginMergedIntoBase(task);
     const status = await readStatusWithCounts(task.workspacePath);
-    status.mergedIntoBase = await mergedIntoBase(task, status);
+    status.mergedIntoBase = await settleMergedIntoBase(merged, task, status);
     this.tasks.syncBranch(task.id, status.branch);
     return status;
   }
 
   /** `git status` plus the branch mirror; the single source of truth is Git. */
   private async readAndSync(task: Task): Promise<GitStatus> {
+    // The probe runs beside the status read: it only needs refs and commits.
+    const merged = beginMergedIntoBase(task);
     const status = await readStatus(task.workspacePath);
-    status.mergedIntoBase = await mergedIntoBase(task, status);
+    status.mergedIntoBase = await settleMergedIntoBase(merged, task, status);
     this.tasks.syncBranch(task.id, status.branch);
     return status;
   }
@@ -3222,19 +3232,98 @@ export interface ReadStatusOptions {
 }
 
 /**
- * Caps a sorted status list. Conflicts stay first and are never dropped: they
- * are the entries a user has to act on, and the ones a truncated panel must not
- * hide. Everything else keeps its sorted order behind them.
+ * The entries a capped status keeps, without sorting the whole change set: all
+ * conflicts, then the `maxFiles` smallest paths of the rest. A repository with
+ * tens of thousands of changed files pays O(n log k) instead of a full sort.
+ */
+export function selectStatusFiles<T extends { path: string; conflict: boolean }>(
+  files: readonly T[],
+  maxFiles: number = MAX_STATUS_FILES,
+): { files: T[]; truncated: boolean } {
+  const truncated = files.length > maxFiles;
+  const conflicts: T[] = [];
+  const rest: T[] = [];
+  for (const file of files) {
+    if (file.conflict) conflicts.push(file);
+    else rest.push(file);
+  }
+  conflicts.sort((a, b) => comparePaths(a.path, b.path));
+  const room = Math.max(maxFiles - conflicts.length, 0);
+  if (room === 0) return { files: conflicts, truncated };
+  if (rest.length <= room) {
+    rest.sort((a, b) => comparePaths(a.path, b.path));
+    return { files: [...conflicts, ...rest], truncated };
+  }
+  return { files: [...conflicts, ...smallestByPath(rest, room)], truncated };
+}
+
+/** Max-heap order: the root holds the largest path of the kept entries. */
+function pathOrder<T extends { path: string }>(left: T, right: T): number {
+  return comparePaths(left.path, right.path);
+}
+
+function siftUp<T>(heap: T[], index: number, compare: (a: T, b: T) => number): void {
+  let child = index;
+  while (child > 0) {
+    const parent = (child - 1) >> 1;
+    const parentItem = heap[parent];
+    const childItem = heap[child];
+    if (parentItem === undefined || childItem === undefined) return;
+    if (compare(parentItem, childItem) >= 0) return;
+    heap[parent] = childItem;
+    heap[child] = parentItem;
+    child = parent;
+  }
+}
+
+function siftDown<T>(heap: T[], index: number, compare: (a: T, b: T) => number): void {
+  let current = index;
+  for (;;) {
+    const item = heap[current];
+    if (item === undefined) return;
+    let largest = current;
+    let largestItem = item;
+    for (const child of [current * 2 + 1, current * 2 + 2]) {
+      const candidate = heap[child];
+      if (candidate === undefined) continue;
+      if (compare(candidate, largestItem) <= 0) continue;
+      largest = child;
+      largestItem = candidate;
+    }
+    if (largest === current) return;
+    heap[current] = largestItem;
+    heap[largest] = item;
+    current = largest;
+  }
+}
+
+/** The `count` smallest entries by path, sorted ascending. */
+function smallestByPath<T extends { path: string }>(entries: readonly T[], count: number): T[] {
+  const heap: T[] = [];
+  for (const entry of entries) {
+    if (heap.length < count) {
+      heap.push(entry);
+      siftUp(heap, heap.length - 1, pathOrder);
+      continue;
+    }
+    const root = heap[0];
+    if (root === undefined || pathOrder(entry, root) >= 0) continue;
+    heap[0] = entry;
+    siftDown(heap, 0, pathOrder);
+  }
+  return heap.sort(pathOrder);
+}
+
+/**
+ * Caps a status list. Conflicts stay first and are never dropped: they are the
+ * entries a user has to act on, and the ones a truncated panel must not hide.
+ * Everything else keeps its sorted order behind them.
  */
 export function capStatusFiles(
   files: GitFile[],
   maxFiles: number = MAX_STATUS_FILES,
 ): { files: GitFile[]; truncated: boolean } {
-  if (files.length <= maxFiles) return { files, truncated: false };
-  const conflicts = files.filter((file) => file.conflict);
-  const rest = files.filter((file) => !file.conflict);
-  const room = Math.max(maxFiles - conflicts.length, 0);
-  return { files: [...conflicts, ...rest.slice(0, room)], truncated: true };
+  return selectStatusFiles(files, maxFiles);
 }
 
 /** Entries of a change set per side, counted before the list is capped. */
@@ -3286,21 +3375,21 @@ async function readStatusResult(cwd: string, options: ReadStatusOptions = {}): P
 
   const parsed = parseStatus(stdout);
   const totalFiles = parsed.files.length;
-  const sorted: GitFile[] = parsed.files
-    .map((file) => ({
-      ...file,
-      additions: null,
-      deletions: null,
-      stagedAdditions: null,
-      stagedDeletions: null,
-      unstagedAdditions: null,
-      unstagedDeletions: null,
-    }))
-    .sort((a, b) => comparePaths(a.path, b.path));
-  const capped = capStatusFiles(sorted, options.maxFiles ?? MAX_STATUS_FILES);
+  // Only the kept entries become `GitFile`s: sorting a 61k-entry change set
+  // costs far more than the capped answer it produces.
+  const kept = selectStatusFiles(parsed.files, options.maxFiles ?? MAX_STATUS_FILES);
+  const files: GitFile[] = kept.files.map((file) => ({
+    ...file,
+    additions: null,
+    deletions: null,
+    stagedAdditions: null,
+    stagedDeletions: null,
+    unstagedAdditions: null,
+    unstagedDeletions: null,
+  }));
 
   return {
-    status: { ...parsed, files: capped.files, totalFiles, truncated: capped.truncated },
+    status: { ...parsed, files, totalFiles, truncated: kept.truncated },
     counts: countStatusEntries(parsed.files),
   };
 }
@@ -3374,17 +3463,24 @@ async function readStatusAndCounts(cwd: string): Promise<GitStatus> {
 const MERGED_INTO_BASE_CACHE_LIMIT = 128;
 const mergedIntoBaseCache = new Map<string, boolean>();
 
-/**
- * `mergedIntoBase` for one status read. Only a worktree task with a known base
- * and a commit of its own can be merged, and a base the repository no longer
- * resolves is not a reason to fail the status: the flag stays `false`.
- */
-async function mergedIntoBase(task: Task, status: GitStatus): Promise<boolean> {
+/** Starts the merged-into-base probe for a task, or null when the question cannot apply. */
+function beginMergedIntoBase(task: Task): Promise<boolean> | null {
   const baseRef = task.baseRef;
-  if (task.kind !== 'worktree' || !baseRef || status.unborn) return false;
+  if (task.kind !== 'worktree' || !baseRef) return null;
   // A branch compared with itself says nothing about a merge.
-  if (task.branch === baseRef || status.branch === baseRef) return false;
+  if (task.branch === baseRef) return null;
   return isMergedIntoBase(task.workspacePath, baseRef).catch(() => false);
+}
+
+/** The probe's answer, or false when the status makes the question moot. */
+async function settleMergedIntoBase(
+  pending: Promise<boolean> | null,
+  task: Task,
+  status: GitStatus,
+): Promise<boolean> {
+  if (pending === null || status.unborn) return false;
+  if (task.baseRef === status.branch) return false;
+  return pending;
 }
 
 /**
@@ -3401,14 +3497,13 @@ async function mergedIntoBase(task: Task, status: GitStatus): Promise<boolean> {
  */
 async function isMergedIntoBase(cwd: string, baseRef: string): Promise<boolean> {
   const ref = assertRef(baseRef, 'base ref');
-  const [headSha, baseSha] = await Promise.all([
-    gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', 'HEAD']),
-    gitReadOrNull(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]),
-  ]);
+  // One process for both commits: this runs on every status poll of a worktree.
+  const shas = await gitReadOrNull(cwd, ['rev-parse', 'HEAD', `${ref}^{commit}`]);
+  const [headSha, baseSha] = (shas ?? '').split(/\r?\n/).map((line) => line.trim());
   if (!headSha || !baseSha || headSha === baseSha) return false;
   // A status poll asks this on every refresh, and the answer only changes when
-  // one of the two commits does, so the two expensive commands below are cached
-  // by the triple they were computed from.
+  // one of the two commits does, so the expensive commands below are cached by
+  // the triple they were computed from.
   const key = `${cwd}\u0000${headSha}\u0000${baseSha}`;
   const cached = mergedIntoBaseCache.get(key);
   if (cached !== undefined) return cached;
@@ -3476,22 +3571,20 @@ async function readNumstat(
 /** Untracked files are missing from git diff, so their lines are counted here. */
 async function countUntracked(files: GitFile[], cwd: string): Promise<void> {
   let budget = MAX_COUNTED_UNTRACKED;
-  await Promise.all(
-    files.map(async (file) => {
-      if (!file.untracked || budget <= 0) return;
-      // A directory entry has no content of its own to count.
-      if (file.untrackedDir === true || file.path.endsWith('/')) return;
-      budget -= 1;
-      const counted = await countLines(path.join(cwd, file.path));
-      if (!counted) return;
-      // An untracked file has no index side; its whole content is the worktree,
-      // so the counters land on the unstaged side only.
-      file.additions = counted.additions;
-      file.deletions = counted.deletions;
-      file.unstagedAdditions = counted.additions;
-      file.unstagedDeletions = counted.deletions;
-    }),
-  );
+  await mapLimited(files, UNTRACKED_COUNT_CONCURRENCY, async (file) => {
+    if (!file.untracked || budget <= 0) return;
+    // A directory entry has no content of its own to count.
+    if (file.untrackedDir === true || file.path.endsWith('/')) return;
+    budget -= 1;
+    const counted = await countLines(path.join(cwd, file.path));
+    if (!counted) return;
+    // An untracked file has no index side; its whole content is the worktree,
+    // so the counters land on the unstaged side only.
+    file.additions = counted.additions;
+    file.deletions = counted.deletions;
+    file.unstagedAdditions = counted.additions;
+    file.unstagedDeletions = counted.deletions;
+  });
 }
 
 /** An untracked file that passed the size cap and the binary sniff. */
@@ -3591,9 +3684,22 @@ function countBufferLines(buffer: Buffer): number {
 async function countLines(
   absolutePath: string,
 ): Promise<{ additions: number; deletions: number } | null> {
+  const info = await stat(absolutePath).catch(() => null);
+  if (info === null || !info.isFile()) return null;
+  const cached = untrackedCountCache.get(absolutePath);
+  if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
+    return { additions: cached.additions, deletions: 0 };
+  }
   const buffer = await readUntrackedTextBuffer(absolutePath);
   if (buffer === null) return null;
-  return { additions: countBufferLines(buffer), deletions: 0 };
+  const additions = countBufferLines(buffer);
+  // Bounded like `mergedIntoBaseCache`: a long session polls many workspaces.
+  if (untrackedCountCache.size >= UNTRACKED_COUNT_CACHE_LIMIT) {
+    const oldest = untrackedCountCache.keys().next();
+    if (!oldest.done) untrackedCountCache.delete(oldest.value);
+  }
+  untrackedCountCache.set(absolutePath, { size: info.size, mtimeMs: info.mtimeMs, additions });
+  return { additions, deletions: 0 };
 }
 
 /**

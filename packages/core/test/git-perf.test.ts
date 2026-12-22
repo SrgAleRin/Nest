@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { GitFile } from '@nest/shared';
+import type { GitFile, GitStatus } from '@nest/shared';
 import { createCore, type Core } from '../src/index.js';
 import {
   MAX_NUMSTAT_FILES,
@@ -11,6 +11,7 @@ import {
   MAX_WHOLE_DIFF_FILES,
   capStatusFiles,
   chunkPaths,
+  selectStatusFiles,
 } from '../src/services/git.js';
 import './gitEnv.js';
 
@@ -134,6 +135,11 @@ async function makeRepo(name: string): Promise<Fixture> {
   return { repoPath, taskId: core!.tasks.ensureCheckout(project.id).id };
 }
 
+/** Status entries by path, for the assertions that read one row. */
+function byPath(status: GitStatus): Map<string, GitFile> {
+  return new Map(status.files.map((file) => [file.path, file]));
+}
+
 function statusFile(filePath: string, extra: Partial<GitFile> = {}): GitFile {
   return {
     path: filePath,
@@ -242,6 +248,37 @@ describe('capStatusFiles', () => {
   });
 });
 
+describe('selectStatusFiles', () => {
+  it('keeps exactly what a full sort plus the cap keeps', () => {
+    // The pseudo-random stride scatters the entries, so nothing but the selector
+    // can be holding their order.
+    const files = Array.from({ length: 3000 }, (_, index) =>
+      statusFile(`dir-${String((index * 7919) % 3000).padStart(4, '0')}/file.txt`),
+    );
+    const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+    const selected = selectStatusFiles(files, 500);
+    const capped = capStatusFiles(sorted, 500);
+
+    expect(selected.truncated).toBe(true);
+    expect(selected.files.map((file) => file.path)).toEqual(capped.files.map((file) => file.path));
+  });
+
+  it('keeps every conflict even when it sorts behind the cap', () => {
+    const files = [
+      statusFile('a.txt'),
+      statusFile('b.txt'),
+      statusFile('c.txt'),
+      statusFile('z-conflict.txt', { conflict: true, indexStatus: 'U', worktreeStatus: 'U' }),
+    ];
+
+    const selected = selectStatusFiles(files, 2);
+
+    expect(selected.truncated).toBe(true);
+    expect(selected.files.map((file) => file.path)).toEqual(['z-conflict.txt', 'a.txt']);
+  });
+});
+
 describe('status fields', () => {
   it('reports totalFiles and truncated for a small change set', async () => {
     const { repoPath, taskId } = await makeRepo('status-fields');
@@ -298,6 +335,45 @@ describe('readStatusWithCounts', () => {
       expect(file.deletions).toBeNull();
       expect(file.unstagedAdditions).toBeNull();
     }
+  });
+});
+
+describe('untracked line counts', () => {
+  it('does not re-read an unchanged untracked file', async () => {
+    const { repoPath, taskId } = await makeRepo('untracked-cache');
+    const first = path.join(repoPath, 'first.txt');
+    const second = path.join(repoPath, 'second.txt');
+    writeFileSync(first, 'one\ntwo\nthree\n', 'utf8');
+    writeFileSync(second, 'a\nb\n', 'utf8');
+
+    const before = byPath(await core!.git.statusWithCounts(taskId));
+    const readBefore = readTotal(first) + readTotal(second);
+    expect(readBefore).toBeGreaterThan(0);
+    expect(before.get('first.txt')).toMatchObject({ additions: 3, unstagedAdditions: 3 });
+    expect(before.get('second.txt')).toMatchObject({ additions: 2, unstagedAdditions: 2 });
+
+    const after = byPath(await core!.git.statusWithCounts(taskId));
+
+    // The size and the mtime still match the memo, so neither file is read again.
+    expect(readTotal(first) + readTotal(second)).toBe(readBefore);
+    expect(after.get('first.txt')).toMatchObject({ additions: 3, unstagedAdditions: 3 });
+    expect(after.get('second.txt')).toMatchObject({ additions: 2, unstagedAdditions: 2 });
+  });
+
+  it('counts a changed untracked file again', async () => {
+    const { repoPath, taskId } = await makeRepo('untracked-cache-changed');
+    const file = path.join(repoPath, 'notes.txt');
+    writeFileSync(file, 'one\ntwo\n', 'utf8');
+    expect(byPath(await core!.git.statusWithCounts(taskId)).get('notes.txt')).toMatchObject({
+      additions: 2,
+    });
+
+    // A different size misses the memo even inside one mtime tick.
+    writeFileSync(file, 'one\ntwo\nthree\nfour\nfive\n', 'utf8');
+    expect(byPath(await core!.git.statusWithCounts(taskId)).get('notes.txt')).toMatchObject({
+      additions: 5,
+      unstagedAdditions: 5,
+    });
   });
 });
 
