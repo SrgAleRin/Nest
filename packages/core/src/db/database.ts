@@ -1,10 +1,22 @@
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { migrations } from './migrations.js';
 import { nowIso } from '@nest/shared';
 
-export type Db = DatabaseSync;
+/**
+ * What the services use of the database. `prepare` returns a cached statement
+ * when the connection was opened by `openDatabase`, so a hot path does not parse
+ * its SQL again on every call.
+ */
+export interface Db {
+  prepare(sql: string): StatementSync;
+  exec(sql: string): void;
+  close(): void;
+}
+
+/** Statements kept per connection; the SQL texts of the services are a fixed, small set. */
+export const STATEMENT_CACHE_LIMIT = 128;
 
 export function openDatabase(dbPath: string): Db {
   mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -16,7 +28,25 @@ export function openDatabase(dbPath: string): Db {
   db.exec('PRAGMA synchronous = NORMAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
-  return db;
+  // Every service calls `prepare` on each call; caching by SQL text keeps the
+  // parse cost out of the hot paths instead of every service growing its own map.
+  const statements = new Map<string, StatementSync>();
+  return {
+    exec: (sql) => db.exec(sql),
+    close: () => db.close(),
+    prepare: (sql) => {
+      const cached = statements.get(sql);
+      if (cached !== undefined) return cached;
+      const statement = db.prepare(sql);
+      // Bounded like the other module caches: evict the oldest inserted entry.
+      if (statements.size >= STATEMENT_CACHE_LIMIT) {
+        const oldest = statements.keys().next();
+        if (!oldest.done) statements.delete(oldest.value);
+      }
+      statements.set(sql, statement);
+      return statement;
+    },
+  };
 }
 
 export function migrate(db: Db): void {

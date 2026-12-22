@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { openDatabase, migrate } from '../src/db/database.js';
+import { openDatabase, migrate, STATEMENT_CACHE_LIMIT } from '../src/db/database.js';
 import { migrations } from '../src/db/migrations.js';
 
 describe('open settings', () => {
@@ -451,6 +451,56 @@ describe('baseline migration', () => {
       count: number | bigint;
     };
     expect(Number(remaining.count)).toBe(0);
+    db.close();
+  });
+});
+
+describe('prepared statement cache', () => {
+  it('returns the same statement for the same SQL', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    const first = db.prepare('SELECT 1 AS one');
+    const second = db.prepare('SELECT 1 AS one');
+    expect(second).toBe(first);
+    expect(first.get()).toEqual({ one: 1 });
+    db.close();
+  });
+
+  it('prepares different SQL separately', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    const one = db.prepare('SELECT 1 AS one');
+    const two = db.prepare('SELECT 2 AS two');
+    expect(two).not.toBe(one);
+    db.close();
+  });
+
+  it('keeps working after the statement is reused', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    db.exec('CREATE TABLE cache_probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL)');
+    const insert = db.prepare('INSERT INTO cache_probe (value) VALUES (?)');
+    insert.run('alpha');
+    insert.run('beta');
+    const rows = db.prepare('SELECT value FROM cache_probe ORDER BY id').all();
+    expect(rows).toEqual([{ value: 'alpha' }, { value: 'beta' }]);
+    db.close();
+  });
+
+  it('evicts the oldest entry past the limit', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+    const first = db.prepare('SELECT 0 AS n');
+    let lastSql = 'SELECT 0 AS n';
+    let last = first;
+    for (let n = 1; n <= STATEMENT_CACHE_LIMIT; n += 1) {
+      lastSql = `SELECT ${n} AS n`;
+      last = db.prepare(lastSql);
+    }
+    // The oldest entry is gone, so asking for it again parses fresh SQL.
+    expect(db.prepare('SELECT 0 AS n')).not.toBe(first);
+    // The newest entry is still cached.
+    expect(db.prepare(lastSql)).toBe(last);
     db.close();
   });
 });

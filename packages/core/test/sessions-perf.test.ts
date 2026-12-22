@@ -407,11 +407,14 @@ describe('session metadata reads', () => {
     expect(sessions.get(sessionId)).toEqual(expected);
     expect(sessionSelects()).toHaveLength(1);
 
-    // A cached statement is prepared once: repeated reads reuse it.
+    // The connection's statement cache answers a repeated read: the service asks
+    // for the same SQL text each time and `openDatabase` compiles it once (the
+    // cache itself is covered by db.test.ts).
     prepared.length = 0;
     expect(sessions.get(sessionId)).toEqual(expected);
     expect(sessions.get(sessionId)).toEqual(expected);
-    expect(prepared).toHaveLength(0);
+    expect(prepared).toHaveLength(2);
+    expect(new Set(prepared).size).toBe(1);
 
     // `emitSession` reads the same metadata columns, never the whole row.
     prepared.length = 0;

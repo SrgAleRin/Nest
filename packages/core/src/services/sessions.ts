@@ -68,7 +68,7 @@ const SESSION_META_COLUMNS = `id, task_id, harness_id, title, title_source, stat
   exit_code, stream_position, resume_on_start, stop_requested, harness_session_id,
   resume_mode, sort_order, created_at, updated_at`;
 
-/** Hot statements, prepared once per service: `DatabaseSync` stays open for its life. */
+/** Hot statements: the connection's statement cache compiles each SQL text once. */
 const SQL_SESSION_META_BY_ID = `SELECT ${SESSION_META_COLUMNS} FROM sessions WHERE id = ?`;
 const SQL_SESSION_STATUS_BY_ID = 'UPDATE sessions SET status = ? WHERE id = ?';
 const SQL_SCROLLBACK_BY_ID =
@@ -302,12 +302,6 @@ export interface StartSessionInput {
 
 export class SessionService {
   private readonly runtimes = new Map<string, Runtime>();
-  /**
-   * Prepared statements by SQL text. Safe because the database object lives as
-   * long as the service; a test that closes it under a cached statement fails
-   * exactly where `db.prepare` would, with the same error.
-   */
-  private readonly statements = new Map<string, ReturnType<Db['prepare']>>();
   private readonly spawnPty: SpawnPty;
   private readonly snapshotIntervalMs: number;
   private readonly snapshotBytes: number;
@@ -345,12 +339,12 @@ export class SessionService {
     // before it existed all share 0 and keep their creation order.
     const order = 'ORDER BY sort_order ASC, created_at ASC, id ASC';
     const rows = taskId
-      ? (this.stmt(`SELECT ${SESSION_META_COLUMNS} FROM sessions WHERE task_id = ? ${order}`).all(
-          taskId,
-        ) as unknown as SessionMetaRow[])
-      : (this.stmt(
-          `SELECT ${SESSION_META_COLUMNS} FROM sessions ${order}`,
-        ).all() as unknown as SessionMetaRow[]);
+      ? (this.db
+          .prepare(`SELECT ${SESSION_META_COLUMNS} FROM sessions WHERE task_id = ? ${order}`)
+          .all(taskId) as unknown as SessionMetaRow[])
+      : (this.db
+          .prepare(`SELECT ${SESSION_META_COLUMNS} FROM sessions ${order}`)
+          .all() as unknown as SessionMetaRow[]);
     return rows.map(toSession);
   }
 
@@ -410,7 +404,8 @@ export class SessionService {
   }
 
   get(sessionId: string): Session {
-    const row = this.stmt(SQL_SESSION_META_BY_ID).get(sessionId) as SessionMetaRow | undefined;
+    const row = this.db.prepare(SQL_SESSION_META_BY_ID).get(sessionId) as
+      SessionMetaRow | undefined;
     if (!row) throw new NestError('session_not_found', `Session ${sessionId} was not found`);
     return toSession(row);
   }
@@ -1353,9 +1348,9 @@ export class SessionService {
   snapshot(sessionId: string): SessionSnapshot {
     const runtime = this.runtimes.get(sessionId);
     if (runtime) return { data: this.readBuffer(runtime), position: runtime.position };
-    const row = this.stmt('SELECT scrollback, stream_position FROM sessions WHERE id = ?').get(
-      sessionId,
-    ) as { scrollback: string; stream_position: number } | undefined;
+    const row = this.db
+      .prepare('SELECT scrollback, stream_position FROM sessions WHERE id = ?')
+      .get(sessionId) as { scrollback: string; stream_position: number } | undefined;
     return { data: row?.scrollback ?? '', position: Number(row?.stream_position ?? 0) };
   }
 
@@ -1929,12 +1924,9 @@ export class SessionService {
   }
 
   private persistScrollback(sessionId: string, buffer: string, position: number): void {
-    this.stmt(SQL_SCROLLBACK_BY_ID).run(
-      buffer.slice(-MAX_SCROLLBACK),
-      position,
-      nowIso(),
-      sessionId,
-    );
+    this.db
+      .prepare(SQL_SCROLLBACK_BY_ID)
+      .run(buffer.slice(-MAX_SCROLLBACK), position, nowIso(), sessionId);
   }
 
   /**
@@ -2049,16 +2041,6 @@ export class SessionService {
     return joined.length > limit ? joined.slice(joined.length - limit) : joined;
   }
 
-  /** Cached prepared statement for a hot path; see `statements`. */
-  private stmt(sql: string): ReturnType<Db['prepare']> {
-    let cached = this.statements.get(sql);
-    if (!cached) {
-      cached = this.db.prepare(sql);
-      this.statements.set(sql, cached);
-    }
-    return cached;
-  }
-
   /** Emits the pending chunks as one `session:data` event with its range. */
   private flushOutput(sessionId: string, runtime: Runtime): void {
     if (runtime.flushTimer) {
@@ -2101,7 +2083,7 @@ export class SessionService {
 
   private setPtyActivity(sessionId: string, status: 'running' | 'idle' | 'needs_input'): void {
     // PTY chatter must not move the workspace in the sidebar's recent sort.
-    this.stmt(SQL_SESSION_STATUS_BY_ID).run(status, sessionId);
+    this.db.prepare(SQL_SESSION_STATUS_BY_ID).run(status, sessionId);
     this.emitSession(sessionId);
   }
 
@@ -2194,7 +2176,8 @@ export class SessionService {
   }
 
   private emitSession(sessionId: string): void {
-    const row = this.stmt(SQL_SESSION_META_BY_ID).get(sessionId) as SessionMetaRow | undefined;
+    const row = this.db.prepare(SQL_SESSION_META_BY_ID).get(sessionId) as
+      SessionMetaRow | undefined;
     if (row) this.emit({ type: 'session:status', session: toSession(row) });
   }
 }
