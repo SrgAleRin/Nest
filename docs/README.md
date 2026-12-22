@@ -25,23 +25,24 @@ split is [language-policy.md](language-policy.md).
 Working papers: plans, audits and stage breakdowns. They are history, not product documentation, so
 they stay in the language they were written in.
 
-| Document                                                             | What it covers                                                                                                                 |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| [left-panel-plan.md](left-panel-plan.md)                             | the left workspace panel rework (ADR-012)                                                                                      |
-| [composite-projects-plan.md](composite-projects-plan.md)             | composite project import and nested workspace navigation                                                                       |
-| [right-panel-plan.md](right-panel-plan.md)                           | the right panel rework (ADR-011)                                                                                               |
-| [right-panel-review-plan.md](right-panel-review-plan.md)             | the right panel review and the follow-up work plan                                                                             |
-| [extensions-plan.md](extensions-plan.md)                             | proposed implementation of plugin packages, themes and the plugin API                                                          |
-| [merge-conflicts-plan.md](merge-conflicts-plan.md)                   | Source Control conflict resolution and agent delegation                                                                        |
-| [git-graph-plan.md](git-graph-plan.md)                               | commit diffs, graph navigation, history actions and agent requests                                                             |
-| [diff-editor-plan.md](diff-editor-plan.md)                           | in-place diff editing on `@codemirror/merge` without a separate editor panel                                                   |
-| [worktree-ux-plan.md](worktree-ux-plan.md)                           | showing externally created worktrees, worktrees on an existing branch, background creation and deletion                        |
-| [branches-and-conflict-ux-plan.md](branches-and-conflict-ux-plan.md) | Source Control Branches subview (list/tree + branch operations), copy branch/commit metadata, direct agent conflict resolution |
-| [branch-diff-plan.md](branch-diff-plan.md)                           | center Branch Diff tab (file tree + CodeMirrorDiffEditor + Ask Agent) replacing Open diff in Source Control                    |
-| [branch-diff-fix-plan.md](branch-diff-fix-plan.md)                   | diagnosis and fix plan for the Branch Diff base detection and its per-tick git cost                                            |
-| [mixed-eol-diff-plan.md](mixed-eol-diff-plan.md)                     | diagnosis and fix plan for mixed-EOL files shown as fully rewritten in the diff                                                |
-| [usage-statistics-plan.md](usage-statistics-plan.md)                 | local token history: per-day index of agent session files and a statistics dialog (in / out / cache / total)                   |
-| [startup-optimization-plan.md](startup-optimization-plan.md)         | startup load diagnosis and optimization plan (git concurrency, lazy session resume, deferred background work, code splitting)  |
+| Document                                                             | What it covers                                                                                                                                            |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [left-panel-plan.md](left-panel-plan.md)                             | the left workspace panel rework (ADR-012)                                                                                                                 |
+| [composite-projects-plan.md](composite-projects-plan.md)             | composite project import and nested workspace navigation                                                                                                  |
+| [right-panel-plan.md](right-panel-plan.md)                           | the right panel rework (ADR-011)                                                                                                                          |
+| [right-panel-review-plan.md](right-panel-review-plan.md)             | the right panel review and the follow-up work plan                                                                                                        |
+| [extensions-plan.md](extensions-plan.md)                             | proposed implementation of plugin packages, themes and the plugin API                                                                                     |
+| [merge-conflicts-plan.md](merge-conflicts-plan.md)                   | Source Control conflict resolution and agent delegation                                                                                                   |
+| [git-graph-plan.md](git-graph-plan.md)                               | commit diffs, graph navigation, history actions and agent requests                                                                                        |
+| [diff-editor-plan.md](diff-editor-plan.md)                           | in-place diff editing on `@codemirror/merge` without a separate editor panel                                                                              |
+| [worktree-ux-plan.md](worktree-ux-plan.md)                           | showing externally created worktrees, worktrees on an existing branch, background creation and deletion                                                   |
+| [branches-and-conflict-ux-plan.md](branches-and-conflict-ux-plan.md) | Source Control Branches subview (list/tree + branch operations), copy branch/commit metadata, direct agent conflict resolution                            |
+| [branch-diff-plan.md](branch-diff-plan.md)                           | center Branch Diff tab (file tree + CodeMirrorDiffEditor + Ask Agent) replacing Open diff in Source Control                                               |
+| [branch-diff-fix-plan.md](branch-diff-fix-plan.md)                   | diagnosis and fix plan for the Branch Diff base detection and its per-tick git cost                                                                       |
+| [mixed-eol-diff-plan.md](mixed-eol-diff-plan.md)                     | diagnosis and fix plan for mixed-EOL files shown as fully rewritten in the diff                                                                           |
+| [usage-statistics-plan.md](usage-statistics-plan.md)                 | local token history: per-day index of agent session files and a statistics dialog (in / out / cache / total)                                              |
+| [startup-optimization-plan.md](startup-optimization-plan.md)         | startup load diagnosis and optimization plan (git concurrency, lazy session resume, deferred background work, code splitting)                             |
+| [audit-perf.md](audit-perf.md)                                       | performance audit: untracked counting, merged-into-base probes, status sorting, usage index cadence, graph layout, sidebar subscriptions, highlight cache |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.
