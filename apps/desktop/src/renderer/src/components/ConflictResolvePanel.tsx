@@ -7,10 +7,12 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
 } from 'react';
 import {
   FILE_ENCODING_LABELS,
   parseConflictRanges,
+  type ConflictRange,
   type ConflictSnapshot,
   type ConflictUnsupportedReason,
   type HarnessProfile,
@@ -114,6 +116,35 @@ interface Notice {
 }
 
 /**
+ * The 0-based block containing an editor offset. A block owns the closed range
+ * `[start, end]`; when two ranges touch, the nearest block start wins.
+ */
+export function blockIndexAtOffset(
+  ranges: readonly ConflictRange[],
+  offset: number,
+): number | null {
+  let best: number | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  ranges.forEach((range, index) => {
+    if (offset < range.start || offset > range.end) return;
+    const distance = offset - range.start;
+    if (distance < bestDistance) {
+      best = index;
+      bestDistance = distance;
+    }
+  });
+  return best;
+}
+
+function targetInsideDialog(target: EventTarget | null): boolean {
+  return (
+    target !== null &&
+    typeof (target as Element).closest === 'function' &&
+    (target as Element).closest('[role="dialog"]') !== null
+  );
+}
+
+/**
  * The manual editor of one merge conflict: the sides git produced, the blocks
  * of the working file, and one draft that is saved and staged in two separate
  * steps. Every edit only moves the draft; the file changes on `Save Result` and
@@ -148,8 +179,9 @@ export function ConflictResolvePanel({
   const [compareSide, setCompareSide] = useState<CompareSide>('current');
   /** `null` follows the default: open when no conflict markers remain. */
   const [reviewExpanded, setReviewExpanded] = useState<boolean | null>(null);
-  const blockRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const resultRef = useRef<ConflictResultEditorHandle | null>(null);
+  /** The block index to focus after an accept replaces the parsed ranges. */
+  const pendingSelectionRef = useRef<number | null>(null);
   /**
    * One composer for this file: `blocks` sends the ticked blocks and `file`
    * sends only the path, because the agent reads and edits the file itself.
@@ -368,11 +400,17 @@ export function ConflictResolvePanel({
 
   const acceptBlock = useCallback(
     (blockId: string, choice: ConflictBlockChoice): void => {
+      const acceptedIndex = ranges.ranges.findIndex((range) => range.block.id === blockId);
+      const before = drafts.get(taskId, path).revision;
       drafts.acceptBlock(taskId, path, blockId, choice);
+      const after = drafts.get(taskId, path);
+      if (acceptedIndex >= 0 && after.revision !== before) {
+        pendingSelectionRef.current = acceptedIndex;
+      }
       // A block choice is one discrete step: show it in the diff at once.
-      setReviewDraftText(drafts.get(taskId, path).draftText);
+      setReviewDraftText(after.draftText);
     },
-    [drafts, path, taskId],
+    [drafts, path, ranges, taskId],
   );
 
   const toggleDelegate = useCallback((blockId: string): void => {
@@ -505,12 +543,49 @@ export function ConflictResolvePanel({
     resultRef.current?.selectLine(line);
   };
 
+  const jumpToBlock = useCallback(
+    (blockIndex: number): void => {
+      const range = ranges.ranges[blockIndex];
+      if (range === undefined) return;
+      setSelected(blockIndex);
+      resultRef.current?.focusBlock(range.block.id);
+    },
+    [ranges],
+  );
+
   const step = (delta: number): void => {
     if (blocks.length === 0) return;
     const next = (index + delta + blocks.length) % blocks.length;
-    setSelected(next);
-    blockRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+    jumpToBlock(next);
   };
+
+  const handleCursorOffset = useCallback(
+    (offset: number): void => {
+      const mapped = blockIndexAtOffset(ranges.ranges, offset);
+      if (mapped !== null) setSelected(mapped);
+    },
+    [ranges],
+  );
+
+  const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'F7' || event.defaultPrevented) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (targetInsideDialog(event.target)) return;
+    if (blocks.length === 0) return;
+    event.preventDefault();
+    step(event.shiftKey ? -1 : 1);
+  };
+
+  useEffect(() => {
+    const pending = pendingSelectionRef.current;
+    if (pending === null) return;
+    if (blocks.length === 0) {
+      pendingSelectionRef.current = null;
+      return;
+    }
+    pendingSelectionRef.current = null;
+    jumpToBlock(Math.min(pending, blocks.length - 1));
+  }, [blocks, jumpToBlock]);
 
   const resolved = entry.staged || (snapshot !== null && !snapshot.unmerged);
   const canStage =
@@ -529,7 +604,11 @@ export function ConflictResolvePanel({
         }.`;
 
   return (
-    <div className="conflict-panel" data-testid="conflict-resolve-panel">
+    <div
+      className="conflict-panel"
+      data-testid="conflict-resolve-panel"
+      onKeyDown={handlePanelKeyDown}
+    >
       <div className="conflict-head">
         <span className="conflict-path" title={path}>
           {basename(path)}
@@ -580,11 +659,7 @@ export function ConflictResolvePanel({
               title="Save the draft and add the result to the index (git add)"
               onClick={saveAndMarkResolved}
             >
-              {busy === 'save'
-                ? 'Saving…'
-                : busy === 'stage'
-                  ? 'Staging…'
-                  : 'Save & Mark Resolved'}
+              {busy === 'save' ? 'Saving…' : busy === 'stage' ? 'Staging…' : 'Save & Mark Resolved'}
             </button>
           ) : null}
           <button
@@ -775,7 +850,7 @@ export function ConflictResolvePanel({
                 type="button"
                 className="mini-btn"
                 data-testid="conflict-prev-btn"
-                disabled={blocks.length < 2}
+                disabled={blocks.length === 0}
                 title="Previous conflict block"
                 onClick={() => step(-1)}
               >
@@ -785,7 +860,7 @@ export function ConflictResolvePanel({
                 type="button"
                 className="mini-btn"
                 data-testid="conflict-next-btn"
-                disabled={blocks.length < 2}
+                disabled={blocks.length === 0}
                 title="Next conflict block"
                 onClick={() => step(1)}
               >
@@ -837,9 +912,6 @@ export function ConflictResolvePanel({
               return (
                 <button
                   key={block.id}
-                  ref={(element) => {
-                    blockRefs.current[blockIndex] = element;
-                  }}
                   type="button"
                   className={`conflict-block${selectedBlock ? ' is-selected' : ''}${
                     selectedIds.includes(block.id) ? ' is-delegated' : ''
@@ -848,7 +920,7 @@ export function ConflictResolvePanel({
                   data-block-id={block.id}
                   data-ambiguous={block.ambiguous ? 'true' : undefined}
                   aria-pressed={selectedBlock}
-                  onClick={() => setSelected(blockIndex)}
+                  onClick={() => jumpToBlock(blockIndex)}
                 >
                   <span className="conflict-block-range">
                     lines {block.startLine}–{block.endLine}
@@ -945,6 +1017,7 @@ export function ConflictResolvePanel({
                   onSave={save}
                   onAcceptBlock={acceptBlock}
                   onToggleDelegate={toggleDelegate}
+                  onCursorOffset={handleCursorOffset}
                   ariaLabel={`Result of ${path}`}
                 />
               </Suspense>

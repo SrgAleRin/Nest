@@ -43,12 +43,15 @@ export interface ConflictResultEditorProps {
   onSave: () => void;
   onAcceptBlock: (blockId: string, choice: ConflictBlockChoice) => void;
   onToggleDelegate: (blockId: string) => void;
+  onCursorOffset?: (offset: number) => void;
   ariaLabel: string;
 }
 
 export interface ConflictResultEditorHandle {
   /** Selects a 1-based line and scrolls it into view. */
   selectLine(line: number): void;
+  /** Moves the cursor to the block's current side and focuses the editor. */
+  focusBlock(blockId: string): void;
 }
 
 interface CursorMemory {
@@ -87,6 +90,7 @@ export const ConflictResultEditor = forwardRef<
     onSave,
     onAcceptBlock,
     onToggleDelegate,
+    onCursorOffset,
     ariaLabel,
   },
   ref,
@@ -98,9 +102,11 @@ export const ConflictResultEditor = forwardRef<
   const onChangeRef = useRef(onChange);
   const onUndoRef = useRef(onUndo);
   const onSaveRef = useRef(onSave);
+  const onCursorOffsetRef = useRef(onCursorOffset);
   onChangeRef.current = onChange;
   onUndoRef.current = onUndo;
   onSaveRef.current = onSave;
+  onCursorOffsetRef.current = onCursorOffset;
   const rangesRef = useRef(ranges);
   const delegatedIdsRef = useRef(delegatedIds);
   rangesRef.current = ranges;
@@ -129,7 +135,22 @@ export const ConflictResultEditor = forwardRef<
     view.focus();
   }, []);
 
-  useImperativeHandle(ref, () => ({ selectLine }), [selectLine]);
+  const focusBlock = useCallback((blockId: string): void => {
+    const view = viewRef.current;
+    if (view === null) return;
+    const range = rangesRef.current.find((candidate) => candidate.block.id === blockId);
+    if (range === undefined) return;
+    const offset = range.current.start < range.current.end ? range.current.start : range.start;
+    const clamped = Math.min(Math.max(0, offset), view.state.doc.length);
+    const line = view.state.doc.lineAt(clamped);
+    view.dispatch({
+      selection: { anchor: line.from },
+      effects: EditorView.scrollIntoView(line.from, { y: 'center' }),
+    });
+    view.focus();
+  }, []);
+
+  useImperativeHandle(ref, () => ({ selectLine, focusBlock }), [selectLine, focusBlock]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -185,6 +206,9 @@ export const ConflictResultEditor = forwardRef<
             const text = update.state.doc.toString();
             syncedDraftRef.current = text;
             onChangeRef.current(text);
+          }
+          if (update.selectionSet) {
+            onCursorOffsetRef.current?.(update.state.selection.main.head);
           }
           if (update.viewportChanged) {
             const next = conflictViewportRange(update.view);

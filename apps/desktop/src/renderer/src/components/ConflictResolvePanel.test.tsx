@@ -2,12 +2,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  parseConflictRanges,
   type ConflictReadResult,
   type ConflictSnapshot,
   type NestClient,
   type Session,
 } from '@nest/shared';
-import { ConflictResolvePanel } from './ConflictResolvePanel';
+import { ConflictResolvePanel, blockIndexAtOffset } from './ConflictResolvePanel';
 import { conflictDrafts } from '../state/conflictDrafts';
 
 const TWO_BLOCKS = [
@@ -350,6 +351,89 @@ describe('conflict panel resolution states', () => {
     expect(html).toContain('Conflict 1 of 2');
     expect(html).not.toContain('Stray conflict markers remain');
     expect(html).not.toContain('data-testid="conflict-save-and-stage-btn"');
-    expect(html).not.toMatch(/class="mini-btn primary"[^>]*data-testid="conflict-mark-resolved-btn"/);
+    expect(html).not.toMatch(
+      /class="mini-btn primary"[^>]*data-testid="conflict-mark-resolved-btn"/,
+    );
+  });
+});
+
+describe('block navigation', () => {
+  const ONE_BLOCK = [
+    'start',
+    '<<<<<<< HEAD',
+    'mine',
+    '=======',
+    'theirs',
+    '>>>>>>> origin/main',
+    'end',
+    '',
+  ].join('\n');
+
+  it('keeps Previous and Next enabled with a single block', () => {
+    const html = renderPanel(read(ONE_BLOCK));
+    expect(html).toContain('Conflict 1 of 1');
+    expect(html).not.toMatch(/data-testid="conflict-prev-btn"[^>]*disabled/);
+    expect(html).not.toMatch(/data-testid="conflict-next-btn"[^>]*disabled/);
+  });
+});
+
+describe('blockIndexAtOffset', () => {
+  const text = [
+    'head',
+    '<<<<<<< HEAD',
+    'one',
+    '=======',
+    'two',
+    '>>>>>>> other',
+    'gap',
+    '<<<<<<< HEAD',
+    'three',
+    '=======',
+    'four',
+    '>>>>>>> other',
+    'end',
+    '',
+  ].join('\n');
+  const { ranges } = parseConflictRanges(text);
+
+  it('finds a block inside and on its boundaries', () => {
+    const first = ranges[0]!;
+    const second = ranges[1]!;
+    expect(blockIndexAtOffset(ranges, first.current.start + 1)).toBe(0);
+    expect(blockIndexAtOffset(ranges, first.start)).toBe(0);
+    expect(blockIndexAtOffset(ranges, first.end)).toBe(0);
+    expect(blockIndexAtOffset(ranges, second.start)).toBe(1);
+    expect(blockIndexAtOffset(ranges, second.end)).toBe(1);
+    expect(blockIndexAtOffset(ranges, second.incoming.start + 1)).toBe(1);
+  });
+
+  it('answers null between blocks, before the first and after the last', () => {
+    const first = ranges[0]!;
+    const second = ranges[1]!;
+    expect(blockIndexAtOffset(ranges, 0)).toBeNull();
+    expect(blockIndexAtOffset(ranges, first.end + 1)).toBeNull();
+    expect(blockIndexAtOffset(ranges, second.start - 1)).toBeNull();
+    expect(blockIndexAtOffset(ranges, text.length)).toBeNull();
+  });
+
+  it('picks the next block when two ranges touch at the boundary', () => {
+    const touching = parseConflictRanges(
+      [
+        '<<<<<<< HEAD',
+        'one',
+        '=======',
+        'two',
+        '>>>>>>> other',
+        '<<<<<<< HEAD',
+        'three',
+        '=======',
+        'four',
+        '>>>>>>> other',
+        '',
+      ].join('\n'),
+    ).ranges;
+    expect(touching).toHaveLength(2);
+    expect(touching[0]!.end).toBe(touching[1]!.start);
+    expect(blockIndexAtOffset(touching, touching[0]!.end)).toBe(1);
   });
 });

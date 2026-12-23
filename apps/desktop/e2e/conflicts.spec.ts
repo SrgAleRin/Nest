@@ -221,6 +221,13 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     // The editor has no proposal surface: the agent edits the file itself.
     await expect(page.locator('[data-testid="conflict-proposal-area"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="conflict-proposal-input"]')).toHaveCount(0);
+    // F7 / Shift+F7 walk the blocks and move the rail selection with them.
+    await expect(page.locator('[data-testid="conflict-block-0"]')).toHaveClass(/is-selected/);
+    await page.locator('[data-testid="conflict-block-0"]').focus();
+    await page.keyboard.press('F7');
+    await expect(page.locator('[data-testid="conflict-block-1"]')).toHaveClass(/is-selected/);
+    await page.keyboard.press('Shift+F7');
+    await expect(page.locator('[data-testid="conflict-block-0"]')).toHaveClass(/is-selected/);
     const headBefore = git(['rev-parse', 'HEAD'], repo);
 
     // --- block 0 by hand: Accept Current ---------------------------------
