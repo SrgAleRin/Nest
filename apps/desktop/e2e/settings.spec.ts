@@ -5,7 +5,11 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import type { NestBridge } from '@nest/shared';
-import { DEFAULT_DIFF_APPEARANCE, DEFAULT_TERMINAL_PREFERENCES } from '@nest/shared';
+import {
+  DEFAULT_DIFF_APPEARANCE,
+  DEFAULT_STATUS_PALETTE,
+  DEFAULT_TERMINAL_PREFERENCES,
+} from '@nest/shared';
 import { electronArgs, openNewTabPicker, removeTempRoot } from './helpers';
 
 declare global {
@@ -237,6 +241,7 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
       uiTheme: 'dark',
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
+      statusPalette: DEFAULT_STATUS_PALETTE,
     });
 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
