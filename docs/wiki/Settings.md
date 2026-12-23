@@ -11,6 +11,7 @@ The gear in the window header opens **Settings**. Unsaved edits preview live and
 - **UI density**: `Compact` … `Comfortable` (100% is the default) scales rows and bars together.
 - **UI font size** and **UI font**: `Automatic`, an installed font, or a custom stack.
 - **Accent colour**: the highlight used by selection, focus and primary buttons.
+- **Status colours**: the palette of the session statuses (`Running`, `Ready`, `Waiting`, `Failed`, `Idle`) and of the git labels (`Added`, `Modified`, `Deleted`, `Conflict`, `Renamed`, `Untracked`, `Behind`). The preset is `Follow accent` (running and the informational git labels take the accent, the other hues follow its tone), `Theme palette` (the colours of the theme pack) or `Traffic light` (the built-in scheme, independent of the accent and of the theme). Any colour can be overridden, and `Reset` puts it back to the preset.
 
 ## Terminal
 
@@ -70,6 +71,7 @@ Next: [Usage, notifications and updates](./Usage-notifications-and-updates.md).
 - **UI density**: `Compact` … `Comfortable` (100% по умолчанию) масштабирует строки и панели вместе.
 - **UI font size** и **UI font**: `Automatic`, установленный шрифт или собственный стек.
 - **Accent colour**: акцент выделения, фокуса и основных кнопок.
+- **Status colours**: палитра статусов сессий (`Running`, `Ready`, `Waiting`, `Failed`, `Idle`) и меток git (`Added`, `Modified`, `Deleted`, `Conflict`, `Renamed`, `Untracked`, `Behind`). Пресет — `Follow accent` (running и информационные метки git берут акцент, остальные оттенки следуют его тону), `Theme palette` (цвета темы) или `Traffic light` (встроенная схема, независимая от акцента и темы). Любой цвет можно переопределить, а `Reset` возвращает его к пресету.
 
 ### Terminal
 

@@ -358,3 +358,85 @@ test('previews, saves, and restores UI appearance settings (theme, density, acce
     await app.close();
   }
 });
+
+test('status palette: preset, override and reset survive a reload', async () => {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  const app: ElectronApplication = await electron.launch({
+    args: electronArgs(),
+    cwd: appDir,
+    env: {
+      ...env,
+      NEST_USER_DATA: path.join(tempRoot, 'user-data-status-palette'),
+      NEST_DB_PATH: path.join(tempRoot, 'nest-status-palette.db'),
+      NEST_WORKTREES_ROOT: path.join(tempRoot, 'worktrees-status-palette'),
+      NEST_FAKE_SESSION_DIR: path.join(tempRoot, 'fake-sessions-status-palette'),
+      NEST_DISABLE_SINGLE_INSTANCE: '1',
+      NEST_DISABLE_UPDATES: '1',
+    },
+  });
+
+  try {
+    const page = await app.firstWindow();
+    await page.waitForSelector('.app', { timeout: 60_000 });
+    await page.evaluate(async (projectPath) => {
+      const response = await window.nest!.invoke('projects.add', { path: projectPath });
+      if (!response.ok) throw new Error(response.error.message);
+    }, repoPath);
+    await page.reload();
+    await page.waitForSelector('.app', { timeout: 60_000 });
+
+    const token = (name: string) =>
+      page.evaluate(
+        (property) => getComputedStyle(document.documentElement).getPropertyValue(property).trim(),
+        name,
+      );
+
+    // Fresh profile: the accent preset follows the default accent.
+    expect(await token('--status-running')).toBe('#7aa2f7');
+    expect(await token('--git-behind')).toBe('#7aa2f7');
+    const ready = await token('--status-ready');
+    expect(ready).toMatch(/^#[0-9a-f]{6}$/);
+    expect(ready).not.toBe('#7aa2f7');
+
+    // Accent preset follows a changed accent.
+    await openSettingsTab(page, 'Appearance');
+    await page.getByRole('button', { name: 'Teal accent' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.settings-modal')).toHaveCount(0);
+    expect(await token('--status-running')).toBe('#2ac3de');
+    expect(await token('--git-behind')).toBe('#2ac3de');
+
+    // Traffic light ignores the accent.
+    await openSettingsTab(page, 'Appearance');
+    await page.getByLabel('Status palette').selectOption('classic');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.settings-modal')).toHaveCount(0);
+    expect(await token('--status-running')).toBe('#7aa2f7');
+    expect(await token('--status-ready')).toBe('#9ece6a');
+
+    // A single override wins over the preset.
+    await openSettingsTab(page, 'Appearance');
+    await page.getByLabel('Running colour').fill('#ff0000');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.settings-modal')).toHaveCount(0);
+    expect(await token('--status-running')).toBe('#ff0000');
+    expect(await token('--git-behind')).toBe('#7aa2f7');
+
+    // The override is persisted, not only previewed.
+    await page.reload();
+    await page.waitForSelector('.app', { timeout: 60_000 });
+    expect(await token('--status-running')).toBe('#ff0000');
+    expect(await token('--git-behind')).toBe('#7aa2f7');
+
+    // Reset returns the slot to the preset.
+    await openSettingsTab(page, 'Appearance');
+    await page.getByRole('button', { name: 'Reset Running colour' }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.settings-modal')).toHaveCount(0);
+    expect(await token('--status-running')).toBe('#7aa2f7');
+  } finally {
+    await app.close();
+  }
+});
