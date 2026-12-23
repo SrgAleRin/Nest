@@ -397,9 +397,18 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       },
       // A plugin that appears, changes or goes away changes what may run, so
       // the runtime is resynchronized on the same event the renderer reloads on.
+      // Task, project and session updates also change the labels a plugin may
+      // read through `workspace:sessions`, so the label cache is dropped there.
       onEvent: (event) => {
         broadcast(event);
         if (event.type === 'extensions:changed') void plugins?.sync();
+        if (
+          event.type === 'project:updated' ||
+          event.type === 'task:updated' ||
+          event.type === 'session:status'
+        ) {
+          plugins?.invalidateWorkspaceLabels();
+        }
       },
     });
     markStartupPhase('core-created');
@@ -426,7 +435,12 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       core,
       safeMode: pluginSafeMode,
       startStaggerMs: 250,
-      onSnapshotChanged: (snapshot) => broadcast({ type: 'plugins:updated', snapshot }),
+      // Only the app window draws plugin slots. The hidden plugin host windows
+      // share the same channel target and must not wake up for a slot update.
+      onSnapshotChanged: (snapshot) => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.webContents.send('nest:event', { type: 'plugins:updated', snapshot });
+      },
       showNotification: (input) =>
         showNotification(input, () => {
           showWindow();

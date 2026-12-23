@@ -4,12 +4,14 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   PluginSystemMetricsSchema,
   PluginSystemProcessesSchema,
+  PluginWorkspaceSessionsSchema,
   type ExtensionRecord,
   type SandboxExtensionManifest,
   type PluginStatusBarItemState,
 } from '@nest/shared';
 import type {
   Core,
+  LiveSession,
   SystemMetricsBaseSample,
   SystemMetricsSampler,
   SystemProcessesSample,
@@ -531,21 +533,53 @@ function createSlot(
   return { slot, sent };
 }
 
+interface FakeSessionRow {
+  id: string;
+  taskId: string;
+  harnessId: string;
+  title: string;
+  status: string;
+}
+
+interface FakeTaskRow {
+  id: string;
+  projectId: string;
+  title: string;
+}
+
+interface FakeProjectRow {
+  id: string;
+  name: string;
+}
+
+/** Rows the fake core answers `workspace:sessions` label lookups from. */
+interface FakeWorkspace {
+  liveSessions: LiveSession[];
+  sessions: Record<string, FakeSessionRow>;
+  tasks: Record<string, FakeTaskRow>;
+  projects: Record<string, FakeProjectRow>;
+  harnesses: Record<string, string>;
+}
+
 function createManager(config: {
   records: ExtensionRecord[];
   appMetrics?: readonly ElectronProcessMetricLike[];
   metricsCacheMs?: number;
   processes?: SystemProcessesSample | null;
   startStaggerMs?: number;
+  workspace?: FakeWorkspace;
 }): {
   manager: InstanceType<typeof PluginRuntimeManager>;
   sampleCalls: () => number;
   processSampleCalls: () => number;
   processStopCalls: () => number;
+  snapshotCalls: () => number;
 } {
   let samples = 0;
   let processSamples = 0;
   let processStops = 0;
+  let snapshots = 0;
+  const workspace = config.workspace;
   const sampler = {
     sample: async (): Promise<SystemMetricsBaseSample> => {
       samples += 1;
@@ -561,10 +595,44 @@ function createManager(config: {
       processStops += 1;
     },
   } as unknown as SystemProcessSampler;
+  const core = {
+    extensions: { list: () => config.records },
+    sessions: {
+      liveSessions: () => workspace?.liveSessions ?? [],
+      get: (sessionId: string) => {
+        const row = workspace?.sessions[sessionId];
+        if (!row) throw new Error(`Session ${sessionId} was not found`);
+        return row;
+      },
+    },
+    tasks: {
+      get: (taskId: string) => {
+        const row = workspace?.tasks[taskId];
+        if (!row) throw new Error(`Task ${taskId} was not found`);
+        return row;
+      },
+    },
+    projects: {
+      get: (projectId: string) => {
+        const row = workspace?.projects[projectId];
+        if (!row) throw new Error(`Project ${projectId} was not found`);
+        return row;
+      },
+    },
+    harnesses: {
+      get: (harnessId: string) => {
+        const label = workspace?.harnesses[harnessId];
+        if (label === undefined) throw new Error(`Unknown harness ${harnessId}`);
+        return { label };
+      },
+    },
+  } as unknown as Core;
   const manager = new PluginRuntimeManager({
-    core: { extensions: { list: () => config.records } } as unknown as Core,
+    core,
     safeMode: false,
-    onSnapshotChanged: () => undefined,
+    onSnapshotChanged: () => {
+      snapshots += 1;
+    },
     hostUrl: new URL('file:///pluginHost.html'),
     preloadPath: '/preload.js',
     systemMetricsSampler: sampler,
@@ -578,6 +646,7 @@ function createManager(config: {
     sampleCalls: () => samples,
     processSampleCalls: () => processSamples,
     processStopCalls: () => processStops,
+    snapshotCalls: () => snapshots,
   };
 }
 
@@ -987,5 +1056,296 @@ describe('PluginRuntimeManager start stagger', () => {
     await manager.sync();
 
     expect(started).toEqual(['plugin-a', 'plugin-b']);
+  });
+});
+
+function workspaceFixture(): FakeWorkspace {
+  const task: FakeTaskRow = { id: 'task-1', projectId: 'project-1', title: 'Fix login' };
+  return {
+    liveSessions: [{ sessionId: 'session-1', taskId: 'task-1', pid: 4100, startedAt: 1_000 }],
+    sessions: {
+      'session-1': {
+        id: 'session-1',
+        taskId: 'task-1',
+        harnessId: 'codex',
+        title: 'codex tab',
+        status: 'running',
+      },
+    },
+    tasks: { 'task-1': task },
+    projects: { 'project-1': { id: 'project-1', name: 'MyProject' } },
+    harnesses: { codex: 'Codex' },
+  };
+}
+
+function workspaceProcesses(): SystemProcessesSample {
+  const row = (pid: number, parentPid: number, name: string) => ({
+    pid,
+    parentPid,
+    name,
+    cpuPercent: 1,
+    workingSetBytes: 1024,
+    diskReadBytesPerSec: 0,
+    diskWriteBytesPerSec: 0,
+  });
+  return {
+    sampledAt: '2026-01-01T00:00:00.000Z',
+    diskReadBytesPerSec: 0,
+    diskWriteBytesPerSec: 0,
+    processes: [
+      row(process.pid, 0, 'nest.exe'),
+      row(4100, process.pid, 'cmd.exe'),
+      row(4101, 4100, 'codex.exe'),
+      row(4500, process.pid, 'git.exe'),
+      row(4501, 4500, 'git-credential.exe'),
+    ],
+  };
+}
+
+function responseFor(
+  sent: Array<Record<string, unknown>>,
+  requestId: string,
+): { ok: boolean; data?: unknown; error?: string } {
+  const found = sent.find(
+    (message) => message.type === 'response' && message.requestId === requestId,
+  );
+  if (!found) throw new Error(`No response for ${requestId}`);
+  return found as { ok: boolean; data?: unknown; error?: string };
+}
+
+describe('PluginRuntimeManager workspace:sessions', () => {
+  const record = makeRecord({ capabilities: [{ kind: 'workspace:read' }] });
+  const contributes = { panels: [], commands: [], statusBarItems: [] };
+
+  it('denies workspace sessions without the capability', async () => {
+    const denied = makeRecord();
+    const { manager, processSampleCalls } = createManager({ records: [denied] });
+    const { slot, sent } = createSlot(denied, [], contributes);
+
+    await callDispatch(manager, slot, { type: 'workspace:sessions', requestId: 'r1' });
+
+    expect(sent).toEqual([
+      {
+        type: 'response',
+        requestId: 'r1',
+        ok: false,
+        error: 'Workspace sessions are not allowed for this plugin',
+      },
+    ]);
+    expect(processSampleCalls()).toBe(0);
+  });
+
+  it('answers labelled sessions and the Nest descendants outside them', async () => {
+    const workspace = workspaceFixture();
+    const { manager } = createManager({
+      records: [record],
+      workspace,
+      processes: workspaceProcesses(),
+    });
+    const { slot, sent } = createSlot(record, [{ kind: 'workspace:read' }], contributes);
+
+    await callDispatch(manager, slot, { type: 'workspace:sessions', requestId: 'r2' });
+
+    const response = responseFor(sent, 'r2');
+    expect(response.ok).toBe(true);
+    expect(() => PluginWorkspaceSessionsSchema.parse(response.data)).not.toThrow();
+    expect(response.data).toEqual({
+      sessions: [
+        {
+          sessionId: 'session-1',
+          taskId: 'task-1',
+          projectId: 'project-1',
+          projectName: 'MyProject',
+          taskTitle: 'Fix login',
+          title: 'codex tab',
+          harnessId: 'codex',
+          harnessLabel: 'Codex',
+          status: 'running',
+          rootPid: 4100,
+        },
+      ],
+      backgroundPids: [4500, 4501],
+    });
+  });
+
+  it('skips a session with no pid and one whose task or session row is gone', async () => {
+    const workspace = workspaceFixture();
+    const base = workspace.sessions['session-1'];
+    if (!base) throw new Error('fixture session missing');
+    workspace.liveSessions = [
+      { sessionId: 'no-pid', taskId: 'task-1', pid: null, startedAt: 1 },
+      { sessionId: 'session-1', taskId: 'task-1', pid: 4100, startedAt: 2 },
+      { sessionId: 'orphan', taskId: 'task-gone', pid: 4200, startedAt: 3 },
+      { sessionId: 'vanished', taskId: 'task-1', pid: 4300, startedAt: 4 },
+    ];
+    workspace.sessions['no-pid'] = { ...base, id: 'no-pid' };
+    workspace.sessions['orphan'] = { ...base, id: 'orphan', taskId: 'task-gone' };
+    const { manager } = createManager({
+      records: [record],
+      workspace,
+      processes: workspaceProcesses(),
+    });
+    const { slot, sent } = createSlot(record, [{ kind: 'workspace:read' }], contributes);
+
+    await callDispatch(manager, slot, { type: 'workspace:sessions', requestId: 'r3' });
+
+    const response = responseFor(sent, 'r3');
+    expect(response.ok).toBe(true);
+    expect(response.data).toEqual({
+      sessions: [
+        {
+          sessionId: 'session-1',
+          taskId: 'task-1',
+          projectId: 'project-1',
+          projectName: 'MyProject',
+          taskTitle: 'Fix login',
+          title: 'codex tab',
+          harnessId: 'codex',
+          harnessLabel: 'Codex',
+          status: 'running',
+          rootPid: 4100,
+        },
+      ],
+      backgroundPids: [4500, 4501],
+    });
+  });
+
+  it('falls back to the harness id when the registry refuses it', async () => {
+    const workspace = workspaceFixture();
+    workspace.sessions['session-1'] = {
+      id: 'session-1',
+      taskId: 'task-1',
+      harnessId: 'disabled-harness',
+      title: 'shell tab',
+      status: 'idle',
+    };
+    const { manager } = createManager({
+      records: [record],
+      workspace,
+      processes: workspaceProcesses(),
+    });
+    const { slot, sent } = createSlot(record, [{ kind: 'workspace:read' }], contributes);
+
+    await callDispatch(manager, slot, { type: 'workspace:sessions', requestId: 'r4' });
+
+    const response = responseFor(sent, 'r4');
+    expect(response.ok).toBe(true);
+    expect(response.data).toMatchObject({
+      sessions: [{ harnessId: 'disabled-harness', harnessLabel: 'disabled-harness' }],
+    });
+  });
+
+  it('shares one process sample between requests inside the coalescing window', async () => {
+    const workspace = workspaceFixture();
+    const { manager, processSampleCalls } = createManager({
+      records: [record],
+      workspace,
+      processes: workspaceProcesses(),
+    });
+    const { slot, sent } = createSlot(record, [{ kind: 'workspace:read' }], contributes);
+
+    await callDispatch(manager, slot, { type: 'workspace:sessions', requestId: 'a' });
+    await callDispatch(manager, slot, { type: 'workspace:sessions', requestId: 'b' });
+
+    expect(processSampleCalls()).toBe(1);
+    expect(responseFor(sent, 'a').ok).toBe(true);
+    expect(responseFor(sent, 'b').ok).toBe(true);
+  });
+
+  it('still answers the sessions when the process sampler is unsupported', async () => {
+    const workspace = workspaceFixture();
+    const { manager } = createManager({ records: [record], workspace, processes: null });
+    const { slot, sent } = createSlot(record, [{ kind: 'workspace:read' }], contributes);
+
+    await callDispatch(manager, slot, { type: 'workspace:sessions', requestId: 'r5' });
+
+    const response = responseFor(sent, 'r5');
+    expect(response.ok).toBe(true);
+    expect(response.data).toMatchObject({
+      sessions: [{ sessionId: 'session-1', rootPid: 4100 }],
+      backgroundPids: [],
+    });
+  });
+
+  it('re-reads labels only after invalidateWorkspaceLabels()', async () => {
+    const workspace = workspaceFixture();
+    const { manager } = createManager({
+      records: [record],
+      workspace,
+      processes: workspaceProcesses(),
+    });
+    const { slot, sent } = createSlot(record, [{ kind: 'workspace:read' }], contributes);
+
+    await callDispatch(manager, slot, { type: 'workspace:sessions', requestId: 'a' });
+    // A real getter reads a fresh row: the cache keeps the one it saw first.
+    workspace.tasks['task-1'] = { id: 'task-1', projectId: 'project-1', title: 'Fix login again' };
+    await callDispatch(manager, slot, { type: 'workspace:sessions', requestId: 'b' });
+    expect(responseFor(sent, 'b').data).toMatchObject({ sessions: [{ taskTitle: 'Fix login' }] });
+
+    manager.invalidateWorkspaceLabels();
+    await callDispatch(manager, slot, { type: 'workspace:sessions', requestId: 'c' });
+    expect(responseFor(sent, 'c').data).toMatchObject({
+      sessions: [{ taskTitle: 'Fix login again' }],
+    });
+  });
+});
+
+describe('PluginRuntimeManager snapshot dedupe', () => {
+  it('publishes a repeated panel tree once and a changed one again', async () => {
+    const record = makeRecord({ panels: [{ id: 'demo-panel', title: 'Demo' }] });
+    const { manager, snapshotCalls } = createManager({ records: [record] });
+    const { slot } = createSlot(record, [], {
+      panels: [{ id: 'demo-panel', title: 'Demo' }],
+      commands: [],
+      statusBarItems: [],
+    });
+    attachSlot(manager, record, slot);
+
+    const nodes = [{ type: 'text', text: 'A' }];
+    await callDispatch(manager, slot, { type: 'panel:set', panelId: 'demo-panel', nodes });
+    await callDispatch(manager, slot, { type: 'panel:set', panelId: 'demo-panel', nodes });
+    expect(snapshotCalls()).toBe(1);
+
+    await callDispatch(manager, slot, {
+      type: 'panel:set',
+      panelId: 'demo-panel',
+      nodes: [{ type: 'text', text: 'B' }],
+    });
+    expect(snapshotCalls()).toBe(2);
+  });
+
+  it('publishes a repeated status bar item once and a clear that deleted nothing never', async () => {
+    const record = makeRecord({ statusBarItems: [{ id: 'demo.status', text: 'Demo' }] });
+    const { manager, snapshotCalls } = createManager({ records: [record] });
+    const { slot } = createSlot(record, [], {
+      panels: [],
+      commands: [],
+      statusBarItems: [{ id: 'demo.status', text: 'Demo' }],
+    });
+    attachSlot(manager, record, slot);
+
+    await callDispatch(manager, slot, {
+      type: 'statusBar:set',
+      itemId: 'demo.status',
+      text: '42%',
+    });
+    await callDispatch(manager, slot, {
+      type: 'statusBar:set',
+      itemId: 'demo.status',
+      text: '42%',
+    });
+    expect(snapshotCalls()).toBe(1);
+
+    await callDispatch(manager, slot, {
+      type: 'statusBar:set',
+      itemId: 'demo.status',
+      text: '41%',
+    });
+    expect(snapshotCalls()).toBe(2);
+
+    await callDispatch(manager, slot, { type: 'statusBar:clear', itemId: 'demo.status' });
+    expect(snapshotCalls()).toBe(3);
+    await callDispatch(manager, slot, { type: 'statusBar:clear', itemId: 'demo.status' });
+    expect(snapshotCalls()).toBe(3);
   });
 });

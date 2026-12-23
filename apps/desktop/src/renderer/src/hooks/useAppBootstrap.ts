@@ -6,7 +6,6 @@ import type {
   ExtensionRecord,
   HarnessProfile,
   NestClient,
-  PluginSlotSnapshot,
   Project,
   ProjectRoot,
   ResolvedExtensionTheme,
@@ -15,6 +14,7 @@ import type {
   UpdateStatus,
 } from '@nest/shared';
 import { computeAppearanceStylePlan } from '@nest/shared';
+import { EMPTY_PLUGIN_SNAPSHOT, pluginSnapshot } from '../state/pluginSnapshot';
 import {
   applySnapshot,
   emptySessions,
@@ -72,14 +72,6 @@ export function applyAppearance(
 /** Level of a non-blocking message shown in the toast corner. */
 export type NoticeLevel = 'info' | 'warn' | 'error';
 
-/** The empty plugin slots: shown until the host answers, and after a failure. */
-export const EMPTY_PLUGIN_SNAPSHOT: PluginSlotSnapshot = {
-  safeMode: false,
-  panels: [],
-  statusBarItems: [],
-  commands: [],
-};
-
 /** A button the toast offers, e.g. `Open` the session that received a prompt. */
 export interface NoticeAction {
   label: string;
@@ -128,9 +120,7 @@ export interface AppBootstrap {
   /** Themes contributed by the enabled, working extensions. */
   activeExtensionThemes: ResolvedExtensionTheme[];
   refreshExtensions: () => Promise<void>;
-  /** Panels, status bar items and commands the plugin host currently offers. */
-  pluginSnapshot: PluginSlotSnapshot;
-  setPluginSnapshot: Dispatch<SetStateAction<PluginSlotSnapshot>>;
+  /** Re-reads the plugin slots into the store (`state/pluginSnapshot`). */
   refreshPlugins: () => Promise<void>;
   selectedTaskId: string | null;
   setSelectedTaskId: Dispatch<SetStateAction<string | null>>;
@@ -163,7 +153,6 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
   const [harnesses, setHarnesses] = useState<HarnessProfile[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [extensions, setExtensions] = useState<ExtensionRecord[]>([]);
-  const [pluginSnapshot, setPluginSnapshot] = useState<PluginSlotSnapshot>(EMPTY_PLUGIN_SNAPSHOT);
   const activeExtensionThemes = useMemo(
     () => collectActiveExtensionThemes(extensions),
     [extensions],
@@ -237,7 +226,9 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
       setHarnesses(nextHarnesses);
       setSettings(nextSettings);
       setExtensions(nextExtensions);
-      setPluginSnapshot(nextPlugins);
+      // The plugin slots live in their own store, so the shell's state does not
+      // change when a panel or a status bar reading arrives.
+      pluginSnapshot.set(nextPlugins);
       applyAppearance(nextSettings, collectActiveExtensionThemes(nextExtensions));
       setProjects(nextProjects);
       setTasks(nextTasks);
@@ -280,7 +271,7 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
 
   const refreshPlugins = useCallback(async () => {
     try {
-      setPluginSnapshot(await client.invoke('plugins.snapshot', {}));
+      pluginSnapshot.set(await client.invoke('plugins.snapshot', {}));
     } catch (error) {
       notify('error', errorMessage(error));
     }
@@ -331,8 +322,6 @@ export function useAppBootstrap(client: NestClient, notify: Notify): AppBootstra
     extensions,
     activeExtensionThemes,
     refreshExtensions,
-    pluginSnapshot,
-    setPluginSnapshot,
     refreshPlugins,
     selectedTaskId,
     setSelectedTaskId,

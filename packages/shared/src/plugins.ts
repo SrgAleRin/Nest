@@ -71,6 +71,7 @@ export const PluginCapabilitySchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('system:metrics') }),
   z.strictObject({ kind: z.literal('system:processes') }),
+  z.strictObject({ kind: z.literal('workspace:read') }),
 ]);
 export type PluginCapability = z.infer<typeof PluginCapabilitySchema>;
 
@@ -272,6 +273,19 @@ export interface PluginUiStackNode {
   children: PluginUiNode[];
 }
 
+/** A collapsible group of nodes with a header, optionally clickable. */
+export interface PluginUiSectionNode {
+  type: 'section';
+  id: PluginScopedId;
+  title: string;
+  value?: string;
+  tone?: PluginTone;
+  open?: boolean;
+  command?: PluginScopedId;
+  args?: Record<string, string | number | boolean>;
+  children: PluginUiNode[];
+}
+
 /** A node of the declarative panel UI. Unknown shapes never reach the renderer. */
 export type PluginUiNode =
   | PluginUiTextNode
@@ -281,7 +295,8 @@ export type PluginUiNode =
   | PluginUiDividerNode
   | PluginUiMeterNode
   | PluginUiSparklineNode
-  | PluginUiStackNode;
+  | PluginUiStackNode
+  | PluginUiSectionNode;
 
 const PluginUiTextNodeSchema = z.strictObject({
   type: z.literal('text'),
@@ -355,6 +370,18 @@ const PluginUiStackNodeSchema = z.strictObject({
   children: z.array(z.lazy(() => PluginUiNodeSchema)).max(100),
 });
 
+const PluginUiSectionNodeSchema = z.strictObject({
+  type: z.literal('section'),
+  id: PluginScopedIdSchema,
+  title: z.string().min(1).max(120),
+  value: z.string().max(160).optional(),
+  tone: PluginToneSchema.optional(),
+  open: z.boolean().optional(),
+  command: PluginScopedIdSchema.optional(),
+  args: PluginCommandArgsSchema.optional(),
+  children: z.array(z.lazy(() => PluginUiNodeSchema)).max(100),
+});
+
 export const PluginUiNodeSchema: z.ZodType<PluginUiNode> = z.lazy(() =>
   z.discriminatedUnion('type', [
     PluginUiTextNodeSchema,
@@ -365,6 +392,7 @@ export const PluginUiNodeSchema: z.ZodType<PluginUiNode> = z.lazy(() =>
     PluginUiMeterNodeSchema,
     PluginUiSparklineNodeSchema,
     PluginUiStackNodeSchema,
+    PluginUiSectionNodeSchema,
   ]),
 );
 
@@ -381,7 +409,7 @@ export function validatePluginUiTree(nodes: readonly PluginUiNode[]): string | n
     for (const node of items) {
       nodeCount += 1;
       if (depth > maxDepth) maxDepth = depth;
-      if (node.type === 'stack') walk(node.children, depth + 1);
+      if (node.type === 'stack' || node.type === 'section') walk(node.children, depth + 1);
     }
   };
   walk(nodes, 1);
@@ -549,6 +577,31 @@ export const PluginSystemProcessesSchema = z.object({
 });
 export type PluginSystemProcesses = z.infer<typeof PluginSystemProcessesSchema>;
 
+/** One live Nest session, as `workspace:sessions` reports it. */
+export const PluginWorkspaceSessionSchema = z.strictObject({
+  sessionId: z.string().min(1).max(100),
+  taskId: z.string().min(1).max(100),
+  projectId: z.string().min(1).max(100),
+  projectName: z.string().min(1).max(200),
+  taskTitle: z.string().min(1).max(200),
+  title: z.string().min(1).max(200),
+  harnessId: z.string().min(1).max(100),
+  harnessLabel: z.string().min(1).max(200),
+  status: z.string().min(1).max(40),
+  rootPid: z.number().int().nonnegative(),
+});
+export type PluginWorkspaceSession = z.infer<typeof PluginWorkspaceSessionSchema>;
+
+/**
+ * A host-gathered snapshot of the live sessions for `workspace:sessions`,
+ * together with the Nest descendants that belong to no session.
+ */
+export const PluginWorkspaceSessionsSchema = z.strictObject({
+  sessions: z.array(PluginWorkspaceSessionSchema).max(500),
+  backgroundPids: z.array(z.number().int().nonnegative()).max(5000),
+});
+export type PluginWorkspaceSessions = z.infer<typeof PluginWorkspaceSessionsSchema>;
+
 /** Keys a plugin may use in its own storage namespace. */
 export const PluginStorageKeySchema = z
   .string()
@@ -582,6 +635,10 @@ export const PluginHostToMainMessageSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     type: z.literal('system:processes'),
+    requestId: z.string().min(1).max(100),
+  }),
+  z.strictObject({
+    type: z.literal('workspace:sessions'),
     requestId: z.string().min(1).max(100),
   }),
   z.strictObject({ type: z.literal('statusBar:clear'), itemId: PluginScopedIdSchema }),

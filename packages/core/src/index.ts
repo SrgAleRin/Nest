@@ -193,7 +193,7 @@ export {
   ensureCopilotHookPlugin,
   type CopilotHookPluginConfig,
 } from './harness/copilotHooks.js';
-export type { CopilotHookContext } from './services/sessions.js';
+export type { CopilotHookContext, LiveSession } from './services/sessions.js';
 export {
   DEFAULT_SETTINGS,
   SettingsService,
@@ -234,6 +234,12 @@ export type {
   SystemProcessSamplerOptions,
   SystemProcessesSample,
 } from './services/systemProcesses.js';
+export { attributeProcesses } from './services/processAttribution.js';
+export type {
+  AttributableProcess,
+  AttributionRoot,
+  ProcessAttribution,
+} from './services/processAttribution.js';
 export { parseUnifiedDiff, buildUntrackedDiff } from './git/diff.js';
 export {
   DEFAULT_BACKGROUND_GIT_CONCURRENCY,

@@ -493,7 +493,7 @@ test('installs model-prices, asks again when permissions grow, and disables clea
   }
 });
 
-test('installs system-monitor from Included with Nest, opens Resources from the status bar, draws meters/sparklines, and pauses', async () => {
+test('installs system-monitor from Included with Nest, opens Resources from the status bar, groups by task, expands sections and pauses', async () => {
   test.setTimeout(300_000);
   const root = path.join(tempRoot, 'system-monitor');
   const app = await launchNest({ root });
@@ -502,19 +502,36 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     const page = await app.firstWindow();
     await page.waitForSelector('.app', { timeout: 60_000 });
 
+    // A live session gives the panel a project and a task to group its
+    // processes under, so the Projects section has something to show.
+    await addProject(page, repoPath);
+    await startHarness(page, 'fake');
+    await expect(page.locator('.terminal-tab')).toHaveCount(1, { timeout: 60_000 });
+    await page.locator('.terminal-tab').first().click();
+    await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText('FakeHarness', {
+      timeout: 60_000,
+    });
+
     // The package ships with the app, so Settings offers it before it is
     // installed; no folder picker is involved.
     await openSettingsTab(page, 'Extensions');
     const offer = page.locator('.extensions-bundled-item').filter({ hasText: 'System Monitor' });
     await expect(offer).toBeVisible({ timeout: 60_000 });
     await expect(offer.locator('.extensions-badge')).toHaveText('Bundled');
-    await expect(offer).toContainText('Permissions: system metrics, system processes');
+    // Every declared capability is named, in manifest order, including the
+    // live sessions consent the grouped tree needs.
+    await expect(offer).toContainText(
+      'Permissions: system metrics, system processes, live sessions (task and tab names), own settings, notifications',
+    );
     await closeSettings(page);
 
     // A fresh sandbox plugin is code with permissions, so it arrives paused.
     const row = await installBundled(page, 'System Monitor');
     await expect(row.locator('.extensions-badge')).toHaveText('awaiting_consent');
     await expect(row.locator('.extensions-capabilities')).toContainText('system processes');
+    await expect(row.locator('.extensions-capabilities')).toContainText(
+      'live sessions (task and tab names)',
+    );
     await expect(row.getByLabel('Enabled')).toBeDisabled();
     // An installed package leaves the bundled list.
     await expect(
@@ -536,21 +553,61 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     const panel = pluginPanel(page);
     await expect(panel).toBeVisible();
     await expect(panel).toContainText('System Resources');
+
+    // Section headers: the groups are open, every detail starts collapsed.
+    const machineHead = panel.locator('[data-testid="plugin-section-machine"]');
+    const nestAppHead = panel.locator('[data-testid="plugin-section-nest-app"]');
+    const projectsHead = panel.locator('[data-testid="plugin-section-projects"]');
+    const backgroundHead = panel.locator('[data-testid="plugin-section-nest-background"]');
+    const machineProcessesHead = panel.locator('[data-testid="plugin-section-machine-processes"]');
+    await expect(machineHead).toContainText('Machine');
+    await expect(nestAppHead).toContainText('Nest app');
+    await expect(projectsHead).toContainText('Projects');
+    await expect(backgroundHead).toContainText('Nest background');
+    await expect(machineProcessesHead).toContainText('Machine processes');
+    await expect(machineHead).toHaveAttribute('aria-expanded', 'false');
+    await expect(backgroundHead).toHaveAttribute('aria-expanded', 'false');
+    await expect(machineProcessesHead).toHaveAttribute('aria-expanded', 'false');
+    await expect(nestAppHead).toHaveAttribute('aria-expanded', 'true');
+    await expect(projectsHead).toHaveAttribute('aria-expanded', 'true');
+
+    // Nest app carries the app totals; its Electron processes wait on demand.
+    await expect(nestAppHead).toContainText(/\d+ proc ·/);
+    const electronHead = panel.locator('[data-testid="plugin-section-nest-app.processes"]');
+    await expect(electronHead).toBeVisible();
+    await expect(electronHead).toHaveAttribute('aria-expanded', 'false');
+
+    // Projects groups the live session under its project and task, then tab.
+    const taskHead = panel.locator('[data-testid^="plugin-section-task."]').first();
+    await expect(taskHead).toContainText('demo-repo / main checkout', { timeout: 60_000 });
+    const tabHead = panel.locator('[data-testid^="plugin-section-tab."]').first();
+    await expect(tabHead).toContainText('Fake harness ·');
+
+    // Expanding a header reveals the meters and their history sparklines.
+    await machineHead.click();
+    await expect(machineHead).toHaveAttribute('aria-expanded', 'true');
     await expect(panel.locator('.plugin-meter')).toHaveCount(2);
     await expect(panel.locator('.plugin-meter-track[role="progressbar"]')).toHaveCount(2);
-    await expect(panel.locator('.plugin-sparkline-svg')).toHaveCount(2);
-    await expect(indicator(page, 'Nest App')).toBeVisible();
-    await expect(indicator(page, 'Nest children')).toBeVisible();
-    await expect(indicator(page, 'Disk read')).toBeVisible();
-    // Nest's own processes and the machine's busiest processes are always
-    // tables once a sample arrives; Launched by Nest renders a table when
-    // child processes (such as the PowerShell sampler helper) are running, or
-    // an empty-state caption otherwise.
-    expect(await panel.locator('.plugin-table').count()).toBeGreaterThanOrEqual(2);
-    await expect(panel).toContainText('Launched by Nest');
+    await expect(
+      panel.locator('.plugin-sparkline-label').filter({ hasText: 'CPU history' }),
+    ).toHaveCount(1);
+    await expect(
+      panel.locator('.plugin-sparkline-label').filter({ hasText: 'Memory history' }),
+    ).toHaveCount(1);
+    await expect(indicator(page, 'Disk read')).toBeVisible({ timeout: 60_000 });
+
+    // A section header with a command is a button: the plugin keeps the open
+    // state and answers the click with a new tree, both ways.
+    await backgroundHead.click();
+    await expect(backgroundHead).toHaveAttribute('aria-expanded', 'true');
+    await backgroundHead.click();
+    await expect(backgroundHead).toHaveAttribute('aria-expanded', 'false');
+
+    // The machine table lives in its own section; the sort buttons order rows.
+    await machineProcessesHead.click();
+    await expect(machineProcessesHead).toHaveAttribute('aria-expanded', 'true');
+    await expect(machineProcessesHead).toContainText('By CPU');
     await expect(panel).toContainText('Processes by CPU');
-    // Two of the tables carry the disk columns (the launched tree and the
-    // machine's processes); the Nest's-own-processes table is PID/CPU/RAM only.
     const processTable = panel.locator('.plugin-table').last();
     await expect(processTable.locator('thead')).toContainText('Read');
     await expect(processTable.locator('thead')).toContainText('Write');
@@ -558,6 +615,7 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     // Sorting redraws from the last snapshot, without a restart.
     await panel.getByRole('button', { name: 'Disk', exact: true }).click();
     await expect(panel).toContainText('Processes by Disk');
+    await expect(machineProcessesHead).toContainText('By Disk');
     await panel.getByRole('button', { name: 'Memory', exact: true }).click();
     await expect(panel).toContainText('Processes by Memory');
     await panel.getByRole('button', { name: 'CPU', exact: true }).click();
@@ -577,8 +635,8 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await panel.getByRole('button', { name: 'Resume', exact: true }).click();
     await expect(statusItem(page, /CPU \d+% · RAM \d+%/)).toHaveCount(1, { timeout: 60_000 });
 
-    // Updating plugin settings hides the machine process table without
-    // restarting the plugin. The Nest section has its own setting and stays.
+    // Updating plugin settings hides the machine processes section without
+    // restarting the plugin. The Nest sections have their own setting and stay.
     await openSettingsTab(page, 'Extensions');
     const monitorRow = extensionRow(page, 'System Monitor');
     await monitorRow.getByRole('button', { name: 'Plugin settings' }).click();
@@ -589,11 +647,13 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     );
     await closeSettings(page);
 
+    await expect(machineProcessesHead).toHaveCount(0);
     await expect(panel).not.toContainText('Processes by CPU');
     await expect(panel.getByRole('button', { name: 'Disk', exact: true })).toHaveCount(0);
-    await expect(panel).toContainText('Launched by Nest');
+    await expect(nestAppHead).toBeVisible();
+    await expect(taskHead).toContainText('demo-repo / main checkout');
 
-    // The Nest section has its own switch; hiding it takes the remaining tables.
+    // The Nest sections have their own switch; hiding them leaves the machine meters.
     await openSettingsTab(page, 'Extensions');
     const nestRow = extensionRow(page, 'System Monitor');
     await nestRow.getByRole('button', { name: 'Plugin settings' }).click();
@@ -604,8 +664,11 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     );
     await closeSettings(page);
 
+    await expect(nestAppHead).toHaveCount(0);
+    await expect(projectsHead).toHaveCount(0);
+    await expect(backgroundHead).toHaveCount(0);
     await expect(panel.locator('.plugin-table')).toHaveCount(0);
-    await expect(panel).not.toContainText('Launched by Nest');
+    await expect(machineHead).toBeVisible();
 
     // Disabling tears down the panel and the status bar item at once.
     await openSettingsTab(page, 'Extensions');

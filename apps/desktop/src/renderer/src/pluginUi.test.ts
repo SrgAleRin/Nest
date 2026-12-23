@@ -191,6 +191,119 @@ describe('PluginPanelView', () => {
   });
 });
 
+describe('PluginPanelView section', () => {
+  const closedSection: PluginPanelState['nodes'][number] = {
+    type: 'section',
+    id: 'project.one',
+    title: 'MyProject / fix-login',
+    value: '2.1 GB',
+    tone: 'accent',
+    open: false,
+    command: 'system-monitor.toggle-section',
+    args: { section: 'project.one' },
+    children: [{ type: 'text', text: 'hidden child' }],
+  };
+
+  it('draws the header, the value and no children while a section is closed', () => {
+    const html = render(panelOf([closedSection]));
+
+    expect(html).toContain('plugin-section tone-accent');
+    expect(html).toContain('plugin-section-head');
+    expect(html).toContain('plugin-section-title');
+    expect(html).toContain('MyProject / fix-login');
+    expect(html).toContain('plugin-section-value');
+    expect(html).toContain('2.1 GB');
+    expect(html).toContain('<button');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('data-testid="plugin-section-project.one"');
+    expect(html).not.toContain('hidden child');
+    expect(html).not.toContain('plugin-section-children');
+  });
+
+  it('draws the children of an open section', () => {
+    const html = render(
+      panelOf([
+        { ...closedSection, open: true, children: [{ type: 'text', text: 'shown child' }] },
+      ]),
+    );
+
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('plugin-section-children');
+    expect(html).toContain('shown child');
+  });
+
+  it('always draws the children of a section without a command', () => {
+    const html = render(
+      panelOf([
+        {
+          type: 'section',
+          id: 'nest.background',
+          title: 'Nest background',
+          value: '3 proc',
+          open: false,
+          children: [{ type: 'text', text: 'git and helpers' }],
+        },
+      ]),
+    );
+
+    // No command means nothing to click: the head is a plain row, not a button.
+    expect(html).not.toContain('<button');
+    expect(html).not.toContain('aria-expanded');
+    expect(html).not.toContain('data-testid="plugin-section-nest.background"');
+    expect(html).toContain('Nest background');
+    expect(html).toContain('3 proc');
+    expect(html).toContain('plugin-section-children');
+    expect(html).toContain('git and helpers');
+  });
+
+  it('renders a section nested inside another section', () => {
+    const html = render(
+      panelOf([
+        {
+          type: 'section',
+          id: 'project.one',
+          title: 'MyProject / fix-login',
+          open: true,
+          command: 'system-monitor.toggle-section',
+          children: [
+            {
+              type: 'section',
+              id: 'project.one.tab',
+              title: 'codex · Fix login',
+              value: '700 MB',
+              open: true,
+              command: 'system-monitor.toggle-section',
+              children: [{ type: 'text', text: 'cmd → node → codex' }],
+            },
+          ],
+        },
+      ]),
+    );
+
+    expect(html.match(/class="plugin-section /g)).toHaveLength(2);
+    expect(html.match(/plugin-section-children/g)).toHaveLength(2);
+    expect(html).toContain('codex · Fix login');
+    expect(html).toContain('700 MB');
+    expect(html).toContain('cmd → node → codex');
+    expect(html).toContain('data-testid="plugin-section-project.one.tab"');
+  });
+
+  it('falls back to the neutral tone for a tone it does not know', () => {
+    const unknownTone = {
+      type: 'section',
+      id: 'quiet',
+      title: 'Quiet',
+      tone: 'plasma',
+      children: [],
+    } as unknown as PluginPanelState['nodes'][number];
+
+    const html = render(panelOf([unknownTone]));
+
+    expect(html).toContain('plugin-section tone-neutral');
+    expect(html).not.toContain('tone-plasma');
+  });
+});
+
 describe('createMockClient plugin slots', () => {
   it('serves a snapshot of the declarative slots', async () => {
     const client = createMockClient();

@@ -11166,6 +11166,86 @@ code,
   border-top: 1px solid var(--border-soft);
 }
 
+/*
+ * A section is a collapsible group: one header row with a title and an optional
+ * reading on the right, then its children. A section without a command
+ * (`div.plugin-section-head`) is a plain container, so only the button form
+ * gets the pointer and the hover colour.
+ */
+.plugin-section {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--density));
+  min-width: 0;
+  padding: calc(6px * var(--density)) calc(8px * var(--density));
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+}
+
+.plugin-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+button.plugin-section-head {
+  cursor: pointer;
+}
+
+button.plugin-section-head:hover {
+  color: var(--blue);
+}
+
+.plugin-section-title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(11.5px * var(--text-scale));
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-section-value {
+  flex: none;
+  color: var(--muted);
+  font: calc(10.5px * var(--text-scale)) var(--mono);
+  white-space: nowrap;
+}
+
+.plugin-section.tone-accent .plugin-section-value {
+  color: var(--blue);
+}
+
+.plugin-section.tone-success .plugin-section-value {
+  color: var(--green);
+}
+
+.plugin-section.tone-warn .plugin-section-value {
+  color: var(--amber);
+}
+
+.plugin-section.tone-danger .plugin-section-value {
+  color: var(--red);
+}
+
+.plugin-section-children {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--density));
+  min-width: 0;
+  padding-left: calc(8px * var(--density));
+  border-left: 1px solid var(--border-soft);
+}
+
 .status-plugin-item {
   display: inline-flex;
   align-items: center;

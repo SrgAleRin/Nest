@@ -142,6 +142,8 @@ export interface SessionSnapshot {
 
 /** The slice of `node-pty` this service needs, injectable for tests. */
 export interface PtyProcess {
+  /** Pid of the spawned process; absent only on a fake PTY that has none. */
+  readonly pid?: number;
   onData(listener: (data: string) => void): unknown;
   onExit(listener: (event: { exitCode: number }) => void): unknown;
   write(data: string): void;
@@ -153,6 +155,16 @@ export interface SpawnPtyInput {
   cols?: number;
   rows?: number;
   env: Record<string, string>;
+}
+
+/** One live (not yet exited) session runtime, without any database read. */
+export interface LiveSession {
+  sessionId: string;
+  taskId: string;
+  /** Pty pid, or `null` when the PTY does not expose one. */
+  pid: number | null;
+  /** Epoch milliseconds at which the runtime was created. */
+  startedAt: number;
 }
 
 /**
@@ -1497,8 +1509,23 @@ export class SessionService {
     await stopSessionsAndWait(stopper, taskIds, options);
   }
 
+  /**
+   * Every live session runtime in creation order, with its pty pid: the roots
+   * the resources panel attributes processes from. No database read happens
+   * here, so a poller may call it on every tick.
+   */
+  liveSessions(): LiveSession[];
   /** Session ids that still have a live PTY, limited to the given tasks. */
-  liveSessions(taskIds: readonly string[]): string[] {
+  liveSessions(taskIds: readonly string[]): string[];
+  liveSessions(taskIds?: readonly string[]): LiveSession[] | string[] {
+    if (taskIds === undefined) {
+      return [...this.runtimes].map(([sessionId, runtime]) => ({
+        sessionId,
+        taskId: runtime.taskId,
+        pid: runtime.pty.pid ?? null,
+        startedAt: runtime.startedAt,
+      }));
+    }
     const wanted = new Set(taskIds);
     const ids: string[] = [];
     for (const [id, runtime] of this.runtimes) {

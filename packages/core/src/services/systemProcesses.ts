@@ -74,7 +74,7 @@ export interface SystemProcessSamplerOptions {
 }
 
 /** Most rows one sample keeps; a machine with more processes is truncated. */
-export const SYSTEM_PROCESS_MAX_ROWS = 500;
+export const SYSTEM_PROCESS_MAX_ROWS = 1000;
 /** Longest process name kept; longer ones are cut. */
 const NAME_MAX = 120;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;

@@ -8,7 +8,11 @@
  * there is no `window.nest`, no `ipcRenderer` and no Node here.
  */
 
-import type { PluginSystemMetrics, PluginSystemProcesses } from '@nest/shared';
+import type {
+  PluginSystemMetrics,
+  PluginSystemProcesses,
+  PluginWorkspaceSessions,
+} from '@nest/shared';
 
 type PluginCommandArgs = Record<string, string | number | boolean>;
 type PluginSettingValues = Record<string, string | number | boolean>;
@@ -70,6 +74,10 @@ interface PluginApi {
   system: {
     getMetrics(): Promise<PluginSystemMetrics>;
     getProcesses(): Promise<PluginSystemProcesses>;
+  };
+  /** The live Nest sessions and the Nest processes outside them (`workspace:read`). */
+  workspace: {
+    getSessions(): Promise<PluginWorkspaceSessions>;
   };
 }
 
@@ -220,6 +228,11 @@ function createApi(extensionId: string): PluginApi {
       },
       async getProcesses(): Promise<PluginSystemProcesses> {
         return (await callHost({ type: 'system:processes' })) as PluginSystemProcesses;
+      },
+    },
+    workspace: {
+      async getSessions(): Promise<PluginWorkspaceSessions> {
+        return (await callHost({ type: 'workspace:sessions' })) as PluginWorkspaceSessions;
       },
     },
   };

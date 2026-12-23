@@ -2,15 +2,23 @@
  * System Monitor — a sandboxed plugin that watches the machine and the app.
  *
  * It samples CPU, memory, disk and the machine's processes through the host's
- * `nest.system.getMetrics()` and `nest.system.getProcesses()`, and redraws two
- * surfaces from those snapshots: a `Resources` panel with meters, history
- * sparklines, a Nest section (the app's own processes plus the tree of
- * processes Nest launched, walked from parent pids) and a sortable machine
- * process table, and a status bar item that reads `CPU 18% · RAM 58%`.
+ * `nest.system.getMetrics()` and `nest.system.getProcesses()`, joins them with
+ * the live Nest tabs from `nest.workspace.getSessions()`, and redraws two
+ * surfaces from those snapshots: a `Resources` panel of collapsible sections
+ * (Machine, Nest app, Projects by project → task → tab, Nest background and the
+ * sortable machine process table) and a status bar item that reads
+ * `CPU 18% · RAM 58%`.
  *
- * Machine-wide processes are polled on their own cadence
- * (`processPollIntervalSec`): the host answers from one long-lived query helper,
- * so a reading costs a few tens of milliseconds, not a process start.
+ * Every section is stateless on the host: its header click runs
+ * `system-monitor.toggle-section` with the section id, the open state lives in
+ * this file, and the next tree carries the new `open`. A closed section sends
+ * no children at all, so a folded subtree costs the host one node.
+ *
+ * Machine-wide processes and the session list are polled together on their own
+ * cadence (`processPollIntervalSec`): the host answers both from one long-lived
+ * query helper and one cached snapshot, so a reading costs a few tens of
+ * milliseconds, not a process start, and the tree is always built from one
+ * pair of snapshots.
  *
  * Nothing expensive is polled while the panel is hidden: `nest.panels.onVisibilityChange`
  * keeps the process query for the visible tab and restarts it, with a fresh
@@ -35,6 +43,24 @@ var STATUS_ID = 'system-monitor.summary';
 var HISTORY_LEN = 30;
 var NOTIFY_COOLDOWN_MS = 60000;
 var NAME_MAX = 28;
+/** Projects lists at most this many task groups before the `N more tasks` section. */
+var MAX_TASK_GROUPS = 8;
+/** A task section holds at most this many tab sections. */
+var MAX_TABS_PER_TASK = 10;
+/** A tab's process table keeps at most this many rows. */
+var MAX_TAB_ROWS = 20;
+/** The Nest background table keeps at most this many rows. */
+var MAX_BACKGROUND_ROWS = 20;
+/** Names in the `cmd → node → codex` chain of a tab's processes. */
+var MAX_CHAIN_NAMES = 6;
+/**
+ * The host refuses a panel tree over its budget, so the plugin measures its own
+ * tree against the same limits before sending it: 200 nodes and 128 KB of UTF-8
+ * JSON. The depth is fixed by the structure — root, projects, project, task,
+ * tab, tab processes, table: seven levels, under the host's limit of 8.
+ */
+var MAX_UI_NODES = 200;
+var MAX_UI_BYTES = 128 * 1024;
 
 var DEFAULTS = {
   pollIntervalSec: 2,
@@ -49,6 +75,15 @@ var DEFAULTS = {
   notifyHighLoad: false,
 };
 
+var PROCESS_COLUMNS = [
+  { key: 'name', label: 'Name' },
+  { key: 'pid', label: 'PID', align: 'right' },
+  { key: 'cpu', label: 'CPU', align: 'right' },
+  { key: 'ram', label: 'RAM', align: 'right' },
+  { key: 'read', label: 'Read', align: 'right' },
+  { key: 'write', label: 'Write', align: 'right' },
+];
+
 var SORTS = {
   cpu: { label: 'CPU', column: 'cpu' },
   memory: { label: 'Memory', column: 'ram' },
@@ -61,6 +96,10 @@ var state = {
   processes: null,
   /** Why the process table is empty, or null when it has data. */
   processesNote: null,
+  /** The last `workspace:sessions` snapshot, or null before the first one. */
+  sessions: null,
+  /** Why the session list is empty, or null when it has data. */
+  sessionsNote: null,
   processSamples: 0,
   metricsError: null,
   paused: false,
@@ -69,6 +108,12 @@ var state = {
   /** False while Nest is minimized or in the tray; nothing is read at all. */
   windowVisible: true,
   sortBy: 'cpu',
+  /** Section id -> open state the user toggled; untouched ids use the defaults. */
+  sections: new Map(),
+  /** Panel id -> signature of the last tree sent, so an unchanged tree is skipped. */
+  panelSignatures: Object.create(null),
+  /** Signature of the last status bar item sent. */
+  statusSignature: null,
   cpuHistory: [],
   ramHistory: [],
   diskReadHistory: [],
@@ -186,6 +231,58 @@ function shortName(value) {
   return name.length > NAME_MAX ? name.slice(0, NAME_MAX - 1) + '…' : name;
 }
 
+/** Cuts text to `max` characters, marking the cut with an ellipsis. */
+function clip(value, max) {
+  var raw = typeof value === 'string' ? value : '';
+  return raw.length > max ? raw.slice(0, max - 1) + '…' : raw;
+}
+
+/** An id safe inside a scoped section id: `[a-z0-9.-]`, no `..`, short enough to fit. */
+function scopedId(value) {
+  var raw = text(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9.-]+/g, '-')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[-.]+/, '')
+    .replace(/[-.]+$/, '');
+  return raw.length > 0 ? raw.slice(0, 60) : 'unknown';
+}
+
+/** UTF-8 bytes of a string: the host counts the tree in bytes, not UTF-16 units. */
+function utf8Bytes(value) {
+  var bytes = 0;
+  for (var i = 0; i < value.length; i += 1) {
+    var code = value.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/** Every node of a tree, children included; the host counts them the same way. */
+function countNodes(nodes) {
+  var total = 0;
+  for (var i = 0; i < nodes.length; i += 1) {
+    total += 1;
+    var node = nodes[i];
+    if (node && Array.isArray(node.children)) total += countNodes(node.children);
+  }
+  return total;
+}
+
+/** The JSON the host would receive, or null when the value cannot be serialized. */
+function serialize(value) {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return null;
+  }
+}
+
 /* -------------------------------- settings -------------------------------- */
 
 function readSettings(raw) {
@@ -281,6 +378,13 @@ function processesApi(nest) {
   return nest && nest.system && typeof nest.system.getProcesses === 'function' ? nest.system : null;
 }
 
+/** The workspace API, or null when the host does not provide it (older Nest). */
+function workspaceApi(nest) {
+  return nest && nest.workspace && typeof nest.workspace.getSessions === 'function'
+    ? nest.workspace
+    : null;
+}
+
 function clearTimer() {
   if (state.timer !== null) {
     clearTimeout(state.timer);
@@ -314,37 +418,74 @@ function applyMetrics(metrics) {
   pushHistory(state.ramHistory, metrics.memory && metrics.memory.usedPercent);
 }
 
-/** One process reading; a failure only empties the table, never the panel. */
+/**
+ * One session reading: the live tabs with their project, task, tab and harness
+ * labels, plus the Nest descendants that belong to no session.
+ */
+function sampleSessions(nest) {
+  var api = workspaceApi(nest);
+  if (!api) return Promise.resolve();
+  return Promise.resolve()
+    .then(function () {
+      return api.getSessions();
+    })
+    .then(
+      function (snapshot) {
+        if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.sessions)) {
+          state.sessions = null;
+          state.sessionsNote = 'The host returned no session list.';
+          return;
+        }
+        state.sessions = snapshot;
+        state.sessionsNote = null;
+      },
+      function (error) {
+        state.sessions = null;
+        state.sessionsNote = error instanceof Error ? error.message : String(error);
+      },
+    );
+}
+
+/**
+ * One process reading, paired with the session list in the same tick: the tree
+ * is built from that one pair of snapshots, and the host answers both from one
+ * cached machine query.
+ */
 function sampleProcesses(nest) {
   var api = processesApi(nest);
   state.lastProcessAt = Date.now();
   if (!api) {
     state.processes = null;
     state.processesNote = 'This Nest version cannot list machine processes. Update Nest.';
-    return Promise.resolve();
+    return sampleSessions(nest);
   }
-  return Promise.resolve()
-    .then(function () {
-      return api.getProcesses();
-    })
-    .then(
-      function (snapshot) {
-        if (!snapshot || typeof snapshot !== 'object' || snapshot.supported !== true) {
+  return Promise.all([
+    Promise.resolve()
+      .then(function () {
+        return api.getProcesses();
+      })
+      .then(
+        function (snapshot) {
+          if (!snapshot || typeof snapshot !== 'object' || snapshot.supported !== true) {
+            state.processes = null;
+            state.processesNote = 'Machine processes are only reported on Windows.';
+            return;
+          }
+          state.processes = snapshot;
+          state.processesNote = null;
+          state.processSamples += 1;
+          var disk = snapshot.disk && typeof snapshot.disk === 'object' ? snapshot.disk : {};
+          pushHistory(state.diskReadHistory, count(disk.readBytesPerSec) / (1024 * 1024));
+        },
+        function (error) {
           state.processes = null;
-          state.processesNote = 'Machine processes are only reported on Windows.';
-          return;
-        }
-        state.processes = snapshot;
-        state.processesNote = null;
-        state.processSamples += 1;
-        var disk = snapshot.disk && typeof snapshot.disk === 'object' ? snapshot.disk : {};
-        pushHistory(state.diskReadHistory, count(disk.readBytesPerSec) / (1024 * 1024));
-      },
-      function (error) {
-        state.processes = null;
-        state.processesNote = error instanceof Error ? error.message : String(error);
-      },
-    );
+          state.processesNote = error instanceof Error ? error.message : String(error);
+        },
+      ),
+    sampleSessions(nest),
+  ]).then(function () {
+    return undefined;
+  });
 }
 
 /**
@@ -558,141 +699,307 @@ function diskIoNodes() {
   return nodes;
 }
 
-function appIndicator(metrics) {
-  var app = metrics.app && typeof metrics.app === 'object' ? metrics.app : {};
-  var listed = Array.isArray(app.processes) ? app.processes.length : 0;
-  var processCount = typeof app.processCount === 'number' ? app.processCount : listed;
-  return {
-    type: 'indicator',
-    label: 'Nest App',
-    value:
-      bytes(app.totalWorkingSetBytes, true) +
-      ' · ' +
-      whole(processCount) +
-      ' proc · ' +
-      decimal(app.totalCpuPercent) +
-      '% CPU',
-    tone: 'accent',
-  };
+/** ------------------------ sections and their contents -------------------- */
+
+/**
+ * The open state of a section the user has not touched: groups are open so the
+ * projects and their tasks show at once, every detail (meters, Electron
+ * processes, tab processes, background, machine table) is on demand.
+ */
+function sectionDefaultOpen(sectionId) {
+  if (sectionId === 'nest-app' || sectionId === 'projects') return true;
+  if (sectionId.indexOf('project.') === 0) return true;
+  if (sectionId.indexOf('task.') === 0) return true;
+  return false;
 }
 
-/** --------------------------- Nest and its children ----------------------- */
+function sectionOpen(sectionId) {
+  var known = state.sections.get(sectionId);
+  return typeof known === 'boolean' ? known : sectionDefaultOpen(sectionId);
+}
 
-/** Rows the Nest tree table keeps; the rest is cut and counted. */
-var NEST_TREE_MAX = 20;
+/** The section ids the tree can carry; a stray command argument is ignored. */
+function knownSection(sectionId) {
+  if (sectionId === 'machine' || sectionId === 'nest-app' || sectionId === 'nest-app.processes') {
+    return true;
+  }
+  if (sectionId === 'projects' || sectionId === 'projects.more') return true;
+  if (sectionId === 'nest-background' || sectionId === 'machine-processes') return true;
+  return (
+    sectionId.indexOf('project.') === 0 ||
+    sectionId.indexOf('task.') === 0 ||
+    sectionId.indexOf('tab.') === 0
+  );
+}
+
 /**
- * Non-breaking space indent per tree level so browsers keep leading whitespace
- * inside table cells instead of collapsing ASCII spaces.
+ * One collapsible group. A closed section carries no children at all: the host
+ * counts every node of the tree it receives, so a folded subtree is not sent.
+ * The header click only sends `system-monitor.toggle-section`; the host is
+ * stateless and the next tree answers with the new `open`.
  */
-var TREE_INDENT = '\u00A0\u00A0';
+function sectionNode(id, title, value, children, tone) {
+  var open = sectionOpen(id);
+  var node = {
+    type: 'section',
+    id: id,
+    title: clip(title || 'Section', 120),
+    open: open,
+    command: 'system-monitor.toggle-section',
+    args: { section: id },
+    children: open ? children : [],
+  };
+  if (value) node.value = clip(value, 160);
+  if (tone) node.tone = tone;
+  return node;
+}
 
-/** Pre-order DFS of Nest's child processes, keeping totals across the whole subtree. */
-function nestTreeData() {
-  var app =
-    state.metrics && state.metrics.app && typeof state.metrics.app === 'object'
-      ? state.metrics.app
-      : null;
-  var snapshot = state.processes;
-  if (!app || !Array.isArray(app.processes)) {
-    return null;
-  }
-  if (!snapshot || !Array.isArray(snapshot.processes)) {
-    return { status: state.processesNote ? 'note' : 'waiting' };
-  }
+function emptyTotals() {
+  return { count: 0, cpu: 0, ram: 0, read: 0, write: 0 };
+}
 
-  function byLoadDesc(left, right) {
-    return (
-      count(right.cpuPercent) - count(left.cpuPercent) ||
-      count(right.workingSetBytes) - count(left.workingSetBytes)
-    );
-  }
+function addRowTotals(totals, row) {
+  totals.count += 1;
+  totals.cpu += count(row.cpuPercent);
+  totals.ram += count(row.workingSetBytes);
+  totals.read += count(row.diskReadBytesPerSec);
+  totals.write += count(row.diskWriteBytesPerSec);
+  return totals;
+}
 
-  // Nest's own Electron processes seed the walk and are marked seen so they
-  // stay in "Nest's own processes" instead of being counted twice as children.
-  // Sorting roots by load keeps top-level branches ordered when multiple
-  // Electron processes spawned external children.
-  var roots = [];
-  var seen = Object.create(null);
-  var sortedOwn = app.processes.slice().sort(byLoadDesc);
-  for (var i = 0; i < sortedOwn.length; i += 1) {
-    var own = sortedOwn[i];
-    if (own && typeof own.pid === 'number' && own.pid > 0 && !seen[own.pid]) {
-      seen[own.pid] = true;
-      roots.push(own.pid);
-    }
-  }
+function addTotals(totals, other) {
+  totals.count += other.count;
+  totals.cpu += other.cpu;
+  totals.ram += other.ram;
+  totals.read += other.read;
+  totals.write += other.write;
+  return totals;
+}
 
+function totalsOf(rows) {
+  var totals = emptyTotals();
+  for (var i = 0; i < rows.length; i += 1) addRowTotals(totals, rows[i]);
+  return totals;
+}
+
+/** `1.3 GB · 5 proc · 4.1% CPU`, plus the disk rate for the bigger groups. */
+function totalsText(totals, withDisk) {
+  var value =
+    bytes(totals.ram, true) +
+    ' · ' +
+    whole(totals.count) +
+    ' proc · ' +
+    decimal(totals.cpu) +
+    '% CPU';
+  if (withDisk) value += ' · ' + rate(totals.read + totals.write);
+  return clip(value, 160);
+}
+
+/** The value a sort key reads from a totals summary. */
+function totalsSortValue(totals, key) {
+  if (key === 'memory') return count(totals.ram);
+  if (key === 'disk') return count(totals.read) + count(totals.write);
+  return count(totals.cpu);
+}
+
+/**
+ * Groups follow the same `CPU | Memory | Disk` choice as the rows, memory as
+ * the secondary key so a column of zero CPU still has a stable order.
+ */
+function compareTotals(left, right) {
+  var key = state.sortBy;
+  var diff = totalsSortValue(right, key) - totalsSortValue(left, key);
+  return diff !== 0 ? diff : count(right.ram) - count(left.ram);
+}
+
+/** Process rows in the current sort order; memory breaks ties. */
+function compareRows(left, right) {
+  var key = state.sortBy;
+  var diff = sortValue(right, key) - sortValue(left, key);
+  return diff !== 0 ? diff : count(right.workingSetBytes) - count(left.workingSetBytes);
+}
+
+/** `cmd → node → codex`: the names of a tab's processes, root first. */
+function chainText(rows) {
+  if (rows.length === 0) return '';
+  var names = [];
+  for (var i = 0; i < rows.length && names.length < MAX_CHAIN_NAMES; i += 1) {
+    names.push(shortName(rows[i].name));
+  }
+  var value = names.join(' → ');
+  if (rows.length > names.length) value += ' → …';
+  return clip(value, 160);
+}
+
+/**
+ * Joins `workspace:sessions` with the process rows by pid. Every live session
+ * owns its root process and everything below it (parent pids, one shared seen
+ * set, the same first-come attribution the host does), and the host's
+ * `backgroundPids` own the rest of the Nest tree.
+ */
+function workspaceModel() {
+  var workspace = state.sessions;
+  if (!workspace || !Array.isArray(workspace.sessions)) return null;
+  var rows =
+    state.processes && Array.isArray(state.processes.processes) ? state.processes.processes : [];
+  var byPid = Object.create(null);
   var childrenOf = Object.create(null);
-  var knowsParents = false;
-  var list = snapshot.processes;
-  for (var j = 0; j < list.length; j += 1) {
-    var proc = list[j];
-    if (!proc || typeof proc.pid !== 'number') continue;
-    var parent = typeof proc.parentPid === 'number' ? proc.parentPid : 0;
+  for (var i = 0; i < rows.length; i += 1) {
+    var row = rows[i];
+    if (!row || typeof row.pid !== 'number') continue;
+    if (!byPid[row.pid]) byPid[row.pid] = row;
+    var parent = typeof row.parentPid === 'number' ? row.parentPid : 0;
     if (parent <= 0) continue;
-    knowsParents = true;
     if (!childrenOf[parent]) childrenOf[parent] = [];
-    childrenOf[parent].push(proc);
-  }
-  // A host without parent pids (older Nest, or truncated rows) cannot say
-  // which processes belong to Nest, so the section says so instead of guessing.
-  if (!knowsParents) return { status: 'no-parents' };
-
-  // Iterative pre-order DFS from the roots: children always follow their
-  // parent directly, sorted by CPU descending. Totals cover the full subtree
-  // even when the rendered table stops at `NEST_TREE_MAX`.
-  var tree = [];
-  var totalCount = 0;
-  var totalCpu = 0;
-  var totalRam = 0;
-  var totalRead = 0;
-  var totalWrite = 0;
-  var stack = [];
-  for (var r = roots.length - 1; r >= 0; r -= 1) {
-    var rootKids = childrenOf[roots[r]];
-    if (!rootKids) continue;
-    var sortedRootKids = rootKids.slice().sort(byLoadDesc);
-    for (var rk = sortedRootKids.length - 1; rk >= 0; rk -= 1) {
-      stack.push({ process: sortedRootKids[rk], depth: 0 });
-    }
+    childrenOf[parent].push(row);
   }
 
-  while (stack.length > 0) {
-    var entry = stack.pop();
-    var child = entry.process;
-    if (seen[child.pid]) continue;
-    seen[child.pid] = true;
+  var seen = Object.create(null);
 
-    totalCount += 1;
-    totalCpu += count(child.cpuPercent);
-    totalRam += count(child.workingSetBytes);
-    totalRead += count(child.diskReadBytesPerSec);
-    totalWrite += count(child.diskWriteBytesPerSec);
-
-    if (tree.length < NEST_TREE_MAX) {
-      tree.push(entry);
-    }
-
-    var kids = childrenOf[child.pid];
-    if (kids && kids.length > 0) {
-      var sortedKids = kids.length > 1 ? kids.slice().sort(byLoadDesc) : kids;
-      for (var k = sortedKids.length - 1; k >= 0; k -= 1) {
-        if (!seen[sortedKids[k].pid]) {
-          stack.push({ process: sortedKids[k], depth: entry.depth + 1 });
-        }
+  /** The root row and its descendants, root first, children in input order. */
+  function walk(rootPid) {
+    var root = byPid[rootPid];
+    if (!root) return [];
+    var owned = [];
+    var stack = [root];
+    while (stack.length > 0) {
+      var current = stack.pop();
+      if (!current || seen[current.pid]) continue;
+      seen[current.pid] = true;
+      owned.push(current);
+      var kids = childrenOf[current.pid];
+      if (!kids) continue;
+      for (var k = kids.length - 1; k >= 0; k -= 1) {
+        if (!seen[kids[k].pid]) stack.push(kids[k]);
       }
     }
+    return owned;
   }
 
+  var projects = [];
+  var projectsById = Object.create(null);
+  var tasks = [];
+  for (var s = 0; s < workspace.sessions.length; s += 1) {
+    var session = workspace.sessions[s];
+    if (!session || typeof session.rootPid !== 'number') continue;
+    var owned = walk(session.rootPid);
+    var projectId = text(session.projectId) || 'unknown';
+    var taskId = text(session.taskId) || 'unknown';
+    var project = projectsById[projectId];
+    if (!project) {
+      project = {
+        id: projectId,
+        name: text(session.projectName) || projectId,
+        tasks: [],
+        tasksById: Object.create(null),
+        totals: emptyTotals(),
+      };
+      projectsById[projectId] = project;
+      projects.push(project);
+    }
+    var task = project.tasksById[taskId];
+    if (!task) {
+      task = {
+        id: taskId,
+        projectId: projectId,
+        projectName: project.name,
+        title: text(session.taskTitle) || taskId,
+        tabs: [],
+        totals: emptyTotals(),
+      };
+      project.tasksById[taskId] = task;
+      project.tasks.push(task);
+      tasks.push(task);
+    }
+    var tabTotals = totalsOf(owned);
+    var tab = {
+      id: text(session.sessionId) || 'session',
+      title:
+        (text(session.harnessLabel) || text(session.harnessId) || 'Session') +
+        ' · ' +
+        (text(session.title) || 'Session'),
+      status: text(session.status) || 'unknown',
+      rows: owned,
+      totals: tabTotals,
+      chain: chainText(owned),
+    };
+    task.tabs.push(tab);
+    addTotals(task.totals, tabTotals);
+    addTotals(project.totals, tabTotals);
+  }
+
+  for (var t = 0; t < tasks.length; t += 1) {
+    tasks[t].tabs.sort(function (left, right) {
+      return compareTotals(left.totals, right.totals);
+    });
+  }
+
+  var totals = emptyTotals();
+  for (var p = 0; p < projects.length; p += 1) addTotals(totals, projects[p].totals);
+
+  var background = [];
+  var seenBackground = Object.create(null);
+  var backgroundPids = Array.isArray(workspace.backgroundPids) ? workspace.backgroundPids : [];
+  for (var b = 0; b < backgroundPids.length; b += 1) {
+    var pid = backgroundPids[b];
+    if (typeof pid !== 'number' || seenBackground[pid]) continue;
+    var backgroundRow = byPid[pid];
+    if (!backgroundRow) continue;
+    seenBackground[pid] = true;
+    background.push(backgroundRow);
+  }
+  background.sort(compareRows);
+
   return {
-    status: 'ok',
-    rows: tree,
-    totalCount: totalCount,
-    truncated: totalCount > tree.length,
-    totals: { cpu: totalCpu, ram: totalRam, read: totalRead, write: totalWrite },
+    projects: projects,
+    projectsById: projectsById,
+    tasks: tasks,
+    totals: totals,
+    background: background,
+    backgroundTotals: totalsOf(background),
   };
 }
 
+/** One table row for a process; the same columns for every process table. */
+function processTableRow(item) {
+  return {
+    name: shortName(item.name),
+    pid: whole(item.pid),
+    cpu: one(item.cpuPercent) + '%',
+    ram: bytes(item.workingSetBytes, true),
+    read: rate(item.diskReadBytesPerSec),
+    write: rate(item.diskWriteBytesPerSec),
+  };
+}
+
+/** A table of at most `maxRows` process rows in the current sort order. */
+function processTable(rows, maxRows, emptyText) {
+  var sorted = rows.slice().sort(compareRows);
+  var shown = sorted.slice(0, Math.max(0, maxRows));
+  return {
+    type: 'table',
+    columns: PROCESS_COLUMNS,
+    rows: shown.map(processTableRow),
+    emptyText: emptyText || 'No process data.',
+  };
+}
+
+function machineSection(metrics) {
+  var cpu = percent(metrics.cpu && metrics.cpu.usagePercent);
+  var ram = percent(metrics.memory && metrics.memory.usedPercent);
+  var children = [cpuMeter(metrics), cpuSparkline(), memoryMeter(metrics), memorySparkline()];
+  var disk = diskSpaceIndicator(metrics);
+  if (disk) children.push(disk);
+  children = children.concat(diskIoNodes());
+  return sectionNode(
+    'machine',
+    'Machine',
+    'CPU ' + one(cpu) + '% · RAM ' + Math.round(ram) + '%',
+    children,
+  );
+}
+
+/** The app's own Electron processes, busiest first, as table rows. */
 function nestOwnRows() {
   var app =
     state.metrics && state.metrics.app && Array.isArray(state.metrics.app.processes)
@@ -717,17 +1024,14 @@ function nestOwnRows() {
     });
 }
 
-function nestTreeNodes() {
-  var nodes = [];
-  if (!state.settings.showNestTree) return nodes;
-
-  nodes.push({ type: 'text', text: 'Nest', variant: 'caption', tone: 'muted' });
-  var metrics = state.metrics;
-  if (metrics) nodes.push(appIndicator(metrics));
-
+/** The Electron processes of the app, for the `Electron processes` section. */
+function nestOwnNodes() {
   var own = nestOwnRows();
-  if (own.length > 0) {
-    nodes.push({
+  if (own.length === 0) {
+    return [{ type: 'text', text: 'No Nest process data.', variant: 'caption', tone: 'muted' }];
+  }
+  return [
+    {
       type: 'table',
       columns: [
         { key: 'name', label: 'Process' },
@@ -737,91 +1041,297 @@ function nestTreeNodes() {
       ],
       rows: own,
       emptyText: 'No Nest process data.',
+    },
+  ];
+}
+
+function nestAppSection(metrics) {
+  var app = metrics.app && typeof metrics.app === 'object' ? metrics.app : {};
+  var own = Array.isArray(app.processes) ? app.processes.length : 0;
+  var processCount = typeof app.processCount === 'number' ? app.processCount : own;
+  var value =
+    bytes(app.totalWorkingSetBytes, true) +
+    ' · ' +
+    whole(processCount) +
+    ' proc · ' +
+    decimal(app.totalCpuPercent) +
+    '% CPU';
+  return sectionNode('nest-app', 'Nest app', value, [
+    sectionNode(
+      'nest-app.processes',
+      'Electron processes',
+      whole(processCount) + ' proc',
+      nestOwnNodes(),
+    ),
+  ]);
+}
+
+function tabSection(tab, limits) {
+  var rows = tab.rows;
+  var children = [];
+  if (rows.length === 0) {
+    children.push({
+      type: 'text',
+      text: 'No processes right now.',
+      variant: 'caption',
+      tone: 'muted',
     });
+  } else {
+    children.push(processTable(rows, limits.tabRows, 'No process data.'));
+    if (rows.length > limits.tabRows) {
+      children.push({
+        type: 'text',
+        text: 'Showing ' + whole(limits.tabRows) + ' of ' + whole(rows.length) + ' processes.',
+        variant: 'caption',
+        tone: 'muted',
+      });
+    }
+  }
+  var id = 'tab.' + scopedId(tab.id);
+  return sectionNode(id, tab.title, rows.length > 0 ? totalsText(tab.totals, false) : tab.status, [
+    sectionNode(id + '.processes', 'Processes of the tab', tab.chain, children),
+  ]);
+}
+
+function taskSection(task, limits) {
+  var tabs = task.tabs.slice(0, limits.tabs);
+  var children = [];
+  for (var i = 0; i < tabs.length; i += 1) children.push(tabSection(tabs[i], limits));
+  if (task.tabs.length > tabs.length) {
+    children.push({
+      type: 'text',
+      text: '+' + whole(task.tabs.length - tabs.length) + ' more tabs',
+      variant: 'caption',
+      tone: 'muted',
+    });
+  }
+  return sectionNode(
+    'task.' + scopedId(task.id),
+    task.projectName + ' / ' + task.title,
+    totalsText(task.totals, true),
+    children,
+  );
+}
+
+function projectsSection(model, limits) {
+  if (!model) {
+    return sectionNode('projects', 'Projects', '', [
+      {
+        type: 'text',
+        text: state.sessionsNote || 'Sampling sessions…',
+        variant: 'caption',
+        tone: 'muted',
+      },
+    ]);
   }
 
-  nodes.push({ type: 'text', text: 'Launched by Nest', variant: 'caption', tone: 'muted' });
-  var tree = nestTreeData();
-  if (!tree) return nodes;
-  if (tree.status === 'waiting') {
-    nodes.push({ type: 'text', text: 'Sampling processes…', variant: 'caption', tone: 'muted' });
-    return nodes;
-  }
-  if (tree.status === 'note') {
-    nodes.push({ type: 'text', text: state.processesNote, variant: 'caption', tone: 'muted' });
-    return nodes;
-  }
-  if (tree.status === 'no-parents') {
-    nodes.push({
-      type: 'text',
-      text: 'Parent pids are unavailable, so processes Nest launched cannot be listed.',
-      variant: 'caption',
-      tone: 'muted',
-    });
-    return nodes;
-  }
-  var totals = tree.totals;
-  nodes.push({
-    type: 'indicator',
-    label: 'Nest children',
-    value:
-      bytes(totals.ram, true) +
-      ' · ' +
-      whole(tree.totalCount) +
-      ' proc · ' +
-      decimal(totals.cpu) +
-      '% CPU · ' +
-      rate(totals.read + totals.write),
-    tone: 'accent',
+  var sorted = model.tasks.slice().sort(function (left, right) {
+    return compareTotals(left.totals, right.totals);
   });
-  if (tree.rows.length === 0) {
-    nodes.push({
+  var visible = sorted.slice(0, limits.tasks);
+  var hidden = sorted.slice(limits.tasks);
+
+  // Projects appear in the order of their busiest visible task; their totals
+  // still cover every task of the project.
+  var projectOrder = [];
+  var projectTasks = Object.create(null);
+  for (var i = 0; i < visible.length; i += 1) {
+    var task = visible[i];
+    var project = model.projectsById[task.projectId];
+    if (!project) continue;
+    if (!projectTasks[project.id]) {
+      projectTasks[project.id] = [];
+      projectOrder.push(project);
+    }
+    projectTasks[project.id].push(task);
+  }
+  projectOrder.sort(function (left, right) {
+    return compareTotals(left.totals, right.totals);
+  });
+
+  var children = [];
+  for (var p = 0; p < projectOrder.length; p += 1) {
+    var entry = projectOrder[p];
+    var taskNodes = [];
+    var list = projectTasks[entry.id];
+    for (var t = 0; t < list.length; t += 1) taskNodes.push(taskSection(list[t], limits));
+    children.push(
+      sectionNode(
+        'project.' + scopedId(entry.id),
+        entry.name,
+        totalsText(entry.totals, true),
+        taskNodes,
+      ),
+    );
+  }
+
+  if (sorted.length === 0) {
+    children.push({
       type: 'text',
-      text: 'Nothing right now — terminals, git and agents appear here while they run.',
+      text: 'No live sessions right now.',
       variant: 'caption',
       tone: 'muted',
     });
-    return nodes;
+  } else if (hidden.length > 0) {
+    var moreNodes = [];
+    for (var h = 0; h < hidden.length; h += 1) moreNodes.push(taskSection(hidden[h], limits));
+    children.push(
+      sectionNode('projects.more', whole(hidden.length) + ' more tasks', '', moreNodes),
+    );
   }
-  if (tree.truncated) {
-    nodes.push({
+
+  return sectionNode(
+    'projects',
+    'Projects',
+    sorted.length > 0 ? totalsText(model.totals, true) : '',
+    children,
+  );
+}
+
+function backgroundSection(model, limits) {
+  if (!model) {
+    return sectionNode('nest-background', 'Nest background', '', [
+      {
+        type: 'text',
+        text: state.sessionsNote || 'Sampling sessions…',
+        variant: 'caption',
+        tone: 'muted',
+      },
+    ]);
+  }
+  var rows = model.background;
+  var shown = Math.max(0, limits.backgroundRows);
+  var children = [];
+  if (rows.length === 0) {
+    children.push({
       type: 'text',
-      text:
-        'Showing the first ' +
-        NEST_TREE_MAX +
-        ' of ' +
-        tree.totalCount +
-        ' processes Nest launched.',
+      text: 'Nothing right now — git, helpers and conhost appear here while they run.',
       variant: 'caption',
       tone: 'muted',
     });
+  } else {
+    children.push(processTable(rows, shown, 'No process data.'));
+    if (rows.length > shown) {
+      children.push({
+        type: 'text',
+        text: 'Showing ' + whole(shown) + ' of ' + whole(rows.length) + ' processes.',
+        variant: 'caption',
+        tone: 'muted',
+      });
+    }
   }
+  return sectionNode(
+    'nest-background',
+    'Nest background',
+    rows.length > 0 ? totalsText(model.backgroundTotals, true) : 'Nothing right now',
+    children,
+  );
+}
+
+function machineProcessesSection(limits) {
+  var total =
+    state.processes && Array.isArray(state.processes.processes)
+      ? state.processes.processes.length
+      : 0;
+  return sectionNode(
+    'machine-processes',
+    'Machine processes',
+    'By ' + SORTS[state.sortBy].label + ' · ' + whole(total) + ' proc',
+    processNodes(limits.machineRows),
+  );
+}
+
+/** The full panel for a live sample, before the budget pass measures it. */
+function buildPanelTree(metrics, model, limits) {
+  var nodes = headerNodes(metrics).concat(actionNodes());
+  nodes.push({ type: 'divider' });
+  nodes.push(machineSection(metrics));
+  if (state.settings.showNestTree) {
+    nodes.push(nestAppSection(metrics));
+    nodes.push(projectsSection(model, limits));
+    nodes.push(backgroundSection(model, limits));
+  }
+  if (state.settings.showProcesses) nodes.push(machineProcessesSection(limits));
+  nodes.push({ type: 'divider' });
   nodes.push({
-    type: 'table',
-    columns: [
-      { key: 'name', label: 'Name' },
-      { key: 'pid', label: 'PID', align: 'right' },
-      { key: 'cpu', label: 'CPU', align: 'right' },
-      { key: 'ram', label: 'RAM', align: 'right' },
-      { key: 'read', label: 'Read', align: 'right' },
-      { key: 'write', label: 'Write', align: 'right' },
-    ],
-    rows: tree.rows.map(function (entry) {
-      var item = entry.process;
-      var indent = '';
-      for (var i = 0; i < entry.depth; i += 1) indent += TREE_INDENT;
-      return {
-        name: indent + shortName(item.name),
-        pid: whole(item.pid),
-        cpu: one(item.cpuPercent) + '%',
-        ram: bytes(item.workingSetBytes, true),
-        read: rate(item.diskReadBytesPerSec),
-        write: rate(item.diskWriteBytesPerSec),
-      };
-    }),
-    emptyText: 'No process data.',
+    type: 'text',
+    text: (state.paused ? 'Paused · ' : '') + 'Last sampled ' + clock(metrics.sampledAt),
+    variant: 'caption',
+    tone: 'muted',
   });
   return nodes;
+}
+
+/** Folds sections: fewer tabs per task, then fewer task groups. */
+function foldSections(limits) {
+  if (limits.tabs > 0) {
+    limits.tabs = Math.floor(limits.tabs / 2);
+    return true;
+  }
+  if (limits.tasks > 1) {
+    limits.tasks = Math.max(1, Math.floor(limits.tasks / 2));
+    return true;
+  }
+  return false;
+}
+
+/** Drops rows before sections: tab tables, the background table, then the machine table. */
+function trimRows(limits) {
+  if (limits.tabRows > 0) {
+    limits.tabRows = Math.floor(limits.tabRows / 2);
+    return true;
+  }
+  if (limits.backgroundRows > 0) {
+    limits.backgroundRows = Math.floor(limits.backgroundRows / 2);
+    return true;
+  }
+  if (limits.machineRows > 0) {
+    limits.machineRows = Math.floor(limits.machineRows / 2);
+    return true;
+  }
+  return false;
+}
+
+/** A one-line panel for the unlikely tree that still cannot fit the budget. */
+function minimalNodes(metrics) {
+  var nodes = headerNodes(metrics);
+  nodes.push({
+    type: 'text',
+    text: 'The resource tree is too large to show. Collapse some sections and try again.',
+    variant: 'caption',
+    tone: 'muted',
+  });
+  return nodes;
+}
+
+/**
+ * The panel tree for a live sample, measured against the host budget. Rows go
+ * first, then tabs and task groups; a tree that still does not fit falls back
+ * to the header, so the host never refuses the whole panel.
+ */
+function metricNodes(metrics) {
+  var model = workspaceModel();
+  var limits = {
+    tasks: MAX_TASK_GROUPS,
+    tabs: MAX_TABS_PER_TASK,
+    tabRows: MAX_TAB_ROWS,
+    backgroundRows: MAX_BACKGROUND_ROWS,
+    machineRows: state.settings.maxProcesses,
+  };
+  var tree = buildPanelTree(metrics, model, limits);
+  for (var guard = 0; guard < 40; guard += 1) {
+    var nodes = countNodes(tree);
+    var serialized = serialize(tree);
+    var size = serialized === null ? Infinity : utf8Bytes(serialized);
+    if (nodes <= MAX_UI_NODES && size <= MAX_UI_BYTES) return tree;
+    // Too many nodes: fold sections. Too many bytes: drop rows, then sections.
+    var changed;
+    if (nodes > MAX_UI_NODES) changed = foldSections(limits) || trimRows(limits);
+    else changed = trimRows(limits) || foldSections(limits);
+    if (!changed) break;
+    tree = buildPanelTree(metrics, model, limits);
+  }
+  return minimalNodes(metrics);
 }
 
 /** The value a sort key reads; disk means read plus write throughput. */
@@ -834,28 +1344,12 @@ function sortValue(item, key) {
 function sortedProcesses() {
   var snapshot = state.processes;
   var list = snapshot && Array.isArray(snapshot.processes) ? snapshot.processes.slice() : [];
-  var key = state.sortBy;
-  list.sort(function (left, right) {
-    var diff = sortValue(right, key) - sortValue(left, key);
-    // Memory breaks ties, so a column of zeros still has a stable, useful order.
-    return diff !== 0 ? diff : count(right.workingSetBytes) - count(left.workingSetBytes);
-  });
+  list.sort(compareRows);
   return list;
 }
 
-function processRows() {
-  return sortedProcesses()
-    .slice(0, state.settings.maxProcesses)
-    .map(function (item) {
-      return {
-        name: shortName(item.name),
-        pid: whole(item.pid),
-        cpu: one(item.cpuPercent) + '%',
-        ram: bytes(item.workingSetBytes, true),
-        read: rate(item.diskReadBytesPerSec),
-        write: rate(item.diskWriteBytesPerSec),
-      };
-    });
+function processRows(maxRows) {
+  return sortedProcesses().slice(0, Math.max(0, maxRows)).map(processTableRow);
 }
 
 function sortButtons() {
@@ -874,9 +1368,9 @@ function sortButtons() {
 }
 
 /** The sortable process table, or the reason there is none. */
-function processNodes() {
+function processNodes(maxRows) {
   var nodes = [];
-  var rows = processRows();
+  var rows = processRows(maxRows);
   nodes.push({
     type: 'text',
     text: 'Processes by ' + SORTS[state.sortBy].label,
@@ -902,14 +1396,7 @@ function processNodes() {
   }
   nodes.push({
     type: 'table',
-    columns: [
-      { key: 'name', label: 'Name' },
-      { key: 'pid', label: 'PID', align: 'right' },
-      { key: 'cpu', label: 'CPU', align: 'right' },
-      { key: 'ram', label: 'RAM', align: 'right' },
-      { key: 'read', label: 'Read', align: 'right' },
-      { key: 'write', label: 'Write', align: 'right' },
-    ],
+    columns: PROCESS_COLUMNS,
     rows: rows,
     emptyText: 'No process data.',
   });
@@ -949,34 +1436,6 @@ function actionNodes() {
   ];
 }
 
-/** The full panel for a live sample. */
-function metricNodes(metrics) {
-  var nodes = headerNodes(metrics).concat(actionNodes());
-  nodes.push({ type: 'divider' });
-  nodes.push(cpuMeter(metrics));
-  nodes.push(cpuSparkline());
-  nodes.push(memoryMeter(metrics));
-  nodes.push(memorySparkline());
-  var disk = diskSpaceIndicator(metrics);
-  if (disk) nodes.push(disk);
-  nodes = nodes.concat(diskIoNodes());
-  // The Nest section: the app's own processes plus the tree of everything
-  // Nest launched. It renders even before the first machine sample.
-  nodes = nodes.concat(nestTreeNodes());
-  if (state.settings.showProcesses) {
-    nodes.push({ type: 'divider' });
-    nodes = nodes.concat(processNodes());
-  }
-  nodes.push({ type: 'divider' });
-  nodes.push({
-    type: 'text',
-    text: (state.paused ? 'Paused · ' : '') + 'Last sampled ' + clock(metrics.sampledAt),
-    variant: 'caption',
-    tone: 'muted',
-  });
-  return nodes;
-}
-
 /** The panel before the first sample, on error, or while paused with no data. */
 function placeholderNodes() {
   var nodes = [
@@ -995,16 +1454,33 @@ function errorNodes(message) {
   return nodes.concat(actionNodes());
 }
 
+/** Sends a panel tree only when its signature differs from the last one sent. */
+function setPanel(nest, nodes) {
+  var key = serialize(nodes);
+  if (key !== null && state.panelSignatures[PANEL_ID] === key) return;
+  if (key !== null) state.panelSignatures[PANEL_ID] = key;
+  nest.panels.set(PANEL_ID, nodes);
+}
+
 function render(nest) {
   // A hidden panel keeps its last tree: the status bar still gets the numbers,
   // but nothing is sent for a tab nobody looks at.
   if (state.visible && state.windowVisible) {
-    if (state.metrics) {
-      nest.panels.set(PANEL_ID, metricNodes(state.metrics));
+    if (!workspaceApi(nest)) {
+      // An older host has no sessions to group: say so instead of sending a tree
+      // that would only repeat the machine numbers.
+      setPanel(
+        nest,
+        errorNodes(
+          'This Nest version cannot group sessions. Update Nest to see resources by project, task and tab.',
+        ),
+      );
+    } else if (state.metrics) {
+      setPanel(nest, metricNodes(state.metrics));
     } else if (state.metricsError) {
-      nest.panels.set(PANEL_ID, errorNodes(state.metricsError));
+      setPanel(nest, errorNodes(state.metricsError));
     } else {
-      nest.panels.set(PANEL_ID, placeholderNodes());
+      setPanel(nest, placeholderNodes());
     }
   }
   renderStatusBar(nest);
@@ -1043,9 +1519,17 @@ function tooltip(metrics) {
   return parts.join(' · ');
 }
 
+/** Sends the status bar item only when its text, tooltip or tone changed. */
+function setStatusBar(nest, item) {
+  var key = serialize(item);
+  if (key !== null && state.statusSignature === key) return;
+  if (key !== null) state.statusSignature = key;
+  nest.statusBar.set(item);
+}
+
 function renderStatusBar(nest) {
   if (!state.metrics) {
-    nest.statusBar.set({
+    setStatusBar(nest, {
       id: STATUS_ID,
       text: state.paused ? 'Monitor paused' : 'CPU — · RAM —',
       tooltip: 'Click to open Resources panel',
@@ -1055,7 +1539,7 @@ function renderStatusBar(nest) {
     return;
   }
   var summary = statusHint();
-  nest.statusBar.set({
+  setStatusBar(nest, {
     id: STATUS_ID,
     text: summary.text,
     tooltip: tooltip(state.metrics),
@@ -1098,6 +1582,14 @@ function sortBy(nest, args) {
   render(nest);
 }
 
+/** Flips one section; the host is stateless and the next tree carries `open`. */
+function toggleSection(nest, args) {
+  var sectionId = args && typeof args.section === 'string' ? args.section : '';
+  if (!sectionId || sectionId.length > 80 || !knownSection(sectionId)) return;
+  state.sections.set(sectionId, !sectionOpen(sectionId));
+  render(nest);
+}
+
 /* --------------------------------- activate -------------------------------- */
 
 module.exports = {
@@ -1110,6 +1602,9 @@ module.exports = {
     });
     nest.commands.register('system-monitor.sort', function (args) {
       sortBy(nest, args);
+    });
+    nest.commands.register('system-monitor.toggle-section', function (args) {
+      toggleSection(nest, args);
     });
 
     // Polling follows the panel. A host without the visibility API is an older
