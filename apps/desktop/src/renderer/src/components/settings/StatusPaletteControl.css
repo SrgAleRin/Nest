@@ -10,13 +10,24 @@
   gap: 6px;
 }
 
-.status-color-input {
+input[type='color'].status-color-input {
   width: 26px;
   height: 22px;
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 4px;
-  background: none;
+  background: var(--surface-input);
+  cursor: pointer;
+  appearance: none;
+}
+
+input[type='color'].status-color-input::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+
+input[type='color'].status-color-input::-webkit-color-swatch {
+  border: 0;
+  border-radius: 3px;
 }
 
 .status-color-label {
