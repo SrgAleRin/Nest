@@ -12,7 +12,12 @@ import {
   DEFAULT_DIFF_APPEARANCE,
   DEFAULT_UI_ACCENT,
   DEFAULT_UI_FONT_SIZE,
+  STATUS_COLOR_SLOTS,
+  STATUS_COLOR_TOKENS,
   type DiffAppearance,
+  type StatusColorSlot,
+  type StatusPalette,
+  type StatusPalettePreset,
   type TerminalColorOverrides,
   type TerminalPreferences,
   type TerminalTheme,
@@ -924,6 +929,200 @@ export function resolveUiTheme(
   return { base: uiTheme, tokens: {}, terminal: undefined, resolvedThemeId: null };
 }
 
+/** The palette tokens of the base schemes; mirrors the three base blocks of `styles.css`. */
+export type StatusBaseToken = '--blue' | '--green' | '--amber' | '--red' | '--teal' | '--purple';
+
+export const BASE_SCHEME_PALETTE: Readonly<
+  Record<ThemeBase, Readonly<Record<StatusBaseToken, string>>>
+> = {
+  dark: {
+    '--blue': '#7aa2f7',
+    '--green': '#9ece6a',
+    '--amber': '#e0af68',
+    '--red': '#f7768e',
+    '--teal': '#73cfc3',
+    '--purple': '#bb9af7',
+  },
+  dim: {
+    '--blue': '#7aa2f7',
+    '--green': '#9ece6a',
+    '--amber': '#e0af68',
+    '--red': '#f7768e',
+    '--teal': '#73cfc3',
+    '--purple': '#bb9af7',
+  },
+  light: {
+    '--blue': '#0969da',
+    '--green': '#1a7f37',
+    '--amber': '#9a6700',
+    '--red': '#cf222e',
+    '--teal': '#08766e',
+    '--purple': '#8250df',
+  },
+};
+
+/** The base token each slot takes in the `theme` and `classic` presets. */
+export const STATUS_SLOT_BASE_TOKEN: Readonly<Record<StatusColorSlot, StatusBaseToken>> = {
+  running: '--blue',
+  ready: '--green',
+  waiting: '--amber',
+  failed: '--red',
+  idle: '--teal',
+  gitAdded: '--green',
+  gitModified: '--amber',
+  gitDeleted: '--red',
+  gitConflict: '--red',
+  gitRenamed: '--purple',
+  gitUntracked: '--blue',
+  gitBehind: '--blue',
+};
+
+/** Hue, in degrees, each derived slot takes in the `accent` preset. */
+const ACCENT_PRESET_HUES: Readonly<Partial<Record<StatusColorSlot, number>>> = {
+  ready: 115,
+  waiting: 40,
+  failed: 350,
+  idle: 175,
+  gitAdded: 115,
+  gitModified: 40,
+  gitDeleted: 350,
+  gitConflict: 5,
+  gitRenamed: 265,
+};
+
+export interface StatusPaletteInput {
+  preset: StatusPalettePreset;
+  colors: Partial<Record<StatusColorSlot, string>>;
+  /** The effective accent: an explicit accent when one is set, otherwise the theme or base blue. */
+  accent: string;
+  base: ThemeBase;
+  /** The theme tokens layered over the base scheme. */
+  tokens: Partial<Record<ThemeTokenKey, string>>;
+}
+
+/** Every slot as a lowercase `#rrggbb`. Pure. */
+export function resolveStatusPalette(input: StatusPaletteInput): Record<StatusColorSlot, string> {
+  const accent = input.accent.trim().toLowerCase();
+  const palette = {} as Record<StatusColorSlot, string>;
+  for (const slot of STATUS_COLOR_SLOTS) {
+    const override = input.colors[slot]?.trim().toLowerCase();
+    palette[slot] = override || presetColor(slot, input, accent);
+  }
+  return palette;
+}
+
+/** The colour the accent preset derives its hues from: six-digit hex, else the base blue. */
+function derivableAccent(accent: string, base: ThemeBase): string {
+  return /^#[0-9a-f]{6}$/.test(accent) ? accent : BASE_SCHEME_PALETTE[base]['--blue'];
+}
+
+/** The colour one slot takes from the preset, before overrides are applied. */
+function presetColor(slot: StatusColorSlot, input: StatusPaletteInput, accent: string): string {
+  const base = BASE_SCHEME_PALETTE[input.base];
+  const token = STATUS_SLOT_BASE_TOKEN[slot];
+  const baseColor = base[token];
+
+  if (input.preset === 'classic') return baseColor;
+
+  if (input.preset === 'theme') {
+    if (token === '--blue') return accent;
+    const themed = input.tokens[token];
+    return themed ? themed.trim().toLowerCase() : baseColor;
+  }
+
+  if (token === '--blue') return accent;
+
+  const { s, l } = hexToHsl(derivableAccent(accent, input.base));
+  const light = input.base === 'light';
+  const saturation = clamp(s, 0.4, light ? 0.75 : 0.8);
+  const lightness = light ? clamp(l, 0.25, 0.36) : clamp(l, 0.58, 0.78);
+  return hslToHex(ACCENT_PRESET_HUES[slot] ?? 0, saturation, lightness);
+}
+
+/** The palette one appearance resolves to; `computeAppearanceStylePlan` uses it. */
+export function resolveAppearanceStatusPalette(
+  appearance: Pick<AppearanceInput, 'uiTheme' | 'uiThemeId' | 'uiAccent' | 'statusPalette'>,
+  activeThemes: readonly ResolvedExtensionTheme[] = [],
+): Record<StatusColorSlot, string> {
+  const resolved = resolveUiTheme(appearance.uiTheme, appearance.uiThemeId, activeThemes);
+  const accent =
+    appearance.uiAccent.toLowerCase() === DEFAULT_UI_ACCENT.toLowerCase()
+      ? (resolved.tokens['--blue'] ?? BASE_SCHEME_PALETTE[resolved.base]['--blue'])
+      : appearance.uiAccent.toLowerCase();
+  return resolveStatusPalette({
+    preset: appearance.statusPalette?.preset ?? 'accent',
+    colors: appearance.statusPalette?.colors ?? {},
+    accent,
+    base: resolved.base,
+    tokens: resolved.tokens,
+  });
+}
+
+/** Keeps a value inside the band a readable status colour lives in. */
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+/** Converts a six-digit hex colour to hue (degrees), saturation and lightness (0..1). */
+function hexToHsl(hex: string): { h: number; s: number; l: number } {
+  const value = hex.replace('#', '');
+  const r = parseInt(value.slice(0, 2), 16) / 255;
+  const g = parseInt(value.slice(2, 4), 16) / 255;
+  const b = parseInt(value.slice(4, 6), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  const l = (max + min) / 2;
+  if (delta === 0) return { h: 0, s: 0, l };
+
+  const s = delta / (1 - Math.abs(2 * l - 1));
+  let h: number;
+  if (max === r) h = ((g - b) / delta) % 6;
+  else if (max === g) h = (b - r) / delta + 2;
+  else h = (r - g) / delta + 4;
+  h *= 60;
+  if (h < 0) h += 360;
+  return { h, s, l };
+}
+
+/** Converts hue (degrees), saturation and lightness (0..1) to lowercase `#rrggbb`. */
+function hslToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 360) + 360) % 360;
+  const chroma = (1 - Math.abs(2 * l - 1)) * s;
+  const x = chroma * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = l - chroma / 2;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (hue < 60) {
+    r = chroma;
+    g = x;
+  } else if (hue < 120) {
+    r = x;
+    g = chroma;
+  } else if (hue < 180) {
+    g = chroma;
+    b = x;
+  } else if (hue < 240) {
+    g = x;
+    b = chroma;
+  } else if (hue < 300) {
+    r = x;
+    b = chroma;
+  } else {
+    r = chroma;
+    b = x;
+  }
+  return `#${hexChannel(r + m)}${hexChannel(g + m)}${hexChannel(b + m)}`;
+}
+
+/** One 0..1 channel as two lowercase hex digits. */
+function hexChannel(value: number): string {
+  return clamp(Math.round(value * 255), 0, 255)
+    .toString(16)
+    .padStart(2, '0');
+}
+
 export interface AppearanceInput {
   uiTheme: UiTheme;
   uiThemeId?: string | null;
@@ -933,6 +1132,8 @@ export interface AppearanceInput {
   uiFontFamily: string;
   uiAccent: string;
   diffAppearance?: DiffAppearance;
+  /** Status and git label colours; omitted resolves the default accent preset. */
+  statusPalette?: StatusPalette;
 }
 
 export interface AppearanceStylePlan {
@@ -998,6 +1199,14 @@ export function computeAppearanceStylePlan(
     } else {
       removeProperties.push(key);
     }
+  }
+
+  // The status palette is always resolved and written; its twelve tokens stay
+  // out of `ALLOWED_THEME_TOKENS`, so no theme file and no `removeProperties`
+  // entry can touch them.
+  const statusPalette = resolveAppearanceStatusPalette(appearance, activeThemes);
+  for (const slot of STATUS_COLOR_SLOTS) {
+    setProperties[STATUS_COLOR_TOKENS[slot]] = statusPalette[slot];
   }
 
   return {

@@ -7,10 +7,12 @@ import {
   type ResolvedExtensionTheme,
 } from './extensions.js';
 import {
+  BASE_SCHEME_PALETTE,
   BUILTIN_CATALOG_THEMES,
   BUILTIN_TERMINAL_SCHEMES,
   BUILTIN_TERMINAL_THEMES,
   BUILTIN_WINDOW_BACKGROUNDS,
+  STATUS_SLOT_BASE_TOKEN,
   TERMINAL_ANSI_COLOR_KEYS,
   applyTerminalColorOverrides,
   computeAppearanceStylePlan,
@@ -19,7 +21,12 @@ import {
   resolveTerminalPalette,
   resolveUiTheme,
 } from './themes.js';
-import { DEFAULT_UI_ACCENT, UI_ACCENT_PRESETS, type TerminalPreferences } from './schemas.js';
+import {
+  DEFAULT_UI_ACCENT,
+  STATUS_COLOR_SLOTS,
+  STATUS_COLOR_TOKENS,
+  type TerminalPreferences,
+} from './schemas.js';
 
 function extension(overrides: Partial<ExtensionRecord> = {}): ExtensionRecord {
   return {
@@ -402,37 +409,6 @@ describe('computeAppearanceStylePlan', () => {
     expect(plan.removeProperties).toContain('--panel');
   });
 
-  it('keeps the running status colour out of the accent and out of theme files', () => {
-    // `--blue` is the accent token: Settings > Appearance writes it, so a
-    // status painted with it follows the accent and can match the selection it
-    // sits next to. `--status-running` is not a theme token, so neither a theme
-    // file nor an explicit accent can write it.
-    expect(ALLOWED_THEME_TOKENS).not.toContain('--status-running');
-    expect(
-      ThemeFileSchema.safeParse({
-        schemaVersion: 1,
-        base: 'dark',
-        tokens: { '--status-running': '#7aa2f7' },
-      }).success,
-    ).toBe(false);
-
-    for (const preset of UI_ACCENT_PRESETS) {
-      const plan = computeAppearanceStylePlan(
-        {
-          uiTheme: 'dark',
-          uiThemeId: 'acme-themes/acme-dark',
-          uiDensity: 1,
-          uiFontFamily: '',
-          uiAccent: preset.value,
-        },
-        [acmeTheme],
-      );
-
-      expect(plan.setProperties).not.toHaveProperty('--status-running');
-      expect(plan.removeProperties).not.toContain('--status-running');
-    }
-  });
-
   it('drops the blue when the theme has none and the accent is the default', () => {
     const plan = computeAppearanceStylePlan({
       uiTheme: 'light',
@@ -455,6 +431,58 @@ describe('computeAppearanceStylePlan', () => {
     });
     expect(bare.removeProperties).toContain('--blue');
     expect(bare.removeProperties).toContain('--sans');
+  });
+
+  it('writes all twelve status tokens and never clears them', () => {
+    const plan = computeAppearanceStylePlan(
+      {
+        uiTheme: 'dim',
+        uiThemeId: 'acme-themes/acme-dark',
+        uiDensity: 1,
+        uiFontFamily: '',
+        uiAccent: DEFAULT_UI_ACCENT,
+      },
+      [acmeTheme],
+    );
+
+    for (const slot of STATUS_COLOR_SLOTS) {
+      const token = STATUS_COLOR_TOKENS[slot];
+      expect(plan.setProperties[token], slot).toMatch(/^#[0-9a-f]{6}$/);
+      expect(plan.removeProperties, slot).not.toContain(token);
+    }
+  });
+
+  it('keeps every status colour out of the accent and out of theme files', () => {
+    for (const slot of STATUS_COLOR_SLOTS) {
+      const token = STATUS_COLOR_TOKENS[slot];
+      expect(ALLOWED_THEME_TOKENS as readonly string[], token).not.toContain(token);
+      expect(
+        () =>
+          ThemeFileSchema.parse({
+            schemaVersion: 1,
+            base: 'dark',
+            tokens: { [token]: '#123456' },
+          }),
+        token,
+      ).toThrow();
+    }
+
+    // An explicit accent writes `--blue` only: the classic preset ignores it,
+    // so no status token follows the accent.
+    const plan = computeAppearanceStylePlan({
+      uiTheme: 'dark',
+      uiThemeId: null,
+      uiDensity: 1,
+      uiFontFamily: '',
+      uiAccent: '#E0AF68',
+      statusPalette: { preset: 'classic', colors: {} },
+    });
+    expect(plan.setProperties['--blue']).toBe('#e0af68');
+    for (const slot of STATUS_COLOR_SLOTS) {
+      expect(plan.setProperties[STATUS_COLOR_TOKENS[slot]], slot).toBe(
+        BASE_SCHEME_PALETTE.dark[STATUS_SLOT_BASE_TOKEN[slot]],
+      );
+    }
   });
 
   it('writes the interface font size and its scale at the default', () => {

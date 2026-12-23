@@ -99,6 +99,7 @@ describe('settings service', () => {
       uiTheme: 'dark',
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
+      statusPalette: DEFAULT_SETTINGS.statusPalette,
     });
 
     second.db.prepare('UPDATE settings SET value = ? WHERE key = ?').run('{not json', 'app');
@@ -130,6 +131,7 @@ describe('settings service', () => {
       uiTheme: 'dark',
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
+      statusPalette: DEFAULT_SETTINGS.statusPalette,
     });
     db.close();
   });
@@ -186,6 +188,58 @@ describe('settings service', () => {
 
     // The schema still rejects a density outside the range on the way in.
     expect(() => settings.update({ uiDensity: 2 })).toThrow();
+    db.close();
+  });
+
+  it('defaults, persists and lowercases the status palette', () => {
+    const { db, settings } = openSettings('status-palette.db');
+
+    // Rows written before the field existed load the default palette.
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run(
+      'app',
+      JSON.stringify({ disabledHarnesses: [], customCommand: 'agent' }),
+    );
+    expect(settings.get().statusPalette).toEqual({ preset: 'accent', colors: {} });
+
+    const updated = settings.update({
+      statusPalette: {
+        preset: 'theme',
+        colors: { running: '#AABBCC', gitConflict: '#FF00AA' },
+      },
+    });
+    expect(updated.statusPalette).toEqual({
+      preset: 'theme',
+      colors: { running: '#aabbcc', gitConflict: '#ff00aa' },
+    });
+    expect(settings.get().statusPalette).toEqual(updated.statusPalette);
+
+    // An unrelated patch keeps the palette as it is.
+    expect(settings.update({ customCommand: 'other' }).statusPalette).toEqual({
+      preset: 'theme',
+      colors: { running: '#aabbcc', gitConflict: '#ff00aa' },
+    });
+    db.close();
+  });
+
+  it('isolates the status palette in a returned clone', () => {
+    const { db, settings } = openSettings('status-palette-clone.db');
+    settings.update({
+      statusPalette: { preset: 'classic', colors: { failed: '#123456' } },
+    });
+
+    const first = settings.get();
+    first.statusPalette.preset = 'accent';
+    first.statusPalette.colors.failed = '#ffffff';
+    first.statusPalette.colors.running = '#000000';
+
+    const second = settings.get();
+    expect(second.statusPalette).toEqual({
+      preset: 'classic',
+      colors: { failed: '#123456' },
+    });
+    expect(second.statusPalette.colors).not.toBe(first.statusPalette.colors);
+    // The defaults are isolated too, so a caller cannot corrupt them.
+    expect(DEFAULT_SETTINGS.statusPalette).toEqual({ preset: 'accent', colors: {} });
     db.close();
   });
 

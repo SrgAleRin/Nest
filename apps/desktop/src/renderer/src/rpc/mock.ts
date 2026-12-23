@@ -1,7 +1,9 @@
 import {
   DEFAULT_DIFF_APPEARANCE,
+  DEFAULT_STATUS_PALETTE,
   DEFAULT_TERMINAL_PREFERENCES,
   DiffAppearanceSchema,
+  StatusPaletteSchema,
   DEFAULT_UI_ACCENT,
   DEFAULT_UI_FONT_SIZE,
   DEFAULT_UPDATE_FEED_URL,
@@ -335,6 +337,7 @@ export function createMockClient(): NestClient {
     uiThemeId: null,
     uiFontFamily: '',
     uiAccent: DEFAULT_UI_ACCENT,
+    statusPalette: DEFAULT_STATUS_PALETTE,
   };
 
   // Extensions are data-only packages installed by the main process. A browser
@@ -1506,6 +1509,10 @@ export function createMockClient(): NestClient {
               : settings.uiFontFamily,
           uiAccent:
             typeof params.uiAccent === 'string' ? params.uiAccent.toLowerCase() : settings.uiAccent,
+          statusPalette:
+            params.statusPalette === undefined
+              ? settings.statusPalette
+              : StatusPaletteSchema.parse(params.statusPalette),
         };
         return settings;
       }

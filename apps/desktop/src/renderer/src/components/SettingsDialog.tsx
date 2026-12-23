@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   DEFAULT_DIFF_APPEARANCE,
+  DEFAULT_STATUS_PALETTE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   DEFAULT_UI_FONT_SIZE,
@@ -225,6 +226,7 @@ export function SettingsDialog({
       uiThemeId,
       uiFontFamily,
       uiAccent,
+      statusPalette: DEFAULT_STATUS_PALETTE,
     }),
     [
       disabled,

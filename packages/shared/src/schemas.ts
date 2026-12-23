@@ -262,6 +262,74 @@ export const UI_ACCENT_PRESETS: ReadonlyArray<{ value: string; label: string }> 
   { value: '#f7768e', label: 'Rose' },
 ];
 
+/** How the twelve status slots pick their colours; see `resolveStatusPalette`. */
+export const STATUS_PALETTE_PRESETS = ['accent', 'theme', 'classic'] as const;
+export const StatusPalettePresetSchema = z.enum(STATUS_PALETTE_PRESETS);
+export type StatusPalettePreset = z.infer<typeof StatusPalettePresetSchema>;
+
+/** Every session traffic-light and git label colour the status palette drives. */
+export const STATUS_COLOR_SLOTS = [
+  'running',
+  'ready',
+  'waiting',
+  'failed',
+  'idle',
+  'gitAdded',
+  'gitModified',
+  'gitDeleted',
+  'gitConflict',
+  'gitRenamed',
+  'gitUntracked',
+  'gitBehind',
+] as const;
+export type StatusColorSlot = (typeof STATUS_COLOR_SLOTS)[number];
+
+/** The CSS custom property one slot is written to. */
+export const STATUS_COLOR_TOKENS: Readonly<Record<StatusColorSlot, string>> = {
+  running: '--status-running',
+  ready: '--status-ready',
+  waiting: '--status-waiting',
+  failed: '--status-failed',
+  idle: '--status-idle',
+  gitAdded: '--git-added',
+  gitModified: '--git-modified',
+  gitDeleted: '--git-deleted',
+  gitConflict: '--git-conflict',
+  gitRenamed: '--git-renamed',
+  gitUntracked: '--git-untracked',
+  gitBehind: '--git-behind',
+};
+
+/** One status colour: six-digit hex, so a slot always parses without guessing. */
+const STATUS_COLOR_HEX = /^#[0-9a-fA-F]{6}$/;
+const StatusColorHexSchema = z.string().regex(STATUS_COLOR_HEX);
+
+/** Per-slot overrides layered over the preset a palette resolves to. */
+export const StatusPaletteColorsSchema = z
+  .object({
+    running: StatusColorHexSchema.optional(),
+    ready: StatusColorHexSchema.optional(),
+    waiting: StatusColorHexSchema.optional(),
+    failed: StatusColorHexSchema.optional(),
+    idle: StatusColorHexSchema.optional(),
+    gitAdded: StatusColorHexSchema.optional(),
+    gitModified: StatusColorHexSchema.optional(),
+    gitDeleted: StatusColorHexSchema.optional(),
+    gitConflict: StatusColorHexSchema.optional(),
+    gitRenamed: StatusColorHexSchema.optional(),
+    gitUntracked: StatusColorHexSchema.optional(),
+    gitBehind: StatusColorHexSchema.optional(),
+  })
+  .default({});
+
+export const StatusPaletteSchema = z.object({
+  preset: StatusPalettePresetSchema.default('accent'),
+  colors: StatusPaletteColorsSchema.default({}),
+});
+export type StatusPalette = z.infer<typeof StatusPaletteSchema>;
+
+export const DEFAULT_STATUS_PALETTE: StatusPalette = { preset: 'accent', colors: {} };
+
 export const TerminalCursorStyleSchema = z.enum(['block', 'underline', 'bar']);
 export type TerminalCursorStyle = z.infer<typeof TerminalCursorStyleSchema>;
 
@@ -417,7 +485,11 @@ function normalizeFontFamilyToken(token: string): string | null {
  * to it; an empty label falls back to the command in the pickers.
  */
 export const CustomShellSchema = z.object({
-  id: z.string().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+  id: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
   label: z.string().max(80).default(''),
   command: z.string().max(2000).default(''),
   args: z.string().max(2000).default(''),
@@ -473,6 +545,8 @@ export const AppSettingsSchema = z.object({
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/)
     .default(DEFAULT_UI_ACCENT),
+  /** Status and git label colours: a preset plus per-slot overrides. */
+  statusPalette: StatusPaletteSchema.default(DEFAULT_STATUS_PALETTE),
 });
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
 
@@ -498,6 +572,7 @@ export const AppSettingsPatchSchema = z.object({
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/)
     .optional(),
+  statusPalette: StatusPaletteSchema.optional(),
 });
 export type AppSettingsPatch = z.infer<typeof AppSettingsPatchSchema>;
 

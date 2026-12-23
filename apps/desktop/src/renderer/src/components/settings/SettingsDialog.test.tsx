@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReactNode } from 'react';
 import {
   DEFAULT_DIFF_APPEARANCE,
+  DEFAULT_STATUS_PALETTE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   isSafeColor,
@@ -68,6 +69,7 @@ function settings(overrides: Partial<AppSettings> = {}): AppSettings {
     uiThemeId: null,
     uiFontFamily: '',
     uiAccent: DEFAULT_UI_ACCENT,
+    statusPalette: DEFAULT_STATUS_PALETTE,
     ...overrides,
   };
 }

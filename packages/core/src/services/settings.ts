@@ -3,16 +3,20 @@ import type {
   AppSettings,
   AppSettingsPatch,
   CustomShell,
+  StatusColorSlot,
+  StatusPalette,
   TerminalColorOverrides,
 } from '@nest/shared';
 import {
   AppSettingsSchema,
   DEFAULT_DIFF_APPEARANCE,
+  DEFAULT_STATUS_PALETTE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
   DEFAULT_UI_FONT_SIZE,
   isSafeColor,
   normalizeTerminalFontFamily,
+  STATUS_COLOR_SLOTS,
   UI_DENSITY_MAX,
   UI_DENSITY_MIN,
   UI_FONT_SIZE_MAX,
@@ -40,6 +44,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   uiTheme: 'dark',
   uiFontFamily: '',
   uiAccent: DEFAULT_UI_ACCENT,
+  statusPalette: DEFAULT_STATUS_PALETTE,
 };
 
 /**
@@ -187,6 +192,10 @@ function cloneSettings(settings: AppSettings): AppSettings {
       ...(colorOverrides ? { colorOverrides: { ...colorOverrides } } : {}),
     },
     diffAppearance: { ...settings.diffAppearance },
+    statusPalette: {
+      preset: settings.statusPalette.preset,
+      colors: { ...settings.statusPalette.colors },
+    },
   };
 }
 
@@ -198,6 +207,10 @@ function cloneDefaults(): AppSettings {
     customShells: [],
     terminal: { ...DEFAULT_SETTINGS.terminal },
     diffAppearance: { ...DEFAULT_SETTINGS.diffAppearance },
+    statusPalette: {
+      preset: DEFAULT_SETTINGS.statusPalette.preset,
+      colors: { ...DEFAULT_SETTINGS.statusPalette.colors },
+    },
   };
 }
 
@@ -296,7 +309,20 @@ function normalize(settings: AppSettings): AppSettings {
     ...(uiThemeId ? { uiThemeId } : {}),
     uiFontFamily: settings.uiFontFamily.trim(),
     uiAccent: settings.uiAccent.toLowerCase(),
+    statusPalette: normalizeStatusPalette(settings.statusPalette),
   };
+}
+
+/** Keeps the preset and lowercases every slot override that was set. */
+function normalizeStatusPalette(palette: StatusPalette): StatusPalette {
+  const colors: Partial<Record<StatusColorSlot, string>> = {};
+  for (const slot of STATUS_COLOR_SLOTS) {
+    const raw = palette.colors[slot];
+    if (typeof raw !== 'string') continue;
+    const value = raw.trim().toLowerCase();
+    if (value) colors[slot] = value;
+  }
+  return { preset: palette.preset, colors };
 }
 
 /**
