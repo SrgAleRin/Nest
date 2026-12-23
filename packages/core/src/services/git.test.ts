@@ -437,9 +437,20 @@ describe('merge', () => {
     expect(result.operation).toBe('merge');
     expect(result.status.files.some((file) => file.conflict)).toBe(true);
 
+    const stillMarked = await core!.git.operationStatus(box.taskId);
+    expect(stillMarked.conflicts).toEqual(['base.txt']);
+    expect(stillMarked.resolved).toEqual([]);
+
+    writeFileSync(path.join(box.repo, 'base.txt'), 'resolved by hand\n', 'utf8');
+    const cleared = await core!.git.operationStatus(box.taskId);
+    expect(cleared.conflicts).toEqual(['base.txt']);
+    expect(cleared.resolved).toEqual(['base.txt']);
+
     await core!.git.operationAbort(box.taskId);
     expect(headOf(box.repo)).toBe(before);
-    expect((await core!.git.operationStatus(box.taskId)).operation).toBeNull();
+    const aborted = await core!.git.operationStatus(box.taskId);
+    expect(aborted.operation).toBeNull();
+    expect(aborted.resolved).toEqual([]);
   });
 
   it('refuses a dirty worktree, the same branch and a detached HEAD', async () => {
@@ -1109,5 +1120,53 @@ describe('base resolution spawn budget', () => {
     // The checkout sits on the trunk, so its base is the remote mirror.
     expect(summary.base).toBe('origin/main');
     expect(originHeadReads()).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('conflicted status rows', () => {
+  it('keeps all counters empty and probes conflict markers only with counts', async () => {
+    const box = await sandbox('conflict-status');
+    git(['checkout', '-b', 'feature'], box.repo);
+    writeFileSync(path.join(box.repo, 'base.txt'), 'feature side\n', 'utf8');
+    commit(box.repo, 'feature edit');
+    git(['checkout', 'main'], box.repo);
+    writeFileSync(path.join(box.repo, 'base.txt'), 'main side\n', 'utf8');
+    commit(box.repo, 'main edit');
+
+    const merged = await core!.git.merge(box.taskId, 'feature');
+    expect(merged.conflicted).toBe(true);
+
+    const status = await core!.git.statusWithCounts(box.taskId);
+    const row = status.files.find((file) => file.path === 'base.txt');
+    expect(row).toMatchObject({
+      path: 'base.txt',
+      conflict: true,
+      additions: null,
+      deletions: null,
+      stagedAdditions: null,
+      stagedDeletions: null,
+      unstagedAdditions: null,
+      unstagedDeletions: null,
+      conflictMarkersCleared: false,
+    });
+    expect(row?.conflictBlocks).toBeGreaterThan(0);
+
+    // The cheap status never reads the disk or fills the probe fields.
+    const cheap = await core!.git.status(box.taskId);
+    const cheapRow = cheap.files.find((file) => file.path === 'base.txt');
+    expect(cheapRow).toBeDefined();
+    expect(cheapRow?.conflictBlocks).toBeUndefined();
+    expect(cheapRow?.conflictMarkersCleared).toBeUndefined();
+
+    writeFileSync(path.join(box.repo, 'base.txt'), 'resolved by hand\n', 'utf8');
+    const cleared = await core!.git.statusWithCounts(box.taskId);
+    const clearedRow = cleared.files.find((file) => file.path === 'base.txt');
+    expect(clearedRow).toMatchObject({
+      conflict: true,
+      additions: null,
+      deletions: null,
+      conflictBlocks: 0,
+      conflictMarkersCleared: true,
+    });
   });
 });

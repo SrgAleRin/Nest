@@ -45,6 +45,13 @@ export function parseNumstat(raw: string): Numstat {
     }
     if (!filePath) continue;
 
+    // An unmerged path can appear more than once in one diff (an index record
+    // plus a worktree record), and neither number describes it honestly. A
+    // duplicate marks the counters unknown instead of overwriting them.
+    if (stats.has(filePath)) {
+      stats.set(filePath, { additions: null, deletions: null });
+      continue;
+    }
     stats.set(filePath, {
       additions: added === '-' ? null : Number(added),
       deletions: deleted === '-' ? null : Number(deleted),
@@ -64,12 +71,20 @@ function addCounts(left: number | null, right: number | null): number | null {
   return left + right;
 }
 
+function isUnknown(entry: NumstatEntry): boolean {
+  return entry.additions === null && entry.deletions === null;
+}
+
 /** Adds stats for the same file (the aggregate view, or a merged fallback). */
 export function mergeNumstat(target: Numstat, source: Numstat): void {
   for (const [filePath, entry] of source) {
     const existing = target.get(filePath);
     if (!existing) {
       target.set(filePath, { ...entry });
+      continue;
+    }
+    if (isUnknown(existing) || isUnknown(entry)) {
+      target.set(filePath, { additions: null, deletions: null });
       continue;
     }
     target.set(filePath, {

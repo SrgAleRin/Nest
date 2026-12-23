@@ -43,6 +43,7 @@ import {
   type GraphFocus,
   type HistoryDiffTarget,
 } from './state/centerTabs';
+import { conflictDrafts } from './state/conflictDrafts';
 import { diffCache } from './state/diffCache';
 import { diffDrafts } from './state/diffDrafts';
 import { filesViewActions } from './state/filesView';
@@ -875,6 +876,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
                 drafts: diffDrafts,
                 diffCache,
                 rightPanel: rightPanelActions,
+                conflicts: conflictDrafts,
               },
               taskId,
             );

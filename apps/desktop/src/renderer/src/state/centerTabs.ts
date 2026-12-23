@@ -416,6 +416,7 @@ export function forgetTaskViews(
     drafts?: { clearTask(taskId: string): void };
     diffCache?: { clearTask(taskId: string): void };
     rightPanel?: { forgetTask(taskId: string): void };
+    conflicts?: { forgetTask(taskId: string): void };
   },
   taskId: string,
 ): void {
@@ -427,6 +428,7 @@ export function forgetTaskViews(
   targets.drafts?.clearTask(taskId);
   targets.diffCache?.clearTask(taskId);
   targets.rightPanel?.forgetTask(taskId);
+  targets.conflicts?.forgetTask(taskId);
 }
 
 /** Drops a task's center state; the next visit starts from the default. */

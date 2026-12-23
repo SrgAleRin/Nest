@@ -45,6 +45,14 @@ export const GitFileSchema = z.object({
   /** Lines added/deleted of the worktree side (index → worktree). */
   unstagedAdditions: z.number().int().nonnegative().nullable(),
   unstagedDeletions: z.number().int().nonnegative().nullable(),
+  /**
+   * Conflict blocks left in the working file. Only filled for a conflict row
+   * by `statusWithCounts`; null when the file was not probed (symlink, binary,
+   * oversized, unreadable or beyond the probe limit).
+   */
+  conflictBlocks: z.number().int().nonnegative().nullable().optional(),
+  /** True when the working file has no conflict marker at all. */
+  conflictMarkersCleared: z.boolean().nullable().optional(),
 });
 export type GitFile = z.infer<typeof GitFileSchema>;
 
@@ -98,6 +106,8 @@ export const GitOperationStateSchema = z.object({
   operation: GitOperationSchema.nullable(),
   /** Repository-relative paths whose index entries are still unmerged. */
   conflicts: z.array(z.string()),
+  /** Unmerged paths whose working file has no conflict marker left. */
+  resolved: z.array(z.string()),
 });
 export type GitOperationState = z.infer<typeof GitOperationStateSchema>;
 

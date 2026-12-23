@@ -2712,9 +2712,9 @@ export function createMockClient(): NestClient {
         };
         return {
           supported: true,
+          unchanged: false,
           snapshot,
           text,
-          blocks,
           currentFileText: fold((block) => block.currentText),
           incomingFileText: fold((block) => block.incomingText),
           baseFileText: fold((block) => block.baseText ?? ''),
@@ -2767,6 +2767,35 @@ export function createMockClient(): NestClient {
         );
         emit({ type: 'git:changed', taskId });
         return status;
+      }
+      case 'git.conflict.stageResolved': {
+        const taskId = String(params.taskId);
+        const paths = Array.isArray(params.paths) ? params.paths.map((entry) => String(entry)) : [];
+        const staged: string[] = [];
+        for (const path of paths) {
+          const entry = status.files.find((file) => file.path === path && file.conflict);
+          if (entry === undefined) continue;
+          conflictFiles.delete(path);
+          status.files = status.files.map((file) =>
+            file.path === path
+              ? {
+                  ...file,
+                  indexStatus: 'M',
+                  worktreeStatus: ' ',
+                  conflict: false,
+                  staged: true,
+                  unstaged: false,
+                  stagedAdditions: file.additions,
+                  stagedDeletions: file.deletions,
+                  unstagedAdditions: null,
+                  unstagedDeletions: null,
+                }
+              : file,
+          );
+          staged.push(path);
+        }
+        if (staged.length > 0) emit({ type: 'git:changed', taskId });
+        return { status, staged, skipped: [] };
       }
       case 'git.conflict.delegate': {
         const taskId = String(params.taskId);

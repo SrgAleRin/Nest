@@ -651,6 +651,18 @@ describe('center tabs', () => {
       expect(drafts.clearTask).toHaveBeenCalledWith('task-a');
     });
 
+    it('drops the conflict drafts of the removed task', () => {
+      const center = createCenterTabsStore();
+      const git = { forgetTask: () => undefined };
+      const files = { clear: () => undefined };
+      const conflicts = { forgetTask: vi.fn() };
+
+      forgetTaskViews({ git, center, files, conflicts }, 'task-a');
+
+      expect(conflicts.forgetTask).toHaveBeenCalledTimes(1);
+      expect(conflicts.forgetTask).toHaveBeenCalledWith('task-a');
+    });
+
     it('drops the diff cache of the removed task', () => {
       const center = createCenterTabsStore();
       const git = { forgetTask: () => undefined };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ConflictReadResultSchema,
   decodeUtf8Normalized,
   detectBomAndEol,
   encodeWithBomAndEol,
@@ -8,8 +9,10 @@ import {
   parseConflictBlocks,
   replaceConflictBlocks,
   sanitizeTerminalText,
+  strayConflictMarkerLines,
   type ConflictDelegateBlock,
 } from './conflicts.js';
+import { rpcMethods } from './rpc.js';
 
 const encode = (value: string): Uint8Array => new TextEncoder().encode(value);
 
@@ -213,6 +216,69 @@ describe('hasConflictMarkers', () => {
 
   it('reports a marker of the wrong length as clean', () => {
     expect(hasConflictMarkers('<<<<<<\n======\n>>>>>>\n')).toBe(false);
+  });
+});
+
+describe('strayConflictMarkerLines', () => {
+  it('answers an empty list for clean text', () => {
+    expect(strayConflictMarkerLines('one\ntwo\n')).toEqual([]);
+  });
+
+  it('reports a lone closing marker line', () => {
+    expect(strayConflictMarkerLines('text\n>>>>>>> nope\n')).toEqual([2]);
+  });
+
+  it('reports a lone separator and a lone base marker', () => {
+    expect(strayConflictMarkerLines('a\n=======\nb\n||||||| base\nc\n')).toEqual([2, 4]);
+  });
+
+  it('reports an unclosed opening marker', () => {
+    expect(strayConflictMarkerLines('<<<<<<< HEAD\nmine\n')).toEqual([1]);
+  });
+
+  it('reports nothing for a well-formed block', () => {
+    const text = ['<<<<<<< HEAD', 'mine', '=======', 'yours', '>>>>>>> other', ''].join('\n');
+    expect(strayConflictMarkerLines(text)).toEqual([]);
+  });
+
+  it('reports only the stray line next to a well-formed block', () => {
+    const text = [
+      '<<<<<<< HEAD',
+      'mine',
+      '=======',
+      'yours',
+      '>>>>>>> other',
+      'tail',
+      '=======',
+      '',
+    ].join('\n');
+    expect(strayConflictMarkerLines(text)).toEqual([7]);
+  });
+
+  it('honours a custom marker length', () => {
+    const text = ['<<<<<<<<<< HEAD', 'mine', '==========', 'yours', '>>>>>>>>>> other', ''].join(
+      '\n',
+    );
+    expect(strayConflictMarkerLines(text, 10)).toEqual([]);
+    expect(strayConflictMarkerLines(text)).toEqual([]);
+    expect(strayConflictMarkerLines('<<<<<<<<<< HEAD\nmine\n', 10)).toEqual([1]);
+  });
+
+  it('reports every marker line of an ambiguous block', () => {
+    const text = [
+      '<<<<<<< HEAD',
+      'mine',
+      '<<<<<<< nested',
+      'nested',
+      '=======',
+      'incoming nested',
+      '>>>>>>> nested',
+      '=======',
+      'yours',
+      '>>>>>>> other',
+      '',
+    ].join('\n');
+    expect(strayConflictMarkerLines(text)).toEqual([1, 3, 5, 7, 8, 10]);
   });
 });
 
@@ -452,5 +518,77 @@ describe('delegation prompt', () => {
       });
       expect(prompt).not.toContain('Additional instructions:');
     }
+  });
+});
+
+const snapshot = {
+  taskId: 'task-a',
+  path: 'src/app.ts',
+  exists: true,
+  fileHash: 'abc',
+  eol: 'lf' as const,
+  hasBom: false,
+  encoding: 'utf-8' as const,
+  indexEntries: [{ stage: 2 as const, mode: '100644', oid: 'current-oid' }],
+  unmerged: true,
+  operation: 'merge' as const,
+  currentRoleLabel: 'HEAD',
+  incomingRoleLabel: 'origin/main',
+};
+
+describe('ConflictReadResultSchema', () => {
+  it('parses an unchanged silent refresh', () => {
+    const parsed = ConflictReadResultSchema.parse({
+      supported: true,
+      unchanged: true,
+      snapshot,
+    });
+    expect(parsed).toEqual({ supported: true, unchanged: true, snapshot });
+  });
+
+  it('parses a full supported read without blocks', () => {
+    const parsed = ConflictReadResultSchema.parse({
+      supported: true,
+      unchanged: false,
+      snapshot,
+      text: 'resolved\n',
+      currentFileText: 'current\n',
+      incomingFileText: null,
+      baseFileText: null,
+      markerLength: 7,
+    });
+    expect(parsed.supported).toBe(true);
+    expect(parsed.supported && parsed.unchanged).toBe(false);
+    expect(parsed).not.toHaveProperty('blocks');
+  });
+
+  it('parses an unsupported read', () => {
+    const parsed = ConflictReadResultSchema.parse({
+      supported: false,
+      snapshot,
+      reason: 'binary',
+      message: 'No markers here.',
+    });
+    expect(parsed.supported).toBe(false);
+  });
+});
+
+describe('git.conflict.read params', () => {
+  const params = rpcMethods['git.conflict.read'].params;
+
+  it('accepts a request without known', () => {
+    expect(params.parse({ taskId: 'task-a', path: 'src/app.ts' })).toEqual({
+      taskId: 'task-a',
+      path: 'src/app.ts',
+    });
+  });
+
+  it('accepts a request with the snapshot the caller holds', () => {
+    const known = { fileHash: 'abc', indexEntries: snapshot.indexEntries };
+    expect(params.parse({ taskId: 'task-a', path: 'src/app.ts', known })).toEqual({
+      taskId: 'task-a',
+      path: 'src/app.ts',
+      known,
+    });
   });
 });

@@ -96,13 +96,27 @@ export const ConflictUnsupportedReasonSchema = z.enum([
 ]);
 export type ConflictUnsupportedReason = z.infer<typeof ConflictUnsupportedReasonSchema>;
 
-export const ConflictReadResultSchema = z.discriminatedUnion('supported', [
+/**
+ * The answer of `git.conflict.read`.
+ *
+ * Two members share `supported: true`, so a union is used instead of a
+ * discriminated one: `unchanged` tells a silent refresh that only the snapshot
+ * matches the one the caller already holds, and that no texts or blobs were
+ * read. The full read no longer carries `blocks`; the renderer parses its draft
+ * itself.
+ */
+export const ConflictReadResultSchema = z.union([
   z.object({
     supported: z.literal(true),
+    unchanged: z.literal(true),
+    snapshot: ConflictSnapshotSchema,
+  }),
+  z.object({
+    supported: z.literal(true),
+    unchanged: z.literal(false),
     snapshot: ConflictSnapshotSchema,
     /** The working file, decoded and normalized to LF. */
     text: z.string(),
-    blocks: z.array(ConflictBlockSchema),
     currentFileText: z.string().nullable(),
     incomingFileText: z.string().nullable(),
     baseFileText: z.string().nullable(),
@@ -281,9 +295,15 @@ function sideText(lines: TextLine[]): string {
 function parseEntries(
   text: string,
   size: number,
-): { entries: ParsedEntry[]; hasAnyMarkers: boolean; hasAmbiguousMarkers: boolean } {
+): {
+  entries: ParsedEntry[];
+  hasAnyMarkers: boolean;
+  hasAmbiguousMarkers: boolean;
+  strayMarkerLines: number[];
+} {
   const lines = splitTextLines(text);
   const entries: ParsedEntry[] = [];
+  const strayLines = new Set<number>();
   let hasAnyMarkers = false;
   let hasAmbiguousMarkers = false;
   let index = 0;
@@ -295,11 +315,13 @@ function parseEntries(
       if (open !== null) {
         hasAnyMarkers = true;
         hasAmbiguousMarkers = true;
+        strayLines.add(index);
       }
       index += 1;
       continue;
     }
     hasAnyMarkers = true;
+    const markerLines = [index];
 
     let separator = -1;
     let base = -1;
@@ -313,6 +335,7 @@ function parseEntries(
       const nested = markerAt(lines[cursor]!.body, size);
       if (nested === null) continue;
       hasAnyMarkers = true;
+      markerLines.push(cursor);
       if (nested.char === '<') {
         // A nested opener means the file was edited by hand; skip its body so
         // the outer block still ends at the right line.
@@ -361,7 +384,10 @@ function parseEntries(
     const baseLines = base >= 0 && separator > base ? lines.slice(base + 1, separator) : [];
     const baseMarker = base >= 0 ? markerAt(lines[base]!.body, size) : null;
 
-    if (ambiguous) hasAmbiguousMarkers = true;
+    if (ambiguous) {
+      hasAmbiguousMarkers = true;
+      for (const lineIndex of markerLines) strayLines.add(lineIndex);
+    }
 
     entries.push({
       block: {
@@ -386,7 +412,12 @@ function parseEntries(
     index = closed ? close + 1 : lines.length;
   }
 
-  return { entries, hasAnyMarkers, hasAmbiguousMarkers };
+  return {
+    entries,
+    hasAnyMarkers,
+    hasAmbiguousMarkers,
+    strayMarkerLines: [...strayLines].sort((left, right) => left - right).map((line) => line + 1),
+  };
 }
 
 /**
@@ -410,6 +441,17 @@ export function parseConflictBlocks(text: string, markerLength?: number): Confli
 /** True when the text still carries a conflict marker line. */
 export function hasConflictMarkers(text: string, markerLength?: number): boolean {
   return parseEntries(text, markerSize(markerLength)).hasAnyMarkers;
+}
+
+/**
+ * 1-based lines of conflict markers that belong to no parsed block.
+ *
+ * A marker line inside a well-formed block is not stray. An unclosed opener, a
+ * lone separator/base/closing marker and every marker line of an ambiguous
+ * block (one the parser refuses to replace automatically) are stray.
+ */
+export function strayConflictMarkerLines(text: string, markerLength?: number): number[] {
+  return parseEntries(text, markerSize(markerLength)).strayMarkerLines;
 }
 
 export type ConflictBlockReplacementResult =

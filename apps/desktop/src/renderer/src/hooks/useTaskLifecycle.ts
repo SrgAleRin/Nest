@@ -17,6 +17,7 @@ import { startFailureMessage, taskToSelect, type StartFailure } from '../newTask
 import { arePathsEqual } from '../sidebarPaths';
 import type { CenterTabsStore } from '../state/centerTabs';
 import { forgetTaskViews } from '../state/centerTabs';
+import { conflictDrafts } from '../state/conflictDrafts';
 import { diffCache } from '../state/diffCache';
 import { diffDrafts } from '../state/diffDrafts';
 import { filesViewActions } from '../state/filesView';
@@ -495,6 +496,7 @@ export function useTaskLifecycle({
             drafts: diffDrafts,
             diffCache,
             rightPanel: rightPanelActions,
+            conflicts: conflictDrafts,
           },
           task.id,
         );
@@ -803,6 +805,7 @@ export function useTaskLifecycle({
             drafts: diffDrafts,
             diffCache,
             rightPanel: rightPanelActions,
+            conflicts: conflictDrafts,
           },
           task.id,
         );
@@ -1028,6 +1031,7 @@ export function useTaskLifecycle({
               drafts: diffDrafts,
               diffCache,
               rightPanel: rightPanelActions,
+              conflicts: conflictDrafts,
             },
             task.id,
           );
@@ -1089,6 +1093,7 @@ export function useTaskLifecycle({
               drafts: diffDrafts,
               diffCache,
               rightPanel: rightPanelActions,
+              conflicts: conflictDrafts,
             },
             task.id,
           );

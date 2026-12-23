@@ -13,9 +13,14 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { ConflictReadResult, ConflictUnsupportedReason } from '@nest/shared';
+import {
+  parseConflictBlocks,
+  type ConflictBlock,
+  type ConflictReadResult,
+  type ConflictUnsupportedReason,
+} from '@nest/shared';
 import { createCore, type Core } from '../index.js';
-import { detectOperation } from './conflicts.js';
+import { detectOperation, summarizeConflictMarkers } from './conflicts.js';
 
 /**
  * Every git child the conflict code spawns is recorded here, so a test can
@@ -158,9 +163,17 @@ async function fixtureWith(name: string, paths: string[]): Promise<Fixture> {
   return { repo, taskId: await register(repo) };
 }
 
-function supported(result: ConflictReadResult): Extract<ConflictReadResult, { supported: true }> {
+type FullConflictRead = Extract<ConflictReadResult, { supported: true; unchanged: false }>;
+
+function supported(result: ConflictReadResult): FullConflictRead {
   if (!result.supported) throw new Error(`expected a supported conflict, got ${result.reason}`);
+  if (result.unchanged !== false) throw new Error('expected a full conflict read');
   return result;
+}
+
+/** The answer carries no blocks any more; tests parse its text like the UI. */
+function blocksOf(result: FullConflictRead): ConflictBlock[] {
+  return parseConflictBlocks(result.text, result.markerLength).blocks;
 }
 
 function unsupportedReason(result: ConflictReadResult): ConflictUnsupportedReason {
@@ -248,7 +261,7 @@ describe('detectOperation', () => {
     expect(result.snapshot.operation).toBe('rebase');
     expect(result.snapshot.currentRoleLabel).toBe('Current (onto / upstream)');
     expect(result.snapshot.incomingRoleLabel).toBe('Incoming (rebased commit)');
-    expect(result.blocks).toHaveLength(1);
+    expect(blocksOf(result)).toHaveLength(1);
 
     // Git keeps `REBASE_HEAD` after a continued rebase; that leftover is not an
     // operation, so the workspace is not reported as stuck in a rebase.
@@ -329,7 +342,8 @@ describe('readConflict', () => {
     expect(result.currentFileText).toBe('main version\n');
     expect(result.incomingFileText).toBe('other version\n');
     expect(result.baseFileText).toBeNull();
-    expect(result.blocks).toHaveLength(1);
+    expect(blocksOf(result)).toHaveLength(1);
+    expect(result).not.toHaveProperty('blocks');
   });
 
   it('answers null for a side above the size limit', async () => {
@@ -378,9 +392,9 @@ describe('readConflict', () => {
 
     expect(result.markerLength).toBe(7);
     expect(result.text).not.toContain('\r');
-    expect(result.blocks).toHaveLength(2);
+    expect(blocksOf(result)).toHaveLength(2);
 
-    const [first, second] = result.blocks;
+    const [first, second] = blocksOf(result);
     expect(first).toMatchObject({
       startLine: 2,
       currentText: 'main one\n',
@@ -420,8 +434,8 @@ describe('readConflict', () => {
     const result = supported(await core.git.readConflict(taskId, 'notes.txt'));
     expect(result.markerLength).toBe(12);
     expect(result.text).toContain('<<<<<<<<<<<< HEAD');
-    expect(result.blocks).toHaveLength(1);
-    expect(result.blocks[0]).toMatchObject({
+    expect(blocksOf(result)).toHaveLength(1);
+    expect(blocksOf(result)[0]).toMatchObject({
       markerLength: 12,
       currentText: 'main b\n',
       incomingText: 'other b\n',
@@ -448,8 +462,8 @@ describe('readConflict', () => {
     // Both sides added the file, so the index has stages 2 and 3 only.
     expect(result.snapshot.indexEntries.map((entry) => entry.stage)).toEqual([2, 3]);
     expect(result.baseFileText).toBeNull();
-    expect(result.blocks).toHaveLength(1);
-    expect(result.blocks[0]).toMatchObject({
+    expect(blocksOf(result)).toHaveLength(1);
+    expect(blocksOf(result)[0]).toMatchObject({
       hasBase: false,
       baseText: null,
       currentText: 'main version\n',
@@ -482,7 +496,7 @@ describe('readConflict', () => {
     const taskId = await register(repo);
 
     const unresolved = supported(await core.git.readConflict(taskId, 'f.txt'));
-    expect(unresolved.blocks).toHaveLength(2);
+    expect(blocksOf(unresolved)).toHaveLength(2);
 
     // The user resolved the first block in another editor and kept the second.
     const partiallyResolved = [
@@ -500,8 +514,8 @@ describe('readConflict', () => {
     write(repo, 'f.txt', partiallyResolved);
 
     const result = supported(await core.git.readConflict(taskId, 'f.txt'));
-    expect(result.blocks).toHaveLength(1);
-    expect(result.blocks[0]).toMatchObject({
+    expect(blocksOf(result)).toHaveLength(1);
+    expect(blocksOf(result)[0]).toMatchObject({
       startLine: 11,
       currentText: 'main eleven\n',
       incomingText: 'other eleven\n',
@@ -536,9 +550,9 @@ describe('readConflict', () => {
 
     const result = supported(await core.git.readConflict(taskId, name));
     expect(result.snapshot.path).toBe(name);
-    expect(result.blocks).toHaveLength(1);
-    expect(result.blocks[0]?.currentText).toBe('main two\n');
-    expect(result.blocks[0]?.incomingText).toBe('other two\n');
+    expect(blocksOf(result)).toHaveLength(1);
+    expect(blocksOf(result)[0]?.currentText).toBe('main two\n');
+    expect(blocksOf(result)[0]?.incomingText).toBe('other two\n');
   });
 
   it('reports binary, invalid UTF-8, modify/delete and symlink conflicts', async () => {
@@ -666,6 +680,98 @@ describe('readConflict', () => {
     ).rejects.toMatchObject({ code: 'invalid_path' });
     rmSync(link, { recursive: true, force: true });
   });
+
+  it('answers unchanged without check-attr or blobs, and reads fully for a stale known', async () => {
+    const { repo, taskId } = await twoBlockMerge('read-known');
+    const first = supported(await core.git.readConflict(taskId, 'src/app.txt'));
+    expect(first).not.toHaveProperty('blocks');
+    const known = { fileHash: first.snapshot.fileHash, indexEntries: first.snapshot.indexEntries };
+
+    gitCalls.calls.length = 0;
+    const unchanged = await core.git.readConflict(taskId, 'src/app.txt', known);
+    expect(unchanged).toMatchObject({ supported: true, unchanged: true, snapshot: first.snapshot });
+    expect(unchanged).not.toHaveProperty('blocks');
+    expect(unchanged).not.toHaveProperty('text');
+    expect(gitCalls.calls.filter((call) => call[0] === 'check-attr')).toEqual([]);
+    expect(gitCalls.calls.filter((call) => call[0] === 'cat-file')).toEqual([]);
+    expect(gitCalls.calls.map((call) => call[0])).toEqual(['ls-files']);
+
+    const stale = { fileHash: first.snapshot.fileHash, indexEntries: [] };
+    gitCalls.calls.length = 0;
+    const full = supported(await core.git.readConflict(taskId, 'src/app.txt', stale));
+    expect(full.unchanged).toBe(false);
+    expect(full.text).toContain('<<<<<<<');
+    expect(full).not.toHaveProperty('blocks');
+    expect(gitCalls.calls.some((call) => call[0] === 'cat-file')).toBe(true);
+
+    write(repo, 'src/app.txt', 'changed outside\n');
+    const moved = supported(await core.git.readConflict(taskId, 'src/app.txt', known));
+    expect(moved.unchanged).toBe(false);
+    expect(moved.snapshot.fileHash).not.toBe(first.snapshot.fileHash);
+  });
+});
+
+describe('summarizeConflictMarkers', () => {
+  it('counts blocks, clears a marker-free file and keeps a stray marker uncleared', async () => {
+    const repo = initRepo('probe-markers');
+    write(repo, 'with-markers.txt', '<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> other\n');
+    write(repo, 'clean.txt', 'one\ntwo\n');
+    write(repo, 'stray.txt', 'text\n>>>>>>> nope\n');
+
+    gitCalls.calls.length = 0;
+    const summaries = await summarizeConflictMarkers(repo, [
+      'with-markers.txt',
+      'clean.txt',
+      'stray.txt',
+    ]);
+    expect(summaries.get('with-markers.txt')).toEqual({ blocks: 1, markersCleared: false });
+    expect(summaries.get('clean.txt')).toEqual({ blocks: 0, markersCleared: true });
+    expect(summaries.get('stray.txt')).toEqual({ blocks: 0, markersCleared: false });
+    const checkAttr = gitCalls.calls.filter((call) => call[0] === 'check-attr');
+    expect(checkAttr).toHaveLength(1);
+    expect(checkAttr[0]).toContain('--stdin');
+  });
+
+  it('uses one check-attr child for several paths and honours conflict-marker-size', async () => {
+    const repo = initRepo('probe-marker-size');
+    write(repo, '.gitattributes', '*.txt conflict-marker-size=12\n');
+    write(repo, 'twelve.txt', '<<<<<<<<<<<< HEAD\nmine\n============\ntheirs\n>>>>>>>>>>>> other\n');
+    write(repo, 'seven.txt', '<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> other\n');
+
+    const summaries = await summarizeConflictMarkers(repo, ['twelve.txt', 'seven.txt']);
+    expect(summaries.get('twelve.txt')).toEqual({ blocks: 1, markersCleared: false });
+    // Seven markers are below the configured minimum, so they are ordinary text.
+    expect(summaries.get('seven.txt')).toEqual({ blocks: 0, markersCleared: true });
+  });
+
+  it('does not probe a binary file, a file above 1 MB or a symlink', async () => {
+    const repo = initRepo('probe-skips');
+    write(repo, 'binary.bin', Buffer.from([0x00, 0x01, 0x02]));
+    write(repo, 'large.txt', 'a'.repeat(1024 * 1024 + 1));
+    const target = file(repo, 'link-target');
+    mkdirSync(target, { recursive: true });
+    const link = file(repo, 'link-dir');
+    symlinkSync(target, link, WINDOWS ? 'junction' : 'dir');
+
+    const summaries = await summarizeConflictMarkers(repo, ['binary.bin', 'large.txt', 'link-dir']);
+    expect(summaries.get('binary.bin')).toEqual({ blocks: null, markersCleared: null });
+    expect(summaries.get('large.txt')).toEqual({ blocks: null, markersCleared: null });
+    expect(summaries.get('link-dir')).toEqual({ blocks: null, markersCleared: null });
+    rmSync(link, { recursive: true, force: true });
+  });
+
+  it('probes at most 50 paths per call', async () => {
+    const repo = initRepo('probe-limit');
+    const paths = Array.from({ length: 51 }, (_, index) => `file-${index}.txt`);
+    for (const name of paths) write(repo, name, 'clean\n');
+
+    gitCalls.calls.length = 0;
+    const summaries = await summarizeConflictMarkers(repo, paths);
+    expect(summaries.get('file-0.txt')).toEqual({ blocks: 0, markersCleared: true });
+    expect(summaries.get('file-49.txt')).toEqual({ blocks: 0, markersCleared: true });
+    expect(summaries.get('file-50.txt')).toEqual({ blocks: null, markersCleared: null });
+    expect(gitCalls.calls.filter((call) => call[0] === 'check-attr')).toHaveLength(1);
+  });
 });
 
 describe('saveConflict', () => {
@@ -683,7 +789,7 @@ describe('saveConflict', () => {
     expect(before.snapshot.hasBom).toBe(true);
     expect(before.snapshot.eol).toBe('crlf');
     expect(before.text.startsWith('head\n')).toBe(true);
-    expect(before.blocks).toHaveLength(1);
+    expect(blocksOf(before)).toHaveLength(1);
 
     const saved = await core.git.saveConflict(
       taskId,
@@ -710,7 +816,7 @@ describe('saveConflict', () => {
 
     const before = supported(await core.git.readConflict(taskId, 'src/app.txt'));
     expect(before.snapshot.eol).toBe('crlf'); // the first ending in the file
-    expect(before.blocks).toHaveLength(1);
+    expect(blocksOf(before)).toHaveLength(1);
 
     await core.git.saveConflict(taskId, 'src/app.txt', before.snapshot, 'head\nresolved\ntail\n');
 
@@ -865,5 +971,113 @@ describe('stageConflict', () => {
     ).rejects.toMatchObject({ code: 'conflict_stale_snapshot' });
     // Nothing was staged by the attempt.
     expect(entryStages(repo, 'src/app.txt').map((entry) => entry.stage)).toEqual([1, 2, 3]);
+  });
+});
+
+describe('stageResolvedConflicts', () => {
+  it('skips a path whose markers are still there and keeps it unmerged', async () => {
+    const { repo, taskId } = await twoBlockMerge('stage-resolved-markers');
+    const result = await core.git.stageResolvedConflicts(taskId, ['src/app.txt']);
+
+    expect(result.staged).toEqual([]);
+    expect(result.skipped).toEqual([{ path: 'src/app.txt', reason: 'markers_remaining' }]);
+    expect(entryStages(repo, 'src/app.txt').map((entry) => entry.stage)).toEqual([1, 2, 3]);
+    expect(git(repo, ['ls-files', '-u', '--', 'src/app.txt'])).toContain('src/app.txt');
+  });
+
+  it('stages a resolved path and removes it from the unmerged list', async () => {
+    const { repo, taskId } = await twoBlockMerge('stage-resolved-clean');
+    write(repo, 'src/app.txt', 'resolved by hand\n');
+
+    const result = await core.git.stageResolvedConflicts(taskId, ['src/app.txt']);
+
+    expect(result).toEqual({
+      status: expect.objectContaining({
+        files: expect.arrayContaining([
+          expect.objectContaining({ path: 'src/app.txt', conflict: false, staged: true }),
+        ]),
+      }),
+      staged: ['src/app.txt'],
+      skipped: [],
+    });
+    expect(entryStages(repo, 'src/app.txt')).toEqual([{ stage: 0, mode: '100644' }]);
+    expect(git(repo, ['ls-files', '-u', '--', 'src/app.txt'])).toBe('');
+  });
+
+  it('skips a path that is not unmerged and leaves it untouched', async () => {
+    const { repo, taskId } = await fixtureWith('stage-resolved-not-unmerged', ['clean.txt']);
+    const result = await core.git.stageResolvedConflicts(taskId, ['clean.txt']);
+
+    expect(result.staged).toEqual([]);
+    expect(result.skipped).toEqual([{ path: 'clean.txt', reason: 'not_unmerged' }]);
+    expect(read(repo, 'clean.txt')).toBe('seed\n');
+    expect(git(repo, ['status', '--porcelain'])).toBe('');
+  });
+
+  it('skips a missing unmerged file as unreadable', async () => {
+    const { repo, taskId } = await twoBlockMerge('stage-resolved-missing');
+    rmSync(file(repo, 'src/app.txt'));
+
+    const result = await core.git.stageResolvedConflicts(taskId, ['src/app.txt']);
+
+    expect(result.staged).toEqual([]);
+    expect(result.skipped).toEqual([{ path: 'src/app.txt', reason: 'unreadable' }]);
+    expect(entryStages(repo, 'src/app.txt').map((entry) => entry.stage)).toEqual([1, 2, 3]);
+  });
+
+  it('skips a path outside the workspace without staging anything outside', async () => {
+    const { repo, taskId } = await fixtureWith('stage-resolved-outside', ['inside.txt']);
+    const outside = path.join(tempRoot, 'stage-resolved-outside-secret');
+    mkdirSync(outside, { recursive: true });
+    const secret = path.join(outside, 'secret.txt');
+    writeFileSync(secret, 'secret\n');
+
+    const escape = '../stage-resolved-outside-secret/secret.txt';
+    const result = await core.git.stageResolvedConflicts(taskId, [escape]);
+
+    expect(result.staged).toEqual([]);
+    expect(result.skipped).toEqual([{ path: escape, reason: 'unreadable' }]);
+    expect(readFileSync(secret, 'utf8')).toBe('secret\n');
+    expect(git(repo, ['status', '--porcelain'])).toBe('');
+  });
+
+  it('stages only the clean paths of a mixed batch and reports the rest in order', async () => {
+    const repo = initRepo('stage-resolved-mixed');
+    write(repo, 'a.txt', 'a base\n');
+    write(repo, 'b.txt', 'b base\n');
+    write(repo, 'c.txt', 'c base\n');
+    write(repo, 'clean.txt', 'clean\n');
+    commitAll(repo, 'seed');
+    git(repo, ['checkout', '-q', '-B', 'other']);
+    write(repo, 'a.txt', 'a other\n');
+    write(repo, 'b.txt', 'b other\n');
+    write(repo, 'c.txt', 'c other\n');
+    commitAll(repo, 'other');
+    git(repo, ['checkout', '-q', 'main']);
+    write(repo, 'a.txt', 'a main\n');
+    write(repo, 'b.txt', 'b main\n');
+    write(repo, 'c.txt', 'c main\n');
+    commitAll(repo, 'main');
+    conflictingMerge(repo);
+    const taskId = await register(repo);
+
+    write(repo, 'a.txt', 'a resolved\n');
+    rmSync(file(repo, 'c.txt'));
+    const result = await core.git.stageResolvedConflicts(taskId, [
+      'b.txt',
+      'a.txt',
+      'clean.txt',
+      'c.txt',
+    ]);
+
+    expect(result.staged).toEqual(['a.txt']);
+    expect(result.skipped).toEqual([
+      { path: 'b.txt', reason: 'markers_remaining' },
+      { path: 'clean.txt', reason: 'not_unmerged' },
+      { path: 'c.txt', reason: 'unreadable' },
+    ]);
+    expect(entryStages(repo, 'a.txt')).toEqual([{ stage: 0, mode: '100644' }]);
+    expect(entryStages(repo, 'b.txt').map((entry) => entry.stage)).toEqual([1, 2, 3]);
+    expect(entryStages(repo, 'c.txt').map((entry) => entry.stage)).toEqual([1, 2, 3]);
   });
 });

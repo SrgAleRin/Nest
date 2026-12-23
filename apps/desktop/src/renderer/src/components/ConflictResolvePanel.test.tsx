@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  parseConflictBlocks,
   type ConflictReadResult,
   type ConflictSnapshot,
   type NestClient,
@@ -88,9 +87,9 @@ function read(
 ): ConflictReadResult {
   return {
     supported: true,
+    unchanged: false,
     snapshot: snapshot(),
     text,
-    blocks: parseConflictBlocks(text).blocks,
     currentFileText: sides.current ?? null,
     incomingFileText: sides.incoming ?? null,
     baseFileText: sides.base ?? null,
@@ -297,5 +296,52 @@ describe('draft state and silent refresh', () => {
     expect(html).toContain('Matches Current');
     expect(html).not.toMatch(/data-testid="conflict-save-btn"[^>]*disabled/);
     expect(html).toMatch(/data-testid="conflict-mark-resolved-btn"[^>]*disabled/);
+    expect(html).toContain('data-testid="conflict-save-and-stage-btn"');
+  });
+});
+
+describe('conflict panel resolution states', () => {
+  const RESOLVED = ['start', 'mine 1', 'theirs 2', 'end', ''].join('\n');
+
+  it('promotes Mark Resolved and explains the empty state once markers are gone', () => {
+    const html = renderPanel(read(RESOLVED));
+    expect(html).toContain('No conflict markers left');
+    expect(html).toContain('All markers are gone. Stage the file to finish the conflict.');
+    expect(html).toMatch(/class="mini-btn primary"[^>]*data-testid="conflict-mark-resolved-btn"/);
+    expect(html).not.toMatch(/data-testid="conflict-mark-resolved-btn"[^>]*disabled/);
+    expect(html).not.toMatch(/class="mini-btn primary"[^>]*data-testid="conflict-save-btn"/);
+    expect(html).not.toContain('data-testid="conflict-save-and-stage-btn"');
+  });
+
+  it('offers Save and Mark Resolved while the resolved draft is dirty', () => {
+    const path = 'src/server-resolved-dirty.ts';
+    paths.push(path);
+    conflictDrafts.reload('task-a', path, read(TWO_BLOCKS));
+    conflictDrafts.edit('task-a', path, RESOLVED);
+    const html = renderToStaticMarkup(panel(path));
+    expect(html).toContain('No conflict markers left');
+    expect(html).toContain('All markers are gone. Stage the file to finish the conflict.');
+    expect(html).toMatch(/data-testid="conflict-save-and-stage-btn"/);
+    expect(html).not.toMatch(/data-testid="conflict-save-and-stage-btn"[^>]*disabled/);
+    expect(html).toMatch(/class="mini-btn primary"[^>]*data-testid="conflict-mark-resolved-btn"/);
+    expect(html).toMatch(/data-testid="conflict-mark-resolved-btn"[^>]*disabled/);
+  });
+
+  it('names stray marker lines instead of claiming the file is resolved', () => {
+    const STRAY = ['start', 'mine', '=======', 'end', ''].join('\n');
+    const html = renderPanel(read(STRAY));
+    expect(html).toContain('Stray conflict markers remain');
+    expect(html).not.toContain('No conflict markers left');
+    expect(html).toContain('data-testid="conflict-stray-line-3"');
+    expect(html).toContain('line 3');
+    expect(html).not.toContain('All markers are gone. Stage the file to finish the conflict.');
+  });
+
+  it('keeps a normal conflict header and actions unchanged', () => {
+    const html = renderPanel(read(TWO_BLOCKS));
+    expect(html).toContain('Conflict 1 of 2');
+    expect(html).not.toContain('Stray conflict markers remain');
+    expect(html).not.toContain('data-testid="conflict-save-and-stage-btn"');
+    expect(html).not.toMatch(/class="mini-btn primary"[^>]*data-testid="conflict-mark-resolved-btn"/);
   });
 });

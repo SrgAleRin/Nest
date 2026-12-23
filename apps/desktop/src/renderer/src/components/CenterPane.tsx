@@ -8,7 +8,7 @@ import type {
   TerminalPreferences,
   ThemeTerminalPalette,
 } from '@nest/shared';
-import { ConflictResolvePanel, useConflictDraft } from './ConflictResolvePanel';
+import { ConflictResolvePanel, useConflictDraftDirty } from './ConflictResolvePanel';
 import { ConfirmAction } from './ConfirmAction';
 import { AskAgentDialog } from './AskAgentDialog';
 import { useAskAgent } from './useAskAgent';
@@ -169,7 +169,7 @@ export function CenterPane(props: CenterPaneProps) {
   const memory = useGitTaskMemory(taskId);
   const onCloseTab = props.onCloseTab;
   const conflictPath = conflictTarget?.path ?? null;
-  const conflictDraft = useConflictDraft(taskId ?? '', conflictPath ?? '');
+  const conflictDirty = useConflictDraftDirty(taskId ?? '', conflictPath ?? '');
   /**
    * Closing a tab that holds unsaved text asks first, and the confirmation
    * owns the answer until it is given: `conflict` for the merged file, `diff`
@@ -338,7 +338,7 @@ export function CenterPane(props: CenterPaneProps) {
   );
 
   const closeTab = (tab: CenterTabId): void => {
-    if (tab === 'conflict' && conflictDraft.dirty) {
+    if (tab === 'conflict' && conflictDirty) {
       setDiscardDraft({
         tab: 'conflict',
         request: {

@@ -68,6 +68,15 @@ export function conflictDraftKey(taskId: string, path: string): string {
   return `${taskId}\u0000${path}`;
 }
 
+/** Primitive `dirty` selector of one draft, for a boolean store subscription. */
+export function conflictDraftDirty(
+  state: Readonly<Record<string, ConflictDraftEntry>>,
+  taskId: string,
+  path: string,
+): boolean {
+  return (state[conflictDraftKey(taskId, path)] ?? EMPTY_CONFLICT_DRAFT).dirty;
+}
+
 /** The part of a read that a save or a stage has to still match. */
 export function conflictSnapshotRef(result: ConflictReadResult): {
   fileHash: string | null;
@@ -86,6 +95,14 @@ export function sameConflictSnapshot(
   return JSON.stringify(left.snapshot.indexEntries) === JSON.stringify(right.snapshot.indexEntries);
 }
 
+/** The full supported read, with its texts, as opposed to `unchanged: true`. */
+export function fullConflictRead(
+  result: ConflictReadResult | null,
+): Extract<ConflictReadResult, { supported: true; unchanged: false }> | null {
+  if (result === null || !result.supported || result.unchanged !== false) return null;
+  return result;
+}
+
 /** Two reads of the same content; a reload that finds nothing new is a no-op. */
 function sameConflictRead(
   left: ConflictReadResult | null,
@@ -93,7 +110,10 @@ function sameConflictRead(
 ): boolean {
   if (left === null || right === null) return left === right;
   if (!sameConflictSnapshot(left, right)) return false;
-  if (left.supported && right.supported) return left.text === right.text;
+  if (left.supported && right.supported) {
+    if (left.unchanged === false && right.unchanged === false) return left.text === right.text;
+    return true;
+  }
   if (!left.supported && !right.supported) return left.reason === right.reason;
   return false;
 }
@@ -113,7 +133,8 @@ export function conflictMoved(
 
 /** A fresh entry: the draft is the text on disk, and nothing is unsaved. */
 export function loadedConflictDraft(result: ConflictReadResult, revision = 0): ConflictDraftEntry {
-  const text = result.supported ? result.text : '';
+  const full = fullConflictRead(result);
+  const text = full !== null ? full.text : '';
   return {
     readResult: result,
     draftText: text,
@@ -178,6 +199,9 @@ export function refreshedConflictDraft(
   entry: ConflictDraftEntry,
   result: ConflictReadResult,
 ): ConflictDraftEntry {
+  if (result.supported && result.unchanged) {
+    return snapshotRefreshedConflictDraft(entry, result.snapshot);
+  }
   if (!entry.dirty) {
     // A tail to the watcher arrives after staging and reports the same path as
     // no longer unmerged. That is the resolved state, not an unreadable one.
@@ -209,6 +233,22 @@ export function refreshedConflictDraft(
     loading: false,
     error: null,
   };
+}
+
+/**
+ * An unchanged silent refresh: the draft and its texts stay exactly as they
+ * are, only the fresh snapshot is stored. An identical snapshot changes
+ * nothing, so an idle poll does not wake the panel.
+ */
+export function snapshotRefreshedConflictDraft(
+  entry: ConflictDraftEntry,
+  snapshot: ConflictSnapshot,
+): ConflictDraftEntry {
+  const current = entry.readResult;
+  if (current === null) return entry;
+  if (JSON.stringify(current.snapshot) === JSON.stringify(snapshot)) return entry;
+  const readResult: ConflictReadResult = { ...current, snapshot };
+  return { ...entry, readResult };
 }
 
 /** `Keep my draft`: the banner goes away and the old snapshot stays in force. */
@@ -276,8 +316,8 @@ export function acceptedConflictBlock(
   blockId: string,
   choice: ConflictBlockChoice,
 ): ConflictDraftEntry {
-  const readResult = entry.readResult;
-  if (readResult === null || !readResult.supported) return entry;
+  const readResult = fullConflictRead(entry.readResult);
+  if (readResult === null) return entry;
   const markerLength = readResult.markerLength;
   const block = parseConflictBlocks(entry.draftText, markerLength).blocks.find(
     (candidate) => candidate.id === blockId,
@@ -298,10 +338,10 @@ export function savedConflictDraft(
   snapshot: ConflictSnapshot,
 ): ConflictDraftEntry {
   const readResult = entry.readResult;
+  const full = fullConflictRead(readResult);
   return {
     ...entry,
-    readResult:
-      readResult !== null && readResult.supported ? { ...readResult, snapshot } : readResult,
+    readResult: full !== null ? { ...full, snapshot } : readResult,
     savedText: entry.draftText,
     undoStack: [],
     dirty: false,
@@ -344,6 +384,8 @@ export interface ConflictDraftsStore {
   startRead(taskId: string, path: string): void;
   /** A read nobody asked for: silent while clean, a banner while dirty. */
   load(taskId: string, path: string, result: ConflictReadResult): void;
+  /** An unchanged read: keeps the draft and the texts, stores only the snapshot. */
+  refreshSnapshot(taskId: string, path: string, snapshot: ConflictSnapshot): void;
   /** A read the user asked for: the disk replaces the draft. */
   reload(taskId: string, path: string, result: ConflictReadResult): void;
   fail(taskId: string, path: string, message: string): void;
@@ -418,6 +460,9 @@ export function createConflictDraftsStore(): ConflictDraftsStore {
     },
     load(taskId, path, result) {
       apply(taskId, path, (current) => refreshedConflictDraft(current, result));
+    },
+    refreshSnapshot(taskId, path, snapshot) {
+      apply(taskId, path, (current) => snapshotRefreshedConflictDraft(current, snapshot));
     },
     reload(taskId, path, result) {
       apply(taskId, path, (current) => reloadedConflictDraft(current, result));

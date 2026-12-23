@@ -11,6 +11,8 @@ import {
 import {
   FILE_ENCODING_LABELS,
   parseConflictBlocks,
+  strayConflictMarkerLines,
+  type ConflictSnapshot,
   type ConflictUnsupportedReason,
   type HarnessProfile,
   type NestClient,
@@ -23,9 +25,11 @@ import type { ConfirmRequest } from '../confirm';
 import type { CenterSurface } from '../state/centerTabs';
 import {
   EMPTY_CONFLICT_DRAFT,
+  conflictDraftDirty,
   conflictDraftKey,
   conflictSnapshotRef,
   conflictDrafts,
+  fullConflictRead,
   type ConflictBlockChoice,
   type ConflictDraftEntry,
 } from '../state/conflictDrafts';
@@ -154,6 +158,7 @@ export function ConflictResolvePanel({
   /** `null` follows the default: open when no conflict markers remain. */
   const [reviewExpanded, setReviewExpanded] = useState<boolean | null>(null);
   const blockRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const resultRef = useRef<HTMLTextAreaElement | null>(null);
   /**
    * One composer for this file: `blocks` sends the ticked blocks and `file`
    * sends only the path, because the agent reads and edits the file itself.
@@ -172,7 +177,8 @@ export function ConflictResolvePanel({
   });
 
   const readResult = entry.readResult;
-  const markerLength = readResult !== null && readResult.supported ? readResult.markerLength : 7;
+  const fullRead = fullConflictRead(readResult);
+  const markerLength = fullRead !== null ? fullRead.markerLength : 7;
   const snapshot = readResult?.snapshot ?? null;
   /**
    * One parse of the draft per text: blocks, markers and the delegated
@@ -184,6 +190,14 @@ export function ConflictResolvePanel({
   );
   const blocks = parsed.blocks;
   const markersLeft = parsed.hasAnyMarkers;
+  const noMarkersLeft = blocks.length === 0 && !markersLeft;
+  const strayMarkerLines = useMemo(
+    () =>
+      blocks.length === 0 && markersLeft
+        ? strayConflictMarkerLines(entry.draftText, markerLength)
+        : [],
+    [blocks.length, entry.draftText, markerLength, markersLeft],
+  );
   const index = blocks.length === 0 ? 0 : Math.min(selected, blocks.length - 1);
   const reviewOpen = reviewExpanded ?? blocks.length === 0;
   /**
@@ -210,9 +224,9 @@ export function ConflictResolvePanel({
     return () => clearTimeout(timer);
   }, [entry.dirty, entry.draftText, reviewDraftText, reviewOpen]);
   const sideTexts: Record<CompareSide, string | null> = {
-    current: readResult !== null && readResult.supported ? readResult.currentFileText : null,
-    incoming: readResult !== null && readResult.supported ? readResult.incomingFileText : null,
-    base: readResult !== null && readResult.supported ? readResult.baseFileText : null,
+    current: fullRead !== null ? fullRead.currentFileText : null,
+    incoming: fullRead !== null ? fullRead.incomingFileText : null,
+    base: fullRead !== null ? fullRead.baseFileText : null,
   };
   const effectiveSide: CompareSide | null =
     sideTexts[compareSide] !== null
@@ -237,10 +251,10 @@ export function ConflictResolvePanel({
     [effectiveSide, path, reviewBaselineText, reviewText, taskId],
   );
   const matchedSide: 'current' | 'incoming' | null =
-    readResult !== null && readResult.supported
-      ? entry.draftText === readResult.currentFileText
+    fullRead !== null
+      ? entry.draftText === fullRead.currentFileText
         ? 'current'
-        : entry.draftText === readResult.incomingFileText
+        : entry.draftText === fullRead.incomingFileText
           ? 'incoming'
           : null
       : null;
@@ -305,8 +319,19 @@ export function ConflictResolvePanel({
         drafts.startRead(taskId, path);
       }
       try {
-        const result = await client.invoke('git.conflict.read', { taskId, path });
+        const current = drafts.get(taskId, path).readResult;
+        const known =
+          mode === 'silent' && current !== null ? conflictSnapshotRef(current) : undefined;
+        const result = await client.invoke('git.conflict.read', {
+          taskId,
+          path,
+          ...(known === undefined ? {} : { known }),
+        });
         if (mode === 'silent' && seq !== readSeq.current) return;
+        if (result.supported && result.unchanged) {
+          drafts.refreshSnapshot(taskId, path, result.snapshot);
+          return;
+        }
         if (mode === 'reload') drafts.reload(taskId, path, result);
         else drafts.load(taskId, path, result);
       } catch (error) {
@@ -405,6 +430,80 @@ export function ConflictResolvePanel({
     })();
   }, [client, drafts, onGitChanged, path, readResult, taskId]);
 
+  const saveAndMarkResolved = useCallback((): void => {
+    if (readResult === null) return;
+    const expectedSnapshot = conflictSnapshotRef(readResult);
+    const content = entry.draftText;
+    setBusy('save');
+    setNotice(null);
+    void (async () => {
+      let savedSnapshot: ConflictSnapshot;
+      try {
+        const result = await client.invoke('git.conflict.save', {
+          taskId,
+          path,
+          expectedSnapshot,
+          content,
+        });
+        savedSnapshot = result.snapshot;
+        drafts.saved(taskId, path, savedSnapshot);
+        onGitChanged();
+      } catch (error) {
+        if (errorCode(error) === 'conflict_stale_snapshot') {
+          drafts.markExternal(taskId, path);
+          setNotice({
+            tone: 'warn',
+            text: 'The file or the index changed since it was read, so nothing was written.',
+          });
+        } else {
+          setNotice({ tone: 'error', text: errorMessage(error) });
+        }
+        setBusy(null);
+        return;
+      }
+      setBusy('stage');
+      try {
+        await client.invoke('git.conflict.stage', {
+          taskId,
+          path,
+          expectedSnapshot: {
+            fileHash: savedSnapshot.fileHash,
+            indexEntries: savedSnapshot.indexEntries,
+          },
+        });
+        drafts.staged(taskId, path);
+        setNotice({ tone: 'info', text: 'Resolved: the path was added to the index.' });
+        onGitChanged();
+      } catch (error) {
+        if (errorCode(error) === 'conflict_stale_snapshot') {
+          drafts.markExternal(taskId, path);
+          setNotice({
+            tone: 'warn',
+            text: 'The file or the index changed since it was read, so nothing was staged.',
+          });
+        } else {
+          setNotice({ tone: 'error', text: errorMessage(error) });
+        }
+      } finally {
+        setBusy(null);
+      }
+    })();
+  }, [client, drafts, entry.draftText, onGitChanged, path, readResult, taskId]);
+
+  const selectStrayLine = (line: number): void => {
+    const textarea = resultRef.current;
+    if (textarea === null) return;
+    const lines = entry.draftText.split('\n');
+    let start = 0;
+    for (let index = 1; index < line; index += 1) {
+      start += (lines[index - 1]?.length ?? 0) + 1;
+    }
+    const end = start + (lines[line - 1]?.length ?? 0);
+    textarea.focus();
+    textarea.setSelectionRange(start, end);
+    textarea.scrollIntoView?.({ block: 'center' });
+  };
+
   const step = (delta: number): void => {
     if (blocks.length === 0) return;
     const next = (index + delta + blocks.length) % blocks.length;
@@ -467,7 +566,7 @@ export function ConflictResolvePanel({
           </button>
           <button
             type="button"
-            className="mini-btn primary"
+            className={`mini-btn${noMarkersLeft ? '' : ' primary'}`}
             data-testid="conflict-save-btn"
             disabled={!entry.dirty || busy !== null || readResult === null}
             title="Write the draft to the file, keeping the path in Conflicts"
@@ -475,9 +574,25 @@ export function ConflictResolvePanel({
           >
             {busy === 'save' ? 'Saving…' : 'Save Result'}
           </button>
+          {noMarkersLeft && entry.dirty ? (
+            <button
+              type="button"
+              className="mini-btn"
+              data-testid="conflict-save-and-stage-btn"
+              disabled={busy !== null || readResult === null}
+              title="Save the draft and add the result to the index (git add)"
+              onClick={saveAndMarkResolved}
+            >
+              {busy === 'save'
+                ? 'Saving…'
+                : busy === 'stage'
+                  ? 'Staging…'
+                  : 'Save & Mark Resolved'}
+            </button>
+          ) : null}
           <button
             type="button"
-            className="mini-btn"
+            className={`mini-btn${noMarkersLeft ? ' primary' : ''}`}
             data-testid="conflict-mark-resolved-btn"
             disabled={!canStage}
             title={
@@ -608,9 +723,31 @@ export function ConflictResolvePanel({
         <div className="conflict-body">
           <div className="conflict-blocks-head">
             <span className="section-label">
-              {blocks.length === 0
-                ? 'No conflict markers left'
-                : `Conflict ${index + 1} of ${blocks.length}`}
+              {blocks.length > 0 ? (
+                `Conflict ${index + 1} of ${blocks.length}`
+              ) : markersLeft ? (
+                <>
+                  Stray conflict markers remain
+                  {strayMarkerLines.length > 0 ? (
+                    <span className="conflict-stray-lines">
+                      {strayMarkerLines.map((line) => (
+                        <button
+                          key={line}
+                          type="button"
+                          className="link-btn"
+                          data-testid={`conflict-stray-line-${line}`}
+                          title={`Select line ${line} in the result`}
+                          onClick={() => selectStrayLine(line)}
+                        >
+                          line {line}
+                        </button>
+                      ))}
+                    </span>
+                  ) : null}
+                </>
+              ) : (
+                'No conflict markers left'
+              )}
             </span>
             <span className="conflict-blocks-actions">
               <button
@@ -693,10 +830,9 @@ export function ConflictResolvePanel({
           </div>
 
           <div className="conflict-blocks">
-            {blocks.length === 0 ? (
+            {noMarkersLeft ? (
               <div className="conflict-blocks-empty" data-testid="conflict-no-blocks">
-                The working file has no conflict markers. Review the changes below, edit the result
-                if needed, then mark it resolved.
+                All markers are gone. Stage the file to finish the conflict.
               </div>
             ) : null}
             {blocks.map((block, blockIndex) => {
@@ -875,6 +1011,7 @@ export function ConflictResolvePanel({
               {entry.dirty ? <em className="conflict-editor-dirty"> unsaved</em> : null}
             </span>
             <textarea
+              ref={resultRef}
               className="conflict-editor-textarea"
               data-testid="conflict-editor-textarea"
               aria-label={`Result of ${path}`}
@@ -924,4 +1061,18 @@ export function useConflictDraft(taskId: string, path: string): ConflictDraftEnt
     [key],
   );
   return useSyncExternalStore(subscribe, getEntry, getEntry);
+}
+
+/**
+ * Only the primitive `dirty` flag of one draft. A keystroke that keeps the
+ * draft dirty answers the same boolean, so `CenterPane` does not re-render, and
+ * a draft of another path never changes this snapshot at all.
+ */
+export function useConflictDraftDirty(taskId: string, path: string): boolean {
+  const subscribe = useCallback((listener: () => void) => conflictDrafts.subscribe(listener), []);
+  const getDirty = useCallback(
+    () => conflictDraftDirty(conflictDrafts.getSnapshot(), taskId, path),
+    [path, taskId],
+  );
+  return useSyncExternalStore(subscribe, getDirty, getDirty);
 }
