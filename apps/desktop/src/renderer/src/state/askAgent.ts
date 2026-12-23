@@ -181,6 +181,11 @@ export interface AskAgentDraft {
    * `{ target, intent, instruction }` through `askAgentPrompt`.
    */
   customPrompt: string | null;
+  /**
+   * The base rules the user edited in the dialog: `null` while the prompt
+   * follows `askAgentBaseRules`, `''` when the prompt carries no rules at all.
+   */
+  customRules: string | null;
 }
 
 /** The composer of one request: the draft, the send in flight and a refusal. */
@@ -466,6 +471,107 @@ export interface AskAgentPromptInput {
   target: AskAgentTarget;
   intent: AskAgentIntent;
   instruction: string;
+  /** Replaces the base rules section; omitted while the defaults apply. */
+  rules?: string;
+}
+
+/**
+ * The "political" section of a prompt: the `Intent:` line and the `Rules:`
+ * block under it, exactly as the builders push them between the intro and the
+ * context. It depends only on the selection and the intent, so the dialog can
+ * show it as data, let the user edit it and hand it back through
+ * `AskAgentPromptInput.rules`.
+ */
+export function askAgentBaseRules(target: AskAgentTarget, intent: AskAgentIntent): string {
+  const lines: string[] = [];
+  const questionIntent =
+    'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.';
+
+  if (target.kind === 'workspace-file') {
+    const historical = target.file.ref !== null;
+    lines.push(
+      intent === 'question'
+        ? questionIntent
+        : 'Intent: carry out the task below in the current working tree.',
+    );
+    lines.push('');
+    lines.push('Rules:');
+    if (historical) {
+      lines.push(
+        `- The ref ${sanitizeTerminalText(target.file.ref ?? '')} is read-only context; this workspace is not checked out at that revision.`,
+      );
+    }
+    lines.push(
+      intent === 'question'
+        ? '- An answer in the chat is the whole deliverable: no file may be written.'
+        : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
+    );
+    return lines.join('\n');
+  }
+
+  if (target.kind === 'branch-diff-file') {
+    const base = sanitizeTerminalText(target.file.base);
+    const head = sanitizeTerminalText(target.file.headLabel);
+    lines.push(
+      intent === 'question'
+        ? questionIntent
+        : 'Intent: carry out the task below in the current working tree.',
+    );
+    lines.push('');
+    lines.push('Rules:');
+    lines.push(
+      `- The comparison ${base} -> ${head} is read-only context; this workspace is not checked out at that comparison.`,
+    );
+    lines.push(
+      intent === 'question'
+        ? '- An answer in the chat is the whole deliverable: no file may be written.'
+        : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
+    );
+    return lines.join('\n');
+  }
+
+  if (target.kind === 'review-comments') {
+    const count = target.comments.length;
+    const notes = count === 1 ? 'note' : 'notes';
+    return intent === 'question'
+      ? `Intent: answer the review ${notes} below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.`
+      : `Intent: address the review ${notes} below in the current working tree. No commit, checkout, reset or rebase.`;
+  }
+
+  if (target.kind === 'terminal-selection') {
+    lines.push(
+      intent === 'question'
+        ? questionIntent
+        : 'Intent: carry out the task below in the current working tree.',
+    );
+    lines.push('');
+    lines.push('Rules:');
+    lines.push(
+      intent === 'question'
+        ? '- An answer in the chat is the whole deliverable: no file may be written.'
+        : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
+    );
+    return lines.join('\n');
+  }
+
+  // commits, file, hunk and history-lines share the historical wording.
+  lines.push(
+    intent === 'question'
+      ? 'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files and history is fine.'
+      : 'Intent: carry out the task below in the current working tree. The commits below are history used as context, not a base to restore: whatever you change applies to the files of the current working tree as they are now.',
+  );
+  lines.push('');
+  lines.push('Rules:');
+  lines.push(
+    '- The history below is read-only; this workspace is not checked out at those commits.',
+  );
+  lines.push(
+    intent === 'question'
+      ? '- An answer in the chat is the whole deliverable: no file may be written.'
+      : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
+  );
+  lines.push('- Hashes are full Git object names; you can read them with git when you need more.');
+  return lines.join('\n');
 }
 
 /**
@@ -477,6 +583,7 @@ function workspaceFilePrompt(
   file: AskWorkspaceFileContext,
   intent: AskAgentIntent,
   instruction: string,
+  rules: string,
 ): string {
   const historical = file.ref !== null;
   const lines: string[] = [];
@@ -487,23 +594,7 @@ function workspaceFilePrompt(
       : 'You are helping with a file in a Nest workspace.',
   );
   lines.push('');
-  lines.push(
-    intent === 'question'
-      ? 'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.'
-      : 'Intent: carry out the task below in the current working tree.',
-  );
-  lines.push('');
-  lines.push('Rules:');
-  if (historical) {
-    lines.push(
-      `- The ref ${sanitizeTerminalText(file.ref ?? '')} is read-only context; this workspace is not checked out at that revision.`,
-    );
-  }
-  lines.push(
-    intent === 'question'
-      ? '- An answer in the chat is the whole deliverable: no file may be written.'
-      : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
-  );
+  lines.push(...sanitizeTerminalText(rules).split('\n'));
   lines.push('');
 
   lines.push(`Path: ${sanitizeTerminalText(file.path)}`);
@@ -540,6 +631,7 @@ function branchDiffFilePrompt(
   file: AskBranchDiffFileContext,
   intent: AskAgentIntent,
   instruction: string,
+  rules: string,
 ): string {
   const base = sanitizeTerminalText(file.base);
   const head = sanitizeTerminalText(file.headLabel);
@@ -547,21 +639,7 @@ function branchDiffFilePrompt(
 
   lines.push('You are helping with a file of a branch diff in a Nest workspace.');
   lines.push('');
-  lines.push(
-    intent === 'question'
-      ? 'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.'
-      : 'Intent: carry out the task below in the current working tree.',
-  );
-  lines.push('');
-  lines.push('Rules:');
-  lines.push(
-    `- The comparison ${base} -> ${head} is read-only context; this workspace is not checked out at that comparison.`,
-  );
-  lines.push(
-    intent === 'question'
-      ? '- An answer in the chat is the whole deliverable: no file may be written.'
-      : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
-  );
+  lines.push(...sanitizeTerminalText(rules).split('\n'));
   lines.push('');
 
   lines.push(`Comparison: ${base} -> ${head}`);
@@ -615,14 +693,10 @@ function reviewCommentsPrompt(
   comments: readonly AskReviewCommentContext[],
   intent: AskAgentIntent,
   instruction: string,
+  rules: string,
 ): string {
   const lines: string[] = [];
-  const count = comments.length;
-  lines.push(
-    intent === 'question'
-      ? `Intent: answer the review ${count === 1 ? 'note' : 'notes'} below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.`
-      : `Intent: address the review ${count === 1 ? 'note' : 'notes'} below in the current working tree. No commit, checkout, reset or rebase.`,
-  );
+  lines.push(...sanitizeTerminalText(rules).split('\n'));
   lines.push('');
   lines.push(comments.map(formatReviewCommentNote).join('\n').trimEnd());
 
@@ -645,6 +719,7 @@ function terminalSelectionPrompt(
   selection: AskTerminalSelectionContext,
   intent: AskAgentIntent,
   instruction: string,
+  rules: string,
 ): string {
   const lines: string[] = [];
   const truncated = truncateTerminalExcerpt(selection.excerpt);
@@ -653,18 +728,7 @@ function terminalSelectionPrompt(
     `You are helping with terminal output captured from ${sanitizeTerminalText(selection.sourceLabel)} in a Nest workspace.`,
   );
   lines.push('');
-  lines.push(
-    intent === 'question'
-      ? 'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.'
-      : 'Intent: carry out the task below in the current working tree.',
-  );
-  lines.push('');
-  lines.push('Rules:');
-  lines.push(
-    intent === 'question'
-      ? '- An answer in the chat is the whole deliverable: no file may be written.'
-      : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
-  );
+  lines.push(...sanitizeTerminalText(rules).split('\n'));
   lines.push('');
 
   lines.push('Terminal output:');
@@ -692,41 +756,27 @@ function terminalSelectionPrompt(
  */
 export function askAgentPrompt(input: AskAgentPromptInput): string {
   const { target } = input;
+  const rules = input.rules ?? askAgentBaseRules(target, input.intent);
   const lines: string[] = [];
 
   // A workspace file or a working-diff review comment is not history: each has
   // its own intro and rules.
   if (target.kind === 'workspace-file') {
-    return workspaceFilePrompt(target.file, input.intent, input.instruction);
+    return workspaceFilePrompt(target.file, input.intent, input.instruction, rules);
   }
   if (target.kind === 'branch-diff-file') {
-    return branchDiffFilePrompt(target.file, input.intent, input.instruction);
+    return branchDiffFilePrompt(target.file, input.intent, input.instruction, rules);
   }
   if (target.kind === 'review-comments') {
-    return reviewCommentsPrompt(target.comments, input.intent, input.instruction);
+    return reviewCommentsPrompt(target.comments, input.intent, input.instruction, rules);
   }
   if (target.kind === 'terminal-selection') {
-    return terminalSelectionPrompt(target.selection, input.intent, input.instruction);
+    return terminalSelectionPrompt(target.selection, input.intent, input.instruction, rules);
   }
 
   lines.push('You are helping with the history of a Git repository in a Nest workspace.');
   lines.push('');
-  lines.push(
-    input.intent === 'question'
-      ? 'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files and history is fine.'
-      : 'Intent: carry out the task below in the current working tree. The commits below are history used as context, not a base to restore: whatever you change applies to the files of the current working tree as they are now.',
-  );
-  lines.push('');
-  lines.push('Rules:');
-  lines.push(
-    '- The history below is read-only; this workspace is not checked out at those commits.',
-  );
-  lines.push(
-    input.intent === 'question'
-      ? '- An answer in the chat is the whole deliverable: no file may be written.'
-      : '- Only the current working tree may change; no commit, checkout, reset or rebase.',
-  );
-  lines.push('- Hashes are full Git object names; you can read them with git when you need more.');
+  lines.push(...sanitizeTerminalText(rules).split('\n'));
   lines.push('');
 
   for (const commit of target.kind === 'commits' ? target.commits : [target.commit]) {
@@ -877,6 +927,7 @@ export function askAgentEffectivePrompt(draft: AskAgentDraft): string {
       target: draft.target,
       intent: draft.intent,
       instruction: draft.instruction,
+      ...(draft.customRules !== null ? { rules: draft.customRules } : {}),
     })
   );
 }
@@ -908,6 +959,7 @@ export function openAskAgent(input: {
       instruction: '',
       sessionId: picked?.id ?? null,
       customPrompt: null,
+      customRules: null,
     },
     sending: false,
     refusal: null,
@@ -917,18 +969,23 @@ export function openAskAgent(input: {
 /**
  * The state after one control of the dialog changed; a draft is never cleared.
  * Changing `intent` or `instruction` drops a hand-edited prompt so the
- * generated one follows the template controls again.
+ * generated one follows the template controls again, and an intent change
+ * also drops edited base rules because they belong to the previous intent.
  */
 export function askAgentDraftChanged(
   state: AskAgentState,
-  patch: Partial<Pick<AskAgentDraft, 'intent' | 'instruction' | 'sessionId' | 'customPrompt'>>,
+  patch: Partial<
+    Pick<AskAgentDraft, 'intent' | 'instruction' | 'sessionId' | 'customPrompt' | 'customRules'>
+  >,
 ): AskAgentState {
-  const clearsCustom =
+  const clearsCustomPrompt =
     ('intent' in patch || 'instruction' in patch) && !('customPrompt' in patch);
+  const clearsCustomRules = 'intent' in patch && !('customRules' in patch);
   const draft: AskAgentDraft = {
     ...state.draft,
     ...patch,
-    ...(clearsCustom ? { customPrompt: null } : {}),
+    ...(clearsCustomPrompt ? { customPrompt: null } : {}),
+    ...(clearsCustomRules ? { customRules: null } : {}),
   };
   return { ...state, draft, refusal: null };
 }

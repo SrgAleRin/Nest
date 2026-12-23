@@ -404,3 +404,74 @@ test('refuses while no agent session is alive and sends only after an explicit c
     await closeFixture(fixture);
   }
 });
+
+test('sends edited base rules on a task about the rename commit and keeps Git untouched', async () => {
+  const fixture = await openGraphFixture({ agent: true });
+  const { page, repo, renameHash, parentHash } = fixture;
+  try {
+    await inspectCommit(page, renameHash, RENAME_SUBJECT);
+
+    await page.locator('[data-testid="graph-actions-menu"]').click();
+    await page.locator('[data-testid="graph-action-ask-agent"]').click();
+
+    const dialog = page.locator('[data-testid="ask-agent-dialog"]');
+    await expect(dialog).toBeVisible();
+    const preview = dialog.locator('[data-testid="ask-agent-preview"]');
+    await expect.poll(() => preview.inputValue()).toContain(`Commit: ${renameHash}`);
+    await expect.poll(() => preview.inputValue()).toContain(`Parent: ${parentHash}`);
+
+    // A task may change the working tree; the default rules still forbid a commit.
+    await dialog.locator('[data-testid="ask-agent-intent-task"]').click();
+    await expect(dialog.locator('[data-testid="ask-agent-intent-task"]')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await expect.poll(() => preview.inputValue()).toContain('Only the current working tree');
+
+    // The Base rules section starts collapsed and marked default; expanding it
+    // and editing the text replaces only the rules of the prompt.
+    const rules = dialog.locator('[data-testid="ask-agent-rules"]');
+    const rulesState = dialog.locator('[data-testid="ask-agent-rules-state"]');
+    await expect(rulesState).toHaveText('default');
+    await rules.locator('summary').click();
+    const editor = dialog.locator('[data-testid="ask-agent-rules-editor"]');
+    await expect(editor).toBeVisible();
+    const customRules = [
+      'Intent: carry out the task below in the current working tree.',
+      '',
+      'Rules:',
+      '- You may commit the change.',
+    ].join('\n');
+    await editor.fill(customRules);
+
+    await expect(rulesState).toHaveText('edited');
+    await expect(dialog.locator('[data-testid="ask-agent-reset-rules"]')).toBeVisible();
+    await expect(dialog.locator('[data-testid="ask-agent-intent-task"]')).toBeEnabled();
+    await expect(dialog.locator('[data-testid="ask-agent-instruction"]')).toBeEnabled();
+    await expect.poll(() => preview.inputValue()).toContain('- You may commit the change.');
+    await expect.poll(() => preview.inputValue()).toContain(`Commit: ${renameHash}`);
+    await expect.poll(() => preview.inputValue()).not.toContain('no commit, checkout, reset');
+
+    await dialog.locator('[data-testid="ask-agent-send-btn"]').click();
+    await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+    const toast = page.locator('[data-testid="toast"]');
+    await expect(toast).toBeVisible({ timeout: 30_000 });
+    await expect(toast).toContainText('Sent to');
+    const openBtn = toast.locator('[data-testid="toast-action"]');
+    await expect(openBtn).toHaveText('Open');
+    // A send reaches the session PTY only: the checkout stays clean on `main`.
+    expect(git(['status', '--porcelain'], repo)).toBe('');
+    expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], repo)).toBe('main');
+
+    await openBtn.click();
+    await expect(toast).toHaveCount(0);
+    await expect(page.locator('.terminal-view.active .xterm-rows')).toContainText(
+      '- You may commit the change.',
+      { timeout: 30_000 },
+    );
+    expect(git(['status', '--porcelain'], repo)).toBe('');
+    expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], repo)).toBe('main');
+  } finally {
+    await closeFixture(fixture);
+  }
+});

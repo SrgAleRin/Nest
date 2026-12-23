@@ -52,6 +52,15 @@ export interface AskAgentDialogProps {
   onPromptChange?: (value: string) => void;
   /** Drops the hand-edited prompt and returns to the generated one. */
   onResetPrompt?: () => void;
+  /** The base rules section the dialog shows and edits. */
+  rules: string;
+  /**
+   * Replaces the base rules with hand-edited text; optional so a host that
+   * only previews the prompt keeps the rules read-only.
+   */
+  onRulesChange?: (value: string) => void;
+  /** Drops the edited rules and returns to the defaults of the selection. */
+  onResetRules?: () => void;
   /**
    * Starts a session of the given agent, or of the selected one when the
    * caller omits it; the prompt still waits for `Send`.
@@ -103,7 +112,22 @@ export function askAgentPlaceholder(target: AskAgentTarget, intent: AskAgentInte
  * selection: a file of the working tree may be edited, a file at a ref is
  * context only, and a commit selection is history the agent never restores.
  */
-export function askAgentFooterNote(target: AskAgentTarget, intent: AskAgentIntent): string {
+export function askAgentFooterNote(
+  target: AskAgentTarget,
+  intent: AskAgentIntent,
+  edited?: 'rules' | 'prompt',
+): string {
+  const base = askAgentBaseFooterNote(target, intent);
+  if (edited === 'prompt') {
+    return `${base} The agent follows the edited prompt above, not the default rules.`;
+  }
+  if (edited === 'rules') {
+    return `${base} The agent follows the edited rules above, not the default ones.`;
+  }
+  return base;
+}
+
+function askAgentBaseFooterNote(target: AskAgentTarget, intent: AskAgentIntent): string {
   if (target.kind === 'review-comments') {
     return intent === 'question'
       ? 'The agent answers in the chat. No file of the workspace is written by this request.'
@@ -150,6 +174,9 @@ export function AskAgentDialog({
   onInstruction,
   onPromptChange,
   onResetPrompt,
+  rules,
+  onRulesChange,
+  onResetRules,
   onStartSession,
   onSend,
   onCopyPrompt,
@@ -159,6 +186,7 @@ export function AskAgentDialog({
   const chosen = sessions.find((session) => session.id === draft.sessionId) ?? null;
   const canSend = chosen !== null && !sending && prompt.trim().length > 0;
   const customized = draft.customPrompt !== null;
+  const edited = draft.customRules !== null;
 
   return (
     <div className="conflict-dialog-backdrop ask-agent-backdrop">
@@ -255,7 +283,9 @@ export function AskAgentDialog({
                 title={
                   customized
                     ? 'Reset the edited prompt to change the intent'
-                    : option.hint
+                    : edited
+                      ? `${option.hint}. Choosing an intent replaces the edited rules.`
+                      : option.hint
                 }
                 disabled={customized}
                 onClick={() => onIntent(option.intent)}
@@ -265,6 +295,38 @@ export function AskAgentDialog({
             ))}
           </div>
         </div>
+
+        <details className="ask-agent-rules" data-testid="ask-agent-rules">
+          <summary>
+            Base rules
+            <span data-testid="ask-agent-rules-state">{edited ? 'edited' : 'default'}</span>
+          </summary>
+          <textarea
+            className="conflict-dialog-textarea ask-agent-rules-editor"
+            data-testid="ask-agent-rules-editor"
+            aria-label="Base rules of the prompt"
+            spellCheck={false}
+            value={rules}
+            readOnly={onRulesChange === undefined}
+            onChange={(event) => onRulesChange?.(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
+              event.preventDefault();
+              if (canSend) onSend();
+            }}
+          />
+          {edited && onResetRules !== undefined ? (
+            <button
+              type="button"
+              className="link-btn"
+              data-testid="ask-agent-reset-rules"
+              title="Drop the edits and return to the default rules of this selection"
+              onClick={onResetRules}
+            >
+              Reset rules
+            </button>
+          ) : null}
+        </details>
 
         <label className="conflict-dialog-field">
           <span className="section-label">
@@ -347,7 +409,11 @@ export function AskAgentDialog({
 
         <div className="conflict-dialog-foot">
           <span className="conflict-dialog-note" data-testid="ask-agent-foot-note">
-            {askAgentFooterNote(draft.target, draft.intent)}
+            {askAgentFooterNote(
+              draft.target,
+              draft.intent,
+              customized ? 'prompt' : edited ? 'rules' : undefined,
+            )}
           </span>
           <button
             type="button"

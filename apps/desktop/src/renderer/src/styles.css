@@ -691,14 +691,15 @@ code,
 
 /* A crisp spinner ring rather than a glowing solid dot: running reads as
    motion at a glance, and the ring shape is unmistakable next to the hollow idle
-   ring below, which used to look almost identical at 7px. */
+   ring below, which used to look almost identical at 7px. The ring is blue, so
+   running differs from the green `ready` dot by hue as well as by shape. */
 .dot-running {
   width: 9px;
   height: 9px;
   box-sizing: border-box;
-  border: 1.75px solid color-mix(in srgb, var(--green) 25%, transparent);
-  border-top-color: var(--green);
-  border-right-color: var(--green);
+  border: 1.75px solid color-mix(in srgb, var(--blue) 25%, transparent);
+  border-top-color: var(--blue);
+  border-right-color: var(--blue);
   background: transparent;
   box-shadow: none;
   animation: spin 0.9s linear infinite;
@@ -717,7 +718,7 @@ code,
 }
 
 /* A turn the harness explicitly finished: solid green with a calm halo, so it
-   reads as done rather than the hollow idle ring or the running spinner. */
+   reads as done rather than the hollow idle ring or the blue running spinner. */
 .dot-ready {
   background: var(--green);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent);
@@ -4396,7 +4397,7 @@ code,
 }
 
 .status-running {
-  color: var(--green);
+  color: var(--blue);
 }
 
 .status-idle {
@@ -7286,6 +7287,47 @@ code,
   gap: 8px;
 }
 
+/* Base rules of the prompt: collapsed by default so the dialog stays short,
+   while the summary keeps saying whether the defaults still apply. */
+.ask-agent-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ask-agent-rules > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--dim);
+  font-weight: 600;
+}
+
+.ask-agent-rules > summary > span {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 400;
+}
+
+.ask-agent-rules-editor {
+  width: 100%;
+  min-height: 90px;
+  max-height: 220px;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.ask-agent-rules > .link-btn {
+  align-self: flex-start;
+}
+
 .ask-agent-prompt-head .section-label {
   flex: 1;
   min-width: 0;
@@ -9491,21 +9533,22 @@ code,
   color: var(--text);
 }
 
-/* A running row lifts off the idle ones with a soft green wash and a thin green
-   rail. Selected keeps the accent wash recognisable and only borrows the rail. */
+/* A running row lifts off the idle ones with a soft blue wash and a thin blue
+   rail, so running is blue where a ready row is green. Selected keeps the accent
+   wash recognisable and only borrows the rail. */
 .ws-live-session.is-running {
-  background: color-mix(in srgb, var(--green) 9%, transparent);
-  box-shadow: inset 2px 0 0 var(--green);
+  background: color-mix(in srgb, var(--blue) 9%, transparent);
+  box-shadow: inset 2px 0 0 var(--blue);
   color: var(--text);
 }
 
 .ws-live-session.is-running:hover {
-  background: color-mix(in srgb, var(--green) 14%, transparent);
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
 }
 
 .ws-live-session.is-running.selected {
-  background: color-mix(in srgb, var(--blue) 14%, color-mix(in srgb, var(--green) 8%, transparent));
-  box-shadow: inset 2px 0 0 var(--green);
+  background: color-mix(in srgb, var(--blue) 14%, color-mix(in srgb, var(--blue) 8%, transparent));
+  box-shadow: inset 2px 0 0 var(--blue);
   color: var(--text);
 }
 
@@ -9559,14 +9602,15 @@ code,
   font: calc(11.5px * var(--sidebar-scale)) var(--mono);
 }
 
-/* Running and starting share one compact green pill; idle keeps dim plain text
-   so the working rows carry the colour. */
+/* Running and starting share one compact blue pill; idle keeps dim plain text
+   so the working rows carry the colour, and ready stays green so running and
+   ready are told apart by hue as well as by shape. */
 .ws-live-session-status[data-session-status='running'],
 .ws-live-session-status[data-session-status='starting'] {
   padding: 0 5px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--green) 15%, transparent);
-  color: var(--green);
+  background: color-mix(in srgb, var(--blue) 15%, transparent);
+  color: var(--blue);
   font-weight: 500;
   line-height: 16px;
 }
@@ -9586,8 +9630,8 @@ code,
   line-height: 16px;
 }
 
-/* Ready shares the green traffic-light hue with running, but reads as a calm
-   solid dot and this pill; running keeps its animated ring. */
+/* Ready keeps the green traffic-light hue, unlike the blue running pill, and
+   reads as a calm solid dot and this pill; running keeps its animated ring. */
 .ws-live-session-status[data-session-status='ready'] {
   padding: 0 5px;
   border-radius: 999px;
@@ -11389,14 +11433,16 @@ button.status-plugin-item:hover {
 }
 
 /* The status-slot twin of `.dot-running`: a 10px spinner ring that fits the
-   12px slot, so the card, its session rows and the tabs share one running cue. */
+   12px slot, so the card, its session rows and the tabs share one running cue.
+   The ring is blue, so running differs from the green `ready` dot by hue as well
+   as by shape. */
 .ws-dot-running {
   width: 10px;
   height: 10px;
   box-sizing: border-box;
-  border: 1.75px solid color-mix(in srgb, var(--green) 25%, transparent);
-  border-top-color: var(--green);
-  border-right-color: var(--green);
+  border: 1.75px solid color-mix(in srgb, var(--blue) 25%, transparent);
+  border-top-color: var(--blue);
+  border-right-color: var(--blue);
   background: transparent;
   box-shadow: none;
   animation: spin 0.9s linear infinite;
@@ -11409,19 +11455,20 @@ button.status-plugin-item:hover {
   background: transparent;
 }
 
-/* Ready: a finished turn, solid green with the same calm halo as `.dot-ready`. */
+/* Ready: a finished turn, solid green with the same calm halo as `.dot-ready`,
+   distinct from the blue running ring. */
 .ws-dot-ready {
   background: var(--green);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent);
 }
 
-/* Without motion the running indicator keeps its ring shape: a static green
-   ring must stay distinct from the solid green `ready` dot (and from the hollow
-   teal `idle` ring), never collapse into the same solid dot. */
+/* Without motion the running indicator keeps its ring shape: a static blue ring
+   must stay distinct from the solid green `ready` dot (and from the hollow teal
+   `idle` ring), never collapse into the same solid dot. */
 @media (prefers-reduced-motion: reduce) {
   .dot-running,
   .ws-dot-running {
-    border: 1.75px solid var(--green);
+    border: 1.75px solid var(--blue);
     background: transparent;
     box-shadow: none;
     animation: none;
@@ -11520,9 +11567,13 @@ button.status-plugin-item:hover {
   white-space: nowrap;
 }
 
-/* The meta row states the agent state in colour: green while work happens or
-   a turn is ready, amber while the agent waits on the user. */
-.ws-agents-state[data-agent-state='running'],
+/* The meta row states the agent state in colour: blue while work happens,
+   green while a turn is ready, amber while the agent waits on the user. */
+.ws-agents-state[data-agent-state='running'] {
+  color: var(--blue);
+  font-weight: 500;
+}
+
 .ws-agents-state[data-agent-state='ready'] {
   color: var(--green);
   font-weight: 500;
@@ -11533,17 +11584,19 @@ button.status-plugin-item:hover {
   font-weight: 500;
 }
 
-/* A card with live work carries a faint green wash and a thin green rail, so a
-   single-session or collapsed card still announces itself. Selected and
-   multi-selected cards keep their accent background and blue rail untouched, and
-   `:not(.drag-over)` leaves the drop target's own blue feedback in charge. */
+/* A card with live work carries a faint blue wash and a thin blue rail, so a
+   single-session or collapsed card still announces itself; running is blue
+   where a ready card is green, so the two differ by hue as well as by shape.
+   Selected and multi-selected cards keep their accent background and blue rail
+   untouched, and `:not(.drag-over)` leaves the drop target's own blue feedback
+   in charge. */
 .ws-card.is-running:not(.selected):not(.multi-selected):not(.drag-over) {
-  background: color-mix(in srgb, var(--green) 5%, transparent);
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--green) 70%, transparent);
+  background: color-mix(in srgb, var(--blue) 5%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--blue) 70%, transparent);
 }
 
 .ws-card.is-running:not(.selected):not(.multi-selected):not(.drag-over):hover {
-  background: color-mix(in srgb, var(--green) 9%, var(--panel-2));
+  background: color-mix(in srgb, var(--blue) 9%, var(--panel-2));
 }
 
 /* The `...` overlay fades over the card's own hover tint, so it does not look
@@ -11553,7 +11606,7 @@ button.status-plugin-item:hover {
   background: linear-gradient(
     to right,
     transparent,
-    color-mix(in srgb, var(--green) 9%, var(--panel-2)) 38%
+    color-mix(in srgb, var(--blue) 9%, var(--panel-2)) 38%
   );
 }
 

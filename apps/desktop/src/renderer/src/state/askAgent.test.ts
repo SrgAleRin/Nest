@@ -4,6 +4,7 @@ import {
   ASK_AGENT_INTENTS,
   MAX_TERMINAL_SELECTION_CHARS,
   ROOT_COMMIT_LABEL,
+  askAgentBaseRules,
   askAgentDraftChanged,
   askAgentEffectivePrompt,
   askAgentFailureMessage,
@@ -1134,5 +1135,386 @@ describe('terminal selection helpers', () => {
     expect(
       pickQuickSendTargets([session({ id: 'shell-a', harnessId: 'shell' })], 'task-a', 'shell-a'),
     ).toEqual({ currentAgent: null, otherAgents: [] });
+  });
+});
+
+describe('ask agent base rules', () => {
+  const QUESTION_FILES =
+    'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.';
+  const QUESTION_HISTORY =
+    'Intent: answer the question below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files and history is fine.';
+  const TASK_PLAIN = 'Intent: carry out the task below in the current working tree.';
+  const TASK_HISTORY =
+    'Intent: carry out the task below in the current working tree. The commits below are history used as context, not a base to restore: whatever you change applies to the files of the current working tree as they are now.';
+  const ASK_RULE = '- An answer in the chat is the whole deliverable: no file may be written.';
+  const TASK_RULE =
+    '- Only the current working tree may change; no commit, checkout, reset or rebase.';
+  const HISTORY_READ_ONLY =
+    '- The history below is read-only; this workspace is not checked out at those commits.';
+  const HASHES_RULE =
+    '- Hashes are full Git object names; you can read them with git when you need more.';
+
+  const COMMITS_TARGET: AskAgentTarget = { kind: 'commits', commits: [commitContext()] };
+  const FILE_TARGET: AskAgentTarget = {
+    kind: 'file',
+    commit: commitContext(),
+    file: fileContext(),
+  };
+  const HUNK_TARGET: AskAgentTarget = {
+    kind: 'hunk',
+    commit: commitContext(),
+    file: fileContext(),
+    hunk: askHunkContext(HUNK),
+  };
+  const HISTORY_LINES_TARGET: AskAgentTarget = {
+    kind: 'history-lines',
+    commit: commitContext(),
+    file: fileContext(),
+    lines: {
+      side: 'new',
+      startLine: 13,
+      endLine: 14,
+      excerpt: '+  return attempt(1, backoff);',
+    },
+  };
+  const WORKTREE_FILE_TARGET: AskAgentTarget = {
+    kind: 'workspace-file',
+    file: { path: 'src/app.ts', ref: null, startLine: null, endLine: null, excerpt: null },
+  };
+  const HISTORICAL_FILE_TARGET: AskAgentTarget = {
+    kind: 'workspace-file',
+    file: { path: 'src/app.ts', ref: 'abc123', startLine: 4, endLine: 4, excerpt: 'const x = 1;' },
+  };
+  const BRANCH_DIFF_TARGET: AskAgentTarget = {
+    kind: 'branch-diff-file',
+    file: askBranchDiffFileContext(diffFile(), { base: 'main', headLabel: 'feature/retry' }),
+  };
+  const REVIEW_TARGET: AskAgentTarget = {
+    kind: 'review-comments',
+    comments: [
+      {
+        id: 'note-1',
+        filePath: 'src/retry.ts',
+        scope: 'line',
+        line: 12,
+        endLine: 15,
+        side: 'new',
+        body: 'Extract backoff calculation into a helper.',
+      },
+    ],
+  };
+  const TERMINAL_TARGET: AskAgentTarget = {
+    kind: 'terminal-selection',
+    selection: {
+      sourceLabel: 'Claude #1',
+      excerpt: 'Error: connect ECONNREFUSED 127.0.0.1:5432',
+      sourceSessionId: 'agent-1',
+    },
+  };
+
+  const ALL_TARGETS: ReadonlyArray<{ name: string; target: AskAgentTarget }> = [
+    { name: 'commits', target: COMMITS_TARGET },
+    { name: 'file', target: FILE_TARGET },
+    { name: 'hunk', target: HUNK_TARGET },
+    { name: 'history-lines', target: HISTORY_LINES_TARGET },
+    { name: 'working-tree file', target: WORKTREE_FILE_TARGET },
+    { name: 'historical file', target: HISTORICAL_FILE_TARGET },
+    { name: 'branch diff file', target: BRANCH_DIFF_TARGET },
+    { name: 'review comments', target: REVIEW_TARGET },
+    { name: 'terminal selection', target: TERMINAL_TARGET },
+  ];
+
+  const RULES: ReadonlyArray<{
+    name: string;
+    target: AskAgentTarget;
+    intent: 'question' | 'task';
+    lines: string[];
+  }> = [
+    {
+      name: 'history as a question',
+      target: COMMITS_TARGET,
+      intent: 'question',
+      lines: [QUESTION_HISTORY, '', 'Rules:', HISTORY_READ_ONLY, ASK_RULE, HASHES_RULE],
+    },
+    {
+      name: 'history as a task',
+      target: COMMITS_TARGET,
+      intent: 'task',
+      lines: [TASK_HISTORY, '', 'Rules:', HISTORY_READ_ONLY, TASK_RULE, HASHES_RULE],
+    },
+    {
+      name: 'working-tree file as a question',
+      target: WORKTREE_FILE_TARGET,
+      intent: 'question',
+      lines: [QUESTION_FILES, '', 'Rules:', ASK_RULE],
+    },
+    {
+      name: 'working-tree file as a task',
+      target: WORKTREE_FILE_TARGET,
+      intent: 'task',
+      lines: [TASK_PLAIN, '', 'Rules:', TASK_RULE],
+    },
+    {
+      name: 'historical file as a question',
+      target: HISTORICAL_FILE_TARGET,
+      intent: 'question',
+      lines: [
+        QUESTION_FILES,
+        '',
+        'Rules:',
+        '- The ref abc123 is read-only context; this workspace is not checked out at that revision.',
+        ASK_RULE,
+      ],
+    },
+    {
+      name: 'historical file as a task',
+      target: HISTORICAL_FILE_TARGET,
+      intent: 'task',
+      lines: [
+        TASK_PLAIN,
+        '',
+        'Rules:',
+        '- The ref abc123 is read-only context; this workspace is not checked out at that revision.',
+        TASK_RULE,
+      ],
+    },
+    {
+      name: 'branch diff file as a question',
+      target: BRANCH_DIFF_TARGET,
+      intent: 'question',
+      lines: [
+        QUESTION_FILES,
+        '',
+        'Rules:',
+        '- The comparison main -> feature/retry is read-only context; this workspace is not checked out at that comparison.',
+        ASK_RULE,
+      ],
+    },
+    {
+      name: 'branch diff file as a task',
+      target: BRANCH_DIFF_TARGET,
+      intent: 'task',
+      lines: [
+        TASK_PLAIN,
+        '',
+        'Rules:',
+        '- The comparison main -> feature/retry is read-only context; this workspace is not checked out at that comparison.',
+        TASK_RULE,
+      ],
+    },
+    {
+      name: 'review notes as a question',
+      target: REVIEW_TARGET,
+      intent: 'question',
+      lines: [
+        'Intent: answer the review note below. Do NOT edit, create, delete or rename any file, and do not run git commands that change state. Reading files is fine.',
+      ],
+    },
+    {
+      name: 'review notes as a task',
+      target: REVIEW_TARGET,
+      intent: 'task',
+      lines: [
+        'Intent: address the review note below in the current working tree. No commit, checkout, reset or rebase.',
+      ],
+    },
+    {
+      name: 'terminal selection as a question',
+      target: TERMINAL_TARGET,
+      intent: 'question',
+      lines: [QUESTION_FILES, '', 'Rules:', ASK_RULE],
+    },
+    {
+      name: 'terminal selection as a task',
+      target: TERMINAL_TARGET,
+      intent: 'task',
+      lines: [TASK_PLAIN, '', 'Rules:', TASK_RULE],
+    },
+  ];
+
+  it.each(RULES)('describes $name', ({ target, intent, lines }) => {
+    expect(askAgentBaseRules(target, intent)).toBe(lines.join('\n'));
+  });
+
+  it('gives every historical target the same rules for one intent', () => {
+    for (const intent of ['question', 'task'] as const) {
+      const expected = askAgentBaseRules(COMMITS_TARGET, intent);
+      expect(askAgentBaseRules(FILE_TARGET, intent)).toBe(expected);
+      expect(askAgentBaseRules(HUNK_TARGET, intent)).toBe(expected);
+      expect(askAgentBaseRules(HISTORY_LINES_TARGET, intent)).toBe(expected);
+    }
+  });
+
+  it('names the plural review notes', () => {
+    const target: AskAgentTarget = {
+      kind: 'review-comments',
+      comments: [
+        { ...REVIEW_TARGET.comments[0]!, id: 'note-1' },
+        { ...REVIEW_TARGET.comments[0]!, id: 'note-2' },
+      ],
+    };
+    expect(askAgentBaseRules(target, 'question')).toContain('answer the review notes below');
+    expect(askAgentBaseRules(target, 'task')).toContain('address the review notes below');
+  });
+
+  it('replaces only the rules section of a prompt', () => {
+    const rules = 'Intent: carry out the task below.\n\nRules:\n- You may commit the change.';
+    const prompt = askAgentPrompt({
+      target: HUNK_TARGET,
+      intent: 'task',
+      instruction: 'Do it.',
+      rules,
+    });
+
+    expect(prompt).toContain(rules);
+    expect(prompt).toContain(`Commit: ${COMMIT.hash}`);
+    expect(prompt).toContain('Path: src/server.ts');
+    expect(prompt).toContain('```text');
+    expect(prompt).toContain('Task:');
+    expect(prompt).toContain('Do it.');
+    expect(prompt).not.toContain('Do NOT edit');
+    expect(prompt).not.toContain('The history below is read-only');
+    expect(prompt).not.toContain('Hashes are full Git object names');
+    expect(prompt).not.toContain('Only the current working tree may change');
+  });
+
+  const CONTEXTS: ReadonlyArray<{ name: string; target: AskAgentTarget; keeps: string }> = [
+    { name: 'commits', target: COMMITS_TARGET, keeps: `Commit: ${COMMIT.hash}` },
+    { name: 'hunk', target: HUNK_TARGET, keeps: '```text' },
+    { name: 'working-tree file', target: WORKTREE_FILE_TARGET, keeps: 'Path: src/app.ts' },
+    { name: 'historical file', target: HISTORICAL_FILE_TARGET, keeps: 'Ref: abc123' },
+    {
+      name: 'branch diff file',
+      target: BRANCH_DIFF_TARGET,
+      keeps: 'Comparison: main -> feature/retry',
+    },
+    {
+      name: 'review comments',
+      target: REVIEW_TARGET,
+      keeps: 'Extract backoff calculation into a helper.',
+    },
+    { name: 'terminal selection', target: TERMINAL_TARGET, keeps: 'Terminal output:' },
+  ];
+
+  it.each(CONTEXTS)('honours the replacement text for $name', ({ target, keeps }) => {
+    const rules = 'Intent: custom rules only.';
+    const prompt = askAgentPrompt({ target, intent: 'task', instruction: '', rules });
+
+    expect(prompt).toContain(rules);
+    expect(prompt).toContain(keeps);
+    expect(prompt).not.toContain('Rules:');
+    expect(prompt).not.toContain('Only the current working tree may change');
+    expect(prompt).not.toContain('No commit, checkout, reset or rebase');
+  });
+
+  it.each(CONTEXTS)(
+    'leaves no rules section when the replacement is empty for $name',
+    ({ target, keeps }) => {
+      const prompt = askAgentPrompt({ target, intent: 'question', instruction: '', rules: '' });
+
+      expect(prompt).not.toContain('Intent:');
+      expect(prompt).not.toContain('Rules:');
+      expect(prompt).not.toContain('Do NOT edit');
+      expect(prompt).toContain(keeps);
+      // Review notes have no Question/Task tail unless an instruction is given.
+      if (target.kind !== 'review-comments') expect(prompt).toContain('Question:');
+    },
+  );
+
+  it.each(ALL_TARGETS)('strips control characters from the replacement for $name', ({ target }) => {
+    const prompt = askAgentPrompt({
+      target,
+      intent: 'question',
+      instruction: '',
+      rules: 'Intent: custom \u001b[31mrule\u0007 text',
+    });
+
+    expect(prompt).toContain('Intent: custom [31mrule text');
+    expect(prompt).not.toContain('\u001b');
+    expect(prompt).not.toContain('\u0007');
+  });
+
+  it('gives the same prompt with explicit defaults as without them', () => {
+    for (const { target } of ALL_TARGETS) {
+      for (const intent of ['question', 'task'] as const) {
+        expect(
+          askAgentPrompt({
+            target,
+            intent,
+            instruction: 'Why?',
+            rules: askAgentBaseRules(target, intent),
+          }),
+        ).toBe(askAgentPrompt({ target, intent, instruction: 'Why?' }));
+      }
+    }
+  });
+});
+
+describe('ask agent edited rules in the draft', () => {
+  const opened = (): AskAgentState =>
+    openAskAgent({
+      target: { kind: 'commits', commits: [commitContext()] },
+      sessions: [session({ id: 'agent-a' })],
+      taskId: 'task-a',
+      selectedSessionId: null,
+    });
+
+  const RULES = 'Intent: carry out the task below.\n\nRules:\n- You may commit the change.';
+
+  it('starts with default rules and applies the edited ones to the prompt', () => {
+    const initial = opened();
+    expect(initial.draft.customRules).toBeNull();
+
+    const edited = askAgentDraftChanged(initial, { customRules: RULES });
+    expect(edited.draft.customRules).toBe(RULES);
+    expect(askAgentEffectivePrompt(edited.draft)).toBe(
+      askAgentPrompt({
+        target: edited.draft.target,
+        intent: 'question',
+        instruction: '',
+        rules: RULES,
+      }),
+    );
+    expect(askAgentEffectivePrompt(edited.draft)).toContain('You may commit the change.');
+
+    // An empty edit drops the rules section altogether, context stays.
+    const bare = askAgentDraftChanged(initial, { customRules: '' });
+    expect(bare.draft.customRules).toBe('');
+    expect(askAgentEffectivePrompt(bare.draft)).not.toContain('Intent:');
+    expect(askAgentEffectivePrompt(bare.draft)).toContain(`Commit: ${COMMIT.hash}`);
+  });
+
+  it('keeps a hand-edited prompt ahead of the edited rules', () => {
+    const withRules = askAgentDraftChanged(opened(), { customRules: RULES });
+    const both = askAgentDraftChanged(withRules, { customPrompt: 'my own prompt' });
+    expect(askAgentEffectivePrompt(both.draft)).toBe('my own prompt');
+
+    const reset = askAgentDraftChanged(both, { customPrompt: null });
+    expect(reset.draft.customRules).toBe(RULES);
+    expect(askAgentEffectivePrompt(reset.draft)).toBe(
+      askAgentPrompt({
+        target: reset.draft.target,
+        intent: 'question',
+        instruction: '',
+        rules: RULES,
+      }),
+    );
+  });
+
+  it('drops edited rules and prompt on intent, only prompt on instruction, neither on session', () => {
+    const withRules = askAgentDraftChanged(opened(), { customRules: RULES });
+    const both = askAgentDraftChanged(withRules, { customPrompt: 'my own prompt' });
+
+    const byIntent = askAgentDraftChanged(both, { intent: 'task' });
+    expect(byIntent.draft.customRules).toBeNull();
+    expect(byIntent.draft.customPrompt).toBeNull();
+
+    const byInstruction = askAgentDraftChanged(both, { instruction: 'Why?' });
+    expect(byInstruction.draft.customRules).toBe(RULES);
+    expect(byInstruction.draft.customPrompt).toBeNull();
+
+    const bySession = askAgentDraftChanged(both, { sessionId: 'agent-b' });
+    expect(bySession.draft.customRules).toBe(RULES);
+    expect(bySession.draft.customPrompt).toBe('my own prompt');
   });
 });
