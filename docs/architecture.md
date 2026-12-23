@@ -725,7 +725,13 @@ up` / `Move down` in the card's context menu and `Alt+↑` / `Alt+↓` on a focu
 
 The MVP has **no background daemon**: closing the window quits Nest and ends the work in flight.
 
-- closing the window ends every PTY process;
+- closing the main window ends Nest whatever else is open: the hidden window of a sandboxed plugin
+  would otherwise stop Electron from ever emitting `window-all-closed`, so the quit starts from the
+  main window's own `closed` event;
+- every live session is asked to stop before it is killed: one Ctrl+C, half of a 3 s grace period, a
+  second Ctrl+C, the other half — enough for a harness to write its own session file — and only then
+  `taskkill /PID <pty pid> /T /F`, which takes the shell, the harness and everything below them; a
+  session the user already stopped gets no keypress;
 - sessions that were alive at that moment are marked `resume_on_start = 1`;
 - on the next start they resume automatically in the same tabs: by the saved `harness_session_id` if it
   is `exact`, otherwise through `--continue` / `resume --last` (latest); a `heuristic` id is never
@@ -746,6 +752,12 @@ The MVP has **no background daemon**: closing the window quits Nest and ends the
 - other finished sessions get a `Resume exact` / `Resume latest` button; a failed exact-resume clears
   the id and leaves the session for a latest retry;
 - `NEST_AUTO_RESUME=0` disables auto-start.
+
+The quit itself is bounded. The release (plugin windows, watches, hook server, sessions, database)
+ends with `app.exit(0)`; a soft deadline forces the same exit after 8 s, and a hard deadline kills the
+process from a worker thread after 12 s, which is the only thing that still works when the main thread
+is stuck in a native call. Every phase of the last quit is appended to `shutdown.log` in the user data
+directory.
 
 This is a deliberate simplification: a PTY does not survive the window closing or a reboot. Full PTY
 survival without restarting the CLI after a quit is a separate stage with `nestd`, after the MVP.
