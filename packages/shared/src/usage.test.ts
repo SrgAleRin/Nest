@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ProviderUsageSchema,
   UsageHistorySchema,
+  UsageQuotaHistorySchema,
   UsageSnapshotSchema,
   UsageWindowSchema,
   formatCompactTokens,
@@ -34,6 +35,7 @@ function window(overrides: Record<string, unknown> = {}): Record<string, unknown
   return {
     id: 'primary',
     label: '5h window',
+    model: null,
     percentRemaining: 74,
     used: null,
     remaining: null,
@@ -179,6 +181,7 @@ describe('UsageSnapshotSchema', () => {
     const parsed = UsageWindowSchema.parse({
       id: 'credits',
       label: 'Credits',
+      model: null,
       percentRemaining: null,
       used: null,
       remaining: null,
@@ -192,6 +195,13 @@ describe('UsageSnapshotSchema', () => {
   it('rejects an out-of-range percent', () => {
     expect(() => ProviderUsageSchema.parse(provider({ primaryPercent: 101 }))).toThrow();
     expect(() => UsageWindowSchema.parse(window({ percentRemaining: -1 }))).toThrow();
+  });
+
+  it('requires the model scope and accepts null or a model name', () => {
+    const { model: _model, ...withoutModel } = window();
+    expect(() => UsageWindowSchema.parse(withoutModel)).toThrow();
+    expect(UsageWindowSchema.parse(window({ model: 'Opus 4.5' })).model).toBe('Opus 4.5');
+    expect(() => UsageWindowSchema.parse(window({ model: '' }))).toThrow();
   });
 
   it('rejects a snapshot without locals', () => {
@@ -272,6 +282,43 @@ describe('UsageHistorySchema', () => {
       rows: [{ ...history.rows[0], outputTokens: -1 }],
     };
     expect(() => UsageHistorySchema.parse(bad)).toThrow();
+  });
+});
+
+describe('UsageQuotaHistorySchema', () => {
+  it('parses a quota history row and rejects invalid counters', () => {
+    const history = {
+      from: '2026-11-18',
+      to: '2026-11-20',
+      rows: [
+        {
+          day: '2026-11-18',
+          provider: 'claude',
+          windowId: 'weekly_opus_4_5',
+          label: 'Opus 4.5 weekly',
+          model: 'Opus 4.5',
+          unit: 'percent',
+          spent: 12.5,
+          samples: 3,
+          partial: false,
+        },
+      ],
+      recordingStartedAt: '2026-11-18T00:00:00.000Z',
+      lastSampleAt: '2026-11-18T12:00:00.000Z',
+    };
+    expect(UsageQuotaHistorySchema.parse(history).rows[0]?.model).toBe('Opus 4.5');
+    expect(() =>
+      UsageQuotaHistorySchema.parse({
+        ...history,
+        rows: [{ ...history.rows[0], spent: -1 }],
+      }),
+    ).toThrow();
+    expect(() =>
+      UsageQuotaHistorySchema.parse({
+        ...history,
+        rows: [{ ...history.rows[0], samples: 0 }],
+      }),
+    ).toThrow();
   });
 });
 

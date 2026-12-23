@@ -427,6 +427,7 @@ function percentWindow(
   return {
     id,
     label: labelOverride ?? formatWindowLabel(minutes),
+    model: null,
     percentRemaining: clamp(100 - usedPercent, 0, 100),
     used: null,
     remaining: null,
@@ -455,6 +456,7 @@ function monthlyIndividualWindow(raw: Record<string, unknown> | null): UsageWind
   return {
     id: 'monthly',
     label: 'Monthly',
+    model: null,
     percentRemaining: resolvedRemaining,
     used: null,
     remaining: null,
@@ -479,6 +481,7 @@ function creditsWindow(raw: Record<string, unknown>): UsageWindow | null {
   return {
     id: 'credits',
     label: 'Credits',
+    model: null,
     percentRemaining: unlimited ? 100 : null,
     used: null,
     remaining: balance,
@@ -773,6 +776,7 @@ async function fetchTokenatorBilling(
   const window: UsageWindow = {
     id: 'package',
     label: 'Package',
+    model: null,
     percentRemaining: percent,
     used,
     remaining,
@@ -824,6 +828,7 @@ async function fetchKodikRouterBilling(
     {
       id: 'balance',
       label: 'Balance',
+      model: null,
       percentRemaining: null,
       used: null,
       remaining: balance,
@@ -835,6 +840,7 @@ async function fetchKodikRouterBilling(
     {
       id: 'spend',
       label: 'Month spend',
+      model: null,
       percentRemaining: percent,
       used: spent,
       remaining: limit !== null && spent !== null ? Math.max(0, limit - spent) : null,

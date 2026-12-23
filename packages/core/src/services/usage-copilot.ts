@@ -401,6 +401,7 @@ function snapshotWindow(
   return {
     id: spec.key,
     label: spec.label,
+    model: null,
     percentRemaining,
     used,
     remaining,

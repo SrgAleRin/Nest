@@ -114,6 +114,46 @@ describe('baseline migration', () => {
     db.close();
   });
 
+  it('creates the quota history table and indexes in migration 27', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+
+    const columns = (
+      db.prepare('PRAGMA table_info(usage_quota_samples)').all() as Array<{ name: string }>
+    ).map((row) => row.name);
+    expect(columns).toEqual([
+      'id',
+      'sampled_at',
+      'day',
+      'provider',
+      'window_id',
+      'label',
+      'model',
+      'unit',
+      'used',
+      'remaining',
+      'limit',
+      'percent_remaining',
+      'resets_at',
+    ]);
+
+    const indexes = (
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'usage_quota_samples'",
+        )
+        .all() as Array<{ name: string }>
+    ).map((row) => row.name);
+    expect(indexes).toEqual(
+      expect.arrayContaining(['usage_quota_samples_day', 'usage_quota_samples_window']),
+    );
+
+    const migration = db.prepare('SELECT name FROM schema_migrations WHERE id = 27').get() as
+      { name: string } | undefined;
+    expect(migration?.name).toBe('usage_quota_history');
+    db.close();
+  });
+
   it('downgrades stored exact ids and keeps one conversation per project', () => {
     const db = openDatabase(':memory:');
     db.exec(`
