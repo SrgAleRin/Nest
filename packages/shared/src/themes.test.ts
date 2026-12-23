@@ -19,7 +19,7 @@ import {
   resolveTerminalPalette,
   resolveUiTheme,
 } from './themes.js';
-import { DEFAULT_UI_ACCENT, type TerminalPreferences } from './schemas.js';
+import { DEFAULT_UI_ACCENT, UI_ACCENT_PRESETS, type TerminalPreferences } from './schemas.js';
 
 function extension(overrides: Partial<ExtensionRecord> = {}): ExtensionRecord {
   return {
@@ -400,6 +400,37 @@ describe('computeAppearanceStylePlan', () => {
     expect(plan.setProperties['--bg']).toBe('#101018');
     expect(plan.removeProperties).not.toContain('--blue');
     expect(plan.removeProperties).toContain('--panel');
+  });
+
+  it('keeps the running status colour out of the accent and out of theme files', () => {
+    // `--blue` is the accent token: Settings > Appearance writes it, so a
+    // status painted with it follows the accent and can match the selection it
+    // sits next to. `--status-running` is not a theme token, so neither a theme
+    // file nor an explicit accent can write it.
+    expect(ALLOWED_THEME_TOKENS).not.toContain('--status-running');
+    expect(
+      ThemeFileSchema.safeParse({
+        schemaVersion: 1,
+        base: 'dark',
+        tokens: { '--status-running': '#7aa2f7' },
+      }).success,
+    ).toBe(false);
+
+    for (const preset of UI_ACCENT_PRESETS) {
+      const plan = computeAppearanceStylePlan(
+        {
+          uiTheme: 'dark',
+          uiThemeId: 'acme-themes/acme-dark',
+          uiDensity: 1,
+          uiFontFamily: '',
+          uiAccent: preset.value,
+        },
+        [acmeTheme],
+      );
+
+      expect(plan.setProperties).not.toHaveProperty('--status-running');
+      expect(plan.removeProperties).not.toContain('--status-running');
+    }
   });
 
   it('drops the blue when the theme has none and the accent is the default', () => {

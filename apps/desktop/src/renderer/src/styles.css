@@ -22,6 +22,16 @@
   --amber: #e0af68;
   --red: #f7768e;
   --teal: #73cfc3;
+  /*
+   * A status colour the accent cannot reach. `--blue` *is* the accent token:
+   * Settings > Appearance writes it, so a status painted with it follows the
+   * accent and can end up the same colour as the selection it sits next to.
+   * `--status-running` is deliberately outside `ALLOWED_THEME_TOKENS`, so no
+   * accent and no theme file can set it, and a neutral value cannot collide
+   * with a saturated accent preset. `running` and `starting` share it; shape
+   * and motion carry the rest (a spinning ring, never a solid dot).
+   */
+  --status-running: #e7ecf6;
   /* Surfaces: inputs, popovers and hover/selected washes, never raw hexes. */
   --surface-input: #0b0e13;
   --surface-elevated: #0e141d;
@@ -71,6 +81,8 @@
   --amber: #e0af68;
   --red: #f7768e;
   --teal: #73cfc3;
+  /* Status colour outside the accent; see the dark block. */
+  --status-running: #e6ebf5;
   --surface-input: #141a24;
   --surface-elevated: #1a2130;
   --surface-hover: #1e2534;
@@ -103,6 +115,8 @@
   --amber: #9a6700;
   --red: #cf222e;
   --teal: #08766e;
+  /* Status colour outside the accent; see the dark block. */
+  --status-running: #1f2328;
   --surface-input: #ffffff;
   --surface-elevated: #ffffff;
   --surface-hover: #eef1f5;
@@ -684,22 +698,27 @@ code,
   flex: 0 0 auto;
 }
 
+/* Starting shares `--status-running` with running: a pulsing solid dot, where
+   running is a spinning ring. Neither may follow the accent. */
 .dot-starting {
-  background: var(--blue);
+  background: var(--status-running);
   animation: pulse 1.2s ease-in-out infinite;
 }
 
 /* A crisp spinner ring rather than a glowing solid dot: running reads as
    motion at a glance, and the ring shape is unmistakable next to the hollow idle
-   ring below, which used to look almost identical at 7px. The ring is blue, so
-   running differs from the green `ready` dot by hue as well as by shape. */
+   ring below, which used to look almost identical at 7px. The ring uses
+   `--status-running`, never the accent: `--blue` follows Settings > Appearance,
+   so a status painted with it can end up the same colour as the selection it
+   sits next to. Neutral on purpose, so no accent preset can collide with it;
+   the green `ready` dot still differs by hue as well as by shape. */
 .dot-running {
   width: 9px;
   height: 9px;
   box-sizing: border-box;
-  border: 1.75px solid color-mix(in srgb, var(--blue) 25%, transparent);
-  border-top-color: var(--blue);
-  border-right-color: var(--blue);
+  border: 1.75px solid color-mix(in srgb, var(--status-running) 25%, transparent);
+  border-top-color: var(--status-running);
+  border-right-color: var(--status-running);
   background: transparent;
   box-shadow: none;
   animation: spin 0.9s linear infinite;
@@ -718,7 +737,7 @@ code,
 }
 
 /* A turn the harness explicitly finished: solid green with a calm halo, so it
-   reads as done rather than the hollow idle ring or the blue running spinner. */
+   reads as done rather than the hollow idle ring or the neutral running spinner. */
 .dot-ready {
   background: var(--green);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent);
@@ -4397,7 +4416,7 @@ code,
 }
 
 .status-running {
-  color: var(--blue);
+  color: var(--status-running);
 }
 
 .status-idle {
@@ -4405,7 +4424,7 @@ code,
 }
 
 .status-starting {
-  color: var(--blue);
+  color: var(--status-running);
 }
 
 .status-failed {
@@ -9725,22 +9744,27 @@ code,
   color: var(--text);
 }
 
-/* A running row lifts off the idle ones with a soft blue wash and a thin blue
-   rail, so running is blue where a ready row is green. Selected keeps the accent
-   wash recognisable and only borrows the rail. */
+/* A running row lifts off the idle ones with a soft neutral wash and a thin
+   rail in `--status-running`, so a working row never reads as the accent
+   selection it can sit next to. Selected keeps the accent wash recognisable
+   and only borrows the rail. */
 .ws-live-session.is-running {
-  background: color-mix(in srgb, var(--blue) 9%, transparent);
-  box-shadow: inset 2px 0 0 var(--blue);
+  background: color-mix(in srgb, var(--status-running) 9%, transparent);
+  box-shadow: inset 2px 0 0 var(--status-running);
   color: var(--text);
 }
 
 .ws-live-session.is-running:hover {
-  background: color-mix(in srgb, var(--blue) 14%, transparent);
+  background: color-mix(in srgb, var(--status-running) 14%, transparent);
 }
 
 .ws-live-session.is-running.selected {
-  background: color-mix(in srgb, var(--blue) 14%, color-mix(in srgb, var(--blue) 8%, transparent));
-  box-shadow: inset 2px 0 0 var(--blue);
+  background: color-mix(
+    in srgb,
+    var(--blue) 14%,
+    color-mix(in srgb, var(--status-running) 8%, transparent)
+  );
+  box-shadow: inset 2px 0 0 var(--status-running);
   color: var(--text);
 }
 
@@ -9794,15 +9818,16 @@ code,
   font: calc(11.5px * var(--sidebar-scale)) var(--mono);
 }
 
-/* Running and starting share one compact blue pill; idle keeps dim plain text
-   so the working rows carry the colour, and ready stays green so running and
-   ready are told apart by hue as well as by shape. */
+/* Running and starting share one compact pill in `--status-running`, outside
+   the accent; idle keeps dim plain text so the working rows carry the colour,
+   and ready stays green so running and ready are told apart by hue as well as
+   by shape. */
 .ws-live-session-status[data-session-status='running'],
 .ws-live-session-status[data-session-status='starting'] {
   padding: 0 5px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--blue) 15%, transparent);
-  color: var(--blue);
+  background: color-mix(in srgb, var(--status-running) 15%, transparent);
+  color: var(--status-running);
   font-weight: 500;
   line-height: 16px;
 }
@@ -9822,7 +9847,7 @@ code,
   line-height: 16px;
 }
 
-/* Ready keeps the green traffic-light hue, unlike the blue running pill, and
+/* Ready keeps the green traffic-light hue, unlike the neutral running pill, and
    reads as a calm solid dot and this pill; running keeps its animated ring. */
 .ws-live-session-status[data-session-status='ready'] {
   padding: 0 5px;
@@ -11706,15 +11731,15 @@ button.status-plugin-item:hover {
 
 /* The status-slot twin of `.dot-running`: a 10px spinner ring that fits the
    12px slot, so the card, its session rows and the tabs share one running cue.
-   The ring is blue, so running differs from the green `ready` dot by hue as well
-   as by shape. */
+   The ring uses `--status-running`, never the accent, and stays neutral so the
+   green `ready` dot differs by hue as well as by shape. */
 .ws-dot-running {
   width: 10px;
   height: 10px;
   box-sizing: border-box;
-  border: 1.75px solid color-mix(in srgb, var(--blue) 25%, transparent);
-  border-top-color: var(--blue);
-  border-right-color: var(--blue);
+  border: 1.75px solid color-mix(in srgb, var(--status-running) 25%, transparent);
+  border-top-color: var(--status-running);
+  border-right-color: var(--status-running);
   background: transparent;
   box-shadow: none;
   animation: spin 0.9s linear infinite;
@@ -11728,19 +11753,19 @@ button.status-plugin-item:hover {
 }
 
 /* Ready: a finished turn, solid green with the same calm halo as `.dot-ready`,
-   distinct from the blue running ring. */
+   distinct from the neutral running ring. */
 .ws-dot-ready {
   background: var(--green);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent);
 }
 
-/* Without motion the running indicator keeps its ring shape: a static blue ring
-   must stay distinct from the solid green `ready` dot (and from the hollow teal
-   `idle` ring), never collapse into the same solid dot. */
+/* Without motion the running indicator keeps its ring shape: a static ring in
+   `--status-running` must stay distinct from the solid green `ready` dot (and
+   from the hollow teal `idle` ring), never collapse into the same solid dot. */
 @media (prefers-reduced-motion: reduce) {
   .dot-running,
   .ws-dot-running {
-    border: 1.75px solid var(--blue);
+    border: 1.75px solid var(--status-running);
     background: transparent;
     box-shadow: none;
     animation: none;
@@ -11839,10 +11864,11 @@ button.status-plugin-item:hover {
   white-space: nowrap;
 }
 
-/* The meta row states the agent state in colour: blue while work happens,
-   green while a turn is ready, amber while the agent waits on the user. */
+/* The meta row states the agent state in colour: the neutral `--status-running`
+   while work happens, green while a turn is ready, amber while the agent waits
+   on the user. */
 .ws-agents-state[data-agent-state='running'] {
-  color: var(--blue);
+  color: var(--status-running);
   font-weight: 500;
 }
 
@@ -11856,19 +11882,19 @@ button.status-plugin-item:hover {
   font-weight: 500;
 }
 
-/* A card with live work carries a faint blue wash and a thin blue rail, so a
-   single-session or collapsed card still announces itself; running is blue
-   where a ready card is green, so the two differ by hue as well as by shape.
-   Selected and multi-selected cards keep their accent background and blue rail
-   untouched, and `:not(.drag-over)` leaves the drop target's own blue feedback
-   in charge. */
+/* A card with live work carries a faint neutral wash and a thin rail in
+   `--status-running`, so a single-session or collapsed card still announces
+   itself without borrowing the accent; a ready card is green, so the two differ
+   by hue as well as by shape. Selected and multi-selected cards keep their own
+   accent background and rail untouched, and `:not(.drag-over)` leaves the drop
+   target's own accent feedback in charge. */
 .ws-card.is-running:not(.selected):not(.multi-selected):not(.drag-over) {
-  background: color-mix(in srgb, var(--blue) 5%, transparent);
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--blue) 70%, transparent);
+  background: color-mix(in srgb, var(--status-running) 5%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--status-running) 70%, transparent);
 }
 
 .ws-card.is-running:not(.selected):not(.multi-selected):not(.drag-over):hover {
-  background: color-mix(in srgb, var(--blue) 9%, var(--panel-2));
+  background: color-mix(in srgb, var(--status-running) 9%, var(--panel-2));
 }
 
 /* The `...` overlay fades over the card's own hover tint, so it does not look
@@ -11878,7 +11904,7 @@ button.status-plugin-item:hover {
   background: linear-gradient(
     to right,
     transparent,
-    color-mix(in srgb, var(--blue) 9%, var(--panel-2)) 38%
+    color-mix(in srgb, var(--status-running) 9%, var(--panel-2)) 38%
   );
 }
 
