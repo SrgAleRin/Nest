@@ -114,7 +114,12 @@ const projects = {
 };
 
 /** Session tabs; the router only forwards the stored order, renames and resumes. */
-const sessions = { reorder: vi.fn(), rename: vi.fn(), resume: vi.fn() };
+const sessions = {
+  reorder: vi.fn(),
+  rename: vi.fn(),
+  resume: vi.fn(),
+  acknowledgeReady: vi.fn(),
+};
 
 /** Watcher reconciliation the router asks for after a mutation. */
 const tasksChanged = vi.fn();
@@ -253,6 +258,7 @@ beforeEach(() => {
   sessions.reorder.mockReset();
   sessions.rename.mockReset();
   sessions.resume.mockReset();
+  sessions.acknowledgeReady.mockReset();
   tasksChanged.mockReset();
   afterRemoveTask.mockReset();
   tasks.list.mockReset();
@@ -990,6 +996,16 @@ describe('nest:rpc session tabs', () => {
       router()(event(windowFrame), 'sessions.rename', { sessionId: 'session-a', title: '   ' }),
     ).resolves.toMatchObject({ ok: false, error: { code: 'invalid_params' } });
     expect(sessions.rename).not.toHaveBeenCalled();
+  });
+
+  it('forwards a viewed ready acknowledgement to the session service', async () => {
+    sessions.acknowledgeReady.mockReturnValue(undefined);
+
+    await expect(
+      router()(event(windowFrame), 'sessions.acknowledgeReady', { sessionId: demoSession.id }),
+    ).resolves.toEqual({ ok: true, data: undefined });
+    expect(sessions.acknowledgeReady).toHaveBeenCalledTimes(1);
+    expect(sessions.acknowledgeReady).toHaveBeenCalledWith(demoSession.id);
   });
 });
 

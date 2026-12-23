@@ -431,6 +431,10 @@ export function registerIpc(context: IpcContext): void {
       core.sessions.close(sessionId);
     },
 
+    'sessions.acknowledgeReady': ({ sessionId }) => {
+      core.sessions.acknowledgeReady(sessionId);
+    },
+
     'sessions.resume': async ({ sessionId, auto }) =>
       core.sessions.resume(sessionId, auto ? { auto: true } : undefined),
 
