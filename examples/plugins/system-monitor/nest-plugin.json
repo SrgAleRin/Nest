@@ -2,13 +2,13 @@
   "manifestVersion": 2,
   "id": "system-monitor",
   "name": "System Monitor",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Monitors CPU, RAM, disk throughput and the machine's busiest processes with live meters, history sparklines, a sortable process table, a Nest usage section and a status bar summary.",
   "execution": "sandbox",
   "pluginApi": 1,
   "main": "main.js",
   "engines": {
-    "nest": ">=0.22.0"
+    "nest": ">=0.38.0"
   },
   "capabilities": [
     {
@@ -16,6 +16,9 @@
     },
     {
       "kind": "system:processes"
+    },
+    {
+      "kind": "workspace:read"
     },
     {
       "kind": "settings:own"
@@ -44,6 +47,10 @@
       {
         "id": "system-monitor.sort",
         "title": "System Monitor: Sort processes by CPU, memory or disk"
+      },
+      {
+        "id": "system-monitor.toggle-section",
+        "title": "System Monitor: Expand or collapse a section"
       }
     ],
     "statusBarItems": [
