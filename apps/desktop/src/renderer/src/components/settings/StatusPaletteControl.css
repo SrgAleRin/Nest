@@ -1,0 +1,29 @@
+.status-palette-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.status-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.status-color-input {
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: none;
+}
+
+.status-color-label {
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+}
+
+.status-color-reset {
+  font-size: calc(11px * var(--text-scale));
+}

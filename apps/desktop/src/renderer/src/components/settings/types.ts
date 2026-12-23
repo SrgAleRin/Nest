@@ -26,7 +26,8 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
   {
     id: 'appearance',
     label: 'Appearance',
-    description: 'Window theme, theme pack, UI density, UI font size, UI font and accent colour.',
+    description:
+      'Window theme, theme pack, UI density, UI font size, UI font and accent colour, plus status colours.',
     keywords: [
       'appearance',
       'theme',
@@ -47,6 +48,20 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
       'typeface',
       'sans',
       'accent',
+      'status',
+      'statuses',
+      'status colour',
+      'status colours',
+      'status color',
+      'status colors',
+      'traffic light',
+      'running',
+      'ready',
+      'waiting',
+      'failed',
+      'idle',
+      'git labels',
+      'palette',
       'colour',
       'color',
       'swatch',
@@ -58,7 +73,8 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
   {
     id: 'terminal',
     label: 'Terminal',
-    description: 'Terminal font, size, scrollback, colours, cursor, shell command and custom shells.',
+    description:
+      'Terminal font, size, scrollback, colours, cursor, shell command and custom shells.',
     keywords: [
       'terminal',
       'shell',

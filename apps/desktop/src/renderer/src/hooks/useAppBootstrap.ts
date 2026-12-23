@@ -29,7 +29,7 @@ export type Appearance = Pick<
   AppSettings,
   'uiTheme' | 'uiThemeId' | 'uiDensity' | 'uiFontSize' | 'uiFontFamily' | 'uiAccent'
 > &
-  Partial<Pick<AppSettings, 'diffAppearance'>>;
+  Partial<Pick<AppSettings, 'diffAppearance' | 'statusPalette'>>;
 
 /**
  * The themes an installed extension contributes, flattened out of the rows.

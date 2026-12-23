@@ -15,6 +15,7 @@ import {
   DEFAULT_UI_FONT_SIZE,
   listAvailableThemeOptions,
   listTerminalColorSchemes,
+  resolveAppearanceStatusPalette,
   resolveTerminalPalette,
   type AppInfo,
   type AppSettings,
@@ -27,6 +28,7 @@ import {
   type NestClient,
   type NewSessionDefault,
   type ResolvedExtensionTheme,
+  type StatusPalette,
   type TerminalColorOverrides,
   type TerminalPreferences,
   type UiTheme,
@@ -141,6 +143,7 @@ export function SettingsDialog({
   const [uiFontFamily, setUiFontFamily] = useState('');
   const [uiAccent, setUiAccent] = useState(DEFAULT_UI_ACCENT);
   const [diffAppearance, setDiffAppearance] = useState<DiffAppearance>(DEFAULT_DIFF_APPEARANCE);
+  const [statusPalette, setStatusPalette] = useState<StatusPalette>(DEFAULT_STATUS_PALETTE);
   const [extensionList, setExtensionList] = useState<ExtensionRecord[]>(initialExtensions ?? []);
   /** The packages that ship with the app, offered whether or not they are installed. */
   const [bundledExtensions, setBundledExtensions] = useState<BundledExtension[]>([]);
@@ -180,6 +183,11 @@ export function SettingsDialog({
   activeThemesRef.current = activeThemes;
 
   const themeOptions = useMemo(() => listAvailableThemeOptions(extensionList), [extensionList]);
+  const resolvedStatusPalette = useMemo(
+    () =>
+      resolveAppearanceStatusPalette({ uiTheme, uiThemeId, uiAccent, statusPalette }, activeThemes),
+    [uiTheme, uiThemeId, uiAccent, statusPalette, activeThemes],
+  );
   const previewTerminalTheme = useMemo(
     () => resolveTerminalPalette(terminal, uiTheme, uiThemeId, activeThemes),
     [terminal, uiTheme, uiThemeId, activeThemes],
@@ -226,7 +234,7 @@ export function SettingsDialog({
       uiThemeId,
       uiFontFamily,
       uiAccent,
-      statusPalette: DEFAULT_STATUS_PALETTE,
+      statusPalette,
     }),
     [
       disabled,
@@ -247,6 +255,7 @@ export function SettingsDialog({
       uiThemeId,
       uiFontFamily,
       uiAccent,
+      statusPalette,
     ],
   );
   const dirty = isSettingsDirty(loadedSettings, currentSettings);
@@ -320,6 +329,7 @@ export function SettingsDialog({
       setUiFontFamily(settings.uiFontFamily);
       setUiAccent(settings.uiAccent);
       setDiffAppearance(settings.diffAppearance);
+      setStatusPalette(settings.statusPalette);
       setExtensionList(installed);
       setBundledExtensions(bundled);
       setExtensionsLoaded(true);
@@ -332,6 +342,7 @@ export function SettingsDialog({
         uiFontFamily: settings.uiFontFamily,
         uiAccent: settings.uiAccent,
         diffAppearance: settings.diffAppearance,
+        statusPalette: settings.statusPalette,
       };
       previewRef.current = true;
       if (status) setUpdateStatus(status);
@@ -350,7 +361,16 @@ export function SettingsDialog({
   useEffect(() => {
     if (!previewRef.current) return;
     applyAppearance(
-      { uiTheme, uiThemeId, uiDensity, uiFontSize, uiFontFamily, uiAccent, diffAppearance },
+      {
+        uiTheme,
+        uiThemeId,
+        uiDensity,
+        uiFontSize,
+        uiFontFamily,
+        uiAccent,
+        diffAppearance,
+        statusPalette,
+      },
       activeThemes,
     );
   }, [
@@ -361,6 +381,7 @@ export function SettingsDialog({
     uiFontFamily,
     uiAccent,
     diffAppearance,
+    statusPalette,
     activeThemes,
   ]);
 
@@ -631,6 +652,7 @@ export function SettingsDialog({
         uiThemeId: uiThemeId ?? null,
         uiFontFamily: uiFontFamily.trim(),
         uiAccent,
+        statusPalette,
       });
       // The saved values are the new baseline: unmounting must not undo them.
       previewRef.current = false;
@@ -708,12 +730,15 @@ export function SettingsDialog({
             uiFontSize={uiFontSize}
             uiFontFamily={uiFontFamily}
             uiAccent={uiAccent}
+            statusPalette={statusPalette}
+            resolvedStatusPalette={resolvedStatusPalette}
             onSelectBaseTheme={selectBaseTheme}
             onSelectThemePack={selectThemePack}
             onDensityChange={setUiDensity}
             onFontSizeChange={setUiFontSize}
             onFontFamilyChange={setUiFontFamily}
             onAccentChange={setUiAccent}
+            onStatusPaletteChange={setStatusPalette}
           />
         );
       case 'terminal':

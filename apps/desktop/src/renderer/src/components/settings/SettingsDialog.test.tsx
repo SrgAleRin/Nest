@@ -9,6 +9,7 @@ import {
   isSafeColor,
   listAvailableThemeOptions,
   listTerminalColorSchemes,
+  resolveAppearanceStatusPalette,
   resolveTerminalPalette,
   type AppInfo,
   type AppSettings,
@@ -21,6 +22,12 @@ import {
   type UpdateStatus,
 } from '@nest/shared';
 import { AppearanceSection } from './AppearanceSection';
+import {
+  withStatusColor,
+  withStatusPreset,
+  GIT_LABEL_SLOTS,
+  SESSION_STATUS_SLOTS,
+} from './StatusPaletteControl';
 import { DiffSection } from './DiffSection';
 import { ExtensionsSection, describeCapabilities } from './ExtensionsSection';
 import { HarnessesSection } from './HarnessesSection';
@@ -176,6 +183,12 @@ describe('matchSettingsCategories', () => {
     expect(matchSettingsCategories('readability')).toEqual(['appearance']);
   });
 
+  it('matches the status palette words of the appearance pane', () => {
+    expect(matchSettingsCategories('status colours')).toEqual(['appearance']);
+    expect(matchSettingsCategories('traffic light')).toEqual(['appearance']);
+    expect(matchSettingsCategories('git labels')).toEqual(['appearance']);
+  });
+
   it('matches workspace words', () => {
     expect(matchSettingsCategories('worktree')).toEqual(['workspace']);
     expect(matchSettingsCategories('.env')).toEqual(['workspace']);
@@ -260,6 +273,18 @@ describe('isSettingsDirty', () => {
     expect(isSettingsDirty(settings(), settings({ uiFontSize: 15 }))).toBe(true);
     expect(isSettingsDirty(settings(), settings({ uiFontFamily: 'Consolas' }))).toBe(true);
     expect(isSettingsDirty(settings(), settings({ uiAccent: '#2ac3de' }))).toBe(true);
+    expect(
+      isSettingsDirty(settings(), settings({ statusPalette: { preset: 'classic', colors: {} } })),
+    ).toBe(true);
+    expect(
+      isSettingsDirty(
+        settings(),
+        settings({ statusPalette: { preset: 'accent', colors: { running: '#ff0000' } } }),
+      ),
+    ).toBe(true);
+    expect(
+      isSettingsDirty(settings(), settings({ statusPalette: { preset: 'accent', colors: {} } })),
+    ).toBe(false);
   });
 
   it('detects terminal changes', () => {
@@ -367,7 +392,33 @@ describe('describeCapabilities', () => {
   });
 });
 
+describe('status palette helpers', () => {
+  it('keeps overrides when the preset changes', () => {
+    const palette = { preset: 'accent' as const, colors: { running: '#ff0000' } };
+    const next = withStatusPreset(palette, 'theme');
+    expect(next).toEqual({ preset: 'theme', colors: { running: '#ff0000' } });
+    expect(palette).toEqual({ preset: 'accent', colors: { running: '#ff0000' } });
+  });
+
+  it('normalizes colours and removes the key for undefined without mutating', () => {
+    const palette = { preset: 'classic' as const, colors: { running: '#AABBCC' } };
+    const trimmed = withStatusColor(palette, 'failed', '  #00FF00  ');
+    expect(trimmed.colors).toEqual({ running: '#AABBCC', failed: '#00ff00' });
+    const cleared = withStatusColor(trimmed, 'running', undefined);
+    expect(cleared.colors).toEqual({ failed: '#00ff00' });
+    expect('running' in cleared.colors).toBe(false);
+    expect(palette.colors).toEqual({ running: '#AABBCC' });
+    expect('failed' in palette.colors).toBe(false);
+  });
+});
+
 describe('AppearanceSection', () => {
+  const resolvedFor = (statusPalette = DEFAULT_STATUS_PALETTE) =>
+    resolveAppearanceStatusPalette(
+      { uiTheme: 'dark', uiThemeId: null, uiAccent: DEFAULT_UI_ACCENT, statusPalette },
+      [],
+    );
+
   it('renders the theme picker, density, font size, font and accent controls', () => {
     const markup = html(
       <AppearanceSection
@@ -378,12 +429,15 @@ describe('AppearanceSection', () => {
         uiFontSize={13}
         uiFontFamily=""
         uiAccent={DEFAULT_UI_ACCENT}
+        statusPalette={DEFAULT_STATUS_PALETTE}
+        resolvedStatusPalette={resolvedFor()}
         onSelectBaseTheme={noop}
         onSelectThemePack={noop}
         onDensityChange={noop}
         onFontSizeChange={noop}
         onFontFamilyChange={noop}
         onAccentChange={noop}
+        onStatusPaletteChange={noop}
       />,
     );
     expect(markup).toContain('>Dark<');
@@ -415,18 +469,81 @@ describe('AppearanceSection', () => {
         uiFontSize={15}
         uiFontFamily="Consolas"
         uiAccent="#2ac3de"
+        statusPalette={DEFAULT_STATUS_PALETTE}
+        resolvedStatusPalette={resolvedFor()}
         onSelectBaseTheme={noop}
         onSelectThemePack={noop}
         onDensityChange={noop}
         onFontSizeChange={noop}
         onFontFamilyChange={noop}
         onAccentChange={noop}
+        onStatusPaletteChange={noop}
       />,
     );
     expect(markup).toContain('Use theme accent');
     expect(markup).toContain('120%');
     expect(markup).toContain('15px');
     expect(markup).toContain('value="tokyo-night" selected');
+  });
+
+  it('renders the status colours group with a preset picker and every slot', () => {
+    const markup = html(
+      <AppearanceSection
+        uiTheme="dark"
+        uiThemeId={null}
+        themeOptions={listAvailableThemeOptions([])}
+        uiDensity={1}
+        uiFontSize={13}
+        uiFontFamily=""
+        uiAccent={DEFAULT_UI_ACCENT}
+        statusPalette={DEFAULT_STATUS_PALETTE}
+        resolvedStatusPalette={resolvedFor()}
+        onSelectBaseTheme={noop}
+        onSelectThemePack={noop}
+        onDensityChange={noop}
+        onFontSizeChange={noop}
+        onFontFamilyChange={noop}
+        onAccentChange={noop}
+        onStatusPaletteChange={noop}
+      />,
+    );
+    expect(markup).toContain('Status colours');
+    expect(markup).toContain('Follow accent');
+    expect(markup).toContain('Theme palette');
+    expect(markup).toContain('Traffic light');
+    expect(markup).toContain('aria-label="Status palette"');
+    expect(markup).toContain('aria-label="Session status colours"');
+    expect(markup).toContain('aria-label="Git label colours"');
+    for (const { label } of [...SESSION_STATUS_SLOTS, ...GIT_LABEL_SLOTS]) {
+      expect(markup).toContain(`>${label}<`);
+    }
+    expect(markup).not.toContain('Reset ');
+  });
+
+  it('offers a reset for an overridden status colour', () => {
+    const palette = { preset: 'accent' as const, colors: { running: '#ff0000' } };
+    const markup = html(
+      <AppearanceSection
+        uiTheme="dark"
+        uiThemeId={null}
+        themeOptions={listAvailableThemeOptions([])}
+        uiDensity={1}
+        uiFontSize={13}
+        uiFontFamily=""
+        uiAccent={DEFAULT_UI_ACCENT}
+        statusPalette={palette}
+        resolvedStatusPalette={resolvedFor(palette)}
+        onSelectBaseTheme={noop}
+        onSelectThemePack={noop}
+        onDensityChange={noop}
+        onFontSizeChange={noop}
+        onFontFamilyChange={noop}
+        onAccentChange={noop}
+        onStatusPaletteChange={noop}
+      />,
+    );
+    expect(markup).toContain('aria-label="Reset Running colour"');
+    expect(markup).toContain('value="#ff0000"');
   });
 });
 
