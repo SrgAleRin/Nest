@@ -8,7 +8,11 @@ import {
   type NestClient,
   type Session,
 } from '@nest/shared';
-import { ConflictResolvePanel, blockIndexAtOffset } from './ConflictResolvePanel';
+import {
+  ConflictResolvePanel,
+  blockIndexAtOffset,
+  reviewDiffDelayMs,
+} from './ConflictResolvePanel';
 import { conflictDrafts } from '../state/conflictDrafts';
 
 const TWO_BLOCKS = [
@@ -447,5 +451,20 @@ describe('conflict context and overview', () => {
     expect(html).toContain('data-testid="conflict-overview"');
     expect(html.match(/data-testid="conflict-overview-mark"/g) ?? []).toHaveLength(2);
     expect(html).toContain('data-testid="conflict-side-preview"');
+  });
+});
+
+describe('conflict editor polish', () => {
+  it('scales the review diff delay with the text size', () => {
+    expect(reviewDiffDelayMs(512 * 1024)).toBe(300);
+    expect(reviewDiffDelayMs(512 * 1024 + 1)).toBe(600);
+    expect(reviewDiffDelayMs(1024 * 1024)).toBe(600);
+    expect(reviewDiffDelayMs(1024 * 1024 + 1)).toBe(0);
+  });
+
+  it('renders the wrap and whitespace toggles with their pressed state', () => {
+    const html = renderPanel();
+    expect(html).toMatch(/data-testid="conflict-wrap-toggle"[^>]*aria-pressed="true"/);
+    expect(html).toMatch(/data-testid="conflict-whitespace-toggle"[^>]*aria-pressed="false"/);
   });
 });

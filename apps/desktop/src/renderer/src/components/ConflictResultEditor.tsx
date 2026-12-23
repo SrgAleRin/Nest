@@ -4,6 +4,7 @@ import {
   EditorView,
   drawSelection,
   highlightActiveLine,
+  highlightWhitespace,
   keymap,
   lineNumbers,
 } from '@codemirror/view';
@@ -44,6 +45,8 @@ export interface ConflictResultEditorProps {
   onAcceptBlock: (blockId: string, choice: ConflictBlockChoice) => void;
   onToggleDelegate: (blockId: string) => void;
   onCursorOffset?: (offset: number) => void;
+  wordWrap: boolean;
+  showWhitespace: boolean;
   ariaLabel: string;
 }
 
@@ -91,6 +94,8 @@ export const ConflictResultEditor = forwardRef<
     onAcceptBlock,
     onToggleDelegate,
     onCursorOffset,
+    wordWrap,
+    showWhitespace,
     ariaLabel,
   },
   ref,
@@ -114,7 +119,10 @@ export const ConflictResultEditor = forwardRef<
   const appliedRangesRef = useRef<readonly ConflictRange[] | null>(null);
   const appliedDelegatedRef = useRef<readonly string[] | null>(null);
   const viewportRef = useRef<{ from: number; to: number } | null>(null);
+  const appliedLayoutRef = useRef({ wordWrap, showWhitespace });
   const langCompartment = useMemo(() => new Compartment(), []);
+  const wrapCompartment = useMemo(() => new Compartment(), []);
+  const whitespaceCompartment = useMemo(() => new Compartment(), []);
   const widgetContextRef = useRef<ConflictWidgetContext>({
     delegatedIds: [],
     onAcceptBlock: () => undefined,
@@ -258,7 +266,27 @@ export const ConflictResultEditor = forwardRef<
       view.destroy();
       viewRef.current = null;
     };
-  }, [taskId, path, langCompartment, decorationsExtension]);
+  }, [taskId, path, langCompartment, wrapCompartment, whitespaceCompartment, decorationsExtension]);
+
+  useEffect(() => {
+    if (appliedLayoutRef.current.wordWrap === wordWrap) return;
+    appliedLayoutRef.current = { ...appliedLayoutRef.current, wordWrap };
+    const view = viewRef.current;
+    if (view === null) return;
+    view.dispatch({
+      effects: wrapCompartment.reconfigure(wordWrap ? EditorView.lineWrapping : []),
+    });
+  }, [wordWrap, wrapCompartment]);
+
+  useEffect(() => {
+    if (appliedLayoutRef.current.showWhitespace === showWhitespace) return;
+    appliedLayoutRef.current = { ...appliedLayoutRef.current, showWhitespace };
+    const view = viewRef.current;
+    if (view === null) return;
+    view.dispatch({
+      effects: whitespaceCompartment.reconfigure(showWhitespace ? highlightWhitespace() : []),
+    });
+  }, [showWhitespace, whitespaceCompartment]);
 
   // The store is the truth: accept, undo, reload and silent refreshes replace
   // the document with one external transaction, which is never written back.

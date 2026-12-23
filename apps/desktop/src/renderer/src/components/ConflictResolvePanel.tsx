@@ -43,6 +43,8 @@ import {
 } from '../state/conflictDelegation';
 import { conflictOverviewMarks } from '../diffEditor/conflictDecorations';
 import { DIFF_OVERVIEW_SLOTS } from '../diffEditor/chunks';
+import { readDiffWordWrap, writeDiffWordWrap } from '../diffWordWrap';
+import { readDiffShowWhitespace, writeDiffShowWhitespace } from '../diffWhitespace';
 import { useConflictDelegation } from './useConflictDelegation';
 import type { ConflictResultEditorHandle } from './ConflictResultEditor';
 import type { Notify } from '../hooks/useAppBootstrap';
@@ -75,12 +77,12 @@ const UNSUPPORTED_HINT: Record<ConflictUnsupportedReason, string> = {
   unreadable: 'The working file could not be read.',
 };
 
-/**
- * How long the review diff waits behind a typing burst in the textarea before
- * it re-diffs the whole file. The textarea, the blocks and the save button
- * always follow the draft immediately; only the read-only comparison settles.
- */
-const REVIEW_DIFF_DEBOUNCE_MS = 150;
+/** Milliseconds the read-only comparison waits behind a typing burst; 0 means "never automatically". */
+export function reviewDiffDelayMs(textLength: number): number {
+  if (textLength <= 512 * 1024) return 300;
+  if (textLength <= 1024 * 1024) return 600;
+  return 0;
+}
 
 type CompareSide = 'current' | 'incoming' | 'base';
 
@@ -177,6 +179,8 @@ export function ConflictResolvePanel({
   const entry = useConflictDraft(taskId, path);
   const [busy, setBusy] = useState<'save' | 'stage' | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [wordWrap, setWordWrap] = useState<boolean>(() => readDiffWordWrap());
+  const [showWhitespace, setShowWhitespace] = useState<boolean>(() => readDiffShowWhitespace());
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [selected, setSelected] = useState(0);
   const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
@@ -244,14 +248,15 @@ export function ConflictResolvePanel({
       reviewShownRef.current = false;
       return;
     }
+    const delay = reviewDiffDelayMs(entry.draftText.length);
     // A clean draft and the first render after opening the diff are immediate.
     if (!entry.dirty || !reviewShownRef.current) {
       reviewShownRef.current = true;
-      if (reviewDraftText !== entry.draftText) setReviewDraftText(entry.draftText);
+      if (delay > 0 && reviewDraftText !== entry.draftText) setReviewDraftText(entry.draftText);
       return;
     }
-    if (reviewDraftText === entry.draftText) return;
-    const timer = setTimeout(() => setReviewDraftText(entry.draftText), REVIEW_DIFF_DEBOUNCE_MS);
+    if (delay === 0 || reviewDraftText === entry.draftText) return;
+    const timer = setTimeout(() => setReviewDraftText(entry.draftText), delay);
     return () => clearTimeout(timer);
   }, [entry.dirty, entry.draftText, reviewDraftText, reviewOpen]);
   const sideTexts: Record<CompareSide, string | null> = {
@@ -408,8 +413,9 @@ export function ConflictResolvePanel({
 
   const undoDraft = useCallback((): void => {
     drafts.undo(taskId, path);
-    // Undo is one discrete step: the review diff follows it at once.
-    setReviewDraftText(drafts.get(taskId, path).draftText);
+    const undone = drafts.get(taskId, path).draftText;
+    // Undo is one discrete step: the review diff follows it at once below 1 MB.
+    if (reviewDiffDelayMs(undone.length) > 0) setReviewDraftText(undone);
   }, [drafts, path, taskId]);
 
   const acceptBlock = useCallback(
@@ -421,8 +427,8 @@ export function ConflictResolvePanel({
       if (acceptedIndex >= 0 && after.revision !== before) {
         pendingSelectionRef.current = acceptedIndex;
       }
-      // A block choice is one discrete step: show it in the diff at once.
-      setReviewDraftText(after.draftText);
+      // A block choice is one discrete step: show it in the diff at once below 1 MB.
+      if (reviewDiffDelayMs(after.draftText.length) > 0) setReviewDraftText(after.draftText);
     },
     [drafts, path, ranges, taskId],
   );
@@ -445,6 +451,7 @@ export function ConflictResolvePanel({
           content: entry.draftText,
         });
         drafts.saved(taskId, path, result.snapshot);
+        setReviewDraftText(entry.draftText);
         setNotice({
           tone: 'info',
           text: 'Saved. The path stays in Conflicts until you mark it resolved.',
@@ -510,6 +517,7 @@ export function ConflictResolvePanel({
         });
         savedSnapshot = result.snapshot;
         drafts.saved(taskId, path, savedSnapshot);
+        setReviewDraftText(content);
         onGitChanged();
       } catch (error) {
         if (errorCode(error) === 'conflict_stale_snapshot') {
@@ -998,6 +1006,8 @@ export function ConflictResolvePanel({
                     }}
                     collapseUnchanged={false}
                     hideBar
+                    wordWrap={wordWrap}
+                    showWhitespace={showWhitespace}
                   />
                 </Suspense>
               </div>
@@ -1068,6 +1078,8 @@ export function ConflictResolvePanel({
                         externalSnapshot={reviewSnapshot}
                         hideBar
                         collapseUnchanged
+                        wordWrap={wordWrap}
+                        showWhitespace={showWhitespace}
                       />
                     </Suspense>
                   </div>
@@ -1081,10 +1093,48 @@ export function ConflictResolvePanel({
           ) : null}
 
           <div className="conflict-editor">
-            <span className="section-label">
-              Result
-              {entry.dirty ? <em className="conflict-editor-dirty"> unsaved</em> : null}
-            </span>
+            <div className="conflict-editor-head">
+              <span className="section-label">
+                Result
+                {entry.dirty ? <em className="conflict-editor-dirty"> unsaved</em> : null}
+              </span>
+              <span className="conflict-editor-actions">
+                <button
+                  type="button"
+                  className={`mini-btn${showWhitespace ? ' primary' : ''}`}
+                  data-testid="conflict-whitespace-toggle"
+                  aria-pressed={showWhitespace}
+                  title={
+                    showWhitespace ? 'Hide whitespace characters' : 'Show whitespace characters'
+                  }
+                  onClick={() => {
+                    setShowWhitespace((current) => {
+                      const next = !current;
+                      writeDiffShowWhitespace(next);
+                      return next;
+                    });
+                  }}
+                >
+                  Whitespace
+                </button>
+                <button
+                  type="button"
+                  className={`mini-btn${wordWrap ? ' primary' : ''}`}
+                  data-testid="conflict-wrap-toggle"
+                  aria-pressed={wordWrap}
+                  title={wordWrap ? 'Disable word wrap' : 'Enable word wrap'}
+                  onClick={() => {
+                    setWordWrap((current) => {
+                      const next = !current;
+                      writeDiffWordWrap(next);
+                      return next;
+                    });
+                  }}
+                >
+                  Wrap
+                </button>
+              </span>
+            </div>
             <div className="conflict-editor-workbench">
               <div className="conflict-result-editor" data-testid="conflict-editor-textarea">
                 <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
@@ -1101,6 +1151,8 @@ export function ConflictResolvePanel({
                     onAcceptBlock={acceptBlock}
                     onToggleDelegate={toggleDelegate}
                     onCursorOffset={handleCursorOffset}
+                    wordWrap={wordWrap}
+                    showWhitespace={showWhitespace}
                     ariaLabel={`Result of ${path}`}
                   />
                 </Suspense>
