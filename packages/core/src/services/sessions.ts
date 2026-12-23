@@ -35,7 +35,13 @@ import { PROMPT_SUBMIT_HOOK_EVENTS, type HarnessHookDispatch } from '../harness/
 import { HarnessRegistry } from '../harness/registry.js';
 import { ProgramStatusTracker, PROGRAM_STATUS_REPLY } from '../harness/programStatus.js';
 import { TerminalAttention } from '../harness/terminalAttention.js';
-import { stopSessionsAndWait, type SessionStopper, type StopSessionsOptions } from './lifecycle.js';
+import {
+  stopSessionsAndWait,
+  waitFor,
+  type SessionStopper,
+  type StopSessionsOptions,
+} from './lifecycle.js';
+import { killProcessTree } from './processTree.js';
 import { toSession, type SessionMetaRow } from './rows.js';
 import type { TaskService } from './tasks.js';
 import { recordStartupSpawn } from '../startup-profile.js';
@@ -45,6 +51,33 @@ import { recordStartupSpawn } from '../startup-profile.js';
  * working; the value and its measurements live in `harness/paste.ts`.
  */
 export { DEFAULT_PASTE_SUBMIT_DELAY_MS };
+
+/**
+ * Total time the harnesses get on quit to exit on their own after the first
+ * Ctrl+C, before their process trees are force-killed.
+ */
+export const DEFAULT_SHUTDOWN_GRACE_MS = 3_000;
+
+/** How long the force-killed pids get to actually disappear from the map. */
+const TREE_KILL_SETTLE_MS = 300;
+
+/** The stages of a graceful shutdown, reported in order. */
+export type SessionShutdownPhase = 'interrupt' | 'tree-kill' | 'forced' | 'done';
+
+export interface GracefulShutdownOptions {
+  /** Total time the harnesses get to exit on their own after the first interrupt. */
+  graceMs?: number;
+  /** Kills a pid and its descendants; defaults to `killProcessTree`. */
+  killTree?: (pid: number) => Promise<void>;
+  onPhase?: (phase: SessionShutdownPhase) => void;
+}
+
+export interface SessionShutdownReport {
+  /** Sessions that exited on their own before any forced kill. */
+  exited: number;
+  /** Sessions that were still alive when the grace period ran out. */
+  forced: number;
+}
 
 /** What `askAgent` needs: which session of which task, and the exact prompt. */
 export interface AskAgentInput {
@@ -1588,6 +1621,107 @@ export class SessionService {
       void this.resume(row.id, { auto: true }).catch(() => {
         this.db.prepare('UPDATE sessions SET resume_on_start = 0 WHERE id = ?').run(row.id);
       });
+    }
+  }
+
+  /**
+   * Stops every live session gracefully: an interrupt, a bounded grace period
+   * for the harness to save its own state and exit, a forced kill of the whole
+   * process tree, and finally the immediate kill `shutdownAll` already does.
+   *
+   * Windows force-kills a console process on the way out, so a harness gets no
+   * chance to write its session file and children below the shell can survive
+   * the quit. The interrupt lets the harness end itself; the tree kill catches
+   * whatever is still standing afterwards.
+   *
+   * A session the user already stopped gets no keypress and keeps its
+   * `stop_requested` marker. The force phase always runs, even when an earlier
+   * step throws, so no PTY is ever left behind.
+   */
+  async shutdownGracefully(options: GracefulShutdownOptions = {}): Promise<SessionShutdownReport> {
+    const ids = [...this.runtimes.keys()];
+    if (ids.length === 0) return { exited: 0, forced: 0 };
+
+    const graceMs = options.graceMs ?? DEFAULT_SHUTDOWN_GRACE_MS;
+    const killTree = options.killTree ?? killProcessTree;
+    const onPhase = options.onPhase;
+    const firstHalfMs = Math.floor(graceMs / 2);
+    const secondHalfMs = graceMs - firstHalfMs;
+    // Sessions the user stopped before Quit: they get no interrupt at all.
+    const alreadyStopping = new Set(ids.filter((id) => this.runtimes.get(id)?.stopping === true));
+    let alive: string[] = [];
+    let exited = 0;
+
+    try {
+      for (const id of ids) {
+        if (alreadyStopping.has(id)) continue;
+        const runtime = this.runtimes.get(id);
+        if (!runtime) continue;
+        runtime.stopping = true;
+        // The session stays resumable even when the force phase has to kill it.
+        this.db.prepare('UPDATE sessions SET resume_on_start = 1 WHERE id = ?').run(id);
+        this.clearPasteTimers(runtime);
+        this.stopDiscovery(runtime);
+        this.interrupt(runtime);
+      }
+      onPhase?.('interrupt');
+
+      await waitFor(() => ids.every((id) => !this.runtimes.has(id)), firstHalfMs);
+
+      // One more Ctrl+C for whatever ignored the first one; a TUI that was
+      // still drawing its prompt may only now be able to read it.
+      for (const id of ids) {
+        if (alreadyStopping.has(id)) continue;
+        const runtime = this.runtimes.get(id);
+        if (!runtime) continue;
+        this.interrupt(runtime);
+      }
+      await waitFor(() => ids.every((id) => !this.runtimes.has(id)), secondHalfMs);
+
+      alive = ids.filter((id) => this.runtimes.has(id));
+      exited = ids.length - alive.length;
+      if (alive.length > 0) {
+        onPhase?.('tree-kill');
+        await Promise.all(
+          alive.map(async (id) => {
+            const pid = this.runtimes.get(id)?.pty.pid;
+            // A PTY without a pid has no tree to walk; it still gets killed by
+            // the force phase below.
+            if (typeof pid !== 'number') return;
+            try {
+              await killTree(pid);
+            } catch {
+              // A failed tree kill must not block the remaining sessions.
+            }
+          }),
+        );
+        await waitFor(() => alive.every((id) => !this.runtimes.has(id)), TREE_KILL_SETTLE_MS);
+      }
+    } finally {
+      if (this.runtimes.size > 0) onPhase?.('forced');
+      this.shutdownAll();
+      // `shutdownAll` settles every runtime that was still `stopping` as a user
+      // stop and clears its resume flag. These sessions were interrupted here,
+      // never stopped by the user, so they stay resumable even when the force
+      // phase had to kill them; an explicit `stop_requested` still wins.
+      for (const id of ids) {
+        if (alreadyStopping.has(id)) continue;
+        this.db
+          .prepare('UPDATE sessions SET resume_on_start = 1 WHERE id = ? AND stop_requested = 0')
+          .run(id);
+      }
+    }
+
+    onPhase?.('done');
+    return { exited, forced: alive.length };
+  }
+
+  /** Sends Ctrl+C to one PTY; a PTY that already exited is ignored. */
+  private interrupt(runtime: Runtime): void {
+    try {
+      runtime.pty.write('\x03');
+    } catch {
+      // the PTY may have exited between the check and the write
     }
   }
 

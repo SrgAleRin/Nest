@@ -55,6 +55,11 @@ export interface CoreOptions {
   onEvent?: (event: NestEvent) => void;
 }
 
+export interface CoreShutdownOptions {
+  graceMs?: number;
+  onPhase?: (phase: string) => void;
+}
+
 export interface Core {
   db: Db;
   projects: ProjectService;
@@ -71,6 +76,8 @@ export interface Core {
   usageQuotaHistory: UsageQuotaHistoryService;
   harnesses: HarnessRegistry;
   close(): void;
+  /** Stops every session gracefully, then closes the database. */
+  shutdown(options?: CoreShutdownOptions): Promise<void>;
 }
 
 export function createCore(options: CoreOptions): Core {
@@ -171,6 +178,15 @@ export function createCore(options: CoreOptions): Core {
       usageQuotaHistory.close();
       usageHistory.close();
       sessions.shutdownAll();
+      db.close();
+    },
+    shutdown: async (options: CoreShutdownOptions = {}) => {
+      usage.close();
+      usageQuotaHistory.close();
+      usageHistory.close();
+      // The database stays open until the last session has exited: an onExit
+      // during the grace period still writes its status and scrollback.
+      await sessions.shutdownGracefully(options);
       db.close();
     },
   };
