@@ -1,8 +1,11 @@
+import type { Chunk } from '@codemirror/merge';
 import { StateEffect, StateField } from '@codemirror/state';
-import type { Range, RangeSet } from '@codemirror/state';
+import type { Range, RangeSet, Text } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 import type { DecorationSet } from '@codemirror/view';
 import type { ConflictMarkerSpan, ConflictRange } from '@nest/shared';
+import { buildChunkOverviewMarks } from './chunks';
+import type { DiffOverviewMark } from './chunks';
 import type { ConflictBlockChoice } from '../state/conflictDrafts';
 
 /**
@@ -150,6 +153,30 @@ export function widgetsNearViewport(
     if (range.start <= to && range.end >= from) widgets.push(decoration);
   }
   return widgets;
+}
+
+/**
+ * Maps every conflict block to an overview mark, reusing the diff overview
+ * geometry. A block is treated as an insertion on side B anchored at its start.
+ */
+export function conflictOverviewMarks(
+  ranges: readonly ConflictRange[],
+  doc: Text,
+): DiffOverviewMark[] {
+  const chunks = ranges.map(
+    (range) =>
+      ({
+        changes: [],
+        fromA: range.start,
+        toA: range.start,
+        fromB: range.start,
+        toB: range.end,
+        precise: true,
+        endA: range.start,
+        endB: range.end,
+      }) as unknown as Chunk,
+  );
+  return buildChunkOverviewMarks(chunks, doc);
 }
 
 /** The block widget with the four accept buttons and the delegation check. */

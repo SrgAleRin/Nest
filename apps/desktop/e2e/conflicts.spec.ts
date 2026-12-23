@@ -228,6 +228,14 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     await expect(page.locator('[data-testid="conflict-block-1"]')).toHaveClass(/is-selected/);
     await page.keyboard.press('Shift+F7');
     await expect(page.locator('[data-testid="conflict-block-0"]')).toHaveClass(/is-selected/);
+    const overview = page.locator('[data-testid="conflict-overview"]');
+    await expect(overview).toBeVisible();
+    const overviewMarks = overview.locator('[data-testid="conflict-overview-mark"]');
+    await expect(overviewMarks).toHaveCount(2);
+    await overviewMarks.last().click();
+    await expect(page.locator('[data-testid="conflict-block-1"]')).toHaveClass(/is-selected/);
+    await overviewMarks.first().click();
+    await expect(page.locator('[data-testid="conflict-block-0"]')).toHaveClass(/is-selected/);
     const headBefore = git(['rev-parse', 'HEAD'], repo);
 
     // --- block 0 by hand: Accept Current ---------------------------------

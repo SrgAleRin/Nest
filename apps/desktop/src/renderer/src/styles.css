@@ -6709,8 +6709,9 @@ code,
 .conflict-block {
   width: 100%;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
   padding: 5px 8px;
   border: 1px solid var(--border-soft);
   border-radius: 8px;
@@ -6808,9 +6809,41 @@ code,
   white-space: nowrap;
 }
 
+.conflict-block-rail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .conflict-block-range {
   flex: 1;
   min-width: 0;
+}
+
+.conflict-block-context {
+  display: block;
+  max-height: calc(12 * 1.35em + 6px);
+  overflow: hidden;
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: var(--surface-sunken);
+  color: var(--dim);
+  font: calc(10px * var(--text-scale)) / 1.35 var(--mono);
+}
+
+.conflict-block-context-line {
+  display: block;
+  min-height: 1.35em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.conflict-block-context-line.is-block {
+  padding-inline-start: 4px;
+  border-inline-start: 2px solid var(--amber);
+  color: var(--text);
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
 }
 
 .conflict-block-warning {
@@ -6940,6 +6973,51 @@ code,
 .cm-conflict-widget-select-label input {
   margin: 0;
   accent-color: var(--blue);
+}
+
+/* The conflict overview strip shares the diff geometry with an amber tone. */
+.conflict-overview .conflict-overview-mark {
+  background: var(--amber);
+}
+
+.conflict-editor-workbench {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  min-height: 140px;
+}
+
+.conflict-editor-workbench .conflict-result-editor {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+
+/* The side preview of the selected block: Current vs Incoming as a diff. */
+.conflict-side-preview {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.conflict-side-preview-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.conflict-side-preview-editor {
+  height: 170px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--surface-input);
+  overflow: hidden;
 }
 
 /* Post-resolution comparison against Current, Incoming or Base. */

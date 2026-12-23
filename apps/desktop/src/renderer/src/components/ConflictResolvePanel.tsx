@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
 } from 'react';
+import { Text } from '@codemirror/state';
 import {
   FILE_ENCODING_LABELS,
   parseConflictRanges,
@@ -35,10 +36,13 @@ import {
   type ConflictDraftEntry,
 } from '../state/conflictDrafts';
 import {
-  delegationBlocksForBlocks,
+  conflictContextLines,
+  delegationBlocksForRanges,
   liveBlockSelectionIn,
   toggledBlockSelection,
 } from '../state/conflictDelegation';
+import { conflictOverviewMarks } from '../diffEditor/conflictDecorations';
+import { DIFF_OVERVIEW_SLOTS } from '../diffEditor/chunks';
 import { useConflictDelegation } from './useConflictDelegation';
 import type { ConflictResultEditorHandle } from './ConflictResultEditor';
 import type { Notify } from '../hooks/useAppBootstrap';
@@ -216,6 +220,16 @@ export function ConflictResolvePanel({
   const noMarkersLeft = blocks.length === 0 && !markersLeft;
   const strayMarkerLines = ranges.strayMarkerLines;
   const index = blocks.length === 0 ? 0 : Math.min(selected, blocks.length - 1);
+  const selectedBlock = ranges.ranges[index]?.block ?? null;
+  const blockContexts = useMemo(
+    () => ranges.ranges.map((range) => conflictContextLines(entry.draftText, range, 3)),
+    [entry.draftText, ranges],
+  );
+  const draftDoc = useMemo(() => Text.of(entry.draftText.split('\n')), [entry.draftText]);
+  const overviewMarks = useMemo(
+    () => conflictOverviewMarks(ranges.ranges, draftDoc),
+    [draftDoc, ranges],
+  );
   const reviewOpen = reviewExpanded ?? blocks.length === 0;
   /**
    * The draft the review diff renders. A clean draft is shown at once; while
@@ -296,8 +310,8 @@ export function ConflictResolvePanel({
    * whole file never goes out for a block request.
    */
   const delegationBlocks = useMemo(
-    () => delegationBlocksForBlocks(entry.draftText, blocks, selectedIds),
-    [blocks, entry.draftText, selectedIds],
+    () => delegationBlocksForRanges(entry.draftText, ranges.ranges, selectedIds),
+    [entry.draftText, ranges, selectedIds],
   );
 
   /** Hands the ticked blocks to an agent session, which edits the file itself. */
@@ -907,8 +921,10 @@ export function ConflictResolvePanel({
                 All markers are gone. Stage the file to finish the conflict.
               </div>
             ) : null}
-            {blocks.map((block, blockIndex) => {
+            {ranges.ranges.map((range, blockIndex) => {
+              const block = range.block;
               const selectedBlock = blockIndex === index;
+              const context = blockContexts[blockIndex] ?? [];
               return (
                 <button
                   key={block.id}
@@ -922,18 +938,84 @@ export function ConflictResolvePanel({
                   aria-pressed={selectedBlock}
                   onClick={() => jumpToBlock(blockIndex)}
                 >
-                  <span className="conflict-block-range">
-                    lines {block.startLine}–{block.endLine}
-                  </span>
-                  {block.ambiguous ? (
-                    <span className="conflict-block-warning">
-                      ambiguous markers: resolve by hand
+                  <span className="conflict-block-rail-head">
+                    <span className="conflict-block-range">
+                      lines {block.startLine}–{block.endLine}
                     </span>
-                  ) : null}
+                    {block.ambiguous ? (
+                      <span className="conflict-block-warning">
+                        ambiguous markers: resolve by hand
+                      </span>
+                    ) : null}
+                  </span>
+                  <span
+                    className="conflict-block-context"
+                    data-testid="conflict-block-context"
+                    aria-hidden="true"
+                  >
+                    {context.map((line, lineIndex) => (
+                      <span
+                        key={lineIndex}
+                        className={`conflict-block-context-line${line.inBlock ? ' is-block' : ''}`}
+                      >
+                        {line.text === '' ? ' ' : line.text}
+                      </span>
+                    ))}
+                  </span>
                 </button>
               );
             })}
           </div>
+
+          {selectedBlock !== null ? (
+            <section
+              className="conflict-side-preview"
+              data-testid="conflict-side-preview"
+              aria-label="Selected conflict sides"
+            >
+              <div className="conflict-side-preview-head">
+                <span className="conflict-side-label">
+                  Current
+                  {selectedBlock.currentLabel ? <em>{selectedBlock.currentLabel}</em> : null}
+                </span>
+                <span className="conflict-side-label">
+                  Incoming
+                  {selectedBlock.incomingLabel ? <em>{selectedBlock.incomingLabel}</em> : null}
+                </span>
+              </div>
+              <div className="conflict-side-preview-editor">
+                <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
+                  <CodeMirrorDiffEditor
+                    client={client}
+                    taskId={taskId}
+                    path={path}
+                    mode="base"
+                    refreshKey={refreshKey}
+                    externalSnapshot={{
+                      oldText: selectedBlock.currentText,
+                      newText: selectedBlock.incomingText,
+                      cacheKey: `${taskId}:${path}:block:${selectedBlock.id}`,
+                    }}
+                    collapseUnchanged={false}
+                    hideBar
+                  />
+                </Suspense>
+              </div>
+              {selectedBlock.hasBase ? (
+                <div className="conflict-side base">
+                  <span className="conflict-side-label">
+                    Base
+                    {selectedBlock.baseLabel ? <em>{selectedBlock.baseLabel}</em> : null}
+                  </span>
+                  <pre>
+                    {selectedBlock.baseText === null || selectedBlock.baseText === ''
+                      ? '(empty)'
+                      : selectedBlock.baseText}
+                  </pre>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           {reviewOpen ? (
             <section className="conflict-review" data-testid="conflict-review-diff">
@@ -1003,24 +1085,51 @@ export function ConflictResolvePanel({
               Result
               {entry.dirty ? <em className="conflict-editor-dirty"> unsaved</em> : null}
             </span>
-            <div className="conflict-result-editor" data-testid="conflict-editor-textarea">
-              <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
-                <ConflictResultEditor
-                  ref={resultRef}
-                  taskId={taskId}
-                  path={path}
-                  draftText={entry.draftText}
-                  ranges={ranges.ranges}
-                  delegatedIds={selectedIds}
-                  onChange={changeDraft}
-                  onUndo={undoDraft}
-                  onSave={save}
-                  onAcceptBlock={acceptBlock}
-                  onToggleDelegate={toggleDelegate}
-                  onCursorOffset={handleCursorOffset}
-                  ariaLabel={`Result of ${path}`}
-                />
-              </Suspense>
+            <div className="conflict-editor-workbench">
+              <div className="conflict-result-editor" data-testid="conflict-editor-textarea">
+                <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
+                  <ConflictResultEditor
+                    ref={resultRef}
+                    taskId={taskId}
+                    path={path}
+                    draftText={entry.draftText}
+                    ranges={ranges.ranges}
+                    delegatedIds={selectedIds}
+                    onChange={changeDraft}
+                    onUndo={undoDraft}
+                    onSave={save}
+                    onAcceptBlock={acceptBlock}
+                    onToggleDelegate={toggleDelegate}
+                    onCursorOffset={handleCursorOffset}
+                    ariaLabel={`Result of ${path}`}
+                  />
+                </Suspense>
+              </div>
+              {overviewMarks.length > 0 ? (
+                <div
+                  className="diff-overview conflict-overview"
+                  data-testid="conflict-overview"
+                  role="group"
+                  aria-label="Conflict map"
+                >
+                  {overviewMarks.map((mark) => {
+                    const blockIndex = blocks.findIndex((block) => block.startLine === mark.line);
+                    const label = `Jump to conflict near line ${mark.line}`;
+                    return (
+                      <button
+                        key={mark.slot}
+                        type="button"
+                        className="diff-overview-mark conflict-overview-mark"
+                        data-testid="conflict-overview-mark"
+                        style={{ top: `${(mark.slot / DIFF_OVERVIEW_SLOTS) * 100}%` }}
+                        title={label}
+                        aria-label={label}
+                        onClick={() => jumpToBlock(blockIndex)}
+                      />
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
           </div>
         </div>

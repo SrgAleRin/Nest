@@ -437,3 +437,15 @@ describe('blockIndexAtOffset', () => {
     expect(blockIndexAtOffset(touching, touching[0]!.end)).toBe(1);
   });
 });
+
+describe('conflict context and overview', () => {
+  it('renders context in each rail item and one overview mark per block', () => {
+    const html = renderPanel(read(TWO_BLOCKS));
+    expect(html).toContain('lines 2–6');
+    expect(html.match(/data-testid="conflict-block-context"/g) ?? []).toHaveLength(2);
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain('data-testid="conflict-overview"');
+    expect(html.match(/data-testid="conflict-overview-mark"/g) ?? []).toHaveLength(2);
+    expect(html).toContain('data-testid="conflict-side-preview"');
+  });
+});

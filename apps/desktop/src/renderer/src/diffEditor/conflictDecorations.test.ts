@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { EditorState } from '@codemirror/state';
+import { EditorState, Text } from '@codemirror/state';
 import { parseConflictRanges } from '@nest/shared';
 import {
   conflictDecorationSet,
   conflictDecorations,
   conflictDecorationsField,
+  conflictOverviewMarks,
   conflictWidgetDecorationSet,
   conflictWidgetDecorationsField,
   setConflictDecorationsEffect,
@@ -298,5 +299,41 @@ describe('conflict decoration state fields', () => {
       }),
     }).state;
     expect(state.field(widgetField).decorations.size).toBe(1);
+  });
+});
+
+describe('conflictOverviewMarks', () => {
+  const block = (name: string): string[] => [
+    '<<<<<<< HEAD',
+    `${name} current`,
+    '=======',
+    `${name} incoming`,
+    '>>>>>>> other',
+  ];
+  const filler = (count: number, prefix: string): string[] =>
+    Array.from({ length: count }, (_, index) => `${prefix} ${index + 1}`);
+
+  it('maps three blocks to ordered slots, top to slot 0 and bottom to the last slot', () => {
+    const lines = [
+      ...block('top'),
+      ...filler(1000, 'first'),
+      ...block('middle'),
+      ...filler(1000, 'second'),
+      ...block('bottom'),
+    ];
+    const text = lines.join('\n');
+    const { ranges } = parseConflictRanges(text);
+    const marks = conflictOverviewMarks(ranges, Text.of(lines));
+
+    expect(marks).toHaveLength(3);
+    expect(marks[0]?.slot).toBe(0);
+    expect(marks[1]?.slot).toBeGreaterThan(marks[0]!.slot);
+    expect(marks[2]?.slot).toBeGreaterThan(marks[1]!.slot);
+    expect(marks[2]?.slot).toBe(119);
+    expect(marks.map((mark) => mark.line)).toEqual([1, 1006, 2011]);
+  });
+
+  it('answers no marks for an empty range list', () => {
+    expect(conflictOverviewMarks([], Text.of(['one', 'two']))).toEqual([]);
   });
 });
