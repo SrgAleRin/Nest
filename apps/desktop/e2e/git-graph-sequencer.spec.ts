@@ -240,7 +240,8 @@ test('cherry-picks a series in graph order and continues through a conflict', as
   // carries, so S2 keeps a change to commit; accepting `Current` would leave
   // S2 empty and git would refuse to continue an empty cherry-pick.
   await page
-    .locator('[data-testid="conflict-block-0"] [data-testid="conflict-accept-incoming"]')
+    .locator('[data-testid="conflict-editor-textarea"] [data-testid="conflict-accept-incoming"]')
+    .first()
     .click();
   await page.locator('[data-testid="conflict-save-btn"]').click();
   await expect(page.locator('[data-testid="conflict-dirty-badge"]')).toHaveCount(0, {
