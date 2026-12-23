@@ -7,6 +7,7 @@ import {
 } from '@nest/shared';
 import {
   EMPTY_CONFLICT_DRAFT,
+  MAX_UNDO_BYTES,
   acceptedConflictBlock,
   conflictDraftDirty,
   conflictDraftKey,
@@ -194,8 +195,8 @@ describe('conflict drafts', () => {
   describe('undo', () => {
     it('restores the text from before the edit', () => {
       const loaded = loadedConflictDraft(read());
-      const once = editedConflictDraft(loaded, 'first\n');
-      const twice = editedConflictDraft(once, 'second\n');
+      const once = editedConflictDraft(loaded, 'first\n', 1000);
+      const twice = editedConflictDraft(once, 'second\n', 2000);
       expect(twice.undoStack).toEqual([ONE_BLOCK, 'first\n']);
 
       const undone = undoneConflictDraft(twice);
@@ -225,6 +226,91 @@ describe('conflict drafts', () => {
     it('ignores an edit that changes nothing', () => {
       const loaded = loadedConflictDraft(read());
       expect(editedConflictDraft(loaded, ONE_BLOCK)).toBe(loaded);
+    });
+
+    it('coalesces typing inside 800 ms into one undo step', () => {
+      let now = 1000;
+      const store = createConflictDraftsStore({ now: () => now });
+      store.load('task-a', 'src/a.ts', read('base\n', { path: 'src/a.ts' }));
+
+      let text = 'base\n';
+      for (const char of 'hello') {
+        now += 100;
+        text += char;
+        store.edit('task-a', 'src/a.ts', text);
+      }
+
+      const entry = store.get('task-a', 'src/a.ts');
+      expect(entry.draftText).toBe('base\nhello');
+      expect(entry.undoStack).toEqual(['base\n']);
+      expect(entry.lastEditAt).toBe(1500);
+
+      store.undo('task-a', 'src/a.ts');
+      const undone = store.get('task-a', 'src/a.ts');
+      expect(undone.draftText).toBe('base\n');
+      expect(undone.dirty).toBe(false);
+      expect(undone.lastEditAt).toBeNull();
+    });
+
+    it('starts a new undo step after a pause', () => {
+      let now = 1000;
+      const store = createConflictDraftsStore({ now: () => now });
+      store.load('task-a', 'src/a.ts', read('base', { path: 'src/a.ts' }));
+
+      store.edit('task-a', 'src/a.ts', 'baseh');
+      now += 801;
+      store.edit('task-a', 'src/a.ts', 'basehi');
+
+      const entry = store.get('task-a', 'src/a.ts');
+      expect(entry.undoStack).toEqual(['base', 'baseh']);
+      store.undo('task-a', 'src/a.ts');
+      expect(store.get('task-a', 'src/a.ts').draftText).toBe('baseh');
+      store.undo('task-a', 'src/a.ts');
+      expect(store.get('task-a', 'src/a.ts').draftText).toBe('base');
+    });
+
+    it('starts a new undo step when a line break is inserted', () => {
+      let now = 1000;
+      const store = createConflictDraftsStore({ now: () => now });
+      store.load('task-a', 'src/a.ts', read('abc', { path: 'src/a.ts' }));
+
+      store.edit('task-a', 'src/a.ts', 'abcd');
+      now += 10;
+      store.edit('task-a', 'src/a.ts', 'abcd\n');
+
+      expect(store.get('task-a', 'src/a.ts').undoStack).toEqual(['abc', 'abcd']);
+    });
+
+    it('starts a new undo step for a 200-character paste', () => {
+      let now = 1000;
+      const store = createConflictDraftsStore({ now: () => now });
+      store.load('task-a', 'src/a.ts', read('abc', { path: 'src/a.ts' }));
+
+      store.edit('task-a', 'src/a.ts', 'abcd');
+      now += 10;
+      store.edit('task-a', 'src/a.ts', `abcd${'x'.repeat(200)}`);
+
+      expect(store.get('task-a', 'src/a.ts').undoStack).toEqual(['abc', 'abcd']);
+    });
+
+    it('drops the oldest undo entries when the byte budget is exceeded', () => {
+      const large = 'a'.repeat(Math.floor(MAX_UNDO_BYTES * 0.4));
+      let now = 1000;
+      const store = createConflictDraftsStore({ now: () => now });
+      store.load('task-a', 'src/big.ts', read(large, { path: 'src/big.ts' }));
+
+      store.edit('task-a', 'src/big.ts', `${large}1`);
+      now += 900;
+      store.edit('task-a', 'src/big.ts', `${large}12`);
+      now += 900;
+      store.edit('task-a', 'src/big.ts', `${large}123`);
+
+      const entry = store.get('task-a', 'src/big.ts');
+      expect(entry.undoStack).toHaveLength(2);
+      expect(entry.undoStack[0]).toBe(`${large}1`);
+      expect(entry.undoStack[1]).toBe(`${large}12`);
+      store.undo('task-a', 'src/big.ts');
+      expect(store.get('task-a', 'src/big.ts').draftText).toBe(`${large}12`);
     });
   });
 

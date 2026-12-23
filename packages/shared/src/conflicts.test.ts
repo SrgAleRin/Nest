@@ -7,6 +7,7 @@ import {
   formatConflictDelegationPrompt,
   hasConflictMarkers,
   parseConflictBlocks,
+  parseConflictRanges,
   replaceConflictBlocks,
   sanitizeTerminalText,
   strayConflictMarkerLines,
@@ -279,6 +280,110 @@ describe('strayConflictMarkerLines', () => {
       '',
     ].join('\n');
     expect(strayConflictMarkerLines(text)).toEqual([1, 3, 5, 7, 8, 10]);
+  });
+});
+
+describe('parseConflictRanges', () => {
+  it('reports offsets and marker spans of a two-way block', () => {
+    const text = 'head\n<<<<<<< HEAD\ncurrent line\n=======\nincoming line\n>>>>>>> feature\ntail\n';
+    const result = parseConflictRanges(text);
+    expect(result.ranges.map((range) => range.block)).toEqual(parseConflictBlocks(text).blocks);
+    expect(result.strayMarkerLines).toEqual(strayConflictMarkerLines(text));
+    expect(result.ranges).toHaveLength(1);
+    const range = result.ranges[0]!;
+
+    expect(text.slice(range.start, range.end)).toBe(
+      '<<<<<<< HEAD\ncurrent line\n=======\nincoming line\n>>>>>>> feature\n',
+    );
+    expect(text.slice(range.current.start, range.current.end)).toBe('current line\n');
+    expect(range.base).toBeNull();
+    expect(text.slice(range.incoming.start, range.incoming.end)).toBe('incoming line\n');
+    expect(range.terminated).toBe(true);
+    expect(range.markerLines.map((span) => [span.role, text.slice(span.start, span.end)])).toEqual([
+      ['open', '<<<<<<< HEAD\n'],
+      ['separator', '=======\n'],
+      ['close', '>>>>>>> feature\n'],
+    ]);
+  });
+
+  it('reports the base and three sides of a diff3 block', () => {
+    const text =
+      'head\n<<<<<<< HEAD\nmine\n||||||| base\noriginal\n=======\ntheirs\n>>>>>>> other\ntail\n';
+    const result = parseConflictRanges(text);
+    const range = result.ranges[0]!;
+    expect(result.ranges.map((entry) => entry.block)).toEqual(parseConflictBlocks(text).blocks);
+
+    expect(text.slice(range.current.start, range.current.end)).toBe('mine\n');
+    expect(range.base).not.toBeNull();
+    expect(text.slice(range.base!.start, range.base!.end)).toBe('original\n');
+    expect(text.slice(range.incoming.start, range.incoming.end)).toBe('theirs\n');
+    expect(range.markerLines.map((span) => span.role)).toEqual([
+      'open',
+      'base',
+      'separator',
+      'close',
+    ]);
+    for (const span of range.markerLines) {
+      expect(text.slice(span.start, span.end)).toMatch(/^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/);
+    }
+  });
+
+  it('keeps an empty side span empty', () => {
+    const text = '<<<<<<< HEAD\n=======\nonly incoming\n>>>>>>> other\n';
+    const result = parseConflictRanges(text);
+    const range = result.ranges[0]!;
+    expect(result.ranges.map((entry) => entry.block)).toEqual(parseConflictBlocks(text).blocks);
+    expect(range.current.start).toBe(range.current.end);
+    expect(text.slice(range.current.start, range.current.end)).toBe('');
+    expect(text.slice(range.incoming.start, range.incoming.end)).toBe('only incoming\n');
+    expect(range.base).toBeNull();
+  });
+
+  it('reports offsets of two blocks in one file', () => {
+    const text = [
+      'start',
+      '<<<<<<< HEAD',
+      'one',
+      '=======',
+      'two',
+      '>>>>>>> other',
+      'middle',
+      '<<<<<<< HEAD',
+      'three',
+      '=======',
+      'four',
+      '>>>>>>> other',
+      'end',
+      '',
+    ].join('\n');
+    const result = parseConflictRanges(text);
+    expect(result.ranges).toHaveLength(2);
+    expect(result.ranges.map((entry) => entry.block)).toEqual(parseConflictBlocks(text).blocks);
+    expect(result.strayMarkerLines).toEqual([]);
+    expect(text.slice(result.ranges[0]!.start, result.ranges[0]!.end)).toBe(
+      '<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> other\n',
+    );
+    expect(text.slice(result.ranges[1]!.start, result.ranges[1]!.end)).toBe(
+      '<<<<<<< HEAD\nthree\n=======\nfour\n>>>>>>> other\n',
+    );
+    expect(text.slice(result.ranges[1]!.current.start, result.ranges[1]!.current.end)).toBe(
+      'three\n',
+    );
+  });
+
+  it('spans an unclosed block to the end of the text', () => {
+    const text = 'head\n<<<<<<< HEAD\nmine\n=======\ntheirs\n';
+    const result = parseConflictRanges(text);
+    const range = result.ranges[0]!;
+    expect(result.ranges.map((entry) => entry.block)).toEqual(parseConflictBlocks(text).blocks);
+    expect(range.end).toBe(text.length);
+    expect(range.terminated).toBe(false);
+    expect(text.slice(range.start, range.end)).toBe('<<<<<<< HEAD\nmine\n=======\ntheirs\n');
+    expect(text.slice(range.current.start, range.current.end)).toBe('mine\n');
+    expect(text.slice(range.incoming.start, range.incoming.end)).toBe('theirs\n');
+    expect(range.markerLines.map((span) => span.role)).toEqual(['open', 'separator']);
+    expect(result.strayMarkerLines).toEqual(strayConflictMarkerLines(text));
+    expect(result.strayMarkerLines).toEqual([2, 4]);
   });
 });
 

@@ -239,15 +239,40 @@ interface TextLine {
   end: number;
 }
 
-interface ParsedEntry {
-  block: ConflictBlock;
-  /** Offset of the opening marker line. */
+export interface ConflictMarkerSpan {
+  role: 'open' | 'base' | 'separator' | 'close' | 'nested';
+  /** Offset of the first character of the marker line. */
   start: number;
-  /** Offset just past the closing marker line and its terminator. */
+  /** Offset just past the marker line and its terminator. */
+  end: number;
+}
+
+export interface ConflictRange {
+  /** The block exactly as `parseConflictBlocks` returns it. */
+  block: ConflictBlock;
+  /** Offset of the opening marker line; `end` is just past the closing marker line. */
+  start: number;
+  /** Offset just past the closing marker line and its terminator, or text end when unclosed. */
   end: number;
   /** The closing marker line ended with a newline, so a replacement must too. */
   terminated: boolean;
+  /** Text between the opening marker and the base (or separator) marker line. */
+  current: { start: number; end: number };
+  /** Text between the base and the separator marker line; null without a base. */
+  base: { start: number; end: number } | null;
+  /** Text between the separator and the closing marker line; to `text.length` when unclosed. */
+  incoming: { start: number; end: number };
+  /** Every marker line the parser saw inside the block, in file order. */
+  markerLines: ConflictMarkerSpan[];
 }
+
+export interface ConflictRangesResult {
+  ranges: ConflictRange[];
+  /** Same 1-based lines as `strayConflictMarkerLines`. */
+  strayMarkerLines: number[];
+}
+
+type ParsedEntry = ConflictRange;
 
 function markerSize(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value < 1) return DEFAULT_MARKER_LENGTH;
@@ -389,6 +414,46 @@ function parseEntries(
       for (const lineIndex of markerLines) strayLines.add(lineIndex);
     }
 
+    const currentSpan = {
+      start: lines[index]!.end,
+      end: currentEnd < lines.length ? lines[currentEnd]!.start : text.length,
+    };
+    const baseSpan =
+      base >= 0
+        ? {
+            start: lines[base]!.end,
+            end:
+              separator > base
+                ? lines[separator]!.start
+                : closed
+                  ? lines[close]!.start
+                  : text.length,
+          }
+        : null;
+    const incomingSpan = {
+      start:
+        separator >= 0
+          ? lines[separator]!.end
+          : closed
+            ? lines[close]!.start
+            : text.length,
+      end: closed ? lines[close]!.start : text.length,
+    };
+    const markerSpans: ConflictMarkerSpan[] = markerLines.map((lineIndex) => ({
+      role:
+        lineIndex === index
+          ? 'open'
+          : lineIndex === close
+            ? 'close'
+            : lineIndex === base
+              ? 'base'
+              : lineIndex === separator
+                ? 'separator'
+                : 'nested',
+      start: lines[lineIndex]!.start,
+      end: lines[lineIndex]!.end,
+    }));
+
     entries.push({
       block: {
         id: `block-${entries.length}`,
@@ -407,6 +472,10 @@ function parseEntries(
       start: lines[index]!.start,
       end: closed ? lines[close]!.end : text.length,
       terminated: closed && text[lines[close]!.end - 1] === '\n',
+      current: currentSpan,
+      base: baseSpan,
+      incoming: incomingSpan,
+      markerLines: markerSpans,
     });
 
     index = closed ? close + 1 : lines.length;
@@ -435,6 +504,19 @@ export function parseConflictBlocks(text: string, markerLength?: number): Confli
     blocks: parsed.entries.map((entry) => entry.block),
     hasAnyMarkers: parsed.hasAnyMarkers,
     hasAmbiguousMarkers: parsed.hasAmbiguousMarkers,
+  };
+}
+
+/**
+ * Parses conflict markers with the byte offsets the editor decorations and
+ * block navigation need. Blocks are exactly the ones `parseConflictBlocks`
+ * returns; stray lines match `strayConflictMarkerLines`.
+ */
+export function parseConflictRanges(text: string, markerLength?: number): ConflictRangesResult {
+  const parsed = parseEntries(text, markerSize(markerLength));
+  return {
+    ranges: parsed.entries,
+    strayMarkerLines: parsed.strayMarkerLines,
   };
 }
 
