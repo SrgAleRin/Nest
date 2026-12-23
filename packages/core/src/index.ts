@@ -16,6 +16,7 @@ import { SettingsService } from './services/settings.js';
 import { TaskService } from './services/tasks.js';
 import { UsageService, type UsageServiceOptions } from './services/usage.js';
 import { UsageHistoryService } from './services/usage-history.js';
+import { UsageQuotaHistoryService } from './services/usage-quota-history.js';
 import { codexUsageSource } from './services/usage-history-codex.js';
 import { copilotUsageSource } from './services/usage-history-copilot.js';
 import { piUsageSource } from './services/usage-history-pi.js';
@@ -45,6 +46,12 @@ export interface CoreOptions {
   autoResumeSessions?: boolean;
   /** Test seams for the usage monitor: cache TTL, clock, fetch and exec. */
   usage?: UsageServiceOptions;
+  /**
+   * Poll provider quotas in the background and record them into the local
+   * quota history. Defaults to `false` so library consumers and tests never
+   * start provider network reads implicitly.
+   */
+  usageQuotaPolling?: boolean;
   onEvent?: (event: NestEvent) => void;
 }
 
@@ -61,6 +68,7 @@ export interface Core {
   pluginStore: PluginStoreService;
   usage: UsageService;
   usageHistory: UsageHistoryService;
+  usageQuotaHistory: UsageQuotaHistoryService;
   harnesses: HarnessRegistry;
   close(): void;
 }
@@ -119,11 +127,18 @@ export function createCore(options: CoreOptions): Core {
     sources: [codexUsageSource, piUsageSource, copilotUsageSource],
   });
   usageHistory.start();
+  const usageQuotaHistory = new UsageQuotaHistoryService(db, {
+    now: options.usage?.now,
+  });
   const usage = new UsageService({
     ...options.usage,
     localTokens: (source) => usageHistory.today(source),
     isHarnessActive: (id) => harnesses.isActive(id),
+    onSnapshot: (snapshot) => usageQuotaHistory.record(snapshot),
   });
+  if (options.usageQuotaPolling === true) {
+    usageQuotaHistory.start(() => usage.getSnapshot());
+  }
 
   tasks.onBeforeRemove((task) => sessions.stopTasksAndWait([task.id], { subject: 'task' }));
 
@@ -149,9 +164,11 @@ export function createCore(options: CoreOptions): Core {
     pluginStore,
     usage,
     usageHistory,
+    usageQuotaHistory,
     harnesses,
     close: () => {
       usage.close();
+      usageQuotaHistory.close();
       usageHistory.close();
       sessions.shutdownAll();
       db.close();
@@ -194,6 +211,8 @@ export { PluginStoreService } from './services/pluginStore.js';
 export { UsageService, type UsageServiceOptions } from './services/usage.js';
 export { UsageHistoryService } from './services/usage-history.js';
 export type { UsageHistoryOptions } from './services/usage-history.js';
+export { UsageQuotaHistoryService } from './services/usage-quota-history.js';
+export type { UsageQuotaHistoryOptions } from './services/usage-quota-history.js';
 export { codexUsageSource } from './services/usage-history-codex.js';
 export { piUsageSource } from './services/usage-history-pi.js';
 export { copilotUsageSource } from './services/usage-history-copilot.js';

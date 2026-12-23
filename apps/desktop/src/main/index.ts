@@ -375,6 +375,8 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       // Lazy resume: sessions that were live at shutdown stay paused on disk
       // until the renderer selects their tab and asks for an automatic resume.
       autoResumeSessions: false,
+      // Record quota samples in the background even while the window is hidden.
+      usageQuotaPolling: true,
       sessions: {
         getCopilotHookContext: () =>
           hookServer
