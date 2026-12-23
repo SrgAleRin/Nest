@@ -677,6 +677,15 @@ export function summary(items) {
     await monitorPill.click();
     const resources = page.locator('.right-body .plugin-panel');
     await expect(resources).toContainText('System Resources', { timeout: 30_000 });
+    // The wiki page describes the sections, so the shot opens the two details
+    // that carry the meters and the machine table instead of the default
+    // collapsed panel.
+    for (const section of ['machine', 'machine-processes']) {
+      const head = resources.locator(`[data-testid="plugin-section-${section}"]`);
+      await expect(head).toHaveAttribute('aria-expanded', 'false', { timeout: 30_000 });
+      await head.click();
+      await expect(head).toHaveAttribute('aria-expanded', 'true', { timeout: 30_000 });
+    }
     await page.waitForTimeout(2_500);
     await shot(page, '18-system-monitor');
     await page.locator('#right-tab-source-control').click();
