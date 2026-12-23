@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isShellHarnessId, type HarnessProfile, type NestClient, type Session } from '@nest/shared';
 import type { CenterSurface } from '../state/centerTabs';
 import {
+  askAgentBaseRules,
   askAgentDraftChanged,
   askAgentEffectivePrompt,
   askAgentFailureMessage,
@@ -386,6 +387,8 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
             sessionLabels: labels.options,
             activeSessionId: selectedSessionId,
             prompt,
+            rules:
+              state.draft.customRules ?? askAgentBaseRules(state.draft.target, state.draft.intent),
             startHarnessId: chosenHarness?.id ?? null,
             startHarnessLabel: chosenHarness?.label ?? null,
             agentHarnesses,
@@ -409,10 +412,14 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
             onPromptChange: (value) =>
               setState((current) => {
                 if (current === null) return current;
+                const rules =
+                  current.draft.customRules ??
+                  askAgentBaseRules(current.draft.target, current.draft.intent);
                 const generated = askAgentPrompt({
                   target: current.draft.target,
                   intent: current.draft.intent,
                   instruction: current.draft.instruction,
+                  rules,
                 });
                 return askAgentDraftChanged(current, {
                   customPrompt: value === generated ? null : value,
@@ -421,6 +428,18 @@ export function useAskAgent(input: UseAskAgentInput): AskAgentController {
             onResetPrompt: () =>
               setState((current) =>
                 current === null ? current : askAgentDraftChanged(current, { customPrompt: null }),
+              ),
+            onRulesChange: (value) =>
+              setState((current) => {
+                if (current === null) return current;
+                const defaults = askAgentBaseRules(current.draft.target, current.draft.intent);
+                return askAgentDraftChanged(current, {
+                  customRules: value.trim() === defaults ? null : value,
+                });
+              }),
+            onResetRules: () =>
+              setState((current) =>
+                current === null ? current : askAgentDraftChanged(current, { customRules: null }),
               ),
             onStartSession: startSession,
             onSend: send,

@@ -72,6 +72,7 @@ Ask Agent sends a question or a task about the selected code to an agent session
 - **Intent**: _Ask question (no edits)_ or _Assign task (edit working tree)_.
 - **Session**: pick a running agent session of the task, or start a new one from the dialog.
 - **Question (optional)**: extra context for the agent.
+- **Base rules** is collapsed under the intent: expand it to edit the `Intent:` and `Rules:` section for this request. Editing the rules keeps the intent buttons and the question usable, picking an intent replaces the edited rules, and the edits live only for that one request.
 - **What will be sent** shows the exact prompt: the comparison, the file and the instruction. Nothing is sent until you press **Send**.
 - **Copy Prompt** copies the prepared text so you can paste it into any agent yourself.
 
@@ -155,6 +156,7 @@ Ask Agent отправляет вопрос или задачу по выдел�
 - **Intent**: _Ask question (no edits)_ или _Assign task (edit working tree)_.
 - **Session**: выберите запущенную сессию задачи или запустите новую прямо из диалога.
 - **Question (optional)**: дополнительный контекст для агента.
+- **Base rules** свёрнута под интентом: разверните её, чтобы поправить секцию `Intent:` и `Rules:` для этого запроса. Правка правил не блокирует кнопки интента и вопрос, выбор интента заменяет отредактированные правила, а сама правка живёт только до конца этого запроса.
 - **What will be sent** показывает точный промпт: сравнение, файл и инструкцию. Ничего не уходит до нажатия **Send**.
 - **Copy Prompt** копирует подготовленный текст, чтобы вставить его в любого агента вручную.
 

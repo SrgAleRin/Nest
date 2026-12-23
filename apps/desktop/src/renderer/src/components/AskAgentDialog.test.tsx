@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { HarnessProfile, Session } from '@nest/shared';
-import { AskAgentDialog, type AskAgentDialogProps } from './AskAgentDialog';
+import { AskAgentDialog, askAgentFooterNote, type AskAgentDialogProps } from './AskAgentDialog';
 import {
+  askAgentBaseRules,
   askAgentPrompt,
   askAgentRefused,
   openAskAgent,
@@ -66,6 +67,8 @@ function props(patch: Partial<AskAgentDialogProps> = {}): AskAgentDialogProps {
       intent: current.draft.intent,
       instruction: current.draft.instruction,
     }),
+    rules:
+      current.draft.customRules ?? askAgentBaseRules(current.draft.target, current.draft.intent),
     startHarnessId: 'claude',
     startHarnessLabel: '[CC]',
     onSelectSession: () => undefined,
@@ -73,6 +76,8 @@ function props(patch: Partial<AskAgentDialogProps> = {}): AskAgentDialogProps {
     onInstruction: () => undefined,
     onPromptChange: () => undefined,
     onResetPrompt: () => undefined,
+    onRulesChange: () => undefined,
+    onResetRules: () => undefined,
     onStartSession: () => undefined,
     onSend: () => undefined,
     onCopyPrompt: () => undefined,
@@ -467,5 +472,83 @@ describe('ask agent dialog terminal selection', () => {
     );
     expect(html).toContain('Task:');
     expect(html).not.toContain('No file of the workspace is written by this request.');
+  });
+});
+
+describe('ask agent dialog base rules', () => {
+  const RULES = 'Intent: carry out the task below.\n\nRules:\n- You may commit the change.';
+
+  function withRules(): AskAgentState {
+    const current = state();
+    return { ...current, draft: { ...current.draft, customRules: RULES } };
+  }
+
+  it('shows the default rules in a collapsed section marked default', () => {
+    const html = render();
+    expect(html).toContain('data-testid="ask-agent-rules"');
+    expect(html).toContain('Base rules');
+    expect(html).toContain('data-testid="ask-agent-rules-state">default</span>');
+    expect(tag(html, 'ask-agent-rules')).toContain('<details');
+    expect(tag(html, 'ask-agent-rules')).not.toContain('open');
+    expect(tag(html, 'ask-agent-rules-editor')).toContain('<textarea');
+    expect(tag(html, 'ask-agent-rules-editor')).not.toContain('readonly');
+    expect(html).toContain('The history below is read-only');
+    expect(html).toContain('Hashes are full Git object names');
+    expect(html).not.toContain('data-testid="ask-agent-reset-rules"');
+  });
+
+  it('marks edited rules, offers reset and leaves intent and instruction usable', () => {
+    const current = state();
+    const html = render({
+      state: withRules(),
+      rules: RULES,
+      prompt: askAgentPrompt({
+        target: current.draft.target,
+        intent: current.draft.intent,
+        instruction: current.draft.instruction,
+        rules: RULES,
+      }),
+    });
+
+    expect(html).toContain('data-testid="ask-agent-rules-state">edited</span>');
+    expect(html).toContain('data-testid="ask-agent-reset-rules"');
+    expect(html).toContain('You may commit the change.');
+    expect(tag(html, 'ask-agent-intent-question')).not.toContain('disabled');
+    expect(tag(html, 'ask-agent-intent-task')).not.toContain('disabled');
+    expect(tag(html, 'ask-agent-instruction')).not.toContain('disabled');
+    // Choosing an intent replaces the edited rules, and the hint says so.
+    expect(tag(html, 'ask-agent-intent-question')).toContain('replaces the edited rules');
+    expect(tag(html, 'ask-agent-intent-task')).toContain('replaces the edited rules');
+    // The footer no longer promises the default rules.
+    expect(html.slice(html.indexOf('ask-agent-foot-note'))).toContain(
+      'The agent follows the edited rules above, not the default ones.',
+    );
+  });
+
+  it('keeps a manual prompt blocking the controls and names it in the footer', () => {
+    const current = state();
+    const edited: AskAgentState = {
+      ...current,
+      draft: { ...current.draft, customPrompt: 'edited prompt text' },
+    };
+    const html = render({ state: edited, prompt: 'edited prompt text' });
+
+    expect(tag(html, 'ask-agent-intent-question')).toContain('disabled');
+    expect(tag(html, 'ask-agent-intent-task')).toContain('disabled');
+    expect(tag(html, 'ask-agent-instruction')).toContain('disabled');
+    expect(html.slice(html.indexOf('ask-agent-foot-note'))).toContain(
+      'The agent follows the edited prompt above, not the default rules.',
+    );
+  });
+
+  it('adds the caveat to the footer only when the user edited something', () => {
+    const base = askAgentFooterNote(TARGET, 'question');
+    expect(base).toContain('No file of the workspace is written by this request.');
+    expect(askAgentFooterNote(TARGET, 'question', 'rules')).toBe(
+      `${base} The agent follows the edited rules above, not the default ones.`,
+    );
+    expect(askAgentFooterNote(TARGET, 'question', 'prompt')).toBe(
+      `${base} The agent follows the edited prompt above, not the default rules.`,
+    );
   });
 });
