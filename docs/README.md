@@ -33,6 +33,7 @@ they stay in the language they were written in.
 | [right-panel-review-plan.md](right-panel-review-plan.md)             | the right panel review and the follow-up work plan                                                                                                        |
 | [extensions-plan.md](extensions-plan.md)                             | proposed implementation of plugin packages, themes and the plugin API                                                                                     |
 | [merge-conflicts-plan.md](merge-conflicts-plan.md)                   | Source Control conflict resolution and agent delegation                                                                                                   |
+| [conflict-resolve-ux-plan.md](conflict-resolve-ux-plan.md)           | conflict editor rework: syntax highlighting, block navigation, resolved-but-unstaged state in Source Control                                                |
 | [git-graph-plan.md](git-graph-plan.md)                               | commit diffs, graph navigation, history actions and agent requests                                                                                        |
 | [diff-editor-plan.md](diff-editor-plan.md)                           | in-place diff editing on `@codemirror/merge` without a separate editor panel                                                                              |
 | [worktree-ux-plan.md](worktree-ux-plan.md)                           | showing externally created worktrees, worktrees on an existing branch, background creation and deletion                                                   |
@@ -44,6 +45,8 @@ they stay in the language they were written in.
 | [ready-and-usage-statistics-plan.md](ready-and-usage-statistics-plan.md) | viewed ready turns, Today and model breakdown in statistics, and observed quota history                                                                   |
 | [startup-optimization-plan.md](startup-optimization-plan.md)         | startup load diagnosis and optimization plan (git concurrency, lazy session resume, deferred background work, code splitting)                             |
 | [audit-perf.md](audit-perf.md)                                       | performance audit: untracked counting, merged-into-base probes, status sorting, usage index cadence, graph layout, sidebar subscriptions, highlight cache |
+| [resources-panel-plan.md](resources-panel-plan.md)                   | Resources panel rework: group the processes Nest launched by project, task and session tab instead of one flat tree                                     |
+| [ask-agent-rules-plan.md](ask-agent-rules-plan.md)                   | Ask Agent: make the base rules of the prompt editable per request instead of hand-editing the whole prompt                                                |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.
