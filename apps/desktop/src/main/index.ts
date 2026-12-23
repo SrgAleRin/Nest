@@ -21,9 +21,11 @@ import { decideExternalLink, decideNavigation, isAppUrl } from './boundaries';
 import { registerIpc } from './ipc';
 import { setAppBadge, showNotification } from './notifications';
 import { PluginRuntimeManager } from './pluginHost';
-import { createBoundedRelease } from './release';
 import { resolveProfileName } from './profile';
+import { createBoundedRelease } from './release';
+import { startShutdownTrace, type ShutdownTrace } from './shutdownTrace';
 import { UpdateService } from './updates';
+import { armSelfTerminate } from './watchdog';
 import { WorkspaceWatcher } from './watcher';
 
 const profile = resolveProfileName(process.env.NEST_PROFILE);
@@ -44,6 +46,7 @@ if (process.env.NEST_USER_DATA) {
 
 const userData = app.getPath('userData');
 const dbPath = process.env.NEST_DB_PATH ?? path.join(userData, 'nest.db');
+const shutdownLogPath = path.join(userData, 'shutdown.log');
 // Empty means each repository creates worktrees one level above itself by default.
 // `NEST_WORKTREES_ROOT` overrides that default (e.g. for isolated E2E runs);
 // a path saved in Settings overrides both for new worktrees.
@@ -66,16 +69,18 @@ let plugins: PluginRuntimeManager | null = null;
 let shuttingDown = false;
 let resourcesReleased = false;
 let quitting = false;
+/** What asked for the quit, written into the shutdown trace. */
+let quitSource: string | null = null;
+let shutdownTrace: ShutdownTrace = () => {};
 const deferredStartupTimers: NodeJS.Timeout[] = [];
 let deferredStartupScheduled = false;
 
-/**
- * How long Quit waits for the workspace watches to release their native
- * handles. Closing them is a filesystem call that returns at once in practice;
- * the bound only keeps a stuck watch from trapping the user in an app that
- * will not close.
- */
-const RELEASE_TIMEOUT_MS = 2_000;
+/** After this long a quit is forced with `app.exit`, whether or not the release finished. */
+const QUIT_SOFT_DEADLINE_MS = 8_000;
+/** After this long a quit kills the process from a worker thread, even if the main thread is blocked. */
+const QUIT_HARD_DEADLINE_MS = 12_000;
+/** Bound for the updater's release, which now includes the harness grace period. */
+const UPDATE_RELEASE_TIMEOUT_MS = 10_000;
 
 // Safe mode keeps every plugin window closed: the renderer then shows only
 // built-in UI, and nothing untrusted is evaluated.
@@ -131,30 +136,42 @@ function appearanceScript(
  * leaving them to process teardown while the next process touches the same
  * folders.
  *
+ * Sessions stop through the core's graceful shutdown: every harness gets a
+ * grace period to exit on its own before its process tree is forced, and the
+ * database closes only after that.
+ *
  * Every handle is dropped as it is released, so a second call finds nothing
  * left and resolves at once.
  */
-function releaseResources(): Promise<void> {
+function releaseResources(trace: ShutdownTrace = () => {}): Promise<void> {
   for (const timer of deferredStartupTimers.splice(0)) clearTimeout(timer);
   updates?.stop();
   updates = null;
   plugins?.stopAll();
   plugins = null;
+  trace('plugins-stopped');
   const watchesClosed = watcher?.close().catch(() => {}) ?? Promise.resolve();
   watcher = null;
   const hooksClosed = hookServer?.close().catch(() => {}) ?? Promise.resolve();
   hookServer = null;
-  core?.close();
+  const coreClosed =
+    core?.shutdown({ onPhase: (phase) => trace(`core:${phase}`) }) ?? Promise.resolve();
   core = null;
-  return Promise.all([watchesClosed, hooksClosed]).then(() => undefined);
+  return Promise.all([watchesClosed, hooksClosed, coreClosed]).then(() => {
+    trace('released');
+  });
 }
 
 /**
  * Releases everything once and reports whether it finished inside the bound.
  * Quit and the updater share this run: an update must not start while a
  * release is still in flight, and a second caller must not start a second one.
+ * The bound covers the harness grace period the release now waits for.
  */
-const releaseWithinBound = createBoundedRelease(releaseResources, RELEASE_TIMEOUT_MS);
+const releaseWithinBound = createBoundedRelease(
+  () => releaseResources(shutdownTrace),
+  UPDATE_RELEASE_TIMEOUT_MS,
+);
 
 /**
  * Tells the plugin runtimes whether the window can be seen, so a plugin that
@@ -255,6 +272,13 @@ function createWindow(): void {
     // quit sequence releases the rest.
     plugins?.setHostVisible(false);
     mainWindow = null;
+    // Every active plugin keeps a hidden BrowserWindow alive, and Electron does
+    // not emit `window-all-closed` while any window exists. The main window's
+    // own `closed` event is therefore what ends the app.
+    if (!quitting) {
+      quitSource = 'window-closed';
+      app.quit();
+    }
   });
 
   const appUrl = currentAppUrl();
@@ -418,9 +442,11 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
     const updateService = new UpdateService(() => core!.settings.get(), broadcast, {
       // The silent installer kills a Nest that is still running about a second
       // after it started, so an update may only begin once the app holds
-      // nothing: no PTY, no database, no watch. A release that fails or does
-      // not finish in time refuses the install instead of letting the installer
-      // kill Nest in the middle of its shutdown.
+      // nothing: no PTY, no database, no watch. The release includes the
+      // harness grace period, so the updater bound is longer than a second. A
+      // release that fails or does not finish inside that bound refuses the
+      // install instead of letting the installer kill Nest in the middle of its
+      // shutdown.
       prepare: async () => {
         quitting = true;
         if (!(await releaseWithinBound())) {
@@ -488,6 +514,7 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => {
     // No tray and no background daemon: closing the window quits Nest and the
     // before-quit path releases PTYs, watches and plugin sandboxes.
+    quitSource ??= 'window-all-closed';
     app.quit();
   });
 
@@ -500,16 +527,33 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
     event.preventDefault();
     if (shuttingDown) return;
     shuttingDown = true;
+    shutdownTrace = startShutdownTrace(shutdownLogPath, quitSource ?? 'before-quit');
+    // A native call on the main thread can block the release past every timer
+    // on that thread, so the hard deadline fires from a worker thread and kills
+    // the process outright.
+    armSelfTerminate(QUIT_HARD_DEADLINE_MS, shutdownLogPath);
+    shutdownTrace(
+      'quit-requested',
+      `soft=${QUIT_SOFT_DEADLINE_MS}ms hard=${QUIT_HARD_DEADLINE_MS}ms`,
+    );
+    // Not unref'd: it must fire even when nothing else keeps the loop alive.
+    const softDeadline = setTimeout(() => {
+      shutdownTrace('soft-deadline');
+      app.exit(0);
+    }, QUIT_SOFT_DEADLINE_MS);
     // The release can fail outright (a watch handle that is already gone); the
     // quit must still happen, or the window could never be closed.
     void releaseWithinBound()
       .then(
-        () => undefined,
-        () => undefined,
+        (withinBound) => shutdownTrace('release-finished', `within-bound=${withinBound}`),
+        (error: unknown) => shutdownTrace('release-failed', String(error)),
       )
       .then(() => {
+        clearTimeout(softDeadline);
         resourcesReleased = true;
-        app.quit();
+        shutdownTrace('exit');
+        // Nothing may keep the process alive once the release is done.
+        app.exit(0);
       });
   });
 }
