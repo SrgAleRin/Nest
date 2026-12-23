@@ -23,15 +23,23 @@
   --red: #f7768e;
   --teal: #73cfc3;
   /*
-   * A status colour the accent cannot reach. `--blue` *is* the accent token:
-   * Settings > Appearance writes it, so a status painted with it follows the
-   * accent and can end up the same colour as the selection it sits next to.
-   * `--status-running` is deliberately outside `ALLOWED_THEME_TOKENS`, so no
-   * accent and no theme file can set it, and a neutral value cannot collide
-   * with a saturated accent preset. `running` and `starting` share it; shape
-   * and motion carry the rest (a spinning ring, never a solid dot).
+   * Status and git label colours. Settings > Appearance writes all twelve on
+   * <html> through the appearance plan; these are the first-paint fallbacks and
+   * mirror `BASE_SCHEME_PALETTE` in `packages/shared/src/themes.ts`. They stay
+   * outside `ALLOWED_THEME_TOKENS`, so no theme file and no accent can set them.
    */
-  --status-running: #e7ecf6;
+  --status-running: #7aa2f7;
+  --status-ready: #9ece6a;
+  --status-waiting: #e0af68;
+  --status-failed: #f7768e;
+  --status-idle: #73cfc3;
+  --git-added: #9ece6a;
+  --git-modified: #e0af68;
+  --git-deleted: #f7768e;
+  --git-conflict: #f7768e;
+  --git-renamed: #bb9af7;
+  --git-untracked: #7aa2f7;
+  --git-behind: #7aa2f7;
   /* Surfaces: inputs, popovers and hover/selected washes, never raw hexes. */
   --surface-input: #0b0e13;
   --surface-elevated: #0e141d;
@@ -81,8 +89,19 @@
   --amber: #e0af68;
   --red: #f7768e;
   --teal: #73cfc3;
-  /* Status colour outside the accent; see the dark block. */
-  --status-running: #e6ebf5;
+  /* Status and git label colours; see the dark block. */
+  --status-running: #7aa2f7;
+  --status-ready: #9ece6a;
+  --status-waiting: #e0af68;
+  --status-failed: #f7768e;
+  --status-idle: #73cfc3;
+  --git-added: #9ece6a;
+  --git-modified: #e0af68;
+  --git-deleted: #f7768e;
+  --git-conflict: #f7768e;
+  --git-renamed: #bb9af7;
+  --git-untracked: #7aa2f7;
+  --git-behind: #7aa2f7;
   --surface-input: #141a24;
   --surface-elevated: #1a2130;
   --surface-hover: #1e2534;
@@ -115,8 +134,19 @@
   --amber: #9a6700;
   --red: #cf222e;
   --teal: #08766e;
-  /* Status colour outside the accent; see the dark block. */
-  --status-running: #1f2328;
+  /* Status and git label colours; see the dark block. */
+  --status-running: #0969da;
+  --status-ready: #1a7f37;
+  --status-waiting: #9a6700;
+  --status-failed: #cf222e;
+  --status-idle: #08766e;
+  --git-added: #1a7f37;
+  --git-modified: #9a6700;
+  --git-deleted: #cf222e;
+  --git-conflict: #cf222e;
+  --git-renamed: #8250df;
+  --git-untracked: #0969da;
+  --git-behind: #0969da;
   --surface-input: #ffffff;
   --surface-elevated: #ffffff;
   --surface-hover: #eef1f5;
@@ -708,10 +738,8 @@ code,
 /* A crisp spinner ring rather than a glowing solid dot: running reads as
    motion at a glance, and the ring shape is unmistakable next to the hollow idle
    ring below, which used to look almost identical at 7px. The ring uses
-   `--status-running`, never the accent: `--blue` follows Settings > Appearance,
-   so a status painted with it can end up the same colour as the selection it
-   sits next to. Neutral on purpose, so no accent preset can collide with it;
-   the green `ready` dot still differs by hue as well as by shape. */
+   `--status-running`, and the `ready` dot still differs by hue as well as by
+   shape. */
 .dot-running {
   width: 9px;
   height: 9px;
@@ -725,29 +753,29 @@ code,
 }
 
 .dot-waiting {
-  background: var(--amber);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 18%, transparent);
+  background: var(--status-waiting);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-waiting) 18%, transparent);
 }
 
 /* The `needs_input` status shares the waiting cue: `sessionDotClass` already
    maps it to `dot-waiting`, and this alias keeps a raw `dot-${status}` honest. */
 .dot-needs_input {
-  background: var(--amber);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 18%, transparent);
+  background: var(--status-waiting);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-waiting) 18%, transparent);
 }
 
-/* A turn the harness explicitly finished: solid green with a calm halo, so it
-   reads as done rather than the hollow idle ring or the neutral running spinner. */
+/* A turn the harness explicitly finished: solid with a calm halo, so it reads as
+   done rather than the hollow idle ring or the running spinner. */
 .dot-ready {
-  background: var(--green);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent);
+  background: var(--status-ready);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-ready) 18%, transparent);
 }
 
 /* Hollow ring: a live process that is not working right now. The empty centre
    tells it apart from the solid animated spinner by shape, not just by hue. */
 .dot-idle {
   box-sizing: border-box;
-  border: 1.5px solid color-mix(in srgb, var(--teal) 55%, var(--dim));
+  border: 1.5px solid color-mix(in srgb, var(--status-idle) 55%, var(--dim));
   background: transparent;
 }
 
@@ -756,7 +784,7 @@ code,
 }
 
 .dot-failed {
-  background: var(--red);
+  background: var(--status-failed);
 }
 
 @keyframes pulse {
@@ -2338,8 +2366,8 @@ code,
 }
 
 .tone-conflict {
-  color: var(--red);
-  background: color-mix(in srgb, var(--red) 18%, transparent);
+  color: var(--git-conflict);
+  background: color-mix(in srgb, var(--git-conflict) 18%, transparent);
 }
 
 /* ---------- commit block ---------- */
@@ -2564,28 +2592,28 @@ code,
 }
 
 .tone-added {
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 12%, transparent);
+  color: var(--git-added);
+  background: color-mix(in srgb, var(--git-added) 12%, transparent);
 }
 
 .tone-modified {
-  color: var(--amber);
-  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  color: var(--git-modified);
+  background: color-mix(in srgb, var(--git-modified) 12%, transparent);
 }
 
 .tone-deleted {
-  color: var(--red);
-  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--git-deleted);
+  background: color-mix(in srgb, var(--git-deleted) 12%, transparent);
 }
 
 .tone-renamed {
-  color: var(--purple);
-  background: color-mix(in srgb, var(--purple) 12%, transparent);
+  color: var(--git-renamed);
+  background: color-mix(in srgb, var(--git-renamed) 12%, transparent);
 }
 
 .tone-untracked {
-  color: var(--blue);
-  background: color-mix(in srgb, var(--blue) 12%, transparent);
+  color: var(--git-untracked);
+  background: color-mix(in srgb, var(--git-untracked) 12%, transparent);
 }
 
 .git-path {
@@ -2603,12 +2631,12 @@ code,
 }
 
 .git-stat em {
-  color: var(--green);
+  color: var(--git-added);
   font-style: normal;
 }
 
 .git-stat del {
-  color: var(--red);
+  color: var(--git-deleted);
   text-decoration: none;
 }
 
@@ -2891,7 +2919,7 @@ code,
   height: 6px;
   border-radius: 999px;
   flex: 0 0 auto;
-  background: var(--amber);
+  background: var(--git-modified);
 }
 
 .tree-file-icon {
@@ -3299,12 +3327,12 @@ code,
 }
 
 .commit-detail-stat em {
-  color: var(--green);
+  color: var(--git-added);
   font-style: normal;
 }
 
 .commit-detail-stat del {
-  color: var(--red);
+  color: var(--git-deleted);
   text-decoration: none;
 }
 
@@ -3594,20 +3622,20 @@ code,
 
 /* Git state colours the name, so a scan of the tree finds what changed. */
 .files-row.git-mod .files-name {
-  color: color-mix(in srgb, var(--amber) 75%, var(--text));
+  color: color-mix(in srgb, var(--git-modified) 75%, var(--text));
 }
 
 .files-row.git-add .files-name {
-  color: color-mix(in srgb, var(--green) 78%, var(--text));
+  color: color-mix(in srgb, var(--git-added) 78%, var(--text));
 }
 
 .files-row.git-del .files-name {
-  color: color-mix(in srgb, var(--red) 78%, var(--text));
+  color: color-mix(in srgb, var(--git-deleted) 78%, var(--text));
   text-decoration: line-through;
 }
 
 .files-row.git-conflict .files-name {
-  color: var(--red);
+  color: var(--git-conflict);
 }
 
 .files-git-badge {
@@ -3617,19 +3645,19 @@ code,
 }
 
 .files-git-badge.git-mod {
-  color: var(--amber);
+  color: var(--git-modified);
 }
 
 .files-git-badge.git-add {
-  color: var(--green);
+  color: var(--git-added);
 }
 
 .files-git-badge.git-del {
-  color: var(--red);
+  color: var(--git-deleted);
 }
 
 .files-git-badge.git-conflict {
-  color: var(--red);
+  color: var(--git-conflict);
 }
 
 .files-name {
@@ -4420,7 +4448,7 @@ code,
 }
 
 .status-idle {
-  color: var(--teal);
+  color: var(--status-idle);
 }
 
 .status-starting {
@@ -4428,7 +4456,7 @@ code,
 }
 
 .status-failed {
-  color: var(--red);
+  color: var(--status-failed);
 }
 
 .session-card-meta {
@@ -8344,12 +8372,12 @@ code,
 }
 
 .branch-inspector-counts em {
-  color: var(--green);
+  color: var(--git-added);
   font-style: normal;
 }
 
 .branch-inspector-counts del {
-  color: var(--amber);
+  color: var(--git-behind);
   text-decoration: none;
 }
 
@@ -9085,8 +9113,8 @@ code,
   line-height: 15px;
 }
 
-/* A filter with live sessions reads as a plain label plus a green dot-and-count
-   pill, so the running tally is visible without opening the filter. */
+/* A filter with live sessions reads as a plain label plus a dot-and-count pill,
+   so the running tally is visible without opening the filter. */
 .sidebar-quick-filter.has-running:not(.active) {
   color: var(--text);
 }
@@ -9094,14 +9122,14 @@ code,
 .sidebar-quick-filter-count-running {
   display: inline-flex;
   align-items: center;
-  background: color-mix(in srgb, var(--green) 15%, transparent);
-  color: var(--green);
+  background: color-mix(in srgb, var(--status-running) 15%, transparent);
+  color: var(--status-running);
 }
 
-/* The active pill sits on a blue wash, so the green count gets a touch more body. */
+/* The active pill sits on a blue wash, so the count gets a touch more body. */
 .sidebar-quick-filter.active .sidebar-quick-filter-count-running {
-  background: color-mix(in srgb, var(--green) 16%, transparent);
-  color: var(--green);
+  background: color-mix(in srgb, var(--status-running) 16%, transparent);
+  color: var(--status-running);
 }
 
 .sidebar-quick-filter-running-dot {
@@ -9110,7 +9138,7 @@ code,
   flex: 0 0 auto;
   margin-right: 3px;
   border-radius: 50%;
-  background: var(--green);
+  background: var(--status-running);
 }
 
 .sidebar-quick-filter-running-num {
@@ -9648,15 +9676,15 @@ code,
 }
 
 .ws-git-files {
-  color: var(--amber);
+  color: var(--git-modified);
 }
 
 .ws-git-ahead {
-  color: var(--green);
+  color: var(--git-added);
 }
 
 .ws-git-behind {
-  color: var(--blue);
+  color: var(--git-behind);
 }
 
 .ws-agents {
@@ -9772,21 +9800,25 @@ code,
   font-weight: 500;
 }
 
-/* An agent that asked for input outranks a running row: an amber wash and rail,
+/* An agent that asked for input outranks a running row: a waiting wash and rail,
    the same accent as `.ws-dot-waiting` on the card slot. */
 .ws-live-session.is-waiting {
-  background: color-mix(in srgb, var(--amber) 10%, transparent);
-  box-shadow: inset 2px 0 0 var(--amber);
+  background: color-mix(in srgb, var(--status-waiting) 10%, transparent);
+  box-shadow: inset 2px 0 0 var(--status-waiting);
   color: var(--text);
 }
 
 .ws-live-session.is-waiting:hover {
-  background: color-mix(in srgb, var(--amber) 15%, transparent);
+  background: color-mix(in srgb, var(--status-waiting) 15%, transparent);
 }
 
 .ws-live-session.is-waiting.selected {
-  background: color-mix(in srgb, var(--blue) 14%, color-mix(in srgb, var(--amber) 8%, transparent));
-  box-shadow: inset 2px 0 0 var(--amber);
+  background: color-mix(
+    in srgb,
+    var(--blue) 14%,
+    color-mix(in srgb, var(--status-waiting) 8%, transparent)
+  );
+  box-shadow: inset 2px 0 0 var(--status-waiting);
   color: var(--text);
 }
 
@@ -9818,10 +9850,9 @@ code,
   font: calc(11.5px * var(--sidebar-scale)) var(--mono);
 }
 
-/* Running and starting share one compact pill in `--status-running`, outside
-   the accent; idle keeps dim plain text so the working rows carry the colour,
-   and ready stays green so running and ready are told apart by hue as well as
-   by shape. */
+/* Running and starting share one compact pill in `--status-running`; idle keeps
+   dim plain text so the working rows carry the colour, and ready keeps its own
+   token so running and ready are told apart by hue as well as by shape. */
 .ws-live-session-status[data-session-status='running'],
 .ws-live-session-status[data-session-status='starting'] {
   padding: 0 5px;
@@ -9837,23 +9868,23 @@ code,
   opacity: 0.85;
 }
 
-/* A session that asks for input keeps the amber accent of its dot. */
+/* A session that asks for input keeps the waiting colour of its dot. */
 .ws-live-session-status[data-session-status='needs_input'] {
   padding: 0 5px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--amber) 15%, transparent);
-  color: var(--amber);
+  background: color-mix(in srgb, var(--status-waiting) 15%, transparent);
+  color: var(--status-waiting);
   font-weight: 500;
   line-height: 16px;
 }
 
-/* Ready keeps the green traffic-light hue, unlike the neutral running pill, and
-   reads as a calm solid dot and this pill; running keeps its animated ring. */
+/* Ready keeps the ready traffic-light tone, unlike the running pill, and reads
+   as a calm solid dot and this pill; running keeps its animated ring. */
 .ws-live-session-status[data-session-status='ready'] {
   padding: 0 5px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--green) 15%, transparent);
-  color: var(--green);
+  background: color-mix(in srgb, var(--status-ready) 15%, transparent);
+  color: var(--status-ready);
   font-weight: 500;
   line-height: 16px;
 }
@@ -10017,7 +10048,7 @@ code,
 }
 
 .ws-dot-failed {
-  background: var(--red);
+  background: var(--status-failed);
 }
 
 .ws-dot-unread {
@@ -10026,8 +10057,8 @@ code,
 }
 
 .ws-dot-waiting {
-  background: var(--amber);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 20%, transparent);
+  background: var(--status-waiting);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-waiting) 20%, transparent);
 }
 
 .ws-workflow-icon {
@@ -10304,16 +10335,16 @@ code,
   flex-direction: column;
   gap: 4px;
   padding: 7px 8px;
-  border: 1px solid color-mix(in srgb, var(--amber) 40%, transparent);
+  border: 1px solid color-mix(in srgb, var(--git-modified) 40%, transparent);
   border-radius: 7px;
-  background: color-mix(in srgb, var(--amber) 7%, transparent);
+  background: color-mix(in srgb, var(--git-modified) 7%, transparent);
 }
 
 .dirty-files-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--amber);
+  color: var(--git-modified);
   font-size: calc(11px * var(--text-scale));
 }
 
@@ -10337,7 +10368,7 @@ code,
 
 .dirty-file-status {
   flex: 0 0 auto;
-  color: var(--amber);
+  color: var(--git-modified);
   font: calc(10px * var(--text-scale)) var(--mono);
 }
 
@@ -11719,20 +11750,20 @@ button.status-plugin-item:hover {
 /* ---------- left panel: status slot ---------- */
 
 .ws-dot-live {
-  background: var(--green);
+  background: var(--status-ready);
 }
 
-/* A live card whose agent waits for the user: amber wins over the green base,
+/* A live card whose agent waits for the user: waiting wins over the ready base,
    matching `.ws-dot-waiting` on an unread card. */
 .ws-dot-live.ws-dot-waiting {
-  background: var(--amber);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 20%, transparent);
+  background: var(--status-waiting);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-waiting) 20%, transparent);
 }
 
 /* The status-slot twin of `.dot-running`: a 10px spinner ring that fits the
    12px slot, so the card, its session rows and the tabs share one running cue.
-   The ring uses `--status-running`, never the accent, and stays neutral so the
-   green `ready` dot differs by hue as well as by shape. */
+   The ring uses `--status-running` and stays a ring so the `ready` dot differs
+   by hue as well as by shape. */
 .ws-dot-running {
   width: 10px;
   height: 10px;
@@ -11748,20 +11779,20 @@ button.status-plugin-item:hover {
 /* Hollow, like `.dot-idle`: calm and clearly not working. */
 .ws-dot-idle {
   box-sizing: border-box;
-  border: 1.5px solid color-mix(in srgb, var(--teal) 55%, var(--dim));
+  border: 1.5px solid color-mix(in srgb, var(--status-idle) 55%, var(--dim));
   background: transparent;
 }
 
-/* Ready: a finished turn, solid green with the same calm halo as `.dot-ready`,
-   distinct from the neutral running ring. */
+/* Ready: a finished turn, solid with the same calm halo as `.dot-ready`,
+   distinct from the running ring. */
 .ws-dot-ready {
-  background: var(--green);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent);
+  background: var(--status-ready);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-ready) 20%, transparent);
 }
 
 /* Without motion the running indicator keeps its ring shape: a static ring in
-   `--status-running` must stay distinct from the solid green `ready` dot (and
-   from the hollow teal `idle` ring), never collapse into the same solid dot. */
+   `--status-running` must stay distinct from the solid `ready` dot (and from
+   the hollow `idle` ring), never collapse into the same solid dot. */
 @media (prefers-reduced-motion: reduce) {
   .dot-running,
   .ws-dot-running {
@@ -11864,21 +11895,21 @@ button.status-plugin-item:hover {
   white-space: nowrap;
 }
 
-/* The meta row states the agent state in colour: the neutral `--status-running`
-   while work happens, green while a turn is ready, amber while the agent waits
-   on the user. */
+/* The meta row states the agent state in colour: `--status-running` while work
+   happens, `--status-ready` while a turn is ready, `--status-waiting` while the
+   agent waits on the user. */
 .ws-agents-state[data-agent-state='running'] {
   color: var(--status-running);
   font-weight: 500;
 }
 
 .ws-agents-state[data-agent-state='ready'] {
-  color: var(--green);
+  color: var(--status-ready);
   font-weight: 500;
 }
 
 .ws-agents-state[data-agent-state='waiting'] {
-  color: var(--amber);
+  color: var(--status-waiting);
   font-weight: 500;
 }
 

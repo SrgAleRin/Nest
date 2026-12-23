@@ -71,17 +71,26 @@
   background: var(--dim);
 }
 
-.status-session-dot.tone-ok,
+.status-session-dot.tone-ok {
+  background: var(--status-running);
+}
+
 .status-usage-dot.tone-ok {
   background: var(--green);
 }
 
-.status-session-dot.tone-warn,
+.status-session-dot.tone-warn {
+  background: var(--status-waiting);
+}
+
 .status-usage-dot.tone-warn {
   background: var(--amber);
 }
 
-.status-session-dot.tone-critical,
+.status-session-dot.tone-critical {
+  background: var(--status-failed);
+}
+
 .status-usage-dot.tone-critical {
   background: var(--red);
 }
