@@ -280,13 +280,17 @@ export function registerIpc(context: IpcContext): void {
 
     'git.operationAbort': async ({ taskId }) => core.git.operationAbort(taskId),
 
-    'git.conflict.read': ({ taskId, path }) => core.git.readConflict(taskId, path),
+    'git.conflict.read': ({ taskId, path, known }) =>
+      core.git.readConflict(taskId, path, known),
 
     'git.conflict.save': ({ taskId, path, expectedSnapshot, content }) =>
       core.git.saveConflict(taskId, path, expectedSnapshot, content),
 
     'git.conflict.stage': ({ taskId, path, expectedSnapshot }) =>
       core.git.stageConflict(taskId, path, expectedSnapshot),
+
+    'git.conflict.stageResolved': ({ taskId, paths }) =>
+      core.git.stageResolvedConflicts(taskId, paths),
 
     'git.conflict.delegate': async ({
       taskId,

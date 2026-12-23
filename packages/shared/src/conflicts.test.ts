@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ConflictReadResultSchema,
   decodeUtf8Normalized,
   detectBomAndEol,
   encodeWithBomAndEol,
   formatConflictDelegationPrompt,
   hasConflictMarkers,
   parseConflictBlocks,
+  parseConflictRanges,
   replaceConflictBlocks,
   sanitizeTerminalText,
+  strayConflictMarkerLines,
   type ConflictDelegateBlock,
 } from './conflicts.js';
+import { rpcMethods } from './rpc.js';
 
 const encode = (value: string): Uint8Array => new TextEncoder().encode(value);
 
@@ -213,6 +217,173 @@ describe('hasConflictMarkers', () => {
 
   it('reports a marker of the wrong length as clean', () => {
     expect(hasConflictMarkers('<<<<<<\n======\n>>>>>>\n')).toBe(false);
+  });
+});
+
+describe('strayConflictMarkerLines', () => {
+  it('answers an empty list for clean text', () => {
+    expect(strayConflictMarkerLines('one\ntwo\n')).toEqual([]);
+  });
+
+  it('reports a lone closing marker line', () => {
+    expect(strayConflictMarkerLines('text\n>>>>>>> nope\n')).toEqual([2]);
+  });
+
+  it('reports a lone separator and a lone base marker', () => {
+    expect(strayConflictMarkerLines('a\n=======\nb\n||||||| base\nc\n')).toEqual([2, 4]);
+  });
+
+  it('reports an unclosed opening marker', () => {
+    expect(strayConflictMarkerLines('<<<<<<< HEAD\nmine\n')).toEqual([1]);
+  });
+
+  it('reports nothing for a well-formed block', () => {
+    const text = ['<<<<<<< HEAD', 'mine', '=======', 'yours', '>>>>>>> other', ''].join('\n');
+    expect(strayConflictMarkerLines(text)).toEqual([]);
+  });
+
+  it('reports only the stray line next to a well-formed block', () => {
+    const text = [
+      '<<<<<<< HEAD',
+      'mine',
+      '=======',
+      'yours',
+      '>>>>>>> other',
+      'tail',
+      '=======',
+      '',
+    ].join('\n');
+    expect(strayConflictMarkerLines(text)).toEqual([7]);
+  });
+
+  it('honours a custom marker length', () => {
+    const text = ['<<<<<<<<<< HEAD', 'mine', '==========', 'yours', '>>>>>>>>>> other', ''].join(
+      '\n',
+    );
+    expect(strayConflictMarkerLines(text, 10)).toEqual([]);
+    expect(strayConflictMarkerLines(text)).toEqual([]);
+    expect(strayConflictMarkerLines('<<<<<<<<<< HEAD\nmine\n', 10)).toEqual([1]);
+  });
+
+  it('reports every marker line of an ambiguous block', () => {
+    const text = [
+      '<<<<<<< HEAD',
+      'mine',
+      '<<<<<<< nested',
+      'nested',
+      '=======',
+      'incoming nested',
+      '>>>>>>> nested',
+      '=======',
+      'yours',
+      '>>>>>>> other',
+      '',
+    ].join('\n');
+    expect(strayConflictMarkerLines(text)).toEqual([1, 3, 5, 7, 8, 10]);
+  });
+});
+
+describe('parseConflictRanges', () => {
+  it('reports offsets and marker spans of a two-way block', () => {
+    const text = 'head\n<<<<<<< HEAD\ncurrent line\n=======\nincoming line\n>>>>>>> feature\ntail\n';
+    const result = parseConflictRanges(text);
+    expect(result.ranges.map((range) => range.block)).toEqual(parseConflictBlocks(text).blocks);
+    expect(result.strayMarkerLines).toEqual(strayConflictMarkerLines(text));
+    expect(result.ranges).toHaveLength(1);
+    const range = result.ranges[0]!;
+
+    expect(text.slice(range.start, range.end)).toBe(
+      '<<<<<<< HEAD\ncurrent line\n=======\nincoming line\n>>>>>>> feature\n',
+    );
+    expect(text.slice(range.current.start, range.current.end)).toBe('current line\n');
+    expect(range.base).toBeNull();
+    expect(text.slice(range.incoming.start, range.incoming.end)).toBe('incoming line\n');
+    expect(range.terminated).toBe(true);
+    expect(range.markerLines.map((span) => [span.role, text.slice(span.start, span.end)])).toEqual([
+      ['open', '<<<<<<< HEAD\n'],
+      ['separator', '=======\n'],
+      ['close', '>>>>>>> feature\n'],
+    ]);
+  });
+
+  it('reports the base and three sides of a diff3 block', () => {
+    const text =
+      'head\n<<<<<<< HEAD\nmine\n||||||| base\noriginal\n=======\ntheirs\n>>>>>>> other\ntail\n';
+    const result = parseConflictRanges(text);
+    const range = result.ranges[0]!;
+    expect(result.ranges.map((entry) => entry.block)).toEqual(parseConflictBlocks(text).blocks);
+
+    expect(text.slice(range.current.start, range.current.end)).toBe('mine\n');
+    expect(range.base).not.toBeNull();
+    expect(text.slice(range.base!.start, range.base!.end)).toBe('original\n');
+    expect(text.slice(range.incoming.start, range.incoming.end)).toBe('theirs\n');
+    expect(range.markerLines.map((span) => span.role)).toEqual([
+      'open',
+      'base',
+      'separator',
+      'close',
+    ]);
+    for (const span of range.markerLines) {
+      expect(text.slice(span.start, span.end)).toMatch(/^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/);
+    }
+  });
+
+  it('keeps an empty side span empty', () => {
+    const text = '<<<<<<< HEAD\n=======\nonly incoming\n>>>>>>> other\n';
+    const result = parseConflictRanges(text);
+    const range = result.ranges[0]!;
+    expect(result.ranges.map((entry) => entry.block)).toEqual(parseConflictBlocks(text).blocks);
+    expect(range.current.start).toBe(range.current.end);
+    expect(text.slice(range.current.start, range.current.end)).toBe('');
+    expect(text.slice(range.incoming.start, range.incoming.end)).toBe('only incoming\n');
+    expect(range.base).toBeNull();
+  });
+
+  it('reports offsets of two blocks in one file', () => {
+    const text = [
+      'start',
+      '<<<<<<< HEAD',
+      'one',
+      '=======',
+      'two',
+      '>>>>>>> other',
+      'middle',
+      '<<<<<<< HEAD',
+      'three',
+      '=======',
+      'four',
+      '>>>>>>> other',
+      'end',
+      '',
+    ].join('\n');
+    const result = parseConflictRanges(text);
+    expect(result.ranges).toHaveLength(2);
+    expect(result.ranges.map((entry) => entry.block)).toEqual(parseConflictBlocks(text).blocks);
+    expect(result.strayMarkerLines).toEqual([]);
+    expect(text.slice(result.ranges[0]!.start, result.ranges[0]!.end)).toBe(
+      '<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> other\n',
+    );
+    expect(text.slice(result.ranges[1]!.start, result.ranges[1]!.end)).toBe(
+      '<<<<<<< HEAD\nthree\n=======\nfour\n>>>>>>> other\n',
+    );
+    expect(text.slice(result.ranges[1]!.current.start, result.ranges[1]!.current.end)).toBe(
+      'three\n',
+    );
+  });
+
+  it('spans an unclosed block to the end of the text', () => {
+    const text = 'head\n<<<<<<< HEAD\nmine\n=======\ntheirs\n';
+    const result = parseConflictRanges(text);
+    const range = result.ranges[0]!;
+    expect(result.ranges.map((entry) => entry.block)).toEqual(parseConflictBlocks(text).blocks);
+    expect(range.end).toBe(text.length);
+    expect(range.terminated).toBe(false);
+    expect(text.slice(range.start, range.end)).toBe('<<<<<<< HEAD\nmine\n=======\ntheirs\n');
+    expect(text.slice(range.current.start, range.current.end)).toBe('mine\n');
+    expect(text.slice(range.incoming.start, range.incoming.end)).toBe('theirs\n');
+    expect(range.markerLines.map((span) => span.role)).toEqual(['open', 'separator']);
+    expect(result.strayMarkerLines).toEqual(strayConflictMarkerLines(text));
+    expect(result.strayMarkerLines).toEqual([2, 4]);
   });
 });
 
@@ -452,5 +623,77 @@ describe('delegation prompt', () => {
       });
       expect(prompt).not.toContain('Additional instructions:');
     }
+  });
+});
+
+const snapshot = {
+  taskId: 'task-a',
+  path: 'src/app.ts',
+  exists: true,
+  fileHash: 'abc',
+  eol: 'lf' as const,
+  hasBom: false,
+  encoding: 'utf-8' as const,
+  indexEntries: [{ stage: 2 as const, mode: '100644', oid: 'current-oid' }],
+  unmerged: true,
+  operation: 'merge' as const,
+  currentRoleLabel: 'HEAD',
+  incomingRoleLabel: 'origin/main',
+};
+
+describe('ConflictReadResultSchema', () => {
+  it('parses an unchanged silent refresh', () => {
+    const parsed = ConflictReadResultSchema.parse({
+      supported: true,
+      unchanged: true,
+      snapshot,
+    });
+    expect(parsed).toEqual({ supported: true, unchanged: true, snapshot });
+  });
+
+  it('parses a full supported read without blocks', () => {
+    const parsed = ConflictReadResultSchema.parse({
+      supported: true,
+      unchanged: false,
+      snapshot,
+      text: 'resolved\n',
+      currentFileText: 'current\n',
+      incomingFileText: null,
+      baseFileText: null,
+      markerLength: 7,
+    });
+    expect(parsed.supported).toBe(true);
+    expect(parsed.supported && parsed.unchanged).toBe(false);
+    expect(parsed).not.toHaveProperty('blocks');
+  });
+
+  it('parses an unsupported read', () => {
+    const parsed = ConflictReadResultSchema.parse({
+      supported: false,
+      snapshot,
+      reason: 'binary',
+      message: 'No markers here.',
+    });
+    expect(parsed.supported).toBe(false);
+  });
+});
+
+describe('git.conflict.read params', () => {
+  const params = rpcMethods['git.conflict.read'].params;
+
+  it('accepts a request without known', () => {
+    expect(params.parse({ taskId: 'task-a', path: 'src/app.ts' })).toEqual({
+      taskId: 'task-a',
+      path: 'src/app.ts',
+    });
+  });
+
+  it('accepts a request with the snapshot the caller holds', () => {
+    const known = { fileHash: 'abc', indexEntries: snapshot.indexEntries };
+    expect(params.parse({ taskId: 'task-a', path: 'src/app.ts', known })).toEqual({
+      taskId: 'task-a',
+      path: 'src/app.ts',
+      known,
+    });
   });
 });

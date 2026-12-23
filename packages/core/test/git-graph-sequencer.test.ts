@@ -208,7 +208,11 @@ describe('a series that stops on a conflict', () => {
     expect(appliedSubjects(3)).toEqual(['S1', 'S2', 'S3']);
     expect(git(['ls-files', 'side1.txt', 'side3.txt'])).toBe('side1.txt\nside3.txt');
     // A finished series leaves nothing for the banner to report.
-    expect(await core!.git.operationStatus(taskId)).toEqual({ operation: null, conflicts: [] });
+    expect(await core!.git.operationStatus(taskId)).toEqual({
+      operation: null,
+      conflicts: [],
+      resolved: [],
+    });
   });
 
   it('refuses to continue while a conflict is still unmerged', async () => {
@@ -228,7 +232,11 @@ describe('a series that stops on a conflict', () => {
     expect(git(['rev-parse', 'HEAD'])).toBe(mainHash);
     expect(git(['status', '--porcelain'])).toBe('');
     expect(status.files).toEqual([]);
-    expect(await core!.git.operationStatus(taskId)).toEqual({ operation: null, conflicts: [] });
+    expect(await core!.git.operationStatus(taskId)).toEqual({
+      operation: null,
+      conflicts: [],
+      resolved: [],
+    });
   });
 
   it('aborts a conflicted revert back to the commit it started from', async () => {
@@ -310,13 +318,18 @@ describe('refusals', () => {
 
 describe('operationStatus', () => {
   it('names the operation and the paths it left unmerged', async () => {
-    expect(await core!.git.operationStatus(taskId)).toEqual({ operation: null, conflicts: [] });
+    expect(await core!.git.operationStatus(taskId)).toEqual({
+      operation: null,
+      conflicts: [],
+      resolved: [],
+    });
 
     await core!.git.cherryPick(taskId, [s1Hash, s2Hash, s3Hash]);
 
     expect(await core!.git.operationStatus(taskId)).toEqual({
       operation: 'cherry-pick',
       conflicts: ['app.txt'],
+      resolved: [],
     });
   });
 

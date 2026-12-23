@@ -30,6 +30,10 @@ export interface ConflictRow {
   letter: string;
   additions: number | null;
   deletions: number | null;
+  /** Conflict blocks left in the working file; null when it was not probed. */
+  conflictBlocks: number | null;
+  /** True when the working file has no conflict marker at all; null when unprobed. */
+  conflictMarkersCleared: boolean | null;
 }
 
 export interface ChangeSections {
@@ -89,6 +93,8 @@ export function projectChanges(files: readonly GitFile[]): ChangeSections {
         // of the status are the only ones that describe it.
         additions: file.additions,
         deletions: file.deletions,
+        conflictBlocks: file.conflictBlocks ?? null,
+        conflictMarkersCleared: file.conflictMarkersCleared ?? null,
       });
       continue;
     }
@@ -236,6 +242,26 @@ export function stageablePaths(files: readonly GitFile[]): string[] {
     if (file.unstaged || file.untracked) paths.add(file.path);
   }
   return [...paths];
+}
+
+/** Human-readable list of resolved paths the batch refused to stage. */
+export function skippedResolvedSummary(
+  skipped: ReadonlyArray<{
+    path: string;
+    reason: 'markers_remaining' | 'not_unmerged' | 'unreadable';
+  }>,
+): string {
+  return skipped
+    .map(({ path, reason }) => {
+      const text =
+        reason === 'markers_remaining'
+          ? 'conflict markers remain'
+          : reason === 'not_unmerged'
+            ? 'no unmerged entries'
+            : 'file is unreadable';
+      return `${path}: ${text}`;
+    })
+    .join('; ');
 }
 
 /** Unique changed paths of a status; the badge counts paths, not rows. */

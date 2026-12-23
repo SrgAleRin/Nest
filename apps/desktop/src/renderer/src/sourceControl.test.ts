@@ -85,11 +85,54 @@ describe('section projection', () => {
         letter: 'UU',
         additions: 1,
         deletions: 0,
+        conflictBlocks: null,
+        conflictMarkersCleared: null,
       },
     ]);
     expect(sections.staged).toHaveLength(1);
     expect(sections.unstaged).toHaveLength(1);
     expect(sections.total).toBe(2);
+  });
+
+  it('carries the conflict marker probe fields and null when unprobed', () => {
+    const probed = projectChanges([
+      file({
+        path: 'src/probed.ts',
+        indexStatus: 'U',
+        worktreeStatus: 'U',
+        conflict: true,
+        conflictBlocks: 2,
+        conflictMarkersCleared: false,
+      }),
+    ]);
+    expect(probed.conflicts[0]).toMatchObject({
+      path: 'src/probed.ts',
+      conflictBlocks: 2,
+      conflictMarkersCleared: false,
+    });
+
+    const cleared = projectChanges([
+      file({
+        path: 'src/cleared.ts',
+        indexStatus: 'U',
+        worktreeStatus: 'U',
+        conflict: true,
+        conflictBlocks: 0,
+        conflictMarkersCleared: true,
+      }),
+    ]);
+    expect(cleared.conflicts[0]).toMatchObject({
+      conflictBlocks: 0,
+      conflictMarkersCleared: true,
+    });
+
+    const unprobed = projectChanges([
+      file({ path: 'src/unprobed.ts', indexStatus: 'U', worktreeStatus: 'U', conflict: true }),
+    ]);
+    expect(unprobed.conflicts[0]).toMatchObject({
+      conflictBlocks: null,
+      conflictMarkersCleared: null,
+    });
   });
 
   it('reports an untracked file in its own section, not in unstaged', () => {

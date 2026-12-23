@@ -23,6 +23,7 @@ import {
   projectChanges,
   rowStillChanged,
   rowTarget,
+  skippedResolvedSummary,
   stageablePaths,
   staleAbortNote,
   type ChangeRow,
@@ -541,6 +542,25 @@ export function SourceControlPanel({
     [run, store, taskId],
   );
 
+  const stageResolved = useCallback(
+    (paths: string[]) => {
+      if (!taskId || paths.length === 0) return;
+      void run(async () => {
+        const result = await store.stageResolved(taskId, paths);
+        if (result.skipped.length === 0) return;
+        const stagedNote =
+          result.staged.length > 0
+            ? `Staged ${result.staged.length} resolved file${result.staged.length === 1 ? '' : 's'}. `
+            : '';
+        onNotify(
+          'warn',
+          `${stagedNote}Skipped ${result.skipped.length}: ${skippedResolvedSummary(result.skipped)}`,
+        );
+      });
+    },
+    [onNotify, run, store, taskId],
+  );
+
   /** One action for every open note of the task, not only the off-patch ones. */
   const sendAll = useCallback(() => {
     if (!taskId) return;
@@ -975,9 +995,11 @@ export function SourceControlPanel({
               <SequenceBanner
                 operation={sequencer.operation}
                 conflicts={sequencer.conflicts}
+                resolved={sequencer.resolved}
                 busy={sequencer.busy}
                 onContinue={sequencer.continueSequence}
                 onAbort={sequencer.abortSequence}
+                onStageResolved={sequencer.stageResolvedPaths}
                 {...(onOpenConflict ? { onOpenConflict } : {})}
                 onResolveAllWithAgent={resolveAllConflictsWithAgent}
               />
@@ -1040,6 +1062,7 @@ export function SourceControlPanel({
             onOpenConflict={openConflict}
             onStage={stage}
             onUnstage={unstage}
+            onStageResolved={stageResolved}
             onDiscard={discard}
             onClearSelection={() => taskId && store.updateMemory(taskId, { selection: null })}
             onResolveAllConflicts={resolveAllConflictsWithAgent}

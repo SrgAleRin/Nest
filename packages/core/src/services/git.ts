@@ -77,7 +77,14 @@ import { parseStatus, type StatusFile } from '../git/status.js';
 import { readBranchOriginRefs, resolveBranchOrigin } from '../git/branch-origin.js';
 import { mapLimited } from '../git/map-limited.js';
 import { readOriginHead } from '../git/base.js';
-import { readConflict, saveConflict, stageConflict, detectOperation } from '../git/conflicts.js';
+import {
+  readConflict,
+  saveConflict,
+  stageConflict,
+  stageResolvedConflicts,
+  detectOperation,
+  summarizeConflictMarkers,
+} from '../git/conflicts.js';
 import { analyzeDrop, recoveryRefName, restoreCommand, runDropRebase } from '../git/drop.js';
 import type { TaskService } from './tasks.js';
 
@@ -623,10 +630,14 @@ export class GitService {
    * of the working file and the three index sides. Reading never waits on the
    * mutation queue.
    */
-  async readConflict(taskId: string, filePath: string): Promise<ConflictReadResult> {
+  async readConflict(
+    taskId: string,
+    filePath: string,
+    known?: ConflictSnapshotRef,
+  ): Promise<ConflictReadResult> {
     this.assertNotRemoving(taskId);
     const task = this.tasks.get(taskId);
-    return readConflict(task.workspacePath, task.id, filePath);
+    return readConflict(task.workspacePath, task.id, filePath, known);
   }
 
   /**
@@ -660,6 +671,32 @@ export class GitService {
     return this.mutations.run(task.workspacePath, async () => {
       await stageConflict(task.workspacePath, task.id, filePath, expectedSnapshot, this.emit);
       return this.readAndSync(task);
+    });
+  }
+
+  /**
+   * Stages every path of the batch that has no conflict markers left. Paths
+   * that cannot be staged are reported with a reason instead of failing the
+   * whole call.
+   */
+  async stageResolvedConflicts(
+    taskId: string,
+    paths: string[],
+  ): Promise<{
+    status: GitStatus;
+    staged: string[];
+    skipped: { path: string; reason: 'markers_remaining' | 'not_unmerged' | 'unreadable' }[];
+  }> {
+    this.assertNotRemoving(taskId);
+    const task = this.tasks.get(taskId);
+    return this.mutations.run(task.workspacePath, async () => {
+      const { staged, skipped } = await stageResolvedConflicts(
+        task.workspacePath,
+        task.id,
+        paths,
+        this.emit,
+      );
+      return { status: await this.readAndSync(task), staged, skipped };
     });
   }
 
@@ -3085,12 +3122,17 @@ async function readUnmergedPaths(cwd: string): Promise<string[]> {
   return [...paths].sort(comparePaths);
 }
 
-/** What is in progress, and the paths it left unmerged. */
+/** What is in progress, the paths it left unmerged and which of them are resolved on disk. */
 async function readOperationState(cwd: string): Promise<GitOperationState> {
   const [info, conflicts] = await Promise.all([detectOperation(cwd), readUnmergedPaths(cwd)]);
+  const markers = conflicts.length > 0 ? await summarizeConflictMarkers(cwd, conflicts) : null;
+  const resolved = conflicts.filter(
+    (filePath) => markers?.get(filePath)?.markersCleared === true,
+  );
   return {
     operation: info.operation === 'other' ? null : info.operation,
     conflicts,
+    resolved,
   };
 }
 
@@ -3543,6 +3585,9 @@ async function readStatusAndCounts(cwd: string): Promise<GitStatus> {
   const totals = sumNumstat(stats);
 
   for (const file of status.files) {
+    // Unmerged paths are reported by numstat on both sides in numbers that do
+    // not describe the conflict, so every counter stays empty for them.
+    if (file.conflict) continue;
     const total = totals.get(file.path);
     const staged = stats.staged.get(file.path);
     const unstaged = stats.unstaged.get(file.path);
@@ -3554,6 +3599,19 @@ async function readStatusAndCounts(cwd: string): Promise<GitStatus> {
     file.stagedDeletions = staged?.deletions ?? null;
     file.unstagedAdditions = unstaged?.additions ?? null;
     file.unstagedDeletions = unstaged?.deletions ?? null;
+  }
+
+  const conflicts = status.files.filter((file) => file.conflict);
+  if (conflicts.length > 0) {
+    const markers = await summarizeConflictMarkers(
+      cwd,
+      conflicts.map((file) => file.path),
+    );
+    for (const file of conflicts) {
+      const summary = markers.get(file.path);
+      file.conflictBlocks = summary?.blocks ?? null;
+      file.conflictMarkersCleared = summary?.markersCleared ?? null;
+    }
   }
 
   status.countsOmitted = false;

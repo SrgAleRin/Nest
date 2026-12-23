@@ -42,6 +42,8 @@ interface ChangeSectionsProps {
   onOpenConflict: (path: string) => void;
   onStage: (paths: string[]) => void;
   onUnstage: (paths: string[]) => void;
+  /** Stages resolved conflict paths through `git.conflict.stageResolved`. */
+  onStageResolved?: (paths: string[]) => void;
   onDiscard: (row: AnyRow) => void;
   onClearSelection: () => void;
   /**
@@ -72,6 +74,7 @@ export function ChangeList({
   onOpenConflict,
   onStage,
   onUnstage,
+  onStageResolved,
   onDiscard,
   onClearSelection,
   onResolveAllConflicts,
@@ -189,6 +192,7 @@ export function ChangeList({
       onOpenConflict={onOpenConflict}
       onStage={onStage}
       onUnstage={onUnstage}
+      onStageResolved={onStageResolved}
       onDiscard={onDiscard}
     />
   );
@@ -197,57 +201,93 @@ export function ChangeList({
     <div className="change-list" ref={listRef} onKeyDown={onKeyDown}>
       {groups
         .filter((group) => group.rows.length > 0)
-        .map((group) => (
-          <section className="change-section" key={group.id} data-testid={`changes-${group.id}`}>
-            <div className="git-files-head change-group-head">
-              <span className="section-label">
-                {group.title} ({group.rows.length})
-              </span>
-              {group.action ? (
-                <button
-                  type="button"
-                  className="mini-btn subtle group-action-btn"
-                  disabled={busy}
-                  title={group.action.title}
-                  onClick={() => group.action?.run(group.rows.map((row) => row.path))}
-                >
-                  {group.action.label}
-                </button>
-              ) : group.id === 'conflicts' && onResolveAllConflicts ? (
-                <button
-                  type="button"
-                  className="mini-btn subtle group-action-btn"
-                  data-testid="conflicts-resolve-all-agent"
-                  disabled={busy}
-                  title="Ask an agent to resolve all conflicted files directly on disk"
-                  onClick={onResolveAllConflicts}
-                >
-                  Resolve all with Agent
-                </button>
-              ) : (
-                <span className="change-group-hint">
-                  Resolve the conflict, then stage the result
+        .map((group) => {
+          const clearedConflictPaths =
+            group.id === 'conflicts'
+              ? group.rows
+                  .filter(
+                    (row): row is ConflictRow =>
+                      !('side' in row) && row.conflictMarkersCleared === true,
+                  )
+                  .map((row) => row.path)
+              : [];
+          const allConflictsCleared =
+            group.id === 'conflicts' &&
+            group.rows.length > 0 &&
+            clearedConflictPaths.length === group.rows.length;
+          return (
+            <section className="change-section" key={group.id} data-testid={`changes-${group.id}`}>
+              <div className="git-files-head change-group-head">
+                <span className="section-label">
+                  {group.title} ({group.rows.length})
                 </span>
+                {group.action ? (
+                  <button
+                    type="button"
+                    className="mini-btn subtle group-action-btn"
+                    disabled={busy}
+                    title={group.action.title}
+                    onClick={() => group.action?.run(group.rows.map((row) => row.path))}
+                  >
+                    {group.action.label}
+                  </button>
+                ) : group.id === 'conflicts' ? (
+                  <>
+                    {clearedConflictPaths.length > 0 ? (
+                      <button
+                        type="button"
+                        className="mini-btn subtle group-action-btn"
+                        data-testid="conflicts-stage-resolved"
+                        disabled={busy}
+                        title="Stage every resolved conflict (git add)"
+                        onClick={() => onStageResolved?.(clearedConflictPaths)}
+                      >
+                        Stage resolved ({clearedConflictPaths.length})
+                      </button>
+                    ) : null}
+                    {onResolveAllConflicts && !allConflictsCleared ? (
+                      <button
+                        type="button"
+                        className="mini-btn subtle group-action-btn"
+                        data-testid="conflicts-resolve-all-agent"
+                        disabled={busy}
+                        title="Ask an agent to resolve all conflicted files directly on disk"
+                        onClick={onResolveAllConflicts}
+                      >
+                        Resolve all with Agent
+                      </button>
+                    ) : null}
+                    {clearedConflictPaths.length === 0 && !onResolveAllConflicts ? (
+                      <span className="change-group-hint">
+                        Resolve the conflict, then stage the result
+                      </span>
+                    ) : null}
+                  </>
+                ) : (
+                  <span className="change-group-hint">
+                    Resolve the conflict, then stage the result
+                  </span>
+                )}
+              </div>
+              {view === 'tree' ? (
+                <FileTree<AnyRow>
+                  entries={group.rows}
+                  emptyLabel="No files"
+                  {...(scrollRef ? { scrollRef } : {})}
+                  renderFile={(row, depth) => renderRow(row, depth)}
+                />
+              ) : scrollRef && group.rows.length > VIRTUALIZE_ROWS_AT ? (
+                <VirtualizedChangeGroup
+                  rows={group.rows}
+                  scrollRef={scrollRef}
+                  renderRow={renderRow}
+                />
+              ) : (
+                <div className="git-files">{group.rows.map((row) => renderRow(row, 0))}</div>
               )}
-            </div>
-            {view === 'tree' ? (
-              <FileTree<AnyRow>
-                entries={group.rows}
-                emptyLabel="No files"
-                {...(scrollRef ? { scrollRef } : {})}
-                renderFile={(row, depth) => renderRow(row, depth)}
-              />
-            ) : scrollRef && group.rows.length > VIRTUALIZE_ROWS_AT ? (
-              <VirtualizedChangeGroup
-                rows={group.rows}
-                scrollRef={scrollRef}
-                renderRow={renderRow}
-              />
-            ) : (
-              <div className="git-files">{group.rows.map((row) => renderRow(row, 0))}</div>
-            )}
-          </section>
-        ))}
+            </section>
+          );
+        })}
     </div>
   );
 }
@@ -335,6 +375,7 @@ const ChangeRowView = memo(function ChangeRowView({
   onOpenConflict,
   onStage,
   onUnstage,
+  onStageResolved,
   onDiscard,
 }: {
   row: AnyRow;
@@ -349,9 +390,20 @@ const ChangeRowView = memo(function ChangeRowView({
   onOpenConflict: (path: string) => void;
   onStage: (paths: string[]) => void;
   onUnstage: (paths: string[]) => void;
+  onStageResolved?: (paths: string[]) => void;
   onDiscard: (row: AnyRow) => void;
 }) {
   const isConflict = !('side' in row);
+  const conflictRow = isConflict ? (row as ConflictRow) : null;
+  const conflictCleared = conflictRow?.conflictMarkersCleared === true;
+  const conflictState =
+    conflictRow === null
+      ? null
+      : conflictCleared
+        ? 'resolved · not staged'
+        : conflictRow.conflictBlocks !== null && conflictRow.conflictBlocks > 0
+          ? `${conflictRow.conflictBlocks} conflict${conflictRow.conflictBlocks === 1 ? '' : 's'}`
+          : 'conflict';
   const side: ChangeSide = 'side' in row ? row.side : 'unstaged';
   const name = view === 'tree' ? basename(row.path) : row.path;
   const label = row.oldPath ? `${basename(row.oldPath)} → ${name}` : name;
@@ -380,7 +432,7 @@ const ChangeRowView = memo(function ChangeRowView({
         <span className={`git-letter ${rowTone(row)}`}>{row.letter}</span>
         {view === 'tree' ? <TreeFileIcon path={row.path} /> : null}
         <span className="git-path">{label}</span>
-        {row.additions !== null && row.deletions !== null ? (
+        {!isConflict && row.additions !== null && row.deletions !== null ? (
           <span className="git-stat" title={`${row.additions} added, ${row.deletions} deleted`}>
             <em>+{row.additions}</em> <del>-{row.deletions}</del>
           </span>
@@ -388,7 +440,24 @@ const ChangeRowView = memo(function ChangeRowView({
       </button>
       <span className="git-file-actions">
         {isConflict ? (
-          <span className="change-group-hint">conflict</span>
+          <>
+            <span className="change-group-hint" data-testid="conflict-row-state">
+              {conflictState}
+            </span>
+            {conflictCleared ? (
+              <button
+                type="button"
+                className="icon-btn tiny row-action"
+                data-testid="conflict-row-stage"
+                disabled={busy}
+                aria-label="Stage resolved file"
+                title="Stage this resolved conflict path (git add)"
+                onClick={() => onStageResolved?.([row.path])}
+              >
+                <PlusIcon size={14} />
+              </button>
+            ) : null}
+          </>
         ) : (
           <>
             <button

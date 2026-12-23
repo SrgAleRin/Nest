@@ -105,6 +105,10 @@ The workspace list is a `role="listbox"` with a roving focus (`onListKeyDown` in
 | `Ctrl+F` in the diff editor                  | search in the file                                                                                                                                |
 | `Ctrl+S` in the diff editor                  | save the edited patch                                                                                                                             |
 | `Esc` in the diff editor                     | close the search, else keep an unsaved draft; a read-only snapshot passes the key on, which closes the tab                                        |
+| `F7` / `Shift+F7` in the conflict editor     | next / previous conflict block                                                                                                                    |
+| `Ctrl+F` in the conflict editor              | search in the result                                                                                                                              |
+| `Ctrl+S` in the conflict editor              | save the result                                                                                                                                   |
+| `Ctrl+Z` in the conflict editor              | undo one step of the result                                                                                                                       |
 | `Ctrl+Enter`                                 | add a comment in the diff composer, commit from the message box, save a workspace note, send from the `Ask Agent` and conflict delegation dialogs |
 | `↑` `↓` `Home` `End` in `Source Control`     | walk the change list (`Tree` mode walks directories too)                                                                                          |
 | `Shift+F10` on a `Files` row                 | open the row menu (`Reveal in Explorer`)                                                                                                          |

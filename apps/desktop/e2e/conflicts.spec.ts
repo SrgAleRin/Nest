@@ -221,16 +221,32 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     // The editor has no proposal surface: the agent edits the file itself.
     await expect(page.locator('[data-testid="conflict-proposal-area"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="conflict-proposal-input"]')).toHaveCount(0);
+    // F7 / Shift+F7 walk the blocks and move the rail selection with them.
+    await expect(page.locator('[data-testid="conflict-block-0"]')).toHaveClass(/is-selected/);
+    await page.locator('[data-testid="conflict-block-0"]').focus();
+    await page.keyboard.press('F7');
+    await expect(page.locator('[data-testid="conflict-block-1"]')).toHaveClass(/is-selected/);
+    await page.keyboard.press('Shift+F7');
+    await expect(page.locator('[data-testid="conflict-block-0"]')).toHaveClass(/is-selected/);
+    const overview = page.locator('[data-testid="conflict-overview"]');
+    await expect(overview).toBeVisible();
+    const overviewMarks = overview.locator('[data-testid="conflict-overview-mark"]');
+    await expect(overviewMarks).toHaveCount(2);
+    await overviewMarks.last().click();
+    await expect(page.locator('[data-testid="conflict-block-1"]')).toHaveClass(/is-selected/);
+    await overviewMarks.first().click();
+    await expect(page.locator('[data-testid="conflict-block-0"]')).toHaveClass(/is-selected/);
     const headBefore = git(['rev-parse', 'HEAD'], repo);
 
     // --- block 0 by hand: Accept Current ---------------------------------
     await page
-      .locator('[data-testid="conflict-block-0"] [data-testid="conflict-accept-current"]')
+      .locator('[data-testid="conflict-editor-textarea"] [data-testid="conflict-accept-current"]')
+      .first()
       .click();
-    const editor = page.locator('[data-testid="conflict-editor-textarea"]');
+    const editor = page.locator('[data-testid="conflict-editor-textarea"] .cm-content');
     await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(1);
-    await expect(editor).toHaveValue(/export const alpha = 3;/);
-    await expect(editor).toHaveValue(/<<<<<<</);
+    await expect(editor).toContainText('export const alpha = 3;');
+    await expect(editor).toContainText('<<<<<<<');
     // A resolution by hand is still a draft.
     expect(diskText(repo, TWO_BLOCK_PATH)).toContain('<<<<<<<');
     expect(unmergedEntries(repo, TWO_BLOCK_PATH)).not.toBe('');
@@ -239,7 +255,11 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     await expect(page.locator('[data-testid="conflict-mark-resolved-btn"]')).toBeDisabled();
 
     // --- the remaining block goes to the agent session --------------------
-    await page.locator('[data-testid="conflict-block-select-0"]').check();
+    await page
+      .locator(
+        '[data-testid="conflict-editor-textarea"] [data-testid="conflict-widget-select"][data-block-id="block-0"]',
+      )
+      .check();
     await expect(page.locator('[data-testid="conflict-selection-count"]')).toHaveText(
       '1 block selected',
     );
@@ -273,11 +293,12 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     // asked about is accepted by hand here: the panel has to be able to close
     // a conflict the agent was told about, without waiting for the agent.
     await page
-      .locator('[data-testid="conflict-block-0"] [data-testid="conflict-accept-current"]')
+      .locator('[data-testid="conflict-editor-textarea"] [data-testid="conflict-accept-current"]')
+      .first()
       .click();
     await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(0);
-    await expect(editor).not.toHaveValue(/<<<<<<</);
-    await expect(editor).toHaveValue(/export const beta = 3;/);
+    await expect(editor).not.toContainText('<<<<<<<');
+    await expect(editor).toContainText('export const beta = 3;');
 
     // --- Save Result writes the file and keeps the path unmerged ----------
     await page.locator('[data-testid="conflict-save-btn"]').click();
@@ -325,9 +346,9 @@ test('delegates the whole file by its path only, starts a session from the dialo
     await page.locator('#right-tab-source-control').click();
     await expect(conflictRow(page, WHOLE_FILE_PATH)).toBeVisible({ timeout: 30_000 });
     await openConflictEditor(page, WHOLE_FILE_PATH);
-    const editor = page.locator('[data-testid="conflict-editor-textarea"]');
+    const editor = page.locator('[data-testid="conflict-editor-textarea"] .cm-content');
     await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(1);
-    await expect(editor).toHaveValue(/<<<<<<</);
+    await expect(editor).toContainText('<<<<<<<');
 
     // --- whole-file delegation sends the path and nothing else ------------
     await page.locator('[data-testid="conflict-ask-file-btn"]').click();
@@ -368,7 +389,9 @@ test('delegates the whole file by its path only, starts a session from the dialo
     await expect(page.locator('.conflict-blocks-head .section-label')).toHaveText(
       'No conflict markers left',
     );
-    await expect(editor).toHaveValue(wholeFileBody(3));
+    await expect(editor).toHaveText(
+      /\/\/ whole header\s*export const gamma = 3;\s*\/\/ whole footer/,
+    );
     // The index still holds the conflict until the user decides to stage it.
     expect(unmergedEntries(repo, WHOLE_FILE_PATH)).not.toBe('');
     await expect(page.locator('[data-testid="conflict-mark-resolved-btn"]')).toBeEnabled({

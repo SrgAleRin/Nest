@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { NestClient } from '@nest/shared';
 import { errorMessage } from '../utils';
+import { skippedResolvedSummary } from '../sourceControl';
 
 /** How an operation is named in a sentence: `A cherry-pick is in progress`. */
 export function sequenceLabel(operation: string): string {
@@ -22,10 +23,14 @@ export interface SequenceBannerProps {
   operation: string;
   /** Paths the operation left unmerged; empty once they are all staged. */
   conflicts: readonly string[];
-  /** A `Continue` or `Abort` is running already. */
+  /** Unmerged paths whose working file has no conflict marker left. */
+  resolved?: readonly string[];
+  /** A `Continue`, `Abort` or `Stage resolved` is running already. */
   busy: boolean;
   onContinue: () => void;
   onAbort: () => void;
+  /** Stages every resolved path through `git.conflict.stageResolved`. */
+  onStageResolved?: () => void;
   /** Opens one conflicted path in the conflict editor, when the shell has one. */
   onOpenConflict?: (path: string) => void;
   /** Hands every conflicted file to an agent session, which edits them on disk. */
@@ -41,12 +46,15 @@ export interface SequenceBannerProps {
 export function SequenceBanner({
   operation,
   conflicts,
+  resolved = [],
   busy,
   onContinue,
   onAbort,
+  onStageResolved,
   onOpenConflict,
   onResolveAllWithAgent,
 }: SequenceBannerProps) {
+  const resolvedCount = resolved.length;
   return (
     <div
       className="sequence-banner"
@@ -58,9 +66,13 @@ export function SequenceBanner({
         A {sequenceLabel(operation)} is in progress
         {conflicts.length === 0
           ? '; every conflict is resolved and staged.'
-          : conflicts.length === 1
-            ? '; one file still has conflicts.'
-            : `; ${conflicts.length} files still have conflicts.`}
+          : resolvedCount > 0
+            ? resolvedCount === 1
+              ? '; one file is resolved but not staged.'
+              : `; ${resolvedCount} files are resolved but not staged.`
+            : conflicts.length === 1
+              ? '; one file still has conflicts.'
+              : `; ${conflicts.length} files still have conflicts.`}
       </span>
       {conflicts.length > 0 && onOpenConflict ? (
         <span className="sequence-banner-conflicts">
@@ -90,6 +102,18 @@ export function SequenceBanner({
           Resolve all with Agent
         </button>
       ) : null}
+      {conflicts.length > 0 && resolvedCount > 0 ? (
+        <button
+          type="button"
+          className="mini-btn"
+          data-testid="sequence-stage-resolved"
+          disabled={busy}
+          title="Stage every conflict whose markers are gone (git add)"
+          onClick={() => onStageResolved?.()}
+        >
+          Stage resolved
+        </button>
+      ) : null}
       <button
         type="button"
         className="mini-btn"
@@ -97,7 +121,7 @@ export function SequenceBanner({
         disabled={busy}
         title={
           conflicts.length > 0
-            ? 'Git refuses while a conflict is unmerged; resolve and stage every conflicted file first'
+            ? 'Git refuses while any conflicted path is unmerged; a resolved file still has to be staged before Continue works'
             : 'Finish the operation with what is staged'
         }
         onClick={onContinue}
@@ -136,9 +160,13 @@ export interface SequenceController {
   operation: string | null;
   /** Paths the operation left unmerged. */
   conflicts: string[];
+  /** Unmerged paths whose working file has no conflict marker left. */
+  resolved: string[];
   busy: boolean;
   continueSequence: () => void;
   abortSequence: () => void;
+  /** Stages the resolved paths through `git.conflict.stageResolved`. */
+  stageResolvedPaths: () => void;
 }
 
 /**
@@ -158,6 +186,7 @@ export function useSequenceOperation({
 }: UseSequenceOperationOptions): SequenceController {
   const [operation, setOperation] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<string[]>([]);
+  const [resolved, setResolved] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   // The callbacks of the caller change identity on every render; a read or a
   // running action must not restart because of it.
@@ -168,6 +197,7 @@ export function useSequenceOperation({
     if (taskId === null) {
       setOperation(null);
       setConflicts([]);
+      setResolved([]);
       return;
     }
     let cancelled = false;
@@ -177,6 +207,7 @@ export function useSequenceOperation({
         if (cancelled) return;
         setOperation(state.operation);
         setConflicts(state.conflicts);
+        setResolved(state.resolved ?? []);
       })
       .catch(() => {
         if (cancelled) return;
@@ -184,6 +215,7 @@ export function useSequenceOperation({
         // there; the git status the panels already show still reports conflicts.
         setOperation(null);
         setConflicts([]);
+        setResolved([]);
       });
     return () => {
       cancelled = true;
@@ -204,6 +236,7 @@ export function useSequenceOperation({
           setConflicts(
             result.status.files.filter((file) => file.conflict).map((file) => file.path),
           );
+          setResolved([]);
           const first = result.status.files.find((file) => file.conflict) ?? null;
           latest.current.onNotify(
             'warn',
@@ -213,6 +246,7 @@ export function useSequenceOperation({
         } else {
           setOperation(null);
           setConflicts([]);
+          setResolved([]);
           latest.current.onNotify('info', 'The operation finished');
         }
       } catch (error) {
@@ -233,6 +267,7 @@ export function useSequenceOperation({
         await client.invoke('git.operationAbort', { taskId });
         setOperation(null);
         setConflicts([]);
+        setResolved([]);
         latest.current.onNotify('info', 'The operation was aborted');
       } catch (error) {
         latest.current.onNotify('error', errorMessage(error));
@@ -244,5 +279,43 @@ export function useSequenceOperation({
     })();
   }, [client, taskId]);
 
-  return { operation, conflicts, busy, continueSequence, abortSequence };
+  const stageResolvedPaths = useCallback(() => {
+    if (taskId === null || resolved.length === 0) return;
+    setBusy(true);
+    void (async () => {
+      try {
+        const result = await client.invoke('git.conflict.stageResolved', {
+          taskId,
+          paths: resolved,
+        });
+        if (result.skipped.length > 0) {
+          const stagedNote =
+            result.staged.length > 0
+              ? `Staged ${result.staged.length} resolved file${result.staged.length === 1 ? '' : 's'}. `
+              : '';
+          latest.current.onNotify(
+            'warn',
+            `${stagedNote}Skipped ${result.skipped.length}: ${skippedResolvedSummary(result.skipped)}`,
+          );
+        }
+        latest.current.onChanged();
+      } catch (error) {
+        latest.current.onNotify('error', errorMessage(error));
+        latest.current.onChanged();
+      } finally {
+        setBusy(false);
+        latest.current.onRefresh?.();
+      }
+    })();
+  }, [client, resolved, taskId]);
+
+  return {
+    operation,
+    conflicts,
+    resolved,
+    busy,
+    continueSequence,
+    abortSequence,
+    stageResolvedPaths,
+  };
 }

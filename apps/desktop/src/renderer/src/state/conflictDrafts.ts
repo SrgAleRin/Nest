@@ -33,6 +33,8 @@ export interface ConflictDraftEntry {
   savedText: string;
   /** Previous `draftText` values, oldest first; empty after a save or reload. */
   undoStack: readonly string[];
+  /** Epoch ms of the last edit, null for a fresh entry and after save/reload/undo. */
+  lastEditAt: number | null;
   /** `draftText` differs from what disk holds. */
   dirty: boolean;
   /** The file or the index moved while the draft was dirty. */
@@ -52,6 +54,7 @@ export const EMPTY_CONFLICT_DRAFT: ConflictDraftEntry = Object.freeze({
   revision: 0,
   savedText: '',
   undoStack: Object.freeze([]) as readonly string[],
+  lastEditAt: null,
   dirty: false,
   externalChange: false,
   pendingResult: null,
@@ -60,12 +63,26 @@ export const EMPTY_CONFLICT_DRAFT: ConflictDraftEntry = Object.freeze({
   staged: false,
 });
 
-/** Undo of a long edit session stays bounded: the older steps fall off. */
-const MAX_UNDO = 100;
+/** Undo of a long edit session stays bounded by count and by volume. */
+export const MAX_UNDO = 100;
+export const MAX_UNDO_BYTES = 8 * 1024 * 1024;
+/** A pause longer than this starts a new undo step while typing. */
+const EDIT_COALESCE_MS = 800;
+/** An insertion or deletion above this length is treated as a paste or cut. */
+const PASTE_CHANGE_LENGTH = 64;
 
 /** One key per task and path, so no draft can ever leak into another. */
 export function conflictDraftKey(taskId: string, path: string): string {
   return `${taskId}\u0000${path}`;
+}
+
+/** Primitive `dirty` selector of one draft, for a boolean store subscription. */
+export function conflictDraftDirty(
+  state: Readonly<Record<string, ConflictDraftEntry>>,
+  taskId: string,
+  path: string,
+): boolean {
+  return (state[conflictDraftKey(taskId, path)] ?? EMPTY_CONFLICT_DRAFT).dirty;
 }
 
 /** The part of a read that a save or a stage has to still match. */
@@ -86,6 +103,14 @@ export function sameConflictSnapshot(
   return JSON.stringify(left.snapshot.indexEntries) === JSON.stringify(right.snapshot.indexEntries);
 }
 
+/** The full supported read, with its texts, as opposed to `unchanged: true`. */
+export function fullConflictRead(
+  result: ConflictReadResult | null,
+): Extract<ConflictReadResult, { supported: true; unchanged: false }> | null {
+  if (result === null || !result.supported || result.unchanged !== false) return null;
+  return result;
+}
+
 /** Two reads of the same content; a reload that finds nothing new is a no-op. */
 function sameConflictRead(
   left: ConflictReadResult | null,
@@ -93,7 +118,10 @@ function sameConflictRead(
 ): boolean {
   if (left === null || right === null) return left === right;
   if (!sameConflictSnapshot(left, right)) return false;
-  if (left.supported && right.supported) return left.text === right.text;
+  if (left.supported && right.supported) {
+    if (left.unchanged === false && right.unchanged === false) return left.text === right.text;
+    return true;
+  }
   if (!left.supported && !right.supported) return left.reason === right.reason;
   return false;
 }
@@ -113,13 +141,15 @@ export function conflictMoved(
 
 /** A fresh entry: the draft is the text on disk, and nothing is unsaved. */
 export function loadedConflictDraft(result: ConflictReadResult, revision = 0): ConflictDraftEntry {
-  const text = result.supported ? result.text : '';
+  const full = fullConflictRead(result);
+  const text = full !== null ? full.text : '';
   return {
     readResult: result,
     draftText: text,
     revision,
     savedText: text,
     undoStack: [],
+    lastEditAt: null,
     dirty: false,
     externalChange: false,
     pendingResult: null,
@@ -178,6 +208,9 @@ export function refreshedConflictDraft(
   entry: ConflictDraftEntry,
   result: ConflictReadResult,
 ): ConflictDraftEntry {
+  if (result.supported && result.unchanged) {
+    return snapshotRefreshedConflictDraft(entry, result.snapshot);
+  }
   if (!entry.dirty) {
     // A tail to the watcher arrives after staging and reports the same path as
     // no longer unmerged. That is the resolved state, not an unreadable one.
@@ -211,6 +244,22 @@ export function refreshedConflictDraft(
   };
 }
 
+/**
+ * An unchanged silent refresh: the draft and its texts stay exactly as they
+ * are, only the fresh snapshot is stored. An identical snapshot changes
+ * nothing, so an idle poll does not wake the panel.
+ */
+export function snapshotRefreshedConflictDraft(
+  entry: ConflictDraftEntry,
+  snapshot: ConflictSnapshot,
+): ConflictDraftEntry {
+  const current = entry.readResult;
+  if (current === null) return entry;
+  if (JSON.stringify(current.snapshot) === JSON.stringify(snapshot)) return entry;
+  const readResult: ConflictReadResult = { ...current, snapshot };
+  return { ...entry, readResult };
+}
+
 /** `Keep my draft`: the banner goes away and the old snapshot stays in force. */
 export function keptConflictDraft(entry: ConflictDraftEntry): ConflictDraftEntry {
   if (!entry.externalChange && entry.pendingResult === null) return entry;
@@ -223,16 +272,73 @@ export function markedConflictDraft(entry: ConflictDraftEntry): ConflictDraftEnt
   return { ...entry, externalChange: true };
 }
 
-/** The editor text, with the previous value pushed onto the undo stack. */
-export function editedConflictDraft(entry: ConflictDraftEntry, text: string): ConflictDraftEntry {
+/** Drops the oldest entries until the stack fits both caps; keeps the newest. */
+function trimUndoStack(stack: readonly string[]): readonly string[] {
+  let start = Math.max(0, stack.length - MAX_UNDO);
+  let total = 0;
+  for (let index = start; index < stack.length; index += 1) {
+    total += stack[index]!.length;
+  }
+  while (stack.length - start > 1 && total > MAX_UNDO_BYTES) {
+    total -= stack[start]!.length;
+    start += 1;
+  }
+  return start === 0 ? stack : stack.slice(start);
+}
+
+/** Inserted text and the size of the changed region between two revisions. */
+function describeEdit(before: string, after: string): { inserted: string; length: number } {
+  let prefix = 0;
+  const maxPrefix = Math.min(before.length, after.length);
+  while (prefix < maxPrefix && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix += 1;
+  let suffix = 0;
+  const maxSuffix = Math.min(before.length - prefix, after.length - prefix);
+  while (
+    suffix < maxSuffix &&
+    before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+  const removed = before.length - prefix - suffix;
+  const inserted = after.slice(prefix, after.length - suffix);
+  return { inserted, length: Math.max(inserted.length, removed) };
+}
+
+function applyEditedText(
+  entry: ConflictDraftEntry,
+  text: string,
+  startNewStep: boolean,
+  lastEditAt: number | null,
+): ConflictDraftEntry {
   if (text === entry.draftText) return entry;
   return {
     ...entry,
     draftText: text,
     revision: entry.revision + 1,
-    undoStack: [...entry.undoStack, entry.draftText].slice(-MAX_UNDO),
+    undoStack: startNewStep ? trimUndoStack([...entry.undoStack, entry.draftText]) : entry.undoStack,
+    lastEditAt,
     dirty: text !== entry.savedText,
   };
+}
+
+/**
+ * The editor text, coalescing a run of typing into one undo step. A pause, an
+ * inserted line break, a paste or a cut starts a new step.
+ */
+export function editedConflictDraft(
+  entry: ConflictDraftEntry,
+  text: string,
+  now: number = Date.now(),
+): ConflictDraftEntry {
+  if (text === entry.draftText) return entry;
+  const change = describeEdit(entry.draftText, text);
+  const startNewStep =
+    entry.lastEditAt === null ||
+    entry.undoStack.length === 0 ||
+    now - entry.lastEditAt > EDIT_COALESCE_MS ||
+    change.inserted.includes('\n') ||
+    change.length > PASTE_CHANGE_LENGTH;
+  return applyEditedText(entry, text, startNewStep, now);
 }
 
 export function undoneConflictDraft(entry: ConflictDraftEntry): ConflictDraftEntry {
@@ -243,6 +349,7 @@ export function undoneConflictDraft(entry: ConflictDraftEntry): ConflictDraftEnt
     draftText: previous,
     revision: entry.revision + 1,
     undoStack: entry.undoStack.slice(0, -1),
+    lastEditAt: null,
     dirty: previous !== entry.savedText,
   };
 }
@@ -276,8 +383,8 @@ export function acceptedConflictBlock(
   blockId: string,
   choice: ConflictBlockChoice,
 ): ConflictDraftEntry {
-  const readResult = entry.readResult;
-  if (readResult === null || !readResult.supported) return entry;
+  const readResult = fullConflictRead(entry.readResult);
+  if (readResult === null) return entry;
   const markerLength = readResult.markerLength;
   const block = parseConflictBlocks(entry.draftText, markerLength).blocks.find(
     (candidate) => candidate.id === blockId,
@@ -289,7 +396,9 @@ export function acceptedConflictBlock(
     markerLength,
   );
   if (!replaced.ok) return entry;
-  return editedConflictDraft(entry, replaced.text);
+  // A block accept is one discrete step: it always pushes the old text and
+  // clears the coalescing run so the next keystroke starts its own step.
+  return applyEditedText(entry, replaced.text, true, null);
 }
 
 /** The save went through: the draft becomes what disk holds. */
@@ -298,12 +407,13 @@ export function savedConflictDraft(
   snapshot: ConflictSnapshot,
 ): ConflictDraftEntry {
   const readResult = entry.readResult;
+  const full = fullConflictRead(readResult);
   return {
     ...entry,
-    readResult:
-      readResult !== null && readResult.supported ? { ...readResult, snapshot } : readResult,
+    readResult: full !== null ? { ...full, snapshot } : readResult,
     savedText: entry.draftText,
     undoStack: [],
+    lastEditAt: null,
     dirty: false,
     externalChange: false,
     pendingResult: null,
@@ -319,6 +429,7 @@ export function stagedConflictDraft(entry: ConflictDraftEntry): ConflictDraftEnt
     readResult: null,
     savedText: entry.draftText,
     undoStack: [],
+    lastEditAt: null,
     dirty: false,
     externalChange: false,
     pendingResult: null,
@@ -344,6 +455,8 @@ export interface ConflictDraftsStore {
   startRead(taskId: string, path: string): void;
   /** A read nobody asked for: silent while clean, a banner while dirty. */
   load(taskId: string, path: string, result: ConflictReadResult): void;
+  /** An unchanged read: keeps the draft and the texts, stores only the snapshot. */
+  refreshSnapshot(taskId: string, path: string, snapshot: ConflictSnapshot): void;
   /** A read the user asked for: the disk replaces the draft. */
   reload(taskId: string, path: string, result: ConflictReadResult): void;
   fail(taskId: string, path: string, message: string): void;
@@ -361,7 +474,8 @@ export interface ConflictDraftsStore {
  * remounted constantly (task switch, tab switch, watcher refresh), and the
  * draft has to outlive every one of those.
  */
-export function createConflictDraftsStore(): ConflictDraftsStore {
+export function createConflictDraftsStore(options: { now?: () => number } = {}): ConflictDraftsStore {
+  const now = options.now ?? (() => Date.now());
   let state: ConflictDraftsMap = {};
   const listeners = new Set<() => void>();
 
@@ -419,6 +533,9 @@ export function createConflictDraftsStore(): ConflictDraftsStore {
     load(taskId, path, result) {
       apply(taskId, path, (current) => refreshedConflictDraft(current, result));
     },
+    refreshSnapshot(taskId, path, snapshot) {
+      apply(taskId, path, (current) => snapshotRefreshedConflictDraft(current, snapshot));
+    },
     reload(taskId, path, result) {
       apply(taskId, path, (current) => reloadedConflictDraft(current, result));
     },
@@ -426,7 +543,7 @@ export function createConflictDraftsStore(): ConflictDraftsStore {
       apply(taskId, path, (current) => failedConflictDraft(current, message));
     },
     edit(taskId, path, text) {
-      apply(taskId, path, (current) => editedConflictDraft(current, text));
+      apply(taskId, path, (current) => editedConflictDraft(current, text, now()));
     },
     undo(taskId, path) {
       apply(taskId, path, undoneConflictDraft);

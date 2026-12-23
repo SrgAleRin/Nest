@@ -312,6 +312,7 @@ describe('a drop that stops on a conflict', () => {
     expect(await core!.git.operationStatus(taskId)).toEqual({
       operation: 'rebase',
       conflicts: ['conflict.txt'],
+      resolved: [],
     });
 
     write('conflict.txt', 'resolved\n');
@@ -340,7 +341,11 @@ describe('a drop that stops on a conflict', () => {
     expect(git(['rev-parse', 'HEAD'])).toBe(k3Hash);
     expect(git(['status', '--porcelain'])).toBe('');
     expect(status.files).toEqual([]);
-    expect(await core!.git.operationStatus(taskId)).toEqual({ operation: null, conflicts: [] });
+    expect(await core!.git.operationStatus(taskId)).toEqual({
+      operation: null,
+      conflicts: [],
+      resolved: [],
+    });
   });
 });
 

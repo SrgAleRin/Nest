@@ -45,6 +45,13 @@ export function parseNumstat(raw: string): Numstat {
     }
     if (!filePath) continue;
 
+    // An unmerged path can appear more than once in one diff (an index record
+    // plus a worktree record), and neither number describes it honestly. A
+    // duplicate marks the counters unknown instead of overwriting them.
+    if (stats.has(filePath)) {
+      stats.set(filePath, { additions: null, deletions: null });
+      continue;
+    }
     stats.set(filePath, {
       additions: added === '-' ? null : Number(added),
       deletions: deleted === '-' ? null : Number(deleted),

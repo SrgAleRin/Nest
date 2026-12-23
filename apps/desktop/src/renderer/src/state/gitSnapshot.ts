@@ -108,6 +108,11 @@ export interface GitCheckoutParams {
   from?: string;
 }
 
+export interface StageResolvedResult {
+  staged: string[];
+  skipped: { path: string; reason: 'markers_remaining' | 'not_unmerged' | 'unreadable' }[];
+}
+
 /**
  * What a `retain`/`release` pair claims on the task. `counts` folds the line
  * counts claim (`retainCounts`) into the same holder, so the panel's first read
@@ -208,6 +213,8 @@ export interface GitSnapshotStore {
    */
   invalidate(taskId: string): void;
   stage(taskId: string, paths: string[]): Promise<GitStatus>;
+  /** Stages only the resolved paths of a conflict batch and reports the skips. */
+  stageResolved(taskId: string, paths: string[]): Promise<StageResolvedResult>;
   unstage(taskId: string, paths: string[]): Promise<GitStatus>;
   discard(
     taskId: string,
@@ -985,6 +992,16 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     stage(taskId, paths) {
       const started = beginMutation(taskId);
       return mutated(taskId, started, () => deps.invoke('git.stage', { taskId, paths }));
+    },
+    async stageResolved(taskId, paths) {
+      const started = beginMutation(taskId);
+      let answer: StageResolvedResult = { staged: [], skipped: [] };
+      await mutated(taskId, started, async () => {
+        const result = await deps.invoke('git.conflict.stageResolved', { taskId, paths });
+        answer = { staged: result.staged, skipped: result.skipped };
+        return result.status;
+      });
+      return answer;
     },
     unstage(taskId, paths) {
       const started = beginMutation(taskId);

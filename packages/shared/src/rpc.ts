@@ -652,7 +652,12 @@ export const rpcMethods = {
   'git.operationAbort': { params: z.object({ taskId: id }), result: GitStatusSchema },
 
   'git.conflict.read': {
-    params: z.object({ taskId: id, path: z.string().min(1).max(4096) }),
+    params: z.object({
+      taskId: id,
+      path: z.string().min(1).max(4096),
+      /** Snapshot the caller holds; a match answers `unchanged: true` without blobs. */
+      known: ConflictSnapshotRefSchema.optional(),
+    }),
     result: ConflictReadResultSchema,
   },
   'git.conflict.save': {
@@ -673,6 +678,27 @@ export const rpcMethods = {
       expectedSnapshot: ConflictSnapshotRefSchema,
     }),
     result: GitStatusSchema,
+  },
+  /**
+   * Stages every path of the batch that no longer carries a conflict marker.
+   * Paths with markers, without unmerged entries or unreadable on disk are
+   * reported in `skipped`; nothing is staged for them.
+   */
+  'git.conflict.stageResolved': {
+    params: z.object({
+      taskId: id,
+      paths: z.array(z.string().min(1).max(4096)).min(1).max(200),
+    }),
+    result: z.object({
+      status: GitStatusSchema,
+      staged: z.array(z.string()),
+      skipped: z.array(
+        z.object({
+          path: z.string(),
+          reason: z.enum(['markers_remaining', 'not_unmerged', 'unreadable']),
+        }),
+      ),
+    }),
   },
   'git.conflict.delegate': {
     params: z.object({

@@ -7,10 +7,14 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
 } from 'react';
+import { Text } from '@codemirror/state';
 import {
   FILE_ENCODING_LABELS,
-  parseConflictBlocks,
+  parseConflictRanges,
+  type ConflictRange,
+  type ConflictSnapshot,
   type ConflictUnsupportedReason,
   type HarnessProfile,
   type NestClient,
@@ -23,18 +27,26 @@ import type { ConfirmRequest } from '../confirm';
 import type { CenterSurface } from '../state/centerTabs';
 import {
   EMPTY_CONFLICT_DRAFT,
+  conflictDraftDirty,
   conflictDraftKey,
   conflictSnapshotRef,
   conflictDrafts,
+  fullConflictRead,
   type ConflictBlockChoice,
   type ConflictDraftEntry,
 } from '../state/conflictDrafts';
 import {
-  delegationBlocksForBlocks,
+  conflictContextLines,
+  delegationBlocksForRanges,
   liveBlockSelectionIn,
   toggledBlockSelection,
 } from '../state/conflictDelegation';
+import { conflictOverviewMarks } from '../diffEditor/conflictDecorations';
+import { DIFF_OVERVIEW_SLOTS } from '../diffEditor/chunks';
+import { readDiffWordWrap, writeDiffWordWrap } from '../diffWordWrap';
+import { readDiffShowWhitespace, writeDiffShowWhitespace } from '../diffWhitespace';
 import { useConflictDelegation } from './useConflictDelegation';
+import type { ConflictResultEditorHandle } from './ConflictResultEditor';
 import type { Notify } from '../hooks/useAppBootstrap';
 import { basename, errorCode, errorMessage } from '../utils';
 
@@ -43,6 +55,12 @@ import { basename, errorCode, errorMessage } from '../utils';
 const CodeMirrorDiffEditor = lazy(() =>
   import('./CodeMirrorDiffEditor').then((module) => ({
     default: module.CodeMirrorDiffEditor,
+  })),
+);
+
+const ConflictResultEditor = lazy(() =>
+  import('./ConflictResultEditor').then((module) => ({
+    default: module.ConflictResultEditor,
   })),
 );
 
@@ -59,27 +77,12 @@ const UNSUPPORTED_HINT: Record<ConflictUnsupportedReason, string> = {
   unreadable: 'The working file could not be read.',
 };
 
-const CHOICE_LABEL: Record<ConflictBlockChoice, string> = {
-  current: 'Accept Current',
-  incoming: 'Accept Incoming',
-  'both-current-first': 'Accept Both (Current then Incoming)',
-  'both-incoming-first': 'Accept Both (Incoming then Current)',
-};
-
-/** The block buttons, in the order the cards show them. */
-const CHOICES: ReadonlyArray<{ choice: ConflictBlockChoice; testid: string }> = [
-  { choice: 'current', testid: 'conflict-accept-current' },
-  { choice: 'incoming', testid: 'conflict-accept-incoming' },
-  { choice: 'both-current-first', testid: 'conflict-accept-both-ci' },
-  { choice: 'both-incoming-first', testid: 'conflict-accept-both-ic' },
-];
-
-/**
- * How long the review diff waits behind a typing burst in the textarea before
- * it re-diffs the whole file. The textarea, the blocks and the save button
- * always follow the draft immediately; only the read-only comparison settles.
- */
-const REVIEW_DIFF_DEBOUNCE_MS = 150;
+/** Milliseconds the read-only comparison waits behind a typing burst; 0 means "never automatically". */
+export function reviewDiffDelayMs(textLength: number): number {
+  if (textLength <= 512 * 1024) return 300;
+  if (textLength <= 1024 * 1024) return 600;
+  return 0;
+}
 
 type CompareSide = 'current' | 'incoming' | 'base';
 
@@ -119,6 +122,35 @@ interface Notice {
 }
 
 /**
+ * The 0-based block containing an editor offset. A block owns the closed range
+ * `[start, end]`; when two ranges touch, the nearest block start wins.
+ */
+export function blockIndexAtOffset(
+  ranges: readonly ConflictRange[],
+  offset: number,
+): number | null {
+  let best: number | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  ranges.forEach((range, index) => {
+    if (offset < range.start || offset > range.end) return;
+    const distance = offset - range.start;
+    if (distance < bestDistance) {
+      best = index;
+      bestDistance = distance;
+    }
+  });
+  return best;
+}
+
+function targetInsideDialog(target: EventTarget | null): boolean {
+  return (
+    target !== null &&
+    typeof (target as Element).closest === 'function' &&
+    (target as Element).closest('[role="dialog"]') !== null
+  );
+}
+
+/**
  * The manual editor of one merge conflict: the sides git produced, the blocks
  * of the working file, and one draft that is saved and staged in two separate
  * steps. Every edit only moves the draft; the file changes on `Save Result` and
@@ -147,13 +179,17 @@ export function ConflictResolvePanel({
   const entry = useConflictDraft(taskId, path);
   const [busy, setBusy] = useState<'save' | 'stage' | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [wordWrap, setWordWrap] = useState<boolean>(() => readDiffWordWrap());
+  const [showWhitespace, setShowWhitespace] = useState<boolean>(() => readDiffShowWhitespace());
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [selected, setSelected] = useState(0);
   const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
   const [compareSide, setCompareSide] = useState<CompareSide>('current');
   /** `null` follows the default: open when no conflict markers remain. */
   const [reviewExpanded, setReviewExpanded] = useState<boolean | null>(null);
-  const blockRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const resultRef = useRef<ConflictResultEditorHandle | null>(null);
+  /** The block index to focus after an accept replaces the parsed ranges. */
+  const pendingSelectionRef = useRef<number | null>(null);
   /**
    * One composer for this file: `blocks` sends the ticked blocks and `file`
    * sends only the path, because the agent reads and edits the file itself.
@@ -172,19 +208,32 @@ export function ConflictResolvePanel({
   });
 
   const readResult = entry.readResult;
-  const markerLength = readResult !== null && readResult.supported ? readResult.markerLength : 7;
+  const fullRead = fullConflictRead(readResult);
+  const markerLength = fullRead !== null ? fullRead.markerLength : 7;
   const snapshot = readResult?.snapshot ?? null;
   /**
-   * One parse of the draft per text: blocks, markers and the delegated
-   * selection all read this result instead of parsing the file again.
+   * One parse of the draft per revision: blocks, offsets, marker lines and the
+   * stray line list all come from these ranges.
    */
-  const parsed = useMemo(
-    () => parseConflictBlocks(entry.draftText, markerLength),
+  const ranges = useMemo(
+    () => parseConflictRanges(entry.draftText, markerLength),
     [entry.draftText, markerLength],
   );
-  const blocks = parsed.blocks;
-  const markersLeft = parsed.hasAnyMarkers;
+  const blocks = useMemo(() => ranges.ranges.map((range) => range.block), [ranges]);
+  const markersLeft = ranges.strayMarkerLines.length > 0 || blocks.length > 0;
+  const noMarkersLeft = blocks.length === 0 && !markersLeft;
+  const strayMarkerLines = ranges.strayMarkerLines;
   const index = blocks.length === 0 ? 0 : Math.min(selected, blocks.length - 1);
+  const selectedBlock = ranges.ranges[index]?.block ?? null;
+  const blockContexts = useMemo(
+    () => ranges.ranges.map((range) => conflictContextLines(entry.draftText, range, 3)),
+    [entry.draftText, ranges],
+  );
+  const draftDoc = useMemo(() => Text.of(entry.draftText.split('\n')), [entry.draftText]);
+  const overviewMarks = useMemo(
+    () => conflictOverviewMarks(ranges.ranges, draftDoc),
+    [draftDoc, ranges],
+  );
   const reviewOpen = reviewExpanded ?? blocks.length === 0;
   /**
    * The draft the review diff renders. A clean draft is shown at once; while
@@ -199,20 +248,21 @@ export function ConflictResolvePanel({
       reviewShownRef.current = false;
       return;
     }
+    const delay = reviewDiffDelayMs(entry.draftText.length);
     // A clean draft and the first render after opening the diff are immediate.
     if (!entry.dirty || !reviewShownRef.current) {
       reviewShownRef.current = true;
-      if (reviewDraftText !== entry.draftText) setReviewDraftText(entry.draftText);
+      if (delay > 0 && reviewDraftText !== entry.draftText) setReviewDraftText(entry.draftText);
       return;
     }
-    if (reviewDraftText === entry.draftText) return;
-    const timer = setTimeout(() => setReviewDraftText(entry.draftText), REVIEW_DIFF_DEBOUNCE_MS);
+    if (delay === 0 || reviewDraftText === entry.draftText) return;
+    const timer = setTimeout(() => setReviewDraftText(entry.draftText), delay);
     return () => clearTimeout(timer);
   }, [entry.dirty, entry.draftText, reviewDraftText, reviewOpen]);
   const sideTexts: Record<CompareSide, string | null> = {
-    current: readResult !== null && readResult.supported ? readResult.currentFileText : null,
-    incoming: readResult !== null && readResult.supported ? readResult.incomingFileText : null,
-    base: readResult !== null && readResult.supported ? readResult.baseFileText : null,
+    current: fullRead !== null ? fullRead.currentFileText : null,
+    incoming: fullRead !== null ? fullRead.incomingFileText : null,
+    base: fullRead !== null ? fullRead.baseFileText : null,
   };
   const effectiveSide: CompareSide | null =
     sideTexts[compareSide] !== null
@@ -237,10 +287,10 @@ export function ConflictResolvePanel({
     [effectiveSide, path, reviewBaselineText, reviewText, taskId],
   );
   const matchedSide: 'current' | 'incoming' | null =
-    readResult !== null && readResult.supported
-      ? entry.draftText === readResult.currentFileText
+    fullRead !== null
+      ? entry.draftText === fullRead.currentFileText
         ? 'current'
-        : entry.draftText === readResult.incomingFileText
+        : entry.draftText === fullRead.incomingFileText
           ? 'incoming'
           : null
       : null;
@@ -265,8 +315,8 @@ export function ConflictResolvePanel({
    * whole file never goes out for a block request.
    */
   const delegationBlocks = useMemo(
-    () => delegationBlocksForBlocks(entry.draftText, blocks, selectedIds),
-    [blocks, entry.draftText, selectedIds],
+    () => delegationBlocksForRanges(entry.draftText, ranges.ranges, selectedIds),
+    [entry.draftText, ranges, selectedIds],
   );
 
   /** Hands the ticked blocks to an agent session, which edits the file itself. */
@@ -305,8 +355,19 @@ export function ConflictResolvePanel({
         drafts.startRead(taskId, path);
       }
       try {
-        const result = await client.invoke('git.conflict.read', { taskId, path });
+        const current = drafts.get(taskId, path).readResult;
+        const known =
+          mode === 'silent' && current !== null ? conflictSnapshotRef(current) : undefined;
+        const result = await client.invoke('git.conflict.read', {
+          taskId,
+          path,
+          ...(known === undefined ? {} : { known }),
+        });
         if (mode === 'silent' && seq !== readSeq.current) return;
+        if (result.supported && result.unchanged) {
+          drafts.refreshSnapshot(taskId, path, result.snapshot);
+          return;
+        }
         if (mode === 'reload') drafts.reload(taskId, path, result);
         else drafts.load(taskId, path, result);
       } catch (error) {
@@ -343,6 +404,39 @@ export function ConflictResolvePanel({
     });
   }, [entry.dirty, path, reloadFromDisk]);
 
+  const changeDraft = useCallback(
+    (text: string): void => {
+      drafts.edit(taskId, path, text);
+    },
+    [drafts, path, taskId],
+  );
+
+  const undoDraft = useCallback((): void => {
+    drafts.undo(taskId, path);
+    const undone = drafts.get(taskId, path).draftText;
+    // Undo is one discrete step: the review diff follows it at once below 1 MB.
+    if (reviewDiffDelayMs(undone.length) > 0) setReviewDraftText(undone);
+  }, [drafts, path, taskId]);
+
+  const acceptBlock = useCallback(
+    (blockId: string, choice: ConflictBlockChoice): void => {
+      const acceptedIndex = ranges.ranges.findIndex((range) => range.block.id === blockId);
+      const before = drafts.get(taskId, path).revision;
+      drafts.acceptBlock(taskId, path, blockId, choice);
+      const after = drafts.get(taskId, path);
+      if (acceptedIndex >= 0 && after.revision !== before) {
+        pendingSelectionRef.current = acceptedIndex;
+      }
+      // A block choice is one discrete step: show it in the diff at once below 1 MB.
+      if (reviewDiffDelayMs(after.draftText.length) > 0) setReviewDraftText(after.draftText);
+    },
+    [drafts, path, ranges, taskId],
+  );
+
+  const toggleDelegate = useCallback((blockId: string): void => {
+    setSelectedBlockIds((ids) => toggledBlockSelection(ids, blockId));
+  }, []);
+
   const save = useCallback((): void => {
     if (readResult === null) return;
     const expectedSnapshot = conflictSnapshotRef(readResult);
@@ -357,6 +451,7 @@ export function ConflictResolvePanel({
           content: entry.draftText,
         });
         drafts.saved(taskId, path, result.snapshot);
+        setReviewDraftText(entry.draftText);
         setNotice({
           tone: 'info',
           text: 'Saved. The path stays in Conflicts until you mark it resolved.',
@@ -405,12 +500,114 @@ export function ConflictResolvePanel({
     })();
   }, [client, drafts, onGitChanged, path, readResult, taskId]);
 
+  const saveAndMarkResolved = useCallback((): void => {
+    if (readResult === null) return;
+    const expectedSnapshot = conflictSnapshotRef(readResult);
+    const content = entry.draftText;
+    setBusy('save');
+    setNotice(null);
+    void (async () => {
+      let savedSnapshot: ConflictSnapshot;
+      try {
+        const result = await client.invoke('git.conflict.save', {
+          taskId,
+          path,
+          expectedSnapshot,
+          content,
+        });
+        savedSnapshot = result.snapshot;
+        drafts.saved(taskId, path, savedSnapshot);
+        setReviewDraftText(content);
+        onGitChanged();
+      } catch (error) {
+        if (errorCode(error) === 'conflict_stale_snapshot') {
+          drafts.markExternal(taskId, path);
+          setNotice({
+            tone: 'warn',
+            text: 'The file or the index changed since it was read, so nothing was written.',
+          });
+        } else {
+          setNotice({ tone: 'error', text: errorMessage(error) });
+        }
+        setBusy(null);
+        return;
+      }
+      setBusy('stage');
+      try {
+        await client.invoke('git.conflict.stage', {
+          taskId,
+          path,
+          expectedSnapshot: {
+            fileHash: savedSnapshot.fileHash,
+            indexEntries: savedSnapshot.indexEntries,
+          },
+        });
+        drafts.staged(taskId, path);
+        setNotice({ tone: 'info', text: 'Resolved: the path was added to the index.' });
+        onGitChanged();
+      } catch (error) {
+        if (errorCode(error) === 'conflict_stale_snapshot') {
+          drafts.markExternal(taskId, path);
+          setNotice({
+            tone: 'warn',
+            text: 'The file or the index changed since it was read, so nothing was staged.',
+          });
+        } else {
+          setNotice({ tone: 'error', text: errorMessage(error) });
+        }
+      } finally {
+        setBusy(null);
+      }
+    })();
+  }, [client, drafts, entry.draftText, onGitChanged, path, readResult, taskId]);
+
+  const selectStrayLine = (line: number): void => {
+    resultRef.current?.selectLine(line);
+  };
+
+  const jumpToBlock = useCallback(
+    (blockIndex: number): void => {
+      const range = ranges.ranges[blockIndex];
+      if (range === undefined) return;
+      setSelected(blockIndex);
+      resultRef.current?.focusBlock(range.block.id);
+    },
+    [ranges],
+  );
+
   const step = (delta: number): void => {
     if (blocks.length === 0) return;
     const next = (index + delta + blocks.length) % blocks.length;
-    setSelected(next);
-    blockRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+    jumpToBlock(next);
   };
+
+  const handleCursorOffset = useCallback(
+    (offset: number): void => {
+      const mapped = blockIndexAtOffset(ranges.ranges, offset);
+      if (mapped !== null) setSelected(mapped);
+    },
+    [ranges],
+  );
+
+  const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'F7' || event.defaultPrevented) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (targetInsideDialog(event.target)) return;
+    if (blocks.length === 0) return;
+    event.preventDefault();
+    step(event.shiftKey ? -1 : 1);
+  };
+
+  useEffect(() => {
+    const pending = pendingSelectionRef.current;
+    if (pending === null) return;
+    if (blocks.length === 0) {
+      pendingSelectionRef.current = null;
+      return;
+    }
+    pendingSelectionRef.current = null;
+    jumpToBlock(Math.min(pending, blocks.length - 1));
+  }, [blocks, jumpToBlock]);
 
   const resolved = entry.staged || (snapshot !== null && !snapshot.unmerged);
   const canStage =
@@ -429,7 +626,11 @@ export function ConflictResolvePanel({
         }.`;
 
   return (
-    <div className="conflict-panel" data-testid="conflict-resolve-panel">
+    <div
+      className="conflict-panel"
+      data-testid="conflict-resolve-panel"
+      onKeyDown={handlePanelKeyDown}
+    >
       <div className="conflict-head">
         <span className="conflict-path" title={path}>
           {basename(path)}
@@ -457,17 +658,13 @@ export function ConflictResolvePanel({
             data-testid="conflict-undo-btn"
             disabled={entry.undoStack.length === 0}
             title="Undo the last edit of the draft (before it is saved)"
-            onClick={() => {
-              drafts.undo(taskId, path);
-              // Undo is one discrete step: the review diff follows it at once.
-              setReviewDraftText(drafts.get(taskId, path).draftText);
-            }}
+            onClick={undoDraft}
           >
             Undo
           </button>
           <button
             type="button"
-            className="mini-btn primary"
+            className={`mini-btn${noMarkersLeft ? '' : ' primary'}`}
             data-testid="conflict-save-btn"
             disabled={!entry.dirty || busy !== null || readResult === null}
             title="Write the draft to the file, keeping the path in Conflicts"
@@ -475,9 +672,21 @@ export function ConflictResolvePanel({
           >
             {busy === 'save' ? 'Saving…' : 'Save Result'}
           </button>
+          {noMarkersLeft && entry.dirty ? (
+            <button
+              type="button"
+              className="mini-btn"
+              data-testid="conflict-save-and-stage-btn"
+              disabled={busy !== null || readResult === null}
+              title="Save the draft and add the result to the index (git add)"
+              onClick={saveAndMarkResolved}
+            >
+              {busy === 'save' ? 'Saving…' : busy === 'stage' ? 'Staging…' : 'Save & Mark Resolved'}
+            </button>
+          ) : null}
           <button
             type="button"
-            className="mini-btn"
+            className={`mini-btn${noMarkersLeft ? ' primary' : ''}`}
             data-testid="conflict-mark-resolved-btn"
             disabled={!canStage}
             title={
@@ -608,9 +817,31 @@ export function ConflictResolvePanel({
         <div className="conflict-body">
           <div className="conflict-blocks-head">
             <span className="section-label">
-              {blocks.length === 0
-                ? 'No conflict markers left'
-                : `Conflict ${index + 1} of ${blocks.length}`}
+              {blocks.length > 0 ? (
+                `Conflict ${index + 1} of ${blocks.length}`
+              ) : markersLeft ? (
+                <>
+                  Stray conflict markers remain
+                  {strayMarkerLines.length > 0 ? (
+                    <span className="conflict-stray-lines">
+                      {strayMarkerLines.map((line) => (
+                        <button
+                          key={line}
+                          type="button"
+                          className="link-btn"
+                          data-testid={`conflict-stray-line-${line}`}
+                          title={`Select line ${line} in the result`}
+                          onClick={() => selectStrayLine(line)}
+                        >
+                          line {line}
+                        </button>
+                      ))}
+                    </span>
+                  ) : null}
+                </>
+              ) : (
+                'No conflict markers left'
+              )}
             </span>
             <span className="conflict-blocks-actions">
               <button
@@ -641,7 +872,7 @@ export function ConflictResolvePanel({
                 type="button"
                 className="mini-btn"
                 data-testid="conflict-prev-btn"
-                disabled={blocks.length < 2}
+                disabled={blocks.length === 0}
                 title="Previous conflict block"
                 onClick={() => step(-1)}
               >
@@ -651,7 +882,7 @@ export function ConflictResolvePanel({
                 type="button"
                 className="mini-btn"
                 data-testid="conflict-next-btn"
-                disabled={blocks.length < 2}
+                disabled={blocks.length === 0}
                 title="Next conflict block"
                 onClick={() => step(1)}
               >
@@ -693,118 +924,108 @@ export function ConflictResolvePanel({
           </div>
 
           <div className="conflict-blocks">
-            {blocks.length === 0 ? (
+            {noMarkersLeft ? (
               <div className="conflict-blocks-empty" data-testid="conflict-no-blocks">
-                The working file has no conflict markers. Review the changes below, edit the result
-                if needed, then mark it resolved.
+                All markers are gone. Stage the file to finish the conflict.
               </div>
             ) : null}
-            {blocks.map((block, blockIndex) => {
-              const expanded = blockIndex === index;
+            {ranges.ranges.map((range, blockIndex) => {
+              const block = range.block;
+              const selectedBlock = blockIndex === index;
+              const context = blockContexts[blockIndex] ?? [];
               return (
-                <div
+                <button
                   key={block.id}
-                  ref={(element) => {
-                    blockRefs.current[blockIndex] = element;
-                  }}
-                  className={`conflict-block${expanded ? ' is-selected' : ''}${
+                  type="button"
+                  className={`conflict-block${selectedBlock ? ' is-selected' : ''}${
                     selectedIds.includes(block.id) ? ' is-delegated' : ''
                   }`}
                   data-testid={`conflict-block-${blockIndex}`}
                   data-block-id={block.id}
                   data-ambiguous={block.ambiguous ? 'true' : undefined}
+                  aria-pressed={selectedBlock}
+                  onClick={() => jumpToBlock(blockIndex)}
                 >
-                  <div className="conflict-block-head">
-                    <input
-                      type="checkbox"
-                      className="conflict-block-select"
-                      data-testid={`conflict-block-select-${blockIndex}`}
-                      aria-label={`Select the block at lines ${block.startLine}–${block.endLine} for the agent`}
-                      checked={selectedIds.includes(block.id)}
-                      disabled={block.ambiguous}
-                      title={
-                        block.ambiguous
-                          ? 'A block with ambiguous markers cannot be delegated; resolve it by hand'
-                          : 'Select this block for Ask Agent to Resolve Selection'
-                      }
-                      onChange={() =>
-                        setSelectedBlockIds((ids) => toggledBlockSelection(ids, block.id))
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="conflict-block-open"
-                      aria-expanded={expanded}
-                      onClick={() => setSelected(blockIndex)}
-                    >
-                      <span className="conflict-block-range">
-                        lines {block.startLine}–{block.endLine}
+                  <span className="conflict-block-rail-head">
+                    <span className="conflict-block-range">
+                      lines {block.startLine}–{block.endLine}
+                    </span>
+                    {block.ambiguous ? (
+                      <span className="conflict-block-warning">
+                        ambiguous markers: resolve by hand
                       </span>
-                      {block.ambiguous ? (
-                        <span className="conflict-block-warning">
-                          ambiguous markers: resolve by hand
-                        </span>
-                      ) : null}
-                    </button>
-                  </div>
-                  {expanded ? (
-                    <div className="conflict-block-body">
-                      <div className="conflict-side current">
-                        <span className="conflict-side-label">
-                          Current
-                          {block.currentLabel ? <em>{block.currentLabel}</em> : null}
-                        </span>
-                        <pre>{block.currentText === '' ? '(empty)' : block.currentText}</pre>
-                      </div>
-                      <div className="conflict-side incoming">
-                        <span className="conflict-side-label">
-                          Incoming
-                          {block.incomingLabel ? <em>{block.incomingLabel}</em> : null}
-                        </span>
-                        <pre>{block.incomingText === '' ? '(empty)' : block.incomingText}</pre>
-                      </div>
-                      {block.hasBase ? (
-                        <div className="conflict-side base">
-                          <span className="conflict-side-label">
-                            Base
-                            {block.baseLabel ? <em>{block.baseLabel}</em> : null}
-                          </span>
-                          <pre>
-                            {block.baseText === null || block.baseText === ''
-                              ? '(empty)'
-                              : block.baseText}
-                          </pre>
-                        </div>
-                      ) : null}
-                      <div className="conflict-block-actions">
-                        {CHOICES.map(({ choice, testid }) => (
-                          <button
-                            key={choice}
-                            type="button"
-                            className={`mini-btn${choice === 'current' ? ' primary' : ''}`}
-                            data-testid={testid}
-                            disabled={block.ambiguous}
-                            title={
-                              block.ambiguous
-                                ? 'The markers of this block are malformed, so it has to be edited by hand'
-                                : CHOICE_LABEL[choice]
-                            }
-                            onClick={() => {
-                              drafts.acceptBlock(taskId, path, block.id, choice);
-                              // A block choice is one discrete step: show it in the diff at once.
-                              setReviewDraftText(drafts.get(taskId, path).draftText);
-                            }}
-                          >
-                            {CHOICE_LABEL[choice]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
+                    ) : null}
+                  </span>
+                  <span
+                    className="conflict-block-context"
+                    data-testid="conflict-block-context"
+                    aria-hidden="true"
+                  >
+                    {context.map((line, lineIndex) => (
+                      <span
+                        key={lineIndex}
+                        className={`conflict-block-context-line${line.inBlock ? ' is-block' : ''}`}
+                      >
+                        {line.text === '' ? ' ' : line.text}
+                      </span>
+                    ))}
+                  </span>
+                </button>
               );
             })}
           </div>
+
+          {selectedBlock !== null ? (
+            <section
+              className="conflict-side-preview"
+              data-testid="conflict-side-preview"
+              aria-label="Selected conflict sides"
+            >
+              <div className="conflict-side-preview-head">
+                <span className="conflict-side-label">
+                  Current
+                  {selectedBlock.currentLabel ? <em>{selectedBlock.currentLabel}</em> : null}
+                </span>
+                <span className="conflict-side-label">
+                  Incoming
+                  {selectedBlock.incomingLabel ? <em>{selectedBlock.incomingLabel}</em> : null}
+                </span>
+              </div>
+              <div className="conflict-side-preview-editor">
+                <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
+                  <CodeMirrorDiffEditor
+                    client={client}
+                    taskId={taskId}
+                    path={path}
+                    mode="base"
+                    refreshKey={refreshKey}
+                    externalSnapshot={{
+                      oldText: selectedBlock.currentText,
+                      newText: selectedBlock.incomingText,
+                      cacheKey: `${taskId}:${path}:block:${selectedBlock.id}`,
+                    }}
+                    collapseUnchanged={false}
+                    hideBar
+                    wordWrap={wordWrap}
+                    showWhitespace={showWhitespace}
+                  />
+                </Suspense>
+              </div>
+              {selectedBlock.hasBase ? (
+                <div className="conflict-side base">
+                  <span className="conflict-side-label">
+                    Base
+                    {selectedBlock.baseLabel ? <em>{selectedBlock.baseLabel}</em> : null}
+                  </span>
+                  <pre>
+                    {selectedBlock.baseText === null || selectedBlock.baseText === ''
+                      ? '(empty)'
+                      : selectedBlock.baseText}
+                  </pre>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           {reviewOpen ? (
             <section className="conflict-review" data-testid="conflict-review-diff">
@@ -857,6 +1078,8 @@ export function ConflictResolvePanel({
                         externalSnapshot={reviewSnapshot}
                         hideBar
                         collapseUnchanged
+                        wordWrap={wordWrap}
+                        showWhitespace={showWhitespace}
                       />
                     </Suspense>
                   </div>
@@ -870,18 +1093,96 @@ export function ConflictResolvePanel({
           ) : null}
 
           <div className="conflict-editor">
-            <span className="section-label">
-              Result
-              {entry.dirty ? <em className="conflict-editor-dirty"> unsaved</em> : null}
-            </span>
-            <textarea
-              className="conflict-editor-textarea"
-              data-testid="conflict-editor-textarea"
-              aria-label={`Result of ${path}`}
-              value={entry.draftText}
-              spellCheck={false}
-              onChange={(event) => drafts.edit(taskId, path, event.target.value)}
-            />
+            <div className="conflict-editor-head">
+              <span className="section-label">
+                Result
+                {entry.dirty ? <em className="conflict-editor-dirty"> unsaved</em> : null}
+              </span>
+              <span className="conflict-editor-actions">
+                <button
+                  type="button"
+                  className={`mini-btn${showWhitespace ? ' primary' : ''}`}
+                  data-testid="conflict-whitespace-toggle"
+                  aria-pressed={showWhitespace}
+                  title={
+                    showWhitespace ? 'Hide whitespace characters' : 'Show whitespace characters'
+                  }
+                  onClick={() => {
+                    setShowWhitespace((current) => {
+                      const next = !current;
+                      writeDiffShowWhitespace(next);
+                      return next;
+                    });
+                  }}
+                >
+                  Whitespace
+                </button>
+                <button
+                  type="button"
+                  className={`mini-btn${wordWrap ? ' primary' : ''}`}
+                  data-testid="conflict-wrap-toggle"
+                  aria-pressed={wordWrap}
+                  title={wordWrap ? 'Disable word wrap' : 'Enable word wrap'}
+                  onClick={() => {
+                    setWordWrap((current) => {
+                      const next = !current;
+                      writeDiffWordWrap(next);
+                      return next;
+                    });
+                  }}
+                >
+                  Wrap
+                </button>
+              </span>
+            </div>
+            <div className="conflict-editor-workbench">
+              <div className="conflict-result-editor" data-testid="conflict-editor-textarea">
+                <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
+                  <ConflictResultEditor
+                    ref={resultRef}
+                    taskId={taskId}
+                    path={path}
+                    draftText={entry.draftText}
+                    ranges={ranges.ranges}
+                    delegatedIds={selectedIds}
+                    onChange={changeDraft}
+                    onUndo={undoDraft}
+                    onSave={save}
+                    onAcceptBlock={acceptBlock}
+                    onToggleDelegate={toggleDelegate}
+                    onCursorOffset={handleCursorOffset}
+                    wordWrap={wordWrap}
+                    showWhitespace={showWhitespace}
+                    ariaLabel={`Result of ${path}`}
+                  />
+                </Suspense>
+              </div>
+              {overviewMarks.length > 0 ? (
+                <div
+                  className="diff-overview conflict-overview"
+                  data-testid="conflict-overview"
+                  role="group"
+                  aria-label="Conflict map"
+                >
+                  {overviewMarks.map((mark) => {
+                    const blockIndex = blocks.findIndex((block) => block.startLine === mark.line);
+                    const label = `Jump to conflict near line ${mark.line}`;
+                    return (
+                      <button
+                        key={mark.slot}
+                        type="button"
+                        className="diff-overview-mark conflict-overview-mark"
+                        data-testid="conflict-overview-mark"
+                        style={{ top: `${(mark.slot / DIFF_OVERVIEW_SLOTS) * 100}%` }}
+                        title={label}
+                        aria-label={label}
+                        onClick={() => jumpToBlock(blockIndex)}
+                      />
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
       ) : null}
@@ -924,4 +1225,18 @@ export function useConflictDraft(taskId: string, path: string): ConflictDraftEnt
     [key],
   );
   return useSyncExternalStore(subscribe, getEntry, getEntry);
+}
+
+/**
+ * Only the primitive `dirty` flag of one draft. A keystroke that keeps the
+ * draft dirty answers the same boolean, so `CenterPane` does not re-render, and
+ * a draft of another path never changes this snapshot at all.
+ */
+export function useConflictDraftDirty(taskId: string, path: string): boolean {
+  const subscribe = useCallback((listener: () => void) => conflictDrafts.subscribe(listener), []);
+  const getDirty = useCallback(
+    () => conflictDraftDirty(conflictDrafts.getSnapshot(), taskId, path),
+    [path, taskId],
+  );
+  return useSyncExternalStore(subscribe, getDirty, getDirty);
 }
