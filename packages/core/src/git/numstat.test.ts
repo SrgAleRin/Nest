@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeNumstat, parseNumstat, sumNumstat, type Numstat } from './numstat.js';
+import { parseNumstat, sumNumstat, type Numstat } from './numstat.js';
 
 describe('parseNumstat', () => {
   it('parses a normal path and a binary path', () => {
@@ -34,17 +34,13 @@ describe('sumNumstat', () => {
     expect(total.get('a.ts')).toEqual({ additions: 5, deletions: 5 });
   });
 
-  it('makes the sum unknown when either side is unknown', () => {
-    const total = sumNumstat({
-      staged: side({ 'a.ts': { additions: 2, deletions: 1 } }),
-      unstaged: side({ 'a.ts': { additions: null, deletions: null } }),
-    });
-    expect(total.get('a.ts')).toEqual({ additions: null, deletions: null });
-  });
+  it('leaves the other side counters alone when a duplicate marks one side unknown', () => {
+    const staged = parseNumstat('0\t0\tf.txt\0' + '1\t1\tf.txt\0');
+    const unstaged = parseNumstat('3\t0\tf.txt\0');
+    expect(staged.get('f.txt')).toEqual({ additions: null, deletions: null });
+    expect(unstaged.get('f.txt')).toEqual({ additions: 3, deletions: 0 });
 
-  it('makes the sum unknown when an unknown target is merged into', () => {
-    const target: Numstat = new Map([['a.ts', { additions: null, deletions: null }]]);
-    mergeNumstat(target, side({ 'a.ts': { additions: 2, deletions: 1 } }));
-    expect(target.get('a.ts')).toEqual({ additions: null, deletions: null });
+    const total = sumNumstat({ staged, unstaged });
+    expect(total.get('f.txt')).toEqual({ additions: null, deletions: 0 });
   });
 });

@@ -10,8 +10,7 @@ import {
 } from 'react';
 import {
   FILE_ENCODING_LABELS,
-  parseConflictBlocks,
-  strayConflictMarkerLines,
+  parseConflictRanges,
   type ConflictSnapshot,
   type ConflictUnsupportedReason,
   type HarnessProfile,
@@ -69,21 +68,6 @@ const UNSUPPORTED_HINT: Record<ConflictUnsupportedReason, string> = {
   not_unmerged: 'Git does not report this path as unmerged any more.',
   unreadable: 'The working file could not be read.',
 };
-
-const CHOICE_LABEL: Record<ConflictBlockChoice, string> = {
-  current: 'Accept Current',
-  incoming: 'Accept Incoming',
-  'both-current-first': 'Accept Both (Current then Incoming)',
-  'both-incoming-first': 'Accept Both (Incoming then Current)',
-};
-
-/** The block buttons, in the order the cards show them. */
-const CHOICES: ReadonlyArray<{ choice: ConflictBlockChoice; testid: string }> = [
-  { choice: 'current', testid: 'conflict-accept-current' },
-  { choice: 'incoming', testid: 'conflict-accept-incoming' },
-  { choice: 'both-current-first', testid: 'conflict-accept-both-ci' },
-  { choice: 'both-incoming-first', testid: 'conflict-accept-both-ic' },
-];
 
 /**
  * How long the review diff waits behind a typing burst in the textarea before
@@ -164,7 +148,7 @@ export function ConflictResolvePanel({
   const [compareSide, setCompareSide] = useState<CompareSide>('current');
   /** `null` follows the default: open when no conflict markers remain. */
   const [reviewExpanded, setReviewExpanded] = useState<boolean | null>(null);
-  const blockRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const blockRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const resultRef = useRef<ConflictResultEditorHandle | null>(null);
   /**
    * One composer for this file: `blocks` sends the ticked blocks and `file`
@@ -188,23 +172,17 @@ export function ConflictResolvePanel({
   const markerLength = fullRead !== null ? fullRead.markerLength : 7;
   const snapshot = readResult?.snapshot ?? null;
   /**
-   * One parse of the draft per text: blocks, markers and the delegated
-   * selection all read this result instead of parsing the file again.
+   * One parse of the draft per revision: blocks, offsets, marker lines and the
+   * stray line list all come from these ranges.
    */
-  const parsed = useMemo(
-    () => parseConflictBlocks(entry.draftText, markerLength),
+  const ranges = useMemo(
+    () => parseConflictRanges(entry.draftText, markerLength),
     [entry.draftText, markerLength],
   );
-  const blocks = parsed.blocks;
-  const markersLeft = parsed.hasAnyMarkers;
+  const blocks = useMemo(() => ranges.ranges.map((range) => range.block), [ranges]);
+  const markersLeft = ranges.strayMarkerLines.length > 0 || blocks.length > 0;
   const noMarkersLeft = blocks.length === 0 && !markersLeft;
-  const strayMarkerLines = useMemo(
-    () =>
-      blocks.length === 0 && markersLeft
-        ? strayConflictMarkerLines(entry.draftText, markerLength)
-        : [],
-    [blocks.length, entry.draftText, markerLength, markersLeft],
-  );
+  const strayMarkerLines = ranges.strayMarkerLines;
   const index = blocks.length === 0 ? 0 : Math.min(selected, blocks.length - 1);
   const reviewOpen = reviewExpanded ?? blocks.length === 0;
   /**
@@ -387,6 +365,19 @@ export function ConflictResolvePanel({
     // Undo is one discrete step: the review diff follows it at once.
     setReviewDraftText(drafts.get(taskId, path).draftText);
   }, [drafts, path, taskId]);
+
+  const acceptBlock = useCallback(
+    (blockId: string, choice: ConflictBlockChoice): void => {
+      drafts.acceptBlock(taskId, path, blockId, choice);
+      // A block choice is one discrete step: show it in the diff at once.
+      setReviewDraftText(drafts.get(taskId, path).draftText);
+    },
+    [drafts, path, taskId],
+  );
+
+  const toggleDelegate = useCallback((blockId: string): void => {
+    setSelectedBlockIds((ids) => toggledBlockSelection(ids, blockId));
+  }, []);
 
   const save = useCallback((): void => {
     if (readResult === null) return;
@@ -842,108 +833,32 @@ export function ConflictResolvePanel({
               </div>
             ) : null}
             {blocks.map((block, blockIndex) => {
-              const expanded = blockIndex === index;
+              const selectedBlock = blockIndex === index;
               return (
-                <div
+                <button
                   key={block.id}
                   ref={(element) => {
                     blockRefs.current[blockIndex] = element;
                   }}
-                  className={`conflict-block${expanded ? ' is-selected' : ''}${
+                  type="button"
+                  className={`conflict-block${selectedBlock ? ' is-selected' : ''}${
                     selectedIds.includes(block.id) ? ' is-delegated' : ''
                   }`}
                   data-testid={`conflict-block-${blockIndex}`}
                   data-block-id={block.id}
                   data-ambiguous={block.ambiguous ? 'true' : undefined}
+                  aria-pressed={selectedBlock}
+                  onClick={() => setSelected(blockIndex)}
                 >
-                  <div className="conflict-block-head">
-                    <input
-                      type="checkbox"
-                      className="conflict-block-select"
-                      data-testid={`conflict-block-select-${blockIndex}`}
-                      aria-label={`Select the block at lines ${block.startLine}–${block.endLine} for the agent`}
-                      checked={selectedIds.includes(block.id)}
-                      disabled={block.ambiguous}
-                      title={
-                        block.ambiguous
-                          ? 'A block with ambiguous markers cannot be delegated; resolve it by hand'
-                          : 'Select this block for Ask Agent to Resolve Selection'
-                      }
-                      onChange={() =>
-                        setSelectedBlockIds((ids) => toggledBlockSelection(ids, block.id))
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="conflict-block-open"
-                      aria-expanded={expanded}
-                      onClick={() => setSelected(blockIndex)}
-                    >
-                      <span className="conflict-block-range">
-                        lines {block.startLine}–{block.endLine}
-                      </span>
-                      {block.ambiguous ? (
-                        <span className="conflict-block-warning">
-                          ambiguous markers: resolve by hand
-                        </span>
-                      ) : null}
-                    </button>
-                  </div>
-                  {expanded ? (
-                    <div className="conflict-block-body">
-                      <div className="conflict-side current">
-                        <span className="conflict-side-label">
-                          Current
-                          {block.currentLabel ? <em>{block.currentLabel}</em> : null}
-                        </span>
-                        <pre>{block.currentText === '' ? '(empty)' : block.currentText}</pre>
-                      </div>
-                      <div className="conflict-side incoming">
-                        <span className="conflict-side-label">
-                          Incoming
-                          {block.incomingLabel ? <em>{block.incomingLabel}</em> : null}
-                        </span>
-                        <pre>{block.incomingText === '' ? '(empty)' : block.incomingText}</pre>
-                      </div>
-                      {block.hasBase ? (
-                        <div className="conflict-side base">
-                          <span className="conflict-side-label">
-                            Base
-                            {block.baseLabel ? <em>{block.baseLabel}</em> : null}
-                          </span>
-                          <pre>
-                            {block.baseText === null || block.baseText === ''
-                              ? '(empty)'
-                              : block.baseText}
-                          </pre>
-                        </div>
-                      ) : null}
-                      <div className="conflict-block-actions">
-                        {CHOICES.map(({ choice, testid }) => (
-                          <button
-                            key={choice}
-                            type="button"
-                            className={`mini-btn${choice === 'current' ? ' primary' : ''}`}
-                            data-testid={testid}
-                            disabled={block.ambiguous}
-                            title={
-                              block.ambiguous
-                                ? 'The markers of this block are malformed, so it has to be edited by hand'
-                                : CHOICE_LABEL[choice]
-                            }
-                            onClick={() => {
-                              drafts.acceptBlock(taskId, path, block.id, choice);
-                              // A block choice is one discrete step: show it in the diff at once.
-                              setReviewDraftText(drafts.get(taskId, path).draftText);
-                            }}
-                          >
-                            {CHOICE_LABEL[choice]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                  <span className="conflict-block-range">
+                    lines {block.startLine}–{block.endLine}
+                  </span>
+                  {block.ambiguous ? (
+                    <span className="conflict-block-warning">
+                      ambiguous markers: resolve by hand
+                    </span>
                   ) : null}
-                </div>
+                </button>
               );
             })}
           </div>
@@ -1023,9 +938,13 @@ export function ConflictResolvePanel({
                   taskId={taskId}
                   path={path}
                   draftText={entry.draftText}
+                  ranges={ranges.ranges}
+                  delegatedIds={selectedIds}
                   onChange={changeDraft}
                   onUndo={undoDraft}
                   onSave={save}
+                  onAcceptBlock={acceptBlock}
+                  onToggleDelegate={toggleDelegate}
                   ariaLabel={`Result of ${path}`}
                 />
               </Suspense>

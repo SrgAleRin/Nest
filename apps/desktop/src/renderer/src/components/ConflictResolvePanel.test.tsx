@@ -144,20 +144,24 @@ afterEach(() => {
 });
 
 describe('conflict panel delegation triggers', () => {
-  it('offers one select box per block and both delegation actions', () => {
+  it('offers one rail item per block and both delegation actions', () => {
     const html = renderPanel();
-    expect(html).toContain('data-testid="conflict-block-select-0"');
-    expect(html).toContain('data-testid="conflict-block-select-1"');
-    expect(html).toContain('data-testid="conflict-ask-selection-btn"');
-    expect(html).toContain('data-testid="conflict-ask-file-btn"');
+    expect(html).toContain('data-testid="conflict-block-0"');
+    expect(html).toContain('data-testid="conflict-block-1"');
+    expect(html).toContain('conflict-ask-selection-btn');
+    expect(html).toContain('conflict-ask-file-btn');
+    // The cards are a rail now: sides and accept buttons live in the editor.
+    expect(html).not.toContain('data-testid="conflict-block-select-0"');
+    expect(html).not.toContain('data-testid="conflict-accept-current"');
+    expect(html).not.toContain('class="conflict-side current"');
     // Nothing is selected yet, so the selection action waits for a tick.
     expect(html).toMatch(/data-testid="conflict-ask-selection-btn"[^>]*disabled/);
     expect(html).not.toMatch(/data-testid="conflict-ask-file-btn"[^>]*disabled/);
   });
 
-  it('cannot select a block whose markers are ambiguous', () => {
+  it('marks a block whose markers are ambiguous on its rail item', () => {
     const html = renderPanel(read(NESTED));
-    expect(html).toMatch(/data-testid="conflict-block-select-0"[^>]*disabled/);
+    expect(html).toMatch(/data-testid="conflict-block-0"[^>]*data-ambiguous="true"/);
     expect(html).toContain('ambiguous markers');
   });
 

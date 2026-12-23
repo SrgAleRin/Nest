@@ -9,6 +9,15 @@ import {
 } from '@codemirror/view';
 import { defaultKeymap } from '@codemirror/commands';
 import { search, searchKeymap } from '@codemirror/search';
+import type { ConflictRange } from '@nest/shared';
+import type { ConflictBlockChoice } from '../state/conflictDrafts';
+import {
+  conflictDecorationsExtension,
+  conflictViewportRange,
+  setConflictDecorationsEffect,
+  setConflictViewportEffect,
+  type ConflictWidgetContext,
+} from '../diffEditor/conflictDecorations';
 import { externalSyncAnnotation, isExternalSync } from '../diffEditor/externalSnapshot';
 import { getLoadedDiffLanguage, loadDiffLanguage } from '../diffEditor/languages';
 import { diffEditorTheme, diffHighlightStyle } from '../diffEditor/theme';
@@ -27,9 +36,13 @@ export interface ConflictResultEditorProps {
   taskId: string;
   path: string;
   draftText: string;
+  ranges: readonly ConflictRange[];
+  delegatedIds: readonly string[];
   onChange: (text: string) => void;
   onUndo: () => void;
   onSave: () => void;
+  onAcceptBlock: (blockId: string, choice: ConflictBlockChoice) => void;
+  onToggleDelegate: (blockId: string) => void;
   ariaLabel: string;
 }
 
@@ -63,7 +76,19 @@ export const ConflictResultEditor = forwardRef<
   ConflictResultEditorHandle,
   ConflictResultEditorProps
 >(function ConflictResultEditor(
-  { taskId, path, draftText, onChange, onUndo, onSave, ariaLabel },
+  {
+    taskId,
+    path,
+    draftText,
+    ranges,
+    delegatedIds,
+    onChange,
+    onUndo,
+    onSave,
+    onAcceptBlock,
+    onToggleDelegate,
+    ariaLabel,
+  },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -76,7 +101,21 @@ export const ConflictResultEditor = forwardRef<
   onChangeRef.current = onChange;
   onUndoRef.current = onUndo;
   onSaveRef.current = onSave;
+  const rangesRef = useRef(ranges);
+  const delegatedIdsRef = useRef(delegatedIds);
+  rangesRef.current = ranges;
+  delegatedIdsRef.current = delegatedIds;
+  const appliedRangesRef = useRef<readonly ConflictRange[] | null>(null);
+  const appliedDelegatedRef = useRef<readonly string[] | null>(null);
+  const viewportRef = useRef<{ from: number; to: number } | null>(null);
   const langCompartment = useMemo(() => new Compartment(), []);
+  const widgetContextRef = useRef<ConflictWidgetContext>({
+    delegatedIds: [],
+    onAcceptBlock: () => undefined,
+    onToggleDelegate: () => undefined,
+  });
+  widgetContextRef.current = { delegatedIds, onAcceptBlock, onToggleDelegate };
+  const decorationsExtension = useMemo(() => conflictDecorationsExtension(widgetContextRef), []);
 
   const selectLine = useCallback((line: number): void => {
     const view = viewRef.current;
@@ -117,6 +156,7 @@ export const ConflictResultEditor = forwardRef<
         search({ top: true }),
         diffEditorTheme,
         diffHighlightStyle,
+        decorationsExtension,
         langCompartment.of(initialLang ?? []),
         keymap.of([
           {
@@ -146,12 +186,33 @@ export const ConflictResultEditor = forwardRef<
             syncedDraftRef.current = text;
             onChangeRef.current(text);
           }
+          if (update.viewportChanged) {
+            const next = conflictViewportRange(update.view);
+            const previous = viewportRef.current;
+            if (previous === null || previous.from !== next.from || previous.to !== next.to) {
+              viewportRef.current = next;
+              update.view.dispatch({ effects: setConflictViewportEffect.of(next) });
+            }
+          }
         }),
       ],
     });
 
     const view = new EditorView({ state, parent: host });
     viewRef.current = view;
+    appliedRangesRef.current = rangesRef.current;
+    appliedDelegatedRef.current = delegatedIdsRef.current;
+    const initialViewport = conflictViewportRange(view);
+    viewportRef.current = initialViewport;
+    view.dispatch({
+      effects: [
+        setConflictDecorationsEffect.of({
+          ranges: rangesRef.current,
+          delegatedIds: delegatedIdsRef.current,
+        }),
+        setConflictViewportEffect.of(initialViewport),
+      ],
+    });
 
     let active = true;
     if (initialLang === null) {
@@ -169,10 +230,11 @@ export const ConflictResultEditor = forwardRef<
         anchor: Math.min(Math.max(0, main.anchor), length),
         head: Math.min(Math.max(0, main.head), length),
       });
+      viewportRef.current = null;
       view.destroy();
       viewRef.current = null;
     };
-  }, [taskId, path, langCompartment]);
+  }, [taskId, path, langCompartment, decorationsExtension]);
 
   // The store is the truth: accept, undo, reload and silent refreshes replace
   // the document with one external transaction, which is never written back.
@@ -187,6 +249,21 @@ export const ConflictResultEditor = forwardRef<
       annotations: externalSyncAnnotation.of(true),
     });
   }, [draftText]);
+
+  // New ranges or delegated ids arrive as one effect: the fields rebuild their
+  // sets then, while typing only maps the existing decorations through changes.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view === null) return;
+    if (appliedRangesRef.current === ranges && appliedDelegatedRef.current === delegatedIds) {
+      return;
+    }
+    appliedRangesRef.current = ranges;
+    appliedDelegatedRef.current = delegatedIds;
+    view.dispatch({
+      effects: setConflictDecorationsEffect.of({ ranges, delegatedIds }),
+    });
+  }, [ranges, delegatedIds]);
 
   return <div className="conflict-result-editor-mount" ref={hostRef} />;
 });

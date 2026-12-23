@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
+import { EditorState } from '@codemirror/state';
 import { parseConflictRanges } from '@nest/shared';
 import {
+  conflictDecorationSet,
   conflictDecorations,
+  conflictDecorationsField,
+  conflictWidgetDecorationSet,
+  conflictWidgetDecorationsField,
+  setConflictDecorationsEffect,
+  setConflictViewportEffect,
   widgetsNearViewport,
   type ConflictDecoration,
+  type ConflictWidgetRef,
 } from './conflictDecorations';
 
 const DIFF3 = '<<<<<<< HEAD\nmine\n||||||| base\noriginal\n=======\ntheirs\n>>>>>>> other\n';
@@ -133,5 +141,162 @@ describe('widgetsNearViewport', () => {
       4,
     );
     expect(withMargin.map((entry) => entry.blockId)).toEqual(['block-2']);
+  });
+});
+
+const widgetRef: ConflictWidgetRef = {
+  current: {
+    delegatedIds: [],
+    onAcceptBlock: () => undefined,
+    onToggleDelegate: () => undefined,
+  },
+};
+
+interface CollectedDecoration {
+  from: number;
+  to: number;
+  kind: 'marker' | 'side' | 'widget';
+  className: string | null;
+}
+
+function collect(
+  set: ReturnType<typeof conflictDecorationSet>,
+  length: number,
+): CollectedDecoration[] {
+  const entries: CollectedDecoration[] = [];
+  set.between(0, length, (from, to, value) => {
+    const spec = value.spec as { class?: string; widget?: unknown };
+    const kind =
+      spec.widget !== undefined
+        ? 'widget'
+        : spec.class?.includes('cm-conflict-marker')
+          ? 'marker'
+          : 'side';
+    entries.push({ from, to, kind, className: spec.class ?? null });
+  });
+  return entries;
+}
+
+describe('conflictDecorationSet', () => {
+  it('builds marker lines, side marks and a widget in range order', () => {
+    const { ranges } = parseConflictRanges(DIFF3);
+    const descriptions = conflictDecorations(ranges, { delegatedIds: [] });
+    const set = conflictDecorationSet(descriptions, { widgetRef });
+    const entries = collect(set, DIFF3.length);
+
+    expect(entries).toHaveLength(descriptions.length);
+    expect(entries.filter((entry) => entry.kind === 'marker')).toHaveLength(4);
+    expect(entries.filter((entry) => entry.kind === 'side')).toHaveLength(3);
+    expect(entries.filter((entry) => entry.kind === 'widget')).toHaveLength(1);
+    expect(entries.map((entry) => entry.className)).toEqual(
+      expect.arrayContaining([
+        'cm-conflict-marker cm-conflict-marker-open',
+        'cm-conflict-marker cm-conflict-marker-base',
+        'cm-conflict-marker cm-conflict-marker-separator',
+        'cm-conflict-marker cm-conflict-marker-close',
+        'cm-conflict-side cm-conflict-side-current',
+        'cm-conflict-side cm-conflict-side-base',
+        'cm-conflict-side cm-conflict-side-incoming',
+      ]),
+    );
+    const offsets = entries.map((entry) => entry.from);
+    expect(offsets).toEqual([...offsets].sort((left, right) => left - right));
+  });
+
+  it('can leave out every widget or only keep chosen block ids', () => {
+    const gap = 'gap line\n';
+    const text = `${DIFF3}${gap}${DIFF3}`;
+    const { ranges } = parseConflictRanges(text);
+    const descriptions = conflictDecorations(ranges, { delegatedIds: [] });
+
+    const noWidgets = conflictDecorationSet(descriptions, {
+      widgetRef,
+      includeWidgets: false,
+    });
+    expect(noWidgets.size).toBe(descriptions.length - 2);
+
+    const firstOnly = conflictDecorationSet(descriptions, {
+      widgetRef,
+      widgetBlockIds: new Set(['block-0']),
+    });
+    expect(firstOnly.size).toBe(descriptions.length - 1);
+  });
+});
+
+describe('conflictWidgetDecorationSet', () => {
+  it('builds no widget for a block far from the viewport', () => {
+    const text = `${'gap line\n'.repeat(400)}${DIFF3}`;
+    const { ranges } = parseConflictRanges(text);
+    const descriptions = conflictDecorations(ranges, { delegatedIds: [] });
+    const block = ranges[0]!;
+
+    const far = conflictWidgetDecorationSet(descriptions, ranges, { from: 0, to: 10 }, widgetRef);
+    expect(collect(far, text.length)).toEqual([]);
+
+    const near = conflictWidgetDecorationSet(
+      descriptions,
+      ranges,
+      { from: block.start, to: block.end },
+      widgetRef,
+    );
+    const entries = collect(near, text.length);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.kind).toBe('widget');
+    expect(entries[0]?.from).toBe(block.start);
+  });
+});
+
+describe('conflict decoration state fields', () => {
+  it('rebuilds only on the ranges effect and maps on typing', () => {
+    const field = conflictDecorationsField();
+    const widgetField = conflictWidgetDecorationsField(widgetRef);
+    const { ranges } = parseConflictRanges(DIFF3);
+    let state = EditorState.create({ doc: DIFF3, extensions: [field, widgetField] });
+    expect(state.field(field).decorations.size).toBe(0);
+
+    state = state.update({
+      effects: [
+        setConflictDecorationsEffect.of({ ranges, delegatedIds: [] }),
+        setConflictViewportEffect.of({ from: 0, to: DIFF3.length }),
+      ],
+    }).state;
+    expect(state.field(field).decorations.size).toBe(7);
+    expect(state.field(widgetField).decorations.size).toBe(1);
+
+    const closeBefore = collect(state.field(field).decorations, DIFF3.length).find((entry) =>
+      entry.className?.includes('cm-conflict-marker-close'),
+    )?.from;
+    expect(closeBefore).toBeGreaterThan(0);
+    const inserted = '// head\n';
+    const typed = state.update({ changes: { from: 0, insert: inserted } }).state;
+    expect(typed.field(field).decorations.size).toBe(7);
+    const closeAfter = collect(typed.field(field).decorations, typed.doc.length).find((entry) =>
+      entry.className?.includes('cm-conflict-marker-close'),
+    )?.from;
+    expect(closeAfter).toBe((closeBefore ?? 0) + inserted.length);
+    expect(typed.field(widgetField).decorations.size).toBe(1);
+  });
+
+  it('rebuilds the widget field when the viewport effect moves into range', () => {
+    const text = `${'gap line\n'.repeat(400)}${DIFF3}`;
+    const { ranges } = parseConflictRanges(text);
+    const field = conflictDecorationsField();
+    const widgetField = conflictWidgetDecorationsField(widgetRef);
+    let state = EditorState.create({ doc: text, extensions: [field, widgetField] });
+    state = state.update({
+      effects: [
+        setConflictDecorationsEffect.of({ ranges, delegatedIds: [] }),
+        setConflictViewportEffect.of({ from: 0, to: 10 }),
+      ],
+    }).state;
+    expect(state.field(widgetField).decorations.size).toBe(0);
+
+    state = state.update({
+      effects: setConflictViewportEffect.of({
+        from: ranges[0]!.start,
+        to: ranges[0]!.end,
+      }),
+    }).state;
+    expect(state.field(widgetField).decorations.size).toBe(1);
   });
 });

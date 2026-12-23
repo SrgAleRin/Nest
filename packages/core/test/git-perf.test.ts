@@ -384,6 +384,7 @@ describe('operationStatus', () => {
     expect(await core!.git.operationStatus(taskId)).toEqual({
       operation: null,
       conflicts: [],
+      resolved: [],
     });
   });
 
@@ -398,6 +399,7 @@ describe('operationStatus', () => {
     expect(await core!.git.operationStatus(taskId)).toEqual({
       operation: null,
       conflicts: [],
+      resolved: [],
     });
   });
 
@@ -415,6 +417,7 @@ describe('operationStatus', () => {
     expect(await core!.git.operationStatus(taskId)).toEqual({
       operation: 'merge',
       conflicts: ['app.txt'],
+      resolved: [],
     });
   });
 });

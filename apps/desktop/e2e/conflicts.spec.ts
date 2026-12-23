@@ -225,7 +225,8 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
 
     // --- block 0 by hand: Accept Current ---------------------------------
     await page
-      .locator('[data-testid="conflict-block-0"] [data-testid="conflict-accept-current"]')
+      .locator('[data-testid="conflict-editor-textarea"] [data-testid="conflict-accept-current"]')
+      .first()
       .click();
     const editor = page.locator('[data-testid="conflict-editor-textarea"] .cm-content');
     await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(1);
@@ -239,7 +240,11 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     await expect(page.locator('[data-testid="conflict-mark-resolved-btn"]')).toBeDisabled();
 
     // --- the remaining block goes to the agent session --------------------
-    await page.locator('[data-testid="conflict-block-select-0"]').check();
+    await page
+      .locator(
+        '[data-testid="conflict-editor-textarea"] [data-testid="conflict-widget-select"][data-block-id="block-0"]',
+      )
+      .check();
     await expect(page.locator('[data-testid="conflict-selection-count"]')).toHaveText(
       '1 block selected',
     );
@@ -273,7 +278,8 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     // asked about is accepted by hand here: the panel has to be able to close
     // a conflict the agent was told about, without waiting for the agent.
     await page
-      .locator('[data-testid="conflict-block-0"] [data-testid="conflict-accept-current"]')
+      .locator('[data-testid="conflict-editor-textarea"] [data-testid="conflict-accept-current"]')
+      .first()
       .click();
     await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(0);
     await expect(editor).not.toContainText('<<<<<<<');
