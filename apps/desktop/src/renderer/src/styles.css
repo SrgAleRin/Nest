@@ -6968,6 +6968,29 @@ code,
   border-color: var(--blue);
 }
 
+.conflict-result-editor {
+  flex: 1 1 auto;
+  width: 100%;
+  height: clamp(180px, 36vh, 460px);
+  min-height: 140px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-input);
+  overflow: hidden;
+}
+
+.conflict-result-editor:focus-within {
+  border-color: var(--blue);
+}
+
+.conflict-result-editor-mount {
+  height: 100%;
+}
+
+.conflict-result-editor-mount .cm-editor {
+  height: 100%;
+}
+
 .conflict-foot {
   flex: 0 0 auto;
   display: flex;

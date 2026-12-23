@@ -39,6 +39,7 @@ import {
   toggledBlockSelection,
 } from '../state/conflictDelegation';
 import { useConflictDelegation } from './useConflictDelegation';
+import type { ConflictResultEditorHandle } from './ConflictResultEditor';
 import type { Notify } from '../hooks/useAppBootstrap';
 import { basename, errorCode, errorMessage } from '../utils';
 
@@ -47,6 +48,12 @@ import { basename, errorCode, errorMessage } from '../utils';
 const CodeMirrorDiffEditor = lazy(() =>
   import('./CodeMirrorDiffEditor').then((module) => ({
     default: module.CodeMirrorDiffEditor,
+  })),
+);
+
+const ConflictResultEditor = lazy(() =>
+  import('./ConflictResultEditor').then((module) => ({
+    default: module.ConflictResultEditor,
   })),
 );
 
@@ -158,7 +165,7 @@ export function ConflictResolvePanel({
   /** `null` follows the default: open when no conflict markers remain. */
   const [reviewExpanded, setReviewExpanded] = useState<boolean | null>(null);
   const blockRefs = useRef<Array<HTMLDivElement | null>>([]);
-  const resultRef = useRef<HTMLTextAreaElement | null>(null);
+  const resultRef = useRef<ConflictResultEditorHandle | null>(null);
   /**
    * One composer for this file: `blocks` sends the ticked blocks and `file`
    * sends only the path, because the agent reads and edits the file itself.
@@ -368,6 +375,19 @@ export function ConflictResolvePanel({
     });
   }, [entry.dirty, path, reloadFromDisk]);
 
+  const changeDraft = useCallback(
+    (text: string): void => {
+      drafts.edit(taskId, path, text);
+    },
+    [drafts, path, taskId],
+  );
+
+  const undoDraft = useCallback((): void => {
+    drafts.undo(taskId, path);
+    // Undo is one discrete step: the review diff follows it at once.
+    setReviewDraftText(drafts.get(taskId, path).draftText);
+  }, [drafts, path, taskId]);
+
   const save = useCallback((): void => {
     if (readResult === null) return;
     const expectedSnapshot = conflictSnapshotRef(readResult);
@@ -491,17 +511,7 @@ export function ConflictResolvePanel({
   }, [client, drafts, entry.draftText, onGitChanged, path, readResult, taskId]);
 
   const selectStrayLine = (line: number): void => {
-    const textarea = resultRef.current;
-    if (textarea === null) return;
-    const lines = entry.draftText.split('\n');
-    let start = 0;
-    for (let index = 1; index < line; index += 1) {
-      start += (lines[index - 1]?.length ?? 0) + 1;
-    }
-    const end = start + (lines[line - 1]?.length ?? 0);
-    textarea.focus();
-    textarea.setSelectionRange(start, end);
-    textarea.scrollIntoView?.({ block: 'center' });
+    resultRef.current?.selectLine(line);
   };
 
   const step = (delta: number): void => {
@@ -556,11 +566,7 @@ export function ConflictResolvePanel({
             data-testid="conflict-undo-btn"
             disabled={entry.undoStack.length === 0}
             title="Undo the last edit of the draft (before it is saved)"
-            onClick={() => {
-              drafts.undo(taskId, path);
-              // Undo is one discrete step: the review diff follows it at once.
-              setReviewDraftText(drafts.get(taskId, path).draftText);
-            }}
+            onClick={undoDraft}
           >
             Undo
           </button>
@@ -1010,15 +1016,20 @@ export function ConflictResolvePanel({
               Result
               {entry.dirty ? <em className="conflict-editor-dirty"> unsaved</em> : null}
             </span>
-            <textarea
-              ref={resultRef}
-              className="conflict-editor-textarea"
-              data-testid="conflict-editor-textarea"
-              aria-label={`Result of ${path}`}
-              value={entry.draftText}
-              spellCheck={false}
-              onChange={(event) => drafts.edit(taskId, path, event.target.value)}
-            />
+            <div className="conflict-result-editor" data-testid="conflict-editor-textarea">
+              <Suspense fallback={<div className="diff-loading">Loading editor…</div>}>
+                <ConflictResultEditor
+                  ref={resultRef}
+                  taskId={taskId}
+                  path={path}
+                  draftText={entry.draftText}
+                  onChange={changeDraft}
+                  onUndo={undoDraft}
+                  onSave={save}
+                  ariaLabel={`Result of ${path}`}
+                />
+              </Suspense>
+            </div>
           </div>
         </div>
       ) : null}

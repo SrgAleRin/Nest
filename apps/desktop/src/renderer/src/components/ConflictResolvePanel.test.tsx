@@ -212,7 +212,9 @@ describe('post-resolution diff review', () => {
     expect(html).toContain('data-testid="conflict-diff-side-base"');
     expect(html).toContain('data-testid="conflict-review-match"');
     expect(html).toContain('Matches Current');
-    expect(html).toContain('data-testid="conflict-editor-textarea"');
+    expect(html).toMatch(
+      /class="conflict-result-editor"[^>]*data-testid="conflict-editor-textarea"/,
+    );
   });
 
   it('reports a result that matches Incoming', () => {
@@ -288,8 +290,10 @@ describe('draft state and silent refresh', () => {
     conflictDrafts.edit('task-a', path, RESOLVED);
     const html = renderToStaticMarkup(panel(path));
     expect(html).toContain('data-testid="conflict-dirty-badge"');
-    expect(html).toContain('data-testid="conflict-editor-textarea"');
-    expect(html).toContain(RESOLVED);
+    expect(html).toMatch(
+      /class="conflict-result-editor"[^>]*data-testid="conflict-editor-textarea"/,
+    );
+    expect(conflictDrafts.get('task-a', path).draftText).toBe(RESOLVED);
     expect(html).toContain('data-testid="conflict-no-blocks"');
     expect(html).toContain('data-testid="conflict-review-diff"');
     // The comparison of a dirty draft is rendered on the same pass, no debounce wait.

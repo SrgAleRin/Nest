@@ -227,10 +227,10 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
     await page
       .locator('[data-testid="conflict-block-0"] [data-testid="conflict-accept-current"]')
       .click();
-    const editor = page.locator('[data-testid="conflict-editor-textarea"]');
+    const editor = page.locator('[data-testid="conflict-editor-textarea"] .cm-content');
     await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(1);
-    await expect(editor).toHaveValue(/export const alpha = 3;/);
-    await expect(editor).toHaveValue(/<<<<<<</);
+    await expect(editor).toContainText('export const alpha = 3;');
+    await expect(editor).toContainText('<<<<<<<');
     // A resolution by hand is still a draft.
     expect(diskText(repo, TWO_BLOCK_PATH)).toContain('<<<<<<<');
     expect(unmergedEntries(repo, TWO_BLOCK_PATH)).not.toBe('');
@@ -276,8 +276,8 @@ test('resolves one block by hand, delegates the other, and keeps the path in Con
       .locator('[data-testid="conflict-block-0"] [data-testid="conflict-accept-current"]')
       .click();
     await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(0);
-    await expect(editor).not.toHaveValue(/<<<<<<</);
-    await expect(editor).toHaveValue(/export const beta = 3;/);
+    await expect(editor).not.toContainText('<<<<<<<');
+    await expect(editor).toContainText('export const beta = 3;');
 
     // --- Save Result writes the file and keeps the path unmerged ----------
     await page.locator('[data-testid="conflict-save-btn"]').click();
@@ -325,9 +325,9 @@ test('delegates the whole file by its path only, starts a session from the dialo
     await page.locator('#right-tab-source-control').click();
     await expect(conflictRow(page, WHOLE_FILE_PATH)).toBeVisible({ timeout: 30_000 });
     await openConflictEditor(page, WHOLE_FILE_PATH);
-    const editor = page.locator('[data-testid="conflict-editor-textarea"]');
+    const editor = page.locator('[data-testid="conflict-editor-textarea"] .cm-content');
     await expect(page.locator('.conflict-blocks .conflict-block')).toHaveCount(1);
-    await expect(editor).toHaveValue(/<<<<<<</);
+    await expect(editor).toContainText('<<<<<<<');
 
     // --- whole-file delegation sends the path and nothing else ------------
     await page.locator('[data-testid="conflict-ask-file-btn"]').click();
@@ -368,7 +368,9 @@ test('delegates the whole file by its path only, starts a session from the dialo
     await expect(page.locator('.conflict-blocks-head .section-label')).toHaveText(
       'No conflict markers left',
     );
-    await expect(editor).toHaveValue(wholeFileBody(3));
+    await expect(editor).toHaveText(
+      /\/\/ whole header\s*export const gamma = 3;\s*\/\/ whole footer/,
+    );
     // The index still holds the conflict until the user decides to stage it.
     expect(unmergedEntries(repo, WHOLE_FILE_PATH)).not.toBe('');
     await expect(page.locator('[data-testid="conflict-mark-resolved-btn"]')).toBeEnabled({
