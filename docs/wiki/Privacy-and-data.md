@@ -15,7 +15,8 @@ The SQLite database keeps:
 - the paths and names of the projects you add;
 - tasks, branches, worktree paths and workflow stages;
 - session metadata and terminal scrollback;
-- review comments and application settings.
+- review comments and application settings;
+- observed quota history samples — provider, window id and label, model scope when exposed, unit, used, remaining, limit, percent remaining, reset time and sampling time — kept for 100 days with no account name or credential.
 
 Panel preferences — collapsed folders in Files, panel widths, sidebar layout — live in local storage inside the same directory. Uninstalling Nest **does not** delete `%APPDATA%\Nest`: delete that folder by hand for a clean start.
 
@@ -25,7 +26,7 @@ Nest itself makes these network requests:
 
 - **Update checks** — to the built-in GitHub Releases feed or the URL you set in Settings, while checks are on. The request carries nothing beyond ordinary HTTP metadata. Turning checks off stops it completely.
 - **Git** — `fetch`, `push`, `pull` and other networked git commands contact the remotes configured in your repository. Creating a worktree attempts a fetch before choosing its base.
-- **Usage and quota pills** — to the provider endpoints, over HTTPS, with the credentials your installed CLIs already store: the Codex usage endpoint with `~/.codex/auth.json`, GitHub's Copilot endpoint with your `gh` token, Anthropic's OAuth usage endpoint with the Claude CLI token. A request is made only for a provider present on this machine, and only the credential of that provider is sent.
+- **Usage and quota pills** — to the provider endpoints, over HTTPS, with the credentials your installed CLIs already store: the Codex usage endpoint with `~/.codex/auth.json`, GitHub's Copilot endpoint with your `gh` token, Anthropic's OAuth usage endpoint with the Claude CLI token. A request is made only for a provider present on this machine, and only the credential of that provider is sent. The status bar reads them after launch and every five minutes while the window is visible, and on demand; while Nest runs, a background sampler also reads them every five minutes, even with the window hidden, and records successful metered windows locally for the observed quota history.
 
 Nothing else leaves the machine: no telemetry, crash reporting or advertising.
 
@@ -60,7 +61,8 @@ Nest — локальное настольное приложение. Акка�
 - пути и имена добавленных проектов;
 - задачи, ветки, пути worktree и стадии;
 - метаданные сессий и скроллбек терминалов;
-- комментарии ревью и настройки приложения.
+- комментарии ревью и настройки приложения;
+- сэмплы наблюдаемой истории квот — провайдер, id и подпись окна, модель, если провайдер её указал, единица, used, remaining, limit, percent remaining, время сброса и время сэмпла — хранятся 100 дней без имени аккаунта и учётных данных.
 
 Настройки панелей — свёрнутые папки в Files, ширины панелей, раскладка сайдбара — лежат в local storage того же каталога. Удаление Nest **не** удаляет `%APPDATA%\Nest`: для чистого старта удалите каталог руками.
 
@@ -70,7 +72,7 @@ Nest — локальное настольное приложение. Акка�
 
 - **Проверки обновлений** — во встроенный фид GitHub Releases или в адрес из настроек, пока проверки включены. Запрос несёт только обычные HTTP-метаданные. Выключение проверок останавливает его полностью.
 - **Git** — `fetch`, `push`, `pull` и другие сетевые команды git обращаются к remote, настроенным в вашем репозитории. Создание worktree тоже пытается сделать fetch перед выбором базы.
-- **Квоты** — к эндпоинтам провайдеров, по HTTPS, с учётными данными, которые уже хранят установленные CLI: эндпоинт Codex с `~/.codex/auth.json`, эндпоинт Copilot с токеном `gh`, OAuth-эндпоинт Anthropic с токеном Claude CLI. Запрос уходит только для провайдера, который есть на машине, и несёт только его учётные данные.
+- **Квоты** — к эндпоинтам провайдеров, по HTTPS, с учётными данными, которые уже хранят установленные CLI: эндпоинт Codex с `~/.codex/auth.json`, эндпоинт Copilot с токеном `gh`, OAuth-эндпоинт Anthropic с токеном Claude CLI. Запрос уходит только для провайдера, который есть на машине, и несёт только его учётные данные. Статус-бар читает квоты после запуска и каждые пять минут, пока окно видимо, а также по требованию; пока запущен Nest, фоновая выборка тоже читает их каждые пять минут, даже при скрытом окне, и записывает успешные измеримые окна локально в наблюдаемую историю квот.
 
 Больше ничего с машины не уходит: ни телеметрии, ни отчётов о падениях, ни рекламы.
 

@@ -41,6 +41,7 @@ they stay in the language they were written in.
 | [branch-diff-fix-plan.md](branch-diff-fix-plan.md)                   | diagnosis and fix plan for the Branch Diff base detection and its per-tick git cost                                                                       |
 | [mixed-eol-diff-plan.md](mixed-eol-diff-plan.md)                     | diagnosis and fix plan for mixed-EOL files shown as fully rewritten in the diff                                                                           |
 | [usage-statistics-plan.md](usage-statistics-plan.md)                 | local token history: per-day index of agent session files and a statistics dialog (in / out / cache / total)                                              |
+| [ready-and-usage-statistics-plan.md](ready-and-usage-statistics-plan.md) | viewed ready turns, Today and model breakdown in statistics, and observed quota history                                                                   |
 | [startup-optimization-plan.md](startup-optimization-plan.md)         | startup load diagnosis and optimization plan (git concurrency, lazy session resume, deferred background work, code splitting)                             |
 | [audit-perf.md](audit-perf.md)                                       | performance audit: untracked counting, merged-into-base probes, status sorting, usage index cadence, graph layout, sidebar subscriptions, highlight cache |
 

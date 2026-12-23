@@ -187,6 +187,7 @@ function percentWindow(
   return {
     id,
     label,
+    model: null,
     percentRemaining: clamp(100 - usedPercent, 0, 100),
     used: null,
     remaining: null,
@@ -226,6 +227,7 @@ function spendWindowFromSpend(raw: Record<string, unknown> | null): UsageWindow 
   return {
     id: 'monthly',
     label: 'Monthly spend',
+    model: null,
     percentRemaining: usedPercent !== null ? clamp(100 - usedPercent, 0, 100) : null,
     used,
     remaining: balance ?? (limit !== null && used !== null ? Math.max(0, limit - used) : null),
@@ -253,6 +255,7 @@ function spendWindowFromExtraUsage(raw: Record<string, unknown> | null): UsageWi
   return {
     id: 'extra_usage',
     label: 'Extra usage',
+    model: null,
     percentRemaining: usedPercent !== null ? clamp(100 - usedPercent, 0, 100) : null,
     used,
     remaining: used !== null ? Math.max(0, limit - used) : null,
@@ -276,6 +279,7 @@ function scopedWeeklyWindows(body: Record<string, unknown>): UsageWindow[] {
     extra.push({
       id: `weekly_${modelName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
       label: `${modelName} weekly`,
+      model: modelName,
       percentRemaining: clamp(100 - usedPercent, 0, 100),
       used: null,
       remaining: null,

@@ -44,11 +44,13 @@ The sidebar and the tab strip use a dot and a label, never colour alone:
 | `running`     | The agent is writing output or thinking.                                                                 |
 | `idle`        | The agent is silent. Nest does not guess that it is waiting for you.                                     |
 | `needs_input` | A hook protocol or OSC 7501 reported a question or a permission prompt.                                   |
-| `ready`       | The harness reported a completed turn that lasted at least 3 seconds; alive for the next instruction.    |
+| `ready`       | The harness reported a completed turn that lasted at least 3 seconds; alive for the next instruction. Settles to `idle` after you view that exact session for 2 seconds in a focused, visible window. |
 | `exited`      | The process ended; the exit code is kept.                                                                |
 | `failed`      | The process could not start or crashed.                                                                  |
 
 A background session also becomes **unread** when its CLI rings the terminal bell or sends a desktop notification. The unread dot on the card and the **Attention** filter bring you to it; the unread bar in the sidebar jumps to the session.
+
+An unseen `ready` has no timeout and stays `ready`; viewing it with its tab selected, the Terminal surface visible and the window focused and visible for 2 seconds settles it to `idle`. `needs_input` is never acknowledged.
 
 ## Resume a conversation
 
@@ -115,11 +117,13 @@ Nest не встраивает собственный чат. Каждая се�
 | `running`     | Агент пишет вывод или работает.                                                                             |
 | `idle`        | Агент молчит. Nest не угадывает, что он ждёт вас.                                                           |
 | `needs_input` | Протокол хуков или OSC 7501 сообщил о вопросе или запросе разрешения.                                        |
-| `ready`       | Харнес сообщил о завершённом ходе длительностью не меньше 3 секунд; процесс ждёт следующую инструкцию.     |
+| `ready`       | Харнес сообщил о завершённом ходе длительностью не меньше 3 секунд; процесс ждёт следующую инструкцию. Переходит в `idle`, когда вы смотрите на эту самую сессию 2 секунды в сфокусированном видимом окне. |
 | `exited`      | Процесс завершился; код возврата сохранён.                                                                  |
 | `failed`      | Процесс не стартовал или упал.                                                                              |
 
 Фоновая сессия становится **непрочитанной**, если её CLI позвонил в терминальный bell или отправил системное уведомление. Точка на карточке и фильтр **Attention** приводят к ней; полоса непрочитанных в боковой панели переходит к сессии.
+
+Неоткрытый `ready` не имеет таймаута и остаётся `ready`; просмотр этой же сессии с выбранной вкладкой, видимой поверхностью Terminal и сфокусированным видимым окном в течение 2 секунд переводит его в `idle`. `needs_input` никогда не подтверждается.
 
 ### Продолжить диалог
 

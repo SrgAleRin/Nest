@@ -522,6 +522,20 @@ export class SessionService {
     return this.get(sessionId);
   }
 
+  /**
+   * The user has viewed a completed turn: a `ready` session settles back to
+   * `idle`. Only an exact `ready` state is cleared, so a turn started in the
+   * meantime wins and `needs_input`, stopped or missing sessions are untouched.
+   * `setPtyActivity` keeps `updated_at` and emits `session:status` without an
+   * attention event.
+   */
+  acknowledgeReady(sessionId: string): void {
+    const runtime = this.runtimes.get(sessionId);
+    if (!runtime || runtime.stopping || runtime.status !== 'ready') return;
+    this.setPtyActivity(sessionId, 'idle');
+    runtime.status = 'idle';
+  }
+
   activeForTask(taskId: string, options: { agentOnly?: boolean } = {}): Session | null {
     for (const [id, runtime] of this.runtimes) {
       if (

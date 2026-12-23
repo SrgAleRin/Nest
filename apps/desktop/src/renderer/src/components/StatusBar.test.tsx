@@ -165,6 +165,7 @@ function info(patch: Partial<AppInfo> = {}): AppInfo {
 function windowOf(patch: Partial<UsageWindow> & { id: string }): UsageWindow {
   return {
     label: patch.id,
+    model: null,
     percentRemaining: null,
     used: null,
     remaining: null,

@@ -507,4 +507,31 @@ export const migrations: Migration[] = [
       CREATE INDEX sessions_task_status ON sessions (task_id, status);
     `,
   },
+  {
+    id: 27,
+    name: 'usage_quota_history',
+    sql: `
+      CREATE TABLE usage_quota_samples (
+        id INTEGER PRIMARY KEY,
+        sampled_at TEXT NOT NULL,
+        day TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        window_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        model TEXT,
+        unit TEXT NOT NULL,
+        used REAL,
+        remaining REAL,
+        "limit" REAL,
+        percent_remaining REAL,
+        resets_at TEXT
+      );
+
+      CREATE INDEX usage_quota_samples_day
+        ON usage_quota_samples (day);
+
+      CREATE INDEX usage_quota_samples_window
+        ON usage_quota_samples (provider, window_id, sampled_at);
+    `,
+  },
 ];

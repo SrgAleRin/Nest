@@ -39,6 +39,10 @@ class FakePty implements PtyProcess {
   emit(data: string): void {
     for (const listener of this.dataListeners) listener(data);
   }
+
+  emitExit(exitCode: number): void {
+    for (const listener of this.exitListeners) listener({ exitCode });
+  }
 }
 
 interface Fixture {
@@ -430,9 +434,131 @@ describe('turn-based session status', () => {
     });
     expect(status(fixture, id)).toBe('idle');
   });
+
+  it('settles a ready session to idle after the user acknowledges it', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id } = await startReady(fixture);
+    expect(status(fixture, id)).toBe('ready');
+
+    const before = fixture.sessions.get(id);
+    const eventsBefore = fixture.events.length;
+    const attentionBefore = attentionCount(fixture);
+
+    fixture.sessions.acknowledgeReady(id);
+
+    const after = fixture.sessions.get(id);
+    expect(after.status).toBe('idle');
+    expect(after.updatedAt).toBe(before.updatedAt);
+    expect(fixture.events.slice(eventsBefore)).toEqual([
+      { type: 'session:status', session: after },
+    ]);
+    expect(attentionCount(fixture)).toBe(attentionBefore);
+  });
+
+  it('treats a repeated acknowledgement as a harmless no-op', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id } = await startReady(fixture);
+
+    fixture.sessions.acknowledgeReady(id);
+    expect(status(fixture, id)).toBe('idle');
+    const eventsAfterFirst = fixture.events.length;
+
+    fixture.sessions.acknowledgeReady(id);
+    expect(status(fixture, id)).toBe('idle');
+    expect(fixture.events).toHaveLength(eventsAfterFirst);
+  });
+
+  it('does not alter running, idle, needs_input or exited sessions', async () => {
+    const running = createFixture({ readyMinTurnMs: 80 });
+    const run = await startIdle(running);
+    running.sessions.write(run.id, 'go\r');
+    expect(status(running, run.id)).toBe('running');
+    running.sessions.acknowledgeReady(run.id);
+    expect(status(running, run.id)).toBe('running');
+
+    const idle = createFixture({ readyMinTurnMs: 80 });
+    const settled = await startIdle(idle);
+    expect(status(idle, settled.id)).toBe('idle');
+    idle.sessions.acknowledgeReady(settled.id);
+    expect(status(idle, settled.id)).toBe('idle');
+
+    const waiting = createFixture({ readyMinTurnMs: 80 });
+    const prompt = await startIdle(waiting);
+    waiting.sessions.handleHookEvent({
+      sessionId: prompt.id,
+      harnessId: 'copilot',
+      kind: 'attention',
+      rawEvent: 'permissionRequest',
+    });
+    expect(status(waiting, prompt.id)).toBe('needs_input');
+    const attentionBefore = attentionCount(waiting);
+    waiting.sessions.acknowledgeReady(prompt.id);
+    expect(status(waiting, prompt.id)).toBe('needs_input');
+    expect(attentionCount(waiting)).toBe(attentionBefore);
+
+    const ended = createFixture({ readyMinTurnMs: 80 });
+    const exited = await startReady(ended);
+    exited.pty.emitExit(0);
+    expect(status(ended, exited.id)).toBe('exited');
+    ended.sessions.acknowledgeReady(exited.id);
+    expect(status(ended, exited.id)).toBe('exited');
+  });
+
+  it('ignores acknowledgement for a missing or stopping session', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    expect(() => fixture.sessions.acknowledgeReady('missing-session')).not.toThrow();
+    expect(fixture.events).toHaveLength(0);
+
+    const { id } = await startReady(fixture);
+    fixture.sessions.stop(id);
+    fixture.sessions.acknowledgeReady(id);
+    expect(status(fixture, id)).toBe('ready');
+  });
+
+  it('lets a new turn that starts before acknowledgement win', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id } = await startReady(fixture);
+
+    fixture.sessions.write(id, 'more\r');
+    expect(status(fixture, id)).toBe('running');
+
+    fixture.sessions.acknowledgeReady(id);
+    expect(status(fixture, id)).toBe('running');
+  });
+
+  it('stays idle on a repeated completed report after acknowledgement until a new turn completes', async () => {
+    const fixture = createFixture({ readyMinTurnMs: 80 });
+    const { id } = await startReady(fixture);
+
+    fixture.sessions.acknowledgeReady(id);
+    expect(status(fixture, id)).toBe('idle');
+    const attentionBefore = attentionCount(fixture);
+
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'ready',
+      rawEvent: 'agentStop',
+    });
+    expect(status(fixture, id)).toBe('idle');
+    expect(attentionCount(fixture)).toBe(attentionBefore);
+
+    fixture.sessions.write(id, 'again\r');
+    await sleep(120);
+    fixture.sessions.handleHookEvent({
+      sessionId: id,
+      harnessId: 'copilot',
+      kind: 'ready',
+      rawEvent: 'agentStop',
+    });
+    expect(status(fixture, id)).toBe('ready');
+  });
 });
 
 const status = (fixture: Fixture, id: string): string => fixture.sessions.get(id).status;
+
+const attentionCount = (fixture: Fixture): number =>
+  fixture.events.filter((event) => event.type === 'session:attention').length;
 
 async function startIdle(fixture: Fixture): Promise<{ id: string; pty: FakePty }> {
   const session = await fixture.sessions.start({
@@ -441,4 +567,17 @@ async function startIdle(fixture: Fixture): Promise<{ id: string; pty: FakePty }
   });
   await waitFor(() => status(fixture, session.id) === 'idle');
   return { id: session.id, pty: fixture.ptys[0]! };
+}
+
+async function startReady(fixture: Fixture): Promise<{ id: string; pty: FakePty }> {
+  const started = await startIdle(fixture);
+  fixture.sessions.write(started.id, 'go\r');
+  await sleep(120);
+  fixture.sessions.handleHookEvent({
+    sessionId: started.id,
+    harnessId: 'copilot',
+    kind: 'ready',
+    rawEvent: 'agentStop',
+  });
+  return started;
 }
