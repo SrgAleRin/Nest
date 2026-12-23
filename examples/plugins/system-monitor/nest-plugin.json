@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "system-monitor",
   "name": "System Monitor",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Monitors CPU, RAM, disk throughput and the machine's busiest processes with live meters, history sparklines, a sortable process table, a Nest usage section and a status bar summary.",
   "execution": "sandbox",
   "pluginApi": 1,

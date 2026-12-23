@@ -10,11 +10,12 @@ It adds a `Resources` panel in the right column and a status bar item that reads
 
 ## What it shows
 
-The panel opens as a row of collapsible sections. Every detail (meters,
-Electron processes, a tab's processes, the background list, the machine table)
-is closed until you open it, so the first paint stays small.
+The panel opens as a row of collapsible sections. The machine load and the
+groups are open, so the first paint shows the CPU, memory and disk readings and
+the projects at once; every detail (Electron processes, a tab's processes, the
+background list, the machine table) is closed until you open it.
 
-- **Machine** (collapsed by default) — overall CPU load and memory use as
+- **Machine** (open) — overall CPU load and memory use as
   meters, their 30-sample history sparklines, disk free vs. total, disk **read**
   and **write** throughput in bytes per second and a read history sparkline.
   The CPU model, logical core count and machine uptime sit in the panel header.
@@ -119,8 +120,10 @@ falls back to the header and one caption, so the host never rejects the panel.
 ## Manifest
 
 `nest-plugin.json` declares `manifestVersion: 2`, `execution: "sandbox"`,
-`pluginApi: 1`, version `0.4.0` and `engines.nest: ">=0.38.0"` (there is no
-fallback to the flat tree of 0.3.0). Its capabilities are the whole permission
+`pluginApi: 1`, version `0.4.1` and `engines.nest: ">=0.38.0"` (there is no
+fallback to the flat tree of 0.3.0). `0.4.1` keeps the grouped tree of `0.4.0`
+and opens the `Machine` section by default again, so the CPU, memory and disk
+readings are on screen without a click. Its capabilities are the whole permission
 surface:
 
 - `system:metrics` — read CPU, memory, disk space and the app's process metrics.

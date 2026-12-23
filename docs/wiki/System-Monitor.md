@@ -25,9 +25,9 @@ A copy installed from an earlier version asks again: grouping by project, task a
 
 ## The Resources panel
 
-The panel is a row of collapsible sections. The groups are open, while every detail — the meters, the Electron processes, a tab's processes, the background list, the machine table — starts collapsed. A section header is a button: clicking it expands or collapses the section on demand (the open state lives in the plugin, so it survives the next refresh).
+The panel is a row of collapsible sections. The machine load and the groups are open, so the CPU, memory and disk readings and the projects show at once, while every detail — the Electron processes, a tab's processes, the background list, the machine table — starts collapsed. A section header is a button: clicking it expands or collapses the section on demand (the open state lives in the plugin, so it survives the next refresh).
 
-- **Machine** (collapsed by default) — overall CPU and memory use as meters with 30-sample history sparklines, disk free vs. total for the volume Nest reports, and **read** / **write** throughput in bytes per second with a read history sparkline. The CPU model, logical core count and machine uptime sit in the panel header.
+- **Machine** (open by default) — overall CPU and memory use as meters with 30-sample history sparklines, disk free vs. total for the volume Nest reports, and **read** / **write** throughput in bytes per second with a read history sparkline. The CPU model, logical core count and machine uptime sit in the panel header.
 - **Nest app** — the app's total working set, process count and combined CPU in the section header. Its `Electron processes` child section lists the main, renderer, GPU and utility processes with `PID`, `CPU` and `RAM`, the busiest first.
 - **Projects** — one section per project, one per task (`<project> / <task>`) and one per live tab (`<harness> · <tab>`). Each header carries its totals — memory, process count, CPU and disk rate. Inside a tab, the `Processes of the tab` section shows the process chain (`cmd → node → codex`) and one table of that tab's processes with the same columns as the machine table.
 - **Nest background** (collapsed by default) — the descendants of Nest that belong to no session: git, helpers, conhost, as one table with a totals line.
@@ -79,9 +79,9 @@ Next: [Privacy and data](./Privacy-and-data.md).
 
 ### Панель Resources
 
-Панель — ряд сворачиваемых секций. Группы раскрыты, а каждая деталь — шкалы, процессы Electron, процессы вкладки, фоновый список, таблица машины — по умолчанию свёрнута. Заголовок секции — кнопка: клик раскрывает или сворачивает секцию по требованию (состояние раскрытия хранит плагин, поэтому оно переживает следующий отсчёт).
+Панель — ряд сворачиваемых секций. Нагрузка машины и группы раскрыты, поэтому шкалы CPU, памяти и диска и проекты видны сразу, а каждая деталь — процессы Electron, процессы вкладки, фоновый список, таблица машины — по умолчанию свёрнута. Заголовок секции — кнопка: клик раскрывает или сворачивает секцию по требованию (состояние раскрытия хранит плагин, поэтому оно переживает следующий отсчёт).
 
-- **Machine** (по умолчанию свёрнута) — общая загрузка CPU и памяти шкалами со спарклайнами истории на 30 отсчётов, свободно против всего для тома, который сообщает Nest, и **read** / **write** в байтах в секунду со спарклайном истории чтения. Модель процессора, число логических ядер и аптайм машины — в заголовке панели.
+- **Machine** (по умолчанию раскрыта) — общая загрузка CPU и памяти шкалами со спарклайнами истории на 30 отсчётов, свободно против всего для тома, который сообщает Nest, и **read** / **write** в байтах в секунду со спарклайном истории чтения. Модель процессора, число логических ядер и аптайм машины — в заголовке панели.
 - **Nest app** — общий рабочий набор приложения, число его процессов и суммарный CPU в заголовке секции. Дочерняя секция `Electron processes` перечисляет процессы main, рендереров, GPU и утилит с `PID`, `CPU` и `RAM`, самые занятые сверху.
 - **Projects** — по секции на проект, на таску (`<project> / <task>`) и на живую вкладку (`<harness> · <tab>`). В заголовке каждой — её итоги: память, число процессов, CPU и скорость диска. Внутри вкладки секция `Processes of the tab` показывает цепочку процессов (`cmd → node → codex`) и одну таблицу процессов этой вкладки с теми же колонками, что и у таблицы машины.
 - **Nest background** (по умолчанию свёрнута) — потомки Nest, не попавшие ни в одну сессию: git, хелперы, conhost, — одной таблицей с итоговой строкой.

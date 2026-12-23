@@ -554,7 +554,8 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(panel).toBeVisible();
     await expect(panel).toContainText('System Resources');
 
-    // Section headers: the groups are open, every detail starts collapsed.
+    // Section headers: the machine load and the groups are open, every detail
+    // starts collapsed.
     const machineHead = panel.locator('[data-testid="plugin-section-machine"]');
     const nestAppHead = panel.locator('[data-testid="plugin-section-nest-app"]');
     const projectsHead = panel.locator('[data-testid="plugin-section-projects"]');
@@ -565,7 +566,7 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(projectsHead).toContainText('Projects');
     await expect(backgroundHead).toContainText('Nest background');
     await expect(machineProcessesHead).toContainText('Machine processes');
-    await expect(machineHead).toHaveAttribute('aria-expanded', 'false');
+    await expect(machineHead).toHaveAttribute('aria-expanded', 'true');
     await expect(backgroundHead).toHaveAttribute('aria-expanded', 'false');
     await expect(machineProcessesHead).toHaveAttribute('aria-expanded', 'false');
     await expect(nestAppHead).toHaveAttribute('aria-expanded', 'true');
@@ -583,9 +584,8 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     const tabHead = panel.locator('[data-testid^="plugin-section-tab."]').first();
     await expect(tabHead).toContainText('Fake harness ·');
 
-    // Expanding a header reveals the meters and their history sparklines.
-    await machineHead.click();
-    await expect(machineHead).toHaveAttribute('aria-expanded', 'true');
+    // The machine load is what the panel is for: the meters, their history
+    // sparklines and the disk readings are on screen without a click.
     await expect(panel.locator('.plugin-meter')).toHaveCount(2);
     await expect(panel.locator('.plugin-meter-track[role="progressbar"]')).toHaveCount(2);
     await expect(
@@ -595,6 +595,14 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
       panel.locator('.plugin-sparkline-label').filter({ hasText: 'Memory history' }),
     ).toHaveCount(1);
     await expect(indicator(page, 'Disk read')).toBeVisible({ timeout: 60_000 });
+
+    // The header still folds it, and a folded section sends no children at all.
+    await machineHead.click();
+    await expect(machineHead).toHaveAttribute('aria-expanded', 'false');
+    await expect(panel.locator('.plugin-meter')).toHaveCount(0);
+    await machineHead.click();
+    await expect(machineHead).toHaveAttribute('aria-expanded', 'true');
+    await expect(panel.locator('.plugin-meter')).toHaveCount(2);
 
     // A section header with a command is a button: the plugin keeps the open
     // state and answers the click with a new tree, both ways.
@@ -669,6 +677,7 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(backgroundHead).toHaveCount(0);
     await expect(panel.locator('.plugin-table')).toHaveCount(0);
     await expect(machineHead).toBeVisible();
+    await expect(panel.locator('.plugin-meter')).toHaveCount(2);
 
     // Disabling tears down the panel and the status bar item at once.
     await openSettingsTab(page, 'Extensions');

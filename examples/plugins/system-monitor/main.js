@@ -702,12 +702,14 @@ function diskIoNodes() {
 /** ------------------------ sections and their contents -------------------- */
 
 /**
- * The open state of a section the user has not touched: groups are open so the
- * projects and their tasks show at once, every detail (meters, Electron
+ * The open state of a section the user has not touched. The machine load is the
+ * first thing the panel is for, so `Machine` opens with its CPU and memory
+ * meters, their history sparklines and the disk readings; the groups are open
+ * too, so the projects and their tasks show at once. Every detail (Electron
  * processes, tab processes, background, machine table) is on demand.
  */
 function sectionDefaultOpen(sectionId) {
-  if (sectionId === 'nest-app' || sectionId === 'projects') return true;
+  if (sectionId === 'machine' || sectionId === 'nest-app' || sectionId === 'projects') return true;
   if (sectionId.indexOf('project.') === 0) return true;
   if (sectionId.indexOf('task.') === 0) return true;
   return false;
