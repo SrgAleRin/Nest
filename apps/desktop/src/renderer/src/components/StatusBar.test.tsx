@@ -92,7 +92,8 @@ function click(props: Record<string, unknown>): (() => void) | null {
 /**
  * Runs the function components of a tree so their markup can be searched too:
  * the popover card is a component, not an element, and its buttons only exist
- * after it is called.
+ * after it is called. A `React.memo` component wraps its render function in an
+ * object, so that object is unwrapped the same way.
  */
 function expand(node: unknown): unknown {
   if (node === null || typeof node !== 'object') return node;
@@ -101,6 +102,10 @@ function expand(node: unknown): unknown {
   const props: Record<string, unknown> = { ...(element.props ?? {}) };
   if (typeof element.type === 'function') {
     return expand((element.type as (input: Record<string, unknown>) => unknown)(props));
+  }
+  const memo = element.type as { $$typeof?: unknown; type?: unknown } | null;
+  if (typeof memo?.$$typeof === 'symbol' && typeof memo.type === 'function') {
+    return expand((memo.type as (input: Record<string, unknown>) => unknown)(props));
   }
   if ('children' in props) props.children = expand(props.children);
   return { ...element, props };

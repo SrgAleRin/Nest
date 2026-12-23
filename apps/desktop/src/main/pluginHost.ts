@@ -5,6 +5,7 @@ import { app, BrowserWindow, ipcMain, session, type IpcMainEvent } from 'electro
 import {
   PLUGIN_MAX_MESSAGE_BYTES,
   PluginHostToMainMessageSchema,
+  PluginWorkspaceSessionsSchema,
   newId,
   type ExtensionRecord,
   type PluginCommandArgs,
@@ -17,13 +18,20 @@ import {
   type PluginSystemMetrics,
   type PluginSystemProcessMetric,
   type PluginSystemProcesses,
+  type PluginWorkspaceSession,
+  type PluginWorkspaceSessions,
+  type Project,
   type SandboxExtensionManifest,
+  type Session,
+  type Task,
 } from '@nest/shared';
 import {
   NestError,
   SystemMetricsSampler,
   SystemProcessSampler,
+  attributeProcesses,
   recordStartupSpawn,
+  type AttributionRoot,
   type Core,
   type SystemMetricsBaseSample,
   type SystemProcessesSample,
@@ -484,6 +492,15 @@ function errorMessage(error: unknown): string {
 }
 
 /**
+ * Cheap structural equality of a stored panel or status bar state: a plugin
+ * that polls re-sends the same payload, and nothing should be published for it.
+ */
+function samePluginState<T>(previous: T | undefined, next: T): boolean {
+  if (previous === undefined) return false;
+  return JSON.stringify(previous) === JSON.stringify(next);
+}
+
+/**
  * Structural mirror of Electron's `ProcessMetric`, so the metric conversion is
  * unit-testable without an Electron process. Electron reports `workingSetSize`
  * and `privateBytes` in kilobytes, while the plugin contract uses bytes.
@@ -628,6 +645,15 @@ export class PluginRuntimeManager {
   private metricsInFlight: Promise<PluginSystemMetrics> | null = null;
   private processesCache: { at: number; value: PluginSystemProcesses } | null = null;
   private processesInFlight: Promise<PluginSystemProcesses> | null = null;
+  /**
+   * `workspace:sessions` labels, keyed by id: a poller asks every tick, and
+   * the rows a session belongs to only change when a task, project or session
+   * does. `invalidateWorkspaceLabels()` clears them on those events.
+   */
+  private readonly labelSessions = new Map<string, Session>();
+  private readonly labelTasks = new Map<string, Task>();
+  private readonly labelProjects = new Map<string, Project>();
+  private readonly labelHarnesses = new Map<string, string>();
 
   constructor(options: PluginRuntimeManagerOptions) {
     this.core = options.core;
@@ -653,6 +679,14 @@ export class PluginRuntimeManager {
 
   isSafeMode(): boolean {
     return this.safeMode;
+  }
+
+  /** Drops the cached `workspace:sessions` labels; the next request re-reads them. */
+  invalidateWorkspaceLabels(): void {
+    this.labelSessions.clear();
+    this.labelTasks.clear();
+    this.labelProjects.clear();
+    this.labelHarnesses.clear();
   }
 
   /** What the renderer draws: declared contributions merged with runtime state. */
@@ -715,6 +749,9 @@ export class PluginRuntimeManager {
    * is gone or replaced, starts what became runnable, then publishes the slots.
    */
   async sync(): Promise<void> {
+    // A sync follows an extension change, which is also when the sessions a
+    // plugin could label may have moved to different rows.
+    this.invalidateWorkspaceLabels();
     if (this.safeMode) {
       this.stopAll();
       this.emitSnapshot();
@@ -1010,7 +1047,7 @@ export class PluginRuntimeManager {
           (candidate) => candidate.id === message.panelId,
         );
         if (!panel) return;
-        slot.panels.set(panel.id, {
+        const state: PluginPanelState = {
           extensionId: slot.extension.id,
           panelId: panel.id,
           fullId: `${slot.extension.id}/${panel.id}`,
@@ -1019,7 +1056,11 @@ export class PluginRuntimeManager {
           nodes: message.nodes,
           loading: false,
           error: null,
-        });
+        };
+        // A plugin that re-sends the tree it already published must not make
+        // every window redraw it.
+        if (samePluginState(slot.panels.get(panel.id), state)) return;
+        slot.panels.set(panel.id, state);
         this.emitSnapshot();
         return;
       }
@@ -1054,6 +1095,8 @@ export class PluginRuntimeManager {
         if (message.command !== undefined) state.command = message.command;
         if (message.tone !== undefined) state.tone = message.tone;
         if (message.panel !== undefined) state.panel = message.panel;
+        // The same text again is not a change: a 2 s poll must not broadcast.
+        if (samePluginState(slot.statusBarItems.get(declared.id), state)) return;
         slot.statusBarItems.set(declared.id, state);
         this.emitSnapshot();
         return;
@@ -1061,7 +1104,8 @@ export class PluginRuntimeManager {
 
       case 'statusBar:clear': {
         if (!this.declaresStatusBarItem(slot, message.itemId)) return;
-        slot.statusBarItems.delete(message.itemId);
+        // Nothing stored means nothing to redraw.
+        if (!slot.statusBarItems.delete(message.itemId)) return;
         this.emitSnapshot();
         return;
       }
@@ -1156,6 +1200,27 @@ export class PluginRuntimeManager {
         try {
           const processes = await this.readSystemProcesses();
           this.respond(slot, message.requestId, processes);
+        } catch (error) {
+          this.respondError(slot, message.requestId, errorMessage(error));
+        }
+        return;
+      }
+
+      case 'workspace:sessions': {
+        if (!this.hasCapability(slot, 'workspace:read')) {
+          this.respondError(
+            slot,
+            message.requestId,
+            'Workspace sessions are not allowed for this plugin',
+          );
+          return;
+        }
+        try {
+          const sessions = await this.readWorkspaceSessions();
+          // A row that breaks the contract is refused instead of reaching the
+          // sandbox as a shape the plugin did not agree to handle.
+          const payload = PluginWorkspaceSessionsSchema.parse(sessions);
+          this.respond(slot, message.requestId, payload);
         } catch (error) {
           this.respondError(slot, message.requestId, errorMessage(error));
         }
@@ -1314,9 +1379,100 @@ export class PluginRuntimeManager {
   private hasCapability(
     slot: PluginHostSlot,
     kind:
-      'storage:own' | 'settings:own' | 'notifications:show' | 'system:metrics' | 'system:processes',
+      | 'storage:own'
+      | 'settings:own'
+      | 'notifications:show'
+      | 'system:metrics'
+      | 'system:processes'
+      | 'workspace:read',
   ): boolean {
     return slot.manifest.capabilities.some((capability) => capability.kind === kind);
+  }
+
+  /**
+   * Live sessions with their labels, plus the Nest descendants that belong to
+   * no session. Attribution reads the same coalesced process snapshot as
+   * `system:processes`, so asking for both in one tick costs one CIM query.
+   */
+  private async readWorkspaceSessions(): Promise<PluginWorkspaceSessions> {
+    const sessions: PluginWorkspaceSession[] = [];
+    const roots: AttributionRoot[] = [];
+    for (const entry of this.core.sessions.liveSessions()) {
+      if (entry.pid === null) continue;
+      let session: Session;
+      let task: Task;
+      let project: Project;
+      try {
+        session = this.labelledSession(entry.sessionId);
+        task = this.labelledTask(entry.taskId);
+        project = this.labelledProject(task.projectId);
+      } catch {
+        // The session, task or project row is gone: the tab is closing, so it
+        // has no label to show and no group to join.
+        continue;
+      }
+      sessions.push({
+        sessionId: entry.sessionId,
+        taskId: task.id,
+        projectId: project.id,
+        projectName: project.name,
+        taskTitle: task.title,
+        title: session.title,
+        harnessId: session.harnessId,
+        harnessLabel: this.labelledHarness(session.harnessId),
+        status: session.status,
+        rootPid: entry.pid,
+      });
+      roots.push({ sessionId: entry.sessionId, rootPid: entry.pid });
+    }
+
+    const processes = await this.readSystemProcesses();
+    const backgroundPids = processes.supported
+      ? attributeProcesses(processes.processes, roots, process.pid).background.map((row) => row.pid)
+      : [];
+    return { sessions, backgroundPids };
+  }
+
+  private labelledSession(sessionId: string): Session {
+    const cached = this.labelSessions.get(sessionId);
+    if (cached) return cached;
+    const session = this.core.sessions.get(sessionId);
+    this.labelSessions.set(sessionId, session);
+    return session;
+  }
+
+  private labelledTask(taskId: string): Task {
+    const cached = this.labelTasks.get(taskId);
+    if (cached) return cached;
+    const task = this.core.tasks.get(taskId);
+    this.labelTasks.set(taskId, task);
+    return task;
+  }
+
+  private labelledProject(projectId: string): Project {
+    const cached = this.labelProjects.get(projectId);
+    if (cached) return cached;
+    const project = this.core.projects.get(projectId);
+    this.labelProjects.set(projectId, project);
+    return project;
+  }
+
+  /**
+   * The harness label, or its id when the registry refuses it (disabled or not
+   * installed). The fallback is cached too: the lookup reads settings on every
+   * call, and the cache is cleared when the workspace changes.
+   */
+  private labelledHarness(harnessId: string): string {
+    const cached = this.labelHarnesses.get(harnessId);
+    if (cached !== undefined) return cached;
+    let label = harnessId;
+    try {
+      label = this.core.harnesses.get(harnessId).label;
+    } catch {
+      // Keep the id: it is still a stable label for the group.
+    }
+    this.labelHarnesses.set(harnessId, label);
+    return label;
   }
 
   /**

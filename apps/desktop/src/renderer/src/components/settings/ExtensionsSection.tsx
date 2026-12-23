@@ -17,6 +17,7 @@ const CAPABILITY_LABELS: Record<Exclude<PluginCapability['kind'], 'net:https'>, 
   'notifications:show': 'notifications',
   'system:metrics': 'system metrics',
   'system:processes': 'system processes',
+  'workspace:read': 'live sessions (task and tab names)',
 };
 
 /**

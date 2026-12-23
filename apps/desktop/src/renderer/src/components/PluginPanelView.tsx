@@ -1,13 +1,29 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import type {
   PluginCommandArgs,
   PluginPanelState,
+  PluginTone,
   PluginUiMeterNode,
   PluginUiNode,
+  PluginUiSectionNode,
   PluginUiSparklineNode,
   PluginUiTableNode,
 } from '@nest/shared';
 import { Button, EmptyState, Spinner } from '@nest/ui';
+
+/** The tones the panel styles know; anything else reads as neutral. */
+const PLUGIN_TONES: ReadonlySet<string> = new Set<PluginTone>([
+  'neutral',
+  'accent',
+  'success',
+  'warn',
+  'danger',
+]);
+
+/** `tone-<tone>`, falling back to `tone-neutral` for a tone we do not know. */
+function toneClass(tone: string | undefined): string {
+  return tone !== undefined && PLUGIN_TONES.has(tone) ? `tone-${tone}` : 'tone-neutral';
+}
 
 /**
  * A plugin panel, drawn from the declarative tree the sandbox host sends.
@@ -16,7 +32,7 @@ import { Button, EmptyState, Spinner } from '@nest/ui';
  * components, so a plugin can lay out text, numbers and buttons but can never
  * inject markup, styles or scripts into the window.
  */
-export function PluginPanelView({
+export const PluginPanelView = memo(function PluginPanelView({
   panel,
   onRunCommand,
   onVisibleChange,
@@ -61,16 +77,16 @@ export function PluginPanelView({
       )}
     </div>
   );
-}
+});
 
-/** One node of the tree; `stack` recurses into its children. */
-function PluginNode({
-  node,
-  onRunCommand,
-}: {
+/** Props of one node; compared shallowly so an unchanged table does not redraw. */
+interface PluginNodeProps {
   node: PluginUiNode;
   onRunCommand: (command: string, args?: PluginCommandArgs) => void;
-}) {
+}
+
+/** One node of the tree; `stack` and `section` recurse into their children. */
+const PluginNode = memo(function PluginNode({ node, onRunCommand }: PluginNodeProps) {
   switch (node.type) {
     case 'stack':
       return (
@@ -80,6 +96,8 @@ function PluginNode({
           ))}
         </div>
       );
+    case 'section':
+      return <PluginSection node={node} onRunCommand={onRunCommand} />;
     case 'text':
       return (
         <p
@@ -118,6 +136,59 @@ function PluginNode({
     default:
       return null;
   }
+}, samePluginNodeProps);
+
+/** `node` by reference and `onRunCommand` by reference: anything else redraws. */
+function samePluginNodeProps(previous: PluginNodeProps, next: PluginNodeProps): boolean {
+  return previous.node === next.node && previous.onRunCommand === next.onRunCommand;
+}
+
+/**
+ * One collapsible group of nodes. The host is stateless: a section with a
+ * `command` only sends it on a header click and the plugin answers with a new
+ * tree carrying the new `open`. A section without a command is a plain headed
+ * container whose children always show.
+ */
+function PluginSection({
+  node,
+  onRunCommand,
+}: {
+  node: PluginUiSectionNode;
+  onRunCommand: (command: string, args?: PluginCommandArgs) => void;
+}) {
+  const command = node.command;
+  const open = node.open === true;
+  const head = (
+    <>
+      <span className="plugin-section-title">{node.title}</span>
+      {node.value !== undefined ? <span className="plugin-section-value">{node.value}</span> : null}
+    </>
+  );
+
+  return (
+    <div className={`plugin-section ${toneClass(node.tone)}`}>
+      {command === undefined ? (
+        <div className="plugin-section-head">{head}</div>
+      ) : (
+        <button
+          type="button"
+          className="plugin-section-head"
+          aria-expanded={open}
+          data-testid={`plugin-section-${node.id}`}
+          onClick={() => onRunCommand(command, node.args)}
+        >
+          {head}
+        </button>
+      )}
+      {command !== undefined && !open ? null : (
+        <div className="plugin-section-children">
+          {node.children.map((child, index) => (
+            <PluginNode key={`${child.type}:${index}`} node={child} onRunCommand={onRunCommand} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**

@@ -1,6 +1,7 @@
 import {
   Suspense,
   lazy,
+  memo,
   useCallback,
   useEffect,
   useRef,
@@ -103,6 +104,46 @@ export function pluginTabOf(panel: Pick<PluginPanelState, 'fullId'>): PluginRigh
 function pluginTabDomId(fullId: string): string {
   return `right-tab-plugin-${fullId.replace('/', '-')}`;
 }
+
+/** Shared empty list, so a column without plugin panels keeps one identity. */
+const NO_PLUGIN_PANELS: readonly PluginPanelState[] = [];
+
+interface PluginPanelBranchProps {
+  panels: readonly PluginPanelState[];
+  tab: RightTab;
+  onRunCommand?: (extensionId: string, command: string, args?: PluginCommandArgs) => void;
+  onVisibleChange?: (extensionId: string, panelId: string, visible: boolean) => void;
+}
+
+/**
+ * The plugin panel on screen. Memoized on the panel list and the two stable
+ * callbacks of the shell, so a snapshot that does not change the panels (a
+ * status bar reading, a command list) does not redraw the tree.
+ */
+const PluginPanelBranch = memo(function PluginPanelBranch({
+  panels,
+  tab,
+  onRunCommand,
+  onVisibleChange,
+}: PluginPanelBranchProps) {
+  const active = tab.startsWith('plugin:')
+    ? (panels.find((candidate) => pluginTabOf(candidate) === tab) ?? null)
+    : null;
+  if (!active) return null;
+
+  return (
+    <Suspense fallback={null}>
+      <PluginPanelView
+        key={active.fullId}
+        panel={active}
+        onRunCommand={(command, args) => onRunCommand?.(active.extensionId, command, args)}
+        onVisibleChange={(visible) =>
+          onVisibleChange?.(active.extensionId, active.panelId, visible)
+        }
+      />
+    </Suspense>
+  );
+});
 
 export interface RightPanelProps {
   client: NestClient;
@@ -265,7 +306,7 @@ export function RightPanel(props: RightPanelProps) {
 
   if (!props.open) return rail;
 
-  const pluginPanels = props.pluginPanels ?? [];
+  const pluginPanels = props.pluginPanels ?? NO_PLUGIN_PANELS;
   const pluginTab = tab.startsWith('plugin:');
   const activePlugin = pluginTab
     ? (pluginPanels.find((candidate) => pluginTabOf(candidate) === tab) ?? null)
@@ -501,24 +542,12 @@ export function RightPanel(props: RightPanelProps) {
           </Suspense>
         ) : null}
 
-        {activePlugin ? (
-          <Suspense fallback={null}>
-            <PluginPanelView
-              key={activePlugin.fullId}
-              panel={activePlugin}
-              onRunCommand={(command, args) =>
-                props.onRunPluginCommand?.(activePlugin.extensionId, command, args)
-              }
-              onVisibleChange={(visible) =>
-                props.onPluginPanelVisibility?.(
-                  activePlugin.extensionId,
-                  activePlugin.panelId,
-                  visible,
-                )
-              }
-            />
-          </Suspense>
-        ) : null}
+        <PluginPanelBranch
+          panels={pluginPanels}
+          tab={tab}
+          onRunCommand={props.onRunPluginCommand}
+          onVisibleChange={props.onPluginPanelVisibility}
+        />
       </div>
     </aside>
   );

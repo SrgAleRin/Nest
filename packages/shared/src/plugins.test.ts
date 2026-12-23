@@ -21,6 +21,7 @@ import {
   PluginSystemProcessesSchema,
   PluginUiNodeSchema,
   PluginUiTreeSchema,
+  PluginWorkspaceSessionsSchema,
   canonicalCapabilitiesJson,
   validatePluginUiTree,
   type PluginCapability,
@@ -344,6 +345,230 @@ describe('plugin ui nodes', () => {
       text: 'x'.repeat(4000),
     }));
     expect(validatePluginUiTree(nodes)).toContain('bytes');
+  });
+});
+
+describe('workspace:read capability', () => {
+  it('accepts the capability and rejects extra fields', () => {
+    expect(PluginCapabilitySchema.safeParse({ kind: 'workspace:read' }).success).toBe(true);
+    expect(PluginCapabilitySchema.safeParse({ kind: 'workspace:read', hosts: [] }).success).toBe(
+      false,
+    );
+    expect(PluginCapabilitySchema.safeParse({ kind: 'workspace:all' }).success).toBe(false);
+  });
+
+  it('shows up in canonicalCapabilitiesJson as its own capability', () => {
+    const capabilities: PluginCapability[] = [{ kind: 'workspace:read' }, { kind: 'storage:own' }];
+    const reordered: PluginCapability[] = [{ kind: 'storage:own' }, { kind: 'workspace:read' }];
+    expect(canonicalCapabilitiesJson(capabilities)).toBe(canonicalCapabilitiesJson(reordered));
+    expect(canonicalCapabilitiesJson(capabilities)).toBe(
+      '[{"kind":"storage:own"},{"kind":"workspace:read"}]',
+    );
+    expect(canonicalCapabilitiesJson(capabilities)).not.toBe(
+      canonicalCapabilitiesJson([{ kind: 'storage:own' }, { kind: 'system:processes' }]),
+    );
+  });
+});
+
+describe('workspace:sessions host message', () => {
+  it('accepts a request with an id and rejects a missing or oversized one', () => {
+    expect(
+      PluginHostToMainMessageSchema.safeParse({ type: 'workspace:sessions', requestId: 'r1' })
+        .success,
+    ).toBe(true);
+    expect(PluginHostToMainMessageSchema.safeParse({ type: 'workspace:sessions' }).success).toBe(
+      false,
+    );
+    expect(
+      PluginHostToMainMessageSchema.safeParse({ type: 'workspace:sessions', requestId: '' })
+        .success,
+    ).toBe(false);
+    expect(
+      PluginHostToMainMessageSchema.safeParse({
+        type: 'workspace:sessions',
+        requestId: 'r'.repeat(101),
+      }).success,
+    ).toBe(false);
+    expect(
+      PluginHostToMainMessageSchema.safeParse({
+        type: 'workspace:sessions',
+        requestId: 'r1',
+        extra: 1,
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('plugin workspace sessions payload', () => {
+  const session = {
+    sessionId: 'session-1',
+    taskId: 'task-1',
+    projectId: 'project-1',
+    projectName: 'MyProject',
+    taskTitle: 'Fix login',
+    title: 'codex',
+    harnessId: 'codex',
+    harnessLabel: 'Codex',
+    status: 'running',
+    rootPid: 4242,
+  };
+  const payload = {
+    sessions: [session],
+    backgroundPids: [4240, 4241],
+  };
+
+  it('parses a complete payload and an empty one', () => {
+    const parsed = PluginWorkspaceSessionsSchema.parse(payload);
+    expect(parsed.sessions[0]?.projectName).toBe('MyProject');
+    expect(parsed.backgroundPids).toEqual([4240, 4241]);
+    expect(
+      PluginWorkspaceSessionsSchema.safeParse({ sessions: [], backgroundPids: [] }).success,
+    ).toBe(true);
+  });
+
+  it('rejects unknown keys, negative pids and over-long arrays', () => {
+    for (const value of [
+      { ...payload, extra: true },
+      { ...payload, sessions: [{ ...session, commandLine: 'codex --full-auto' }] },
+      { ...payload, sessions: [{ ...session, rootPid: -1 }] },
+      { ...payload, sessions: [{ ...session, title: '' }] },
+      { ...payload, backgroundPids: [-1] },
+      { ...payload, backgroundPids: [1.5] },
+      {
+        ...payload,
+        sessions: Array.from({ length: 501 }, (_unused, index) => ({
+          ...session,
+          sessionId: `session-${index}`,
+        })),
+      },
+      {
+        ...payload,
+        backgroundPids: Array.from({ length: 5001 }, (_unused, index) => index),
+      },
+    ]) {
+      expect(PluginWorkspaceSessionsSchema.safeParse(value).success).toBe(false);
+    }
+  });
+});
+
+describe('plugin ui section node', () => {
+  it('accepts a section with and without optional fields', () => {
+    const nodes: PluginUiNode[] = [
+      {
+        type: 'section',
+        id: 'project.one',
+        title: 'MyProject / fix-login',
+        value: '2.1 GB · 58 proc',
+        tone: 'neutral',
+        open: true,
+        command: 'system-monitor.toggle-section',
+        args: { section: 'project.one' },
+        children: [
+          { type: 'text', text: 'codex · Fix login' },
+          {
+            type: 'section',
+            id: 'project.one.tab',
+            title: 'codex',
+            open: false,
+            children: [{ type: 'divider' }],
+          },
+        ],
+      },
+      { type: 'section', id: 'nest.background', title: 'Nest background', children: [] },
+    ];
+    for (const node of nodes) {
+      expect(PluginUiNodeSchema.safeParse(node).success).toBe(true);
+    }
+    expect(validatePluginUiTree(nodes)).toBeNull();
+    expect(PluginUiTreeSchema.safeParse(nodes).success).toBe(true);
+  });
+
+  it('rejects unknown keys and malformed sections', () => {
+    const base = {
+      type: 'section',
+      id: 'project.one',
+      title: 'MyProject',
+      children: [{ type: 'divider' }],
+    };
+    for (const value of [
+      { ...base, html: '<b>x</b>' },
+      { ...base, id: 'a/b' },
+      { ...base, title: '' },
+      { ...base, title: 'x'.repeat(121) },
+      { ...base, value: 'x'.repeat(161) },
+      { ...base, tone: 'primary' },
+      { ...base, open: 'yes' },
+      { ...base, command: 'a/b' },
+      { ...base, args: { section: { nested: true } } },
+      { ...base, children: undefined },
+      { type: 'section', id: 'project.one', title: 'MyProject' },
+    ]) {
+      expect(PluginUiNodeSchema.safeParse(value).success).toBe(false);
+    }
+  });
+
+  it('counts section children towards the node limit', () => {
+    const children: PluginUiNode[] = Array.from({ length: PLUGIN_MAX_UI_NODES - 1 }, () => ({
+      type: 'divider',
+    }));
+    const full: PluginUiNode[] = [
+      { type: 'section', id: 'nest.background', title: 'Nest background', children },
+    ];
+    expect(validatePluginUiTree(full)).toBeNull();
+    expect(
+      validatePluginUiTree([
+        {
+          type: 'section',
+          id: 'nest.background',
+          title: 'Nest background',
+          children: [...children, { type: 'divider' }],
+        },
+      ]),
+    ).toContain('nodes');
+  });
+
+  it('counts a nested section as one more level of depth', () => {
+    const nest = (depth: number): PluginUiNode =>
+      depth <= 1
+        ? { type: 'text', text: 'leaf' }
+        : {
+            type: 'section',
+            id: 'nest.background',
+            title: 'Nest background',
+            children: [nest(depth - 1)],
+          };
+
+    expect(validatePluginUiTree([nest(PLUGIN_MAX_UI_DEPTH)])).toBeNull();
+    expect(validatePluginUiTree([nest(PLUGIN_MAX_UI_DEPTH + 1)])).toContain('levels deep');
+    expect(PluginUiTreeSchema.safeParse([nest(PLUGIN_MAX_UI_DEPTH + 1)]).success).toBe(false);
+    // A section inside a stack, and a stack inside a section, both nest.
+    expect(
+      validatePluginUiTree([
+        {
+          type: 'stack',
+          children: [
+            {
+              type: 'section',
+              id: 'nest.background',
+              title: 'Nest background',
+              children: [nest(PLUGIN_MAX_UI_DEPTH - 2)],
+            },
+          ],
+        },
+      ]),
+    ).toBeNull();
+  });
+
+  it('rejects a section holding more than 100 direct children', () => {
+    const children: PluginUiNode[] = Array.from({ length: 101 }, () => ({ type: 'divider' }));
+    expect(
+      PluginUiNodeSchema.safeParse({
+        type: 'section',
+        id: 'nest.background',
+        title: 'Nest background',
+        children,
+      }).success,
+    ).toBe(false);
   });
 });
 

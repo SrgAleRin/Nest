@@ -54,6 +54,13 @@ import { applyOperationProgress, settleOperation } from './state/taskOperations'
 import { createTaskVersionStore } from './state/gitVersions';
 import { upsertSession } from './state/sessions';
 import { sessionSending, useSendingSessionIds } from './state/sessionSending';
+import {
+  pluginSnapshot,
+  usePluginCommands,
+  usePluginPanels,
+  usePluginSafeMode,
+  usePluginStatusBarItems,
+} from './state/pluginSnapshot';
 import { emitSessionReset, eventSessionData } from './state/terminalBus';
 import { sessionAttentionEffect, sessionEndEffect } from './notifications';
 import {
@@ -189,8 +196,6 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     extensions,
     activeExtensionThemes,
     refreshExtensions,
-    pluginSnapshot,
-    setPluginSnapshot,
     refreshPlugins,
     selectedTaskId,
     setSelectedTaskId,
@@ -205,6 +210,13 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     refreshAll,
     refreshHarnesses,
   } = useAppBootstrap(client, notify);
+
+  // The plugin slots are read per slice from their own store: a status bar tick
+  // that leaves the panels alone does not re-render their readers.
+  const pluginPanels = usePluginPanels();
+  const pluginStatusBarItems = usePluginStatusBarItems();
+  const pluginCommands = usePluginCommands();
+  const pluginSafeMode = usePluginSafeMode();
 
   // One base check per project for the sidebar header dot: read on start and
   // whenever a project base or a main checkout branch changes. The active
@@ -492,13 +504,30 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     [client],
   );
 
+  /**
+   * Stable callbacks for the plugin status bar items: they are memoized, and an
+   * inline arrow per render would defeat that on every shell re-render.
+   */
+  const runPluginStatusCommand = useCallback(
+    (extensionId: string, command: string) => void runPluginCommand(extensionId, command),
+    [runPluginCommand],
+  );
+  /** A status item that names a panel opens it in the right split by tab id. */
+  const openPluginPanel = useCallback(
+    (extensionId: string, panelId: string) => {
+      setRightTab(pluginTabOf({ fullId: `${extensionId}/${panelId}` }));
+      rightLayout.openPanel();
+    },
+    [setRightTab, rightLayout.openPanel],
+  );
+
   // A plugin that is disabled or removed takes its tab with it: the column
   // falls back to Source Control instead of keeping a tab nothing draws.
   useEffect(() => {
     if (!rightTab.startsWith('plugin:')) return;
-    if (pluginSnapshot.panels.some((panel) => pluginTabOf(panel) === rightTab)) return;
+    if (pluginPanels.some((panel) => pluginTabOf(panel) === rightTab)) return;
     setRightTab('source-control');
-  }, [pluginSnapshot.panels, rightTab, setRightTab]);
+  }, [pluginPanels, rightTab, setRightTab]);
 
   /**
    * Opens a center tool. A wide column keeps its width and its tab; in a narrow
@@ -761,7 +790,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     openBranchDiff,
     openGraph,
     inspectBranch,
-    pluginCommands: pluginSnapshot.commands,
+    pluginCommands,
     onRunPluginCommand: (extensionId, command) => void runPluginCommand(extensionId, command),
   });
 
@@ -912,8 +941,10 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           return;
         case 'plugins:updated':
           // The plugin host re-sends its whole slot state: panels, status bar
-          // items and commands always come from one consistent snapshot.
-          setPluginSnapshot(event.snapshot);
+          // items and commands always come from one consistent snapshot. The
+          // slices live in a store of their own, so only the readers of a slice
+          // that actually changed identity re-render.
+          pluginSnapshot.set(event.snapshot);
           return;
         default:
           return;
@@ -930,7 +961,6 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     sessionStatusRef,
     setActivateSessionId,
     setOperations,
-    setPluginSnapshot,
     setProjects,
     setSessionState,
     setTasks,
@@ -1327,7 +1357,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onSelectSession={selectSessionTab}
           onStartSession={(harnessId) => void startSession(harnessId)}
           onActivateSurface={activateCenterSurface}
-          pluginPanels={pluginSnapshot.panels}
+          pluginPanels={pluginPanels}
           onRunPluginCommand={runPluginCommand}
           onPluginPanelVisibility={reportPluginPanelVisibility}
         />
@@ -1339,7 +1369,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         sessions={selectedSessions}
         info={info}
         updateStatus={updateStatus}
-        pluginItems={pluginSnapshot.statusBarItems}
+        pluginItems={pluginStatusBarItems}
         usage={usage}
         usageLoading={usageLoading}
         onRefreshUsage={refreshUsage}
@@ -1358,13 +1388,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
         }}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenUsageStats={() => setUsageStatsOpen(true)}
-        onRunPluginCommand={(extensionId, command) => void runPluginCommand(extensionId, command)}
-        // A plugin status item that names a panel opens it in the right split,
-        // through the same tab id the panel list uses.
-        onOpenPluginPanel={(extensionId, panelId) => {
-          setRightTab(pluginTabOf({ fullId: `${extensionId}/${panelId}` }));
-          rightLayout.openPanel();
-        }}
+        onRunPluginCommand={runPluginStatusCommand}
+        onOpenPluginPanel={openPluginPanel}
       />
 
       {newTaskProject ? (
@@ -1394,7 +1419,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
             client={client}
             extensions={extensions}
             activeExtensionThemes={activeExtensionThemes}
-            safeMode={pluginSnapshot.safeMode}
+            safeMode={pluginSafeMode}
             onClose={() => setSettingsOpen(false)}
             onSaved={(nextSettings) => {
               setSettings(nextSettings);

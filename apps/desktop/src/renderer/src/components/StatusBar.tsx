@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type {
   AppInfo,
   PluginStatusBarItemState,
@@ -463,45 +463,14 @@ export function StatusBarView({
 
       {pluginItems.length > 0 ? (
         <div className="status-plugins">
-          {pluginItems.map((item) => {
-            const dot = (
-              <span
-                className={`status-plugin-dot tone-${item.tone ?? 'neutral'}`}
-                aria-hidden="true"
-              />
-            );
-            // A clickable item is one that names a command, a panel, or both;
-            // an item with neither is a reading, so it stays plain text.
-            const panel = item.panel;
-            const command = item.command;
-            if (panel === undefined && command === undefined) {
-              return (
-                <span
-                  key={item.fullId}
-                  className="status-plugin-item"
-                  title={item.tooltip ?? item.text}
-                >
-                  {dot}
-                  {item.text}
-                </span>
-              );
-            }
-            return (
-              <button
-                key={item.fullId}
-                type="button"
-                className="status-plugin-item"
-                title={item.tooltip ?? item.text}
-                onClick={() => {
-                  if (panel !== undefined) onOpenPluginPanel?.(item.extensionId, panel);
-                  if (command !== undefined) onRunPluginCommand(item.extensionId, command);
-                }}
-              >
-                {dot}
-                {item.text}
-              </button>
-            );
-          })}
+          {pluginItems.map((item) => (
+            <PluginStatusItem
+              key={item.fullId}
+              item={item}
+              onRunPluginCommand={onRunPluginCommand}
+              onOpenPluginPanel={onOpenPluginPanel}
+            />
+          ))}
         </div>
       ) : null}
 
@@ -561,6 +530,52 @@ export function StatusBarView({
     </footer>
   );
 }
+
+interface PluginStatusItemProps {
+  item: PluginStatusBarItemState;
+  onRunPluginCommand: (extensionId: string, command: string) => void;
+  onOpenPluginPanel?: (extensionId: string, panelId: string) => void;
+}
+
+/**
+ * One plugin item on the bar. Memoized on the item and the two stable callbacks
+ * of the shell, so a snapshot that leaves this reading alone does not redraw it.
+ */
+const PluginStatusItem = memo(function PluginStatusItem({
+  item,
+  onRunPluginCommand,
+  onOpenPluginPanel,
+}: PluginStatusItemProps) {
+  const dot = (
+    <span className={`status-plugin-dot tone-${item.tone ?? 'neutral'}`} aria-hidden="true" />
+  );
+  // A clickable item is one that names a command, a panel, or both; an item
+  // with neither is a reading, so it stays plain text.
+  const panel = item.panel;
+  const command = item.command;
+  if (panel === undefined && command === undefined) {
+    return (
+      <span className="status-plugin-item" title={item.tooltip ?? item.text}>
+        {dot}
+        {item.text}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="status-plugin-item"
+      title={item.tooltip ?? item.text}
+      onClick={() => {
+        if (panel !== undefined) onOpenPluginPanel?.(item.extensionId, panel);
+        if (command !== undefined) onRunPluginCommand(item.extensionId, command);
+      }}
+    >
+      {dot}
+      {item.text}
+    </button>
+  );
+});
 
 function sessionBreakdown(counts: ReturnType<typeof summarizeSessions>): string {
   const parts: string[] = [];
