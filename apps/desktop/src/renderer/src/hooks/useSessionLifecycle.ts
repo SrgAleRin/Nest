@@ -3,6 +3,7 @@ import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { isLiveSessionStatus } from '@nest/shared';
 import type { HarnessConversation, NestClient, Session, SessionStatus, Task } from '@nest/shared';
 import { unreadTotal } from '../notifications';
+import { READY_ACK_DELAY_MS, shouldAcknowledgeReady } from '../readyAcknowledgement';
 import { harnessHistoryCache } from '../state/harnessHistoryCache';
 import { sessionSending } from '../state/sessionSending';
 import type { CenterTabsStore } from '../state/centerTabs';
@@ -103,6 +104,14 @@ export function useSessionLifecycle({
   const lazyResumedRef = useRef<Set<string>>(new Set());
   viewingSessionIdRef.current = viewingSessionId;
 
+  const viewedSession =
+    viewingSessionId === null
+      ? null
+      : (sessions.find((session) => session.id === viewingSessionId) ?? null);
+  const viewedSessionStatus = viewedSession?.status ?? null;
+  const viewedSessionStatusRef = useRef<SessionStatus | null>(null);
+  viewedSessionStatusRef.current = viewedSessionStatus;
+
   const selectedSessions = useMemo(
     () => sessions.filter((session) => session.taskId === selectedTaskId),
     [sessions, selectedTaskId],
@@ -162,6 +171,49 @@ export function useSessionLifecycle({
       document.removeEventListener('visibilitychange', clearSelected);
     };
   }, [viewingSessionId]);
+
+  // A completed turn settles back to idle once the user has actually viewed
+  // it: the tab is selected, the terminal is visible, the window is focused
+  // and the document is not hidden for the whole delay. The status event from
+  // core is the source of truth, so a failed call is ignored.
+  useEffect(() => {
+    const sessionId = viewingSessionId;
+    if (!sessionId) return;
+    let timer: number | null = null;
+    const cancel = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const allowed = () =>
+      shouldAcknowledgeReady({
+        sessionId,
+        status: viewedSessionStatusRef.current ?? 'exited',
+        viewingSessionId: viewingSessionIdRef.current,
+        focused: document.hasFocus(),
+        visible: !document.hidden,
+      });
+    const arm = () => {
+      cancel();
+      if (!allowed()) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (!allowed()) return;
+        void client.invoke('sessions.acknowledgeReady', { sessionId }).catch(() => {});
+      }, READY_ACK_DELAY_MS);
+    };
+    arm();
+    window.addEventListener('focus', arm);
+    window.addEventListener('blur', cancel);
+    document.addEventListener('visibilitychange', arm);
+    return () => {
+      cancel();
+      window.removeEventListener('focus', arm);
+      window.removeEventListener('blur', cancel);
+      document.removeEventListener('visibilitychange', arm);
+    };
+  }, [client, viewedSessionStatus, viewingSessionId]);
 
   // A clicked notification brings the window forward and opens its session.
   useEffect(() => {

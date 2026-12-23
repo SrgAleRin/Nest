@@ -12,12 +12,24 @@ export type UsageStatus = z.infer<typeof UsageStatusSchema>;
 export const UsageToneSchema = z.enum(['ok', 'warn', 'critical', 'neutral']);
 export type UsageTone = z.infer<typeof UsageToneSchema>;
 
+/** Unit of a quota window counter. */
+export const UsageQuotaUnitSchema = z.enum([
+  'percent',
+  'requests',
+  'tokens',
+  'credits',
+  'currency',
+]);
+export type UsageQuotaUnit = z.infer<typeof UsageQuotaUnitSchema>;
+
 /** One quota window of a provider, e.g. the 5h window or the weekly budget. */
 export const UsageWindowSchema = z.object({
   /** Stable machine id: `primary`, `secondary`, `premium`, `chat`, `completions`, ... */
   id: z.string().min(1),
   /** Human label: `5h window`, `Weekly`, `Premium`, `Today`, ... */
   label: z.string().min(1),
+  /** Provider-reported model scope of this window, otherwise null. */
+  model: z.string().min(1).nullable(),
   /** Remaining percentage (0..100); null when unlimited or count-only. */
   percentRemaining: z.number().min(0).max(100).nullable(),
   /** Used count, tokens or credits when known. */
@@ -26,7 +38,7 @@ export const UsageWindowSchema = z.object({
   remaining: z.number().min(0).nullable(),
   /** Total limit or entitlement when known. */
   limit: z.number().min(0).nullable(),
-  unit: z.enum(['percent', 'requests', 'tokens', 'credits', 'currency']),
+  unit: UsageQuotaUnitSchema,
   /** ISO timestamp or `YYYY-MM-DD` when the window resets, when known. */
   resetsAt: z.string().nullable(),
   unlimited: z.boolean().default(false),
@@ -95,6 +107,30 @@ export const UsageHistorySchema = z.object({
   scannedAt: z.string().nullable(),
 });
 export type UsageHistory = z.infer<typeof UsageHistorySchema>;
+
+/** One observed day of quota consumption for a provider window. */
+export const UsageQuotaHistoryRowSchema = z.object({
+  day: UsageDaySchema,
+  provider: UsageProviderIdSchema,
+  windowId: z.string().min(1),
+  label: z.string().min(1),
+  model: z.string().min(1).nullable(),
+  unit: UsageQuotaUnitSchema,
+  spent: z.number().min(0),
+  samples: z.number().int().positive(),
+  partial: z.boolean(),
+});
+export type UsageQuotaHistoryRow = z.infer<typeof UsageQuotaHistoryRowSchema>;
+
+/** Everything one quota history query returns. */
+export const UsageQuotaHistorySchema = z.object({
+  from: UsageDaySchema,
+  to: UsageDaySchema,
+  rows: z.array(UsageQuotaHistoryRowSchema),
+  recordingStartedAt: z.string().nullable(),
+  lastSampleAt: z.string().nullable(),
+});
+export type UsageQuotaHistory = z.infer<typeof UsageQuotaHistorySchema>;
 
 /** Local token totals of an agent that has no quota provider card. */
 export const UsageLocalSchema = z.object({

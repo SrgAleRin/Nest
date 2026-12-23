@@ -1412,7 +1412,11 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
 
       {usageStatsOpen ? (
         <Suspense fallback={null}>
-          <UsageStatsDialog client={client} onClose={() => setUsageStatsOpen(false)} />
+          <UsageStatsDialog
+            client={client}
+            usage={usage}
+            onClose={() => setUsageStatsOpen(false)}
+          />
         </Suspense>
       ) : null}
 

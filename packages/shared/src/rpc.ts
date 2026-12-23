@@ -77,6 +77,7 @@ import {
   UsageDaySchema,
   UsageDimensionSchema,
   UsageHistorySchema,
+  UsageQuotaHistorySchema,
   UsageSnapshotSchema,
 } from './usage.js';
 
@@ -909,6 +910,11 @@ export const rpcMethods = {
   },
   'sessions.stop': { params: z.object({ sessionId: id }), result: z.void() },
   'sessions.close': { params: z.object({ sessionId: id }), result: z.void() },
+  /**
+   * The user viewed a completed turn: core may settle a `ready` session to
+   * `idle`. Sessions in any other state are left alone.
+   */
+  'sessions.acknowledgeReady': { params: z.object({ sessionId: id }), result: z.void() },
   'sessions.resume': {
     params: z.object({ sessionId: id, auto: z.boolean().optional() }),
     result: SessionSchema,
@@ -1051,6 +1057,13 @@ export const rpcMethods = {
       refresh: z.boolean().optional(),
     }),
     result: UsageHistorySchema,
+  },
+  'usage.quotaHistory': {
+    params: z.object({
+      from: UsageDaySchema,
+      to: UsageDaySchema,
+    }),
+    result: UsageQuotaHistorySchema,
   },
   'usage.refresh': {
     params: empty,

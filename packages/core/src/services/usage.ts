@@ -23,6 +23,8 @@ export interface UsageServiceOptions extends UsageProviderOptions {
   localTokens?: (source: UsageSourceId) => UsageTokenTotals | null;
   /** Whether Settings shows the harness as found and enabled. Absent means "always". */
   isHarnessActive?: (id: string) => boolean;
+  /** Called after a real refresh produced a complete snapshot, never on a cache hit. */
+  onSnapshot?: (snapshot: UsageSnapshot) => void;
 }
 
 const PROVIDER_LABELS: Record<UsageProviderId, string> = {
@@ -88,6 +90,7 @@ export class UsageService {
         if (!this.closed) {
           this.cached = snapshot;
           this.cachedAt = this.now().getTime();
+          this.notifySnapshot(snapshot);
         }
         return snapshot;
       })
@@ -118,6 +121,14 @@ export class UsageService {
         })
       : [];
     return { providers, locals, fetchedAt };
+  }
+
+  private notifySnapshot(snapshot: UsageSnapshot): void {
+    try {
+      this.options.onSnapshot?.(snapshot);
+    } catch {
+      // Recording is best effort; a failing listener must not break usage reads.
+    }
   }
 
   private async collect(provider: UsageProviderId, signal: AbortSignal): Promise<ProviderUsage> {

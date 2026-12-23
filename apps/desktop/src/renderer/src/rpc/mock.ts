@@ -56,6 +56,8 @@ import type {
   UpdateStatus,
   UsageHistory,
   UsageHistoryRow,
+  UsageQuotaHistory,
+  UsageQuotaHistoryRow,
   UsageSnapshot,
 } from '@nest/shared';
 
@@ -478,6 +480,7 @@ export function createMockClient(): NestClient {
             {
               id: 'primary',
               label: '5h window',
+              model: null,
               percentRemaining: 74,
               used: null,
               remaining: null,
@@ -489,6 +492,7 @@ export function createMockClient(): NestClient {
             {
               id: 'secondary',
               label: 'Weekly',
+              model: null,
               percentRemaining: 41,
               used: null,
               remaining: null,
@@ -526,6 +530,7 @@ export function createMockClient(): NestClient {
             {
               id: 'premium',
               label: 'Premium',
+              model: null,
               percentRemaining: 47,
               used: 158,
               remaining: 142,
@@ -537,6 +542,7 @@ export function createMockClient(): NestClient {
             {
               id: 'chat',
               label: 'Chat',
+              model: null,
               percentRemaining: 80,
               used: 20,
               remaining: 80,
@@ -618,6 +624,67 @@ export function createMockClient(): NestClient {
       rows,
       indexing: false,
       scannedAt: now,
+    };
+  };
+
+  /** Fixed quota history rows across three days, limited to the requested range. */
+  const usageQuotaHistory = (params: RpcParams<'usage.quotaHistory'>): UsageQuotaHistory => {
+    const rows: UsageQuotaHistoryRow[] = [];
+    for (const [index, day] of ['2026-11-18', '2026-11-19', '2026-11-20'].entries()) {
+      if (day < params.from || day > params.to) continue;
+      rows.push(
+        {
+          day,
+          provider: 'codex',
+          windowId: 'primary',
+          label: '5h window',
+          model: null,
+          unit: 'percent',
+          spent: 8 + index * 3,
+          samples: 12,
+          partial: index === 0,
+        },
+        {
+          day,
+          provider: 'codex',
+          windowId: 'secondary',
+          label: 'Weekly',
+          model: null,
+          unit: 'percent',
+          spent: 2 + index,
+          samples: 12,
+          partial: false,
+        },
+        {
+          day,
+          provider: 'copilot',
+          windowId: 'premium',
+          label: 'Premium',
+          model: null,
+          unit: 'requests',
+          spent: 15 + index * 5,
+          samples: 12,
+          partial: false,
+        },
+        {
+          day,
+          provider: 'copilot',
+          windowId: 'chat',
+          label: 'Chat',
+          model: null,
+          unit: 'requests',
+          spent: 1 + index,
+          samples: 12,
+          partial: index === 0,
+        },
+      );
+    }
+    return {
+      from: params.from,
+      to: params.to,
+      rows,
+      recordingStartedAt: '2026-11-17T08:00:00.000Z',
+      lastSampleAt: now,
     };
   };
 
@@ -1517,6 +1584,8 @@ export function createMockClient(): NestClient {
         return usageSnapshot();
       case 'usage.history':
         return usageHistory(params as RpcParams<'usage.history'>);
+      case 'usage.quotaHistory':
+        return usageQuotaHistory(params as RpcParams<'usage.quotaHistory'>);
       case 'usage.refresh':
         return { pending: 0 };
       case 'notifications.show':

@@ -7,6 +7,7 @@ import { getCodexUsage, parseAppServerRateLimits, parseCodexConfig } from './usa
 import {
   formatCompactTokens,
   toneForPercentRemaining,
+  type UsageSnapshot,
   type UsageTokenTotals,
 } from './usage-types.js';
 import { getCopilotUsage, parseJsonc } from './usage-copilot.js';
@@ -764,6 +765,7 @@ describe('Codex usage', () => {
       {
         id: 'monthly',
         label: 'Monthly',
+        model: null,
         percentRemaining: 68,
         used: null,
         remaining: null,
@@ -814,6 +816,7 @@ describe('Codex usage', () => {
         {
           id: 'monthly',
           label: 'Monthly',
+          model: null,
           percentRemaining: 81,
           used: null,
           remaining: null,
@@ -1328,6 +1331,53 @@ describe('Claude usage', () => {
     expect(JSON.stringify(usage)).not.toContain('claude_oauth_secret');
   });
 
+  it('reports the model display name on scoped weekly windows', async () => {
+    const home = makeHome();
+    writeFile(
+      path.join(home, '.claude', '.credentials.json'),
+      JSON.stringify({
+        claudeAiOauth: {
+          accessToken: 'claude_scoped_secret',
+          subscriptionType: 'max',
+        },
+      }),
+    );
+    const anthropic = recorder(() =>
+      jsonResponse({
+        five_hour: { utilization: 20, resets_at: '2026-12-05T15:00:00.000Z' },
+        seven_day: { utilization: 40, resets_at: '2026-12-10T00:00:00.000Z' },
+        limits: [
+          {
+            kind: 'weekly_scoped',
+            percent: 35,
+            resets_at: '2026-12-10T00:00:00.000Z',
+            scope: { model: { display_name: 'Opus 4.5' } },
+          },
+        ],
+      }),
+    );
+
+    const usage = await getClaudeUsage({
+      homeDir: home,
+      now: () => NOW,
+      platform: 'win32',
+      env: {},
+      fetch: anthropic.impl,
+    });
+
+    expect(usage.status).toBe('ok');
+    expect(usage.windows[0]).toMatchObject({ id: 'primary', model: null });
+    expect(usage.windows[1]).toMatchObject({ id: 'secondary', model: null });
+    expect(usage.windows[2]).toMatchObject({
+      id: 'weekly_opus_4_5',
+      label: 'Opus 4.5 weekly',
+      model: 'Opus 4.5',
+      percentRemaining: 65,
+      unit: 'percent',
+      unlimited: false,
+    });
+  });
+
   it('uses monthly spend as primary window on spend-only Team/Enterprise plans', async () => {
     const home = makeHome();
     writeFile(
@@ -1422,6 +1472,46 @@ describe('UsageService', () => {
     expect(requests).toBe(2);
     expect(refreshed).not.toBe(first);
     expect(refreshed.providers[0]?.status).toBe('ok');
+  });
+
+  it('notifies onSnapshot only after a real refresh and swallows listener failures', async () => {
+    const home = makeHome();
+    let requests = 0;
+    const seen: UsageSnapshot[] = [];
+    const github: UsageFetch = async () => {
+      requests += 1;
+      return jsonResponse({
+        copilot_plan: 'individual',
+        quota_snapshots: {
+          chat: { has_quota: true, entitlement: 200, remaining: 150, percent_remaining: 75 },
+        },
+      });
+    };
+    const service = new UsageService({
+      homeDir: home,
+      platform: 'win32',
+      env: { GH_TOKEN: 'ghp_listener_secret' },
+      now: () => NOW,
+      fetch: github,
+      onSnapshot: (snapshot) => {
+        seen.push(snapshot);
+        throw new Error('listener failed');
+      },
+    });
+
+    const first = await service.getSnapshot();
+    expect(first.providers[0]?.status).toBe('ok');
+    expect(seen).toEqual([first]);
+
+    const cached = await service.getSnapshot();
+    expect(cached).toBe(first);
+    expect(seen).toHaveLength(1);
+    expect(requests).toBe(1);
+
+    const forced = await service.getSnapshot({ force: true });
+    expect(forced).not.toBe(first);
+    expect(seen).toEqual([first, forced]);
+    expect(requests).toBe(2);
   });
 
   it('returns every configured provider and never throws when a dependency explodes', async () => {
