@@ -126,8 +126,10 @@ A running harness process in a PTY.
   `needs_input` is set when a harness hook or an OSC 7501 `blocked` report says the agent waits for
   a human. `ready` is set only when a harness explicitly reports a completed turn (`Stop` /
   `agentStop`, or OSC 7501 `done`) that lasted at least 3 seconds; silence alone never becomes
-  `ready`, because a silent agent may still be working. Without either an agent's question cannot
-  be told from a finished turn, so an agent silent for 15 seconds is `idle`;
+  `ready`, because a silent agent may still be working. Viewing that exact session for 2 seconds in a
+  focused, visible window settles `ready` back to `idle`; an unseen `ready` has no timeout and
+  `needs_input` is never acknowledged. Without either an agent's question cannot be told from a
+  finished turn, so an agent silent for 15 seconds is `idle`;
 - PID, start time, duration, exit code;
 - scrollback (raw log + snapshot);
 - the harness session id, if one could be obtained (for resume).
@@ -185,7 +187,8 @@ conversations from supported CLIs separately from that scrollback.
 2. The sidebar shows the status: running / idle / waiting for input / ready / exited. A harness that
    reports a blocked prompt (a hook, or OSC 7501) shows `needs_input`; a completed turn reported by
    the harness after at least 3 seconds shows `ready`; otherwise an agent silent for 15 seconds is
-   shown as `idle`.
+   shown as `idle`. Viewing that exact `ready` session for 2 seconds in a focused, visible window
+   settles it to `idle`; an unseen `ready` stays `ready` and `needs_input` is never acknowledged.
 3. When the agent goes quiet without an explicit end of turn, the status and the badge say `Idle`,
    without claiming "waiting for you" or "ready".
 4. A second session can be opened on the same task (Codex for review, for example) — it lives in the
@@ -438,7 +441,7 @@ Priorities: **P0** — no MVP without it, **P1** — right after the MVP, **P2**
 | FR-04 | Launching an arbitrary harness CLI in a PTY, several sessions per task | P0 |
 | FR-05 | Terminal: xterm, resize, copy/paste, search, links, scrollback | P0 |
 | FR-05a | Ctrl+click on a `path:line` reference in the terminal output opens the file at that line in the task workspace | P1 |
-| FR-06 | Session statuses: starting/running/idle/needs_input/ready/exited/failed. needs_input comes from a harness hook or an OSC 7501 `blocked` report; ready comes only from an explicit completed turn (hook or OSC 7501 `done`) that lasted at least 3 seconds; otherwise an agent silent for 15 seconds is `idle` | P0 |
+| FR-06 | Session statuses: starting/running/idle/needs_input/ready/exited/failed. needs_input comes from a harness hook or an OSC 7501 `blocked` report; ready comes only from an explicit completed turn (hook or OSC 7501 `done`) that lasted at least 3 seconds; a viewed ready settles to idle after 2 seconds, an unseen ready has no timeout and needs_input is never acknowledged; otherwise an agent silent for 15 seconds is `idle` | P0 |
 | FR-07 | Git status: branch, ahead/behind, staged/unstaged/untracked | P0 |
 | FR-08 | Diff: file list, unified diff, highlighting, stage/unstage | P0 |
 | FR-09 | Commit and push as separate actions; a failed push does not roll back the commit | P0 |

@@ -22,6 +22,8 @@
 | ADR-014 | **Composite project folders** (implemented)                   | a project stays exactly one Git repository; a folder the user picked once is stored as a `project_roots` row and the sidebar tree derives its members from the registered project paths, so a grouping owns no project, task or file and removing it changes nothing on disk, see the [plan](composite-projects-plan.md)                                                |
 | ADR-015 | **Diff base comes from git, not from settings** (implemented) | the branch diff and the base diff compare a branch against the branch it was cut from, resolved by git (`tasks.base_ref` → reflog → upstream → closest ancestor branch by merge-base → repository default, never a commit hash); `projects.default_base_ref` still picks the base of new tasks only, and a marker shows when it disagrees with the main checkout branch |
 | ADR-016 | **Local token history is an index** (implemented)             | token usage of Codex, pi and Copilot sessions is parsed once per file into `usage_files` / `usage_daily` (file, local day, model, project) and kept for 100 days; the status bar and the statistics dialog read the index instead of re-reading session files, see the [plan](usage-statistics-plan.md)                                                                 |
+| ADR-017 | **A viewed `ready` turn settles to `idle`** (implemented)     | the renderer calls `sessions.acknowledgeReady` after the exact session has been viewed for 2 s in a focused, visible window; core changes only an exact live `ready` runtime to `idle`, emits `session:status` without `session:attention` and keeps `updated_at`; unseen `ready` has no timeout and `needs_input` is never acknowledged, see §8.2 and the [plan](ready-and-usage-statistics-plan.md) |
+| ADR-018 | **Quota history stores observed samples** (implemented)       | `usage_quota_samples` (migration 27) holds successful metered provider windows sampled every 5 minutes while Nest runs, including while hidden, and on forced refresh; samples are kept 100 days with no account or credential data, and only positive comparable deltas become observed spend per local day, never combining units, see §9.4 and the [plan](ready-and-usage-statistics-plan.md) |
 
 Tauri note: if an installer under 30 MB, a mobile client or a minimal runtime is needed later, we do a
 separate spike on Tauri 2 + `portable-pty` + `xterm`. It is not a one-button migration: the Node core
@@ -140,8 +142,9 @@ Plain Node, no Electron imports.
 | `settings`     | application settings: disabled harness profiles, custom command, theme selection                                                                                    |
 | `extensions`   | extension packages: validation, install/enable/remove, theme resolution, consent                                                                                    |
 | `plugins`      | per-plugin storage and settings, scoped to the extension id                                                                                                         |
-| `usage`        | provider quotas for the status bar: Codex rate limits, reseller billing, Copilot quota, Claude quota; today's token totals come from the history index              |
+| `usage`        | provider quotas for the status bar: Codex rate limits, reseller billing, Copilot quota, Claude quota; today's token totals come from the history index; every real snapshot feeds quota history |
 | `usageHistory` | local token history: incremental index of Codex, pi and Copilot session files in SQLite, 100-day retention, range queries grouped by day, source, model and project |
+| `usageQuotaHistory` | observed quota history: records successful metered provider windows into `usage_quota_samples`, samples in the background every 5 minutes and aggregates positive comparable deltas per local day |
 | `harness`      | profile registry, installed detection, resume                                                                                                                       |
 | `hosts`        | `HostAdapter`; only `LocalHost` today                                                                                                                               |
 | `rpc`          | method registration, validation, errors                                                                                                                             |
@@ -344,6 +347,10 @@ export const rpcContract = {
   'sessions.list': {
     input: z.object({ taskId: z.string().optional() }),
     output: z.array(SessionSchema),
+  },
+  'sessions.acknowledgeReady': {
+    input: z.object({ sessionId: z.string() }),
+    output: z.void(),
   },
 
   'git.status': { input: z.object({ taskId: z.string() }), output: GitStatusSchema },
@@ -660,7 +667,8 @@ separate improvement: today a snapshot is a raw ANSI tail, not a screen.
   a permission or a question moves the session to `needs_input` (migration 22), and the card, the tab
   and the status bar then say "waiting" instead of guessing from silence. A harness that reports a
   completed turn moves the session to `ready` (migration 26): the turn ran at least 3 seconds, so the
-  card, the tab and the status bar distinguish a finished background task from plain silence.
+  card, the tab and the status bar distinguish a finished background task from plain silence; viewing
+  that exact session for 2 seconds settles it back to `idle` (§8.2).
 
 ### 6.5.1 The left workspace panel (ADR-012)
 
@@ -785,7 +793,9 @@ focus. Main owns the system notifications and the click routing.
   only while the window is not focused, never `urgent` (`is ready` instead of `needs input`).
   `session:attention` also increments the unread counter when the session is not the open one or the
   window is not focused, so the badge survives the user reading the card while the card keeps showing
-  the wait or the finished turn.
+  the wait or the finished turn;
+- `sessions.acknowledgeReady` emits only a normal `session:status`, never `session:attention`, so
+  settling a viewed `ready` turn raises no toast and adds no unread badge.
 
 On Windows toasts require an AppUserModelID; main sets `dev.nest.desktop` (it matches `appId` in
 `electron-builder.yml`).
@@ -1481,6 +1491,7 @@ running | needs_input ──(hook: sessionEnd / StopFailure / Interrupt)──�
 running | needs_input ──(OSC 7501: state=done after a turn ≥ 3 s)──► ready
 running | needs_input ──(OSC 7501: state=idle / error, or a short turn)──► idle
 ready ──(hook or OSC 7501: an aborted, failed or ended turn)──► idle
+ready ──(user viewed the exact session for 2 s in a focused, visible window; acknowledgeReady)──► idle
 any live status ──(process exit)──► exited (code 0) / failed (code != 0)
 ```
 
@@ -1507,13 +1518,21 @@ A status describes the agent's turn, not PTY traffic.
   turn, and any silence that settles in `idle` never become `ready`, so a background task on its
   way cannot be called ready from silence alone. The silence window closes the tracked turn, so a
   report that arrives after it belongs to no observed turn and stays `idle`; a repeated
-  completed-turn report keeps `ready`, while a later abort, failure or session end clears it;
+  completed-turn report keeps `ready`, while a later abort, failure or session end clears it. Once
+  the user views that exact session for 2 seconds (`READY_ACK_DELAY_MS`) with its tab selected, the
+  Terminal surface visible and the window focused and visible, the renderer calls
+  `sessions.acknowledgeReady`; an unseen `ready` has no timeout and stays `ready`;
 - **exited/failed** — the process ended.
 
 `needs_input` is authoritative. The prompt is drawn in the PTY as well, so frames keep arriving after
 it is set: PTY output neither clears it nor lets the idle timer turn it into `idle`. Only real user
 input (`clearNeedsInput`, called on `write` and `writeTextAndSettle`) or a `userPromptSubmitted` /
-`sessionStart` hook releases it back to `running`.
+`sessionStart` hook releases it back to `running`; `sessions.acknowledgeReady` never touches it.
+
+`acknowledgeReady` is deliberately narrow: core checks the live runtime and only an exact `ready`
+state becomes `idle`. A missing or stopping session, a turn that restarted in the meantime, or any
+other status is left alone. The change emits a normal `session:status` event, produces no
+`session:attention` and does not touch `updated_at`. A repeated acknowledgement is a no-op.
 
 Program status (OSC 7501). Some harnesses report their own state to the terminal with the Program
 Status Protocol: `ESC ] 7501 ; state=<state> : key=value ... (BEL | ESC \)` with `working`,
@@ -1711,6 +1730,30 @@ CREATE TABLE usage_daily (
 );
 
 CREATE INDEX usage_daily_day ON usage_daily (day);
+
+-- Observed quota history: one row per successful metered provider window per
+-- sample. No account or credential data is stored here.
+CREATE TABLE usage_quota_samples (
+  id               INTEGER PRIMARY KEY,
+  sampled_at       TEXT NOT NULL,
+  day              TEXT NOT NULL,
+  provider         TEXT NOT NULL,
+  window_id        TEXT NOT NULL,
+  label            TEXT NOT NULL,
+  model            TEXT,
+  unit             TEXT NOT NULL,
+  used             REAL,
+  remaining        REAL,
+  "limit"          REAL,
+  percent_remaining REAL,
+  resets_at        TEXT
+);
+
+CREATE INDEX usage_quota_samples_day
+  ON usage_quota_samples (day);
+
+CREATE INDEX usage_quota_samples_window
+  ON usage_quota_samples (provider, window_id, sampled_at);
 ```
 
 `slug = '@main'` is reserved for the main checkout; user tasks cannot use it. `workspace_path` is the
@@ -1722,7 +1765,9 @@ cascade together with the task.
 defaults.
 
 Migrations: `PRAGMA user_version`, SQL files in `packages/core/src/db/migrations`. A database copy is
-taken before a migration.
+taken before a migration. Migration 27 (`usage_quota_history`) creates `usage_quota_samples` with the
+`usage_quota_samples_day` and `usage_quota_samples_window` indexes; the table keeps 100 days of
+observed quota samples.
 
 ### 9.3 Recovery
 
@@ -1736,6 +1781,43 @@ taken before a migration.
   conversation; without an id the latest fallback remains. Migration 7 downgrades previously saved
   `exact` ids to `heuristic` (they came from a directory listing, not from the process) and keeps one id
   per project.
+
+### 9.4 Usage statistics and observed quota history
+
+**Local token statistics.** The statistics dialog (`UsageStatsDialog`, opened from the popover footer
+or the `Usage statistics` palette command) reads `usage.history` over local calendar days: `Today`,
+7/30/60/90 days, this month and last month, with a source filter, In / Out / Cache / Total against the
+previous period and a per-day chart. The **By day** table expands a day into its `day + source + model`
+rows under the current source and model filters, with a model selector in the section header. Advanced
+is collapsed by default and its **By project** query is enabled lazily only after Advanced is opened;
+**Copy CSV**, **Copy model CSV** and **Copy quota CSV** export the daily, model and quota views.
+
+**Observed quota history.** Migration 27 adds `usage_quota_samples` (§9.2) with no account or credential
+columns. In the desktop app `usageQuotaPolling` starts `UsageQuotaHistoryService` after an 8-second
+initial delay and then every 5 minutes while Nest runs, including while the window is hidden; the
+status bar still polls while visible, and forced refreshes also record. `UsageService` calls `onSnapshot`
+after every real refresh, never on a cache hit; the recorder stores one row per successful metered
+window (`status: 'ok'`, not unlimited, with at least one of `used`, `remaining` or
+`percentRemaining`). Recording is best effort and never breaks a usage read. Samples older than 100
+days are deleted on record.
+
+`usage.quotaHistory` takes a validated `{from, to}` day range and is read-only: it returns aggregated
+daily `rows`, `recordingStartedAt` and `lastSampleAt`, and never samples or retries.
+
+**Aggregation rules.** Samples are partitioned by `(provider, windowId, model, unit)`; units are never
+combined. The first sample of a partition is a baseline with zero spend. Each measurement uses one
+basis in preference order: `used`, `limit - remaining`, `100 - percentRemaining`, then balance-only
+`remaining`. Only a positive delta on the same comparable basis counts as spend. A changed basis, a
+changed derived limit, a negative or non-finite delta, or a missing comparable value adds no invented
+spend and marks the later day row `partial`; a changed `resetsAt` or a gap over 15 minutes also marks
+the later day `partial` (a valid positive delta in that interval still counts). The predecessor before
+`from` is used to compute the first in-range sample's spend. Provider quota is never attributed to a
+model unless the provider exposes a model-scoped window (`UsageWindow.model`); history cannot be
+backfilled, is incomplete while Nest was not running, and rolling windows may undercount.
+
+`usage.refresh` runs the local token index refresh (`refresh({ budgetMs: 1500, rediscover: true })`) and
+a forced quota snapshot (`core.usage.getSnapshot({ force: true })`) in parallel and returns the token
+refresh's `{ pending }`; a quota failure does not fail the token refresh.
 
 ## 10. Repository layout
 

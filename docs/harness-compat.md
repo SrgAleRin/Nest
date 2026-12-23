@@ -16,7 +16,9 @@ normal end of turn (`Stop`, `agentStop`, or OSC 7501 `done`) that lasted at leas
 alone never becomes `ready` — the 15-second window only ends a turn as `idle`, because a quiet
 agent may still be working — and a cancelled or failed turn is `idle` too. That window also closes
 the tracked turn, so a report that arrives after it stays `idle`, and a later abort, failure or
-session end clears `ready` again.
+session end clears `ready` again. A `ready` session settles back to `idle` once you view that exact
+session for 2 seconds in a focused, visible window; an unseen `ready` has no timeout and stays
+`ready`.
 
 A harness with a hook protocol reports the wait exactly instead, as the `needs_input` status. Nest
 runs a loopback HTTP hook server (`startHookServer` in `packages/core/src/harness/hookServer.ts`):
