@@ -1,9 +1,10 @@
 import type { UsageHistoryRow, UsageSourceId } from '@nest/shared';
 import { errorMessage } from './utils';
 
-export type UsageRangePreset = '7d' | '30d' | '60d' | '90d' | 'thisMonth' | 'lastMonth';
+export type UsageRangePreset = 'today' | '7d' | '30d' | '60d' | '90d' | 'thisMonth' | 'lastMonth';
 
 export const USAGE_RANGE_PRESETS: readonly UsageRangePreset[] = [
+  'today',
   '7d',
   '30d',
   '60d',
@@ -13,6 +14,7 @@ export const USAGE_RANGE_PRESETS: readonly UsageRangePreset[] = [
 ];
 
 export const USAGE_RANGE_LABELS: Record<UsageRangePreset, string> = {
+  today: 'Today',
   '7d': '7 days',
   '30d': '30 days',
   '60d': '60 days',
@@ -50,6 +52,8 @@ function addDays(day: string, delta: number): string {
 export function rangeFor(preset: UsageRangePreset, today: Date): UsageRange {
   const end = localDay(today);
   switch (preset) {
+    case 'today':
+      return { from: end, to: end };
     case '7d':
       return { from: addDays(end, -6), to: end };
     case '30d':
@@ -176,6 +180,62 @@ export function topRows(rows: readonly UsageHistoryRow[], limit: number): UsageH
       return compareText(a.project ?? '', b.project ?? '');
     })
     .slice(0, Math.max(0, limit));
+}
+
+export function sortDetailedRows(rows: readonly UsageHistoryRow[]): UsageHistoryRow[] {
+  return [...rows].sort((a, b) => {
+    const byDay = compareText(b.day ?? '', a.day ?? '');
+    if (byDay !== 0) return byDay;
+    if (b.totalTokens !== a.totalTokens) return b.totalTokens - a.totalTokens;
+    const bySource = compareText(a.source ?? '', b.source ?? '');
+    if (bySource !== 0) return bySource;
+    return compareText(a.model ?? '', b.model ?? '');
+  });
+}
+
+/** Detailed `day + source + model` rows filtered by source and model, in any order. */
+export function filterDetailedRows(
+  rows: readonly UsageHistoryRow[],
+  source: UsageSourceId | null,
+  model: string | null,
+): UsageHistoryRow[] {
+  return rows.filter(
+    (row) => (source === null || row.source === source) && (model === null || row.model === model),
+  );
+}
+
+/** Detailed rows of one day for the current source/model filter, deterministically sorted. */
+export function detailedRowsForDay(
+  rows: readonly UsageHistoryRow[],
+  day: string,
+  source: UsageSourceId | null = null,
+  model: string | null = null,
+): UsageHistoryRow[] {
+  return sortDetailedRows(filterDetailedRows(rows, source, model).filter((row) => row.day === day));
+}
+
+function csvField(value: string): string {
+  if (/[",\r\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
+  return value;
+}
+
+export function toModelCsv(rows: readonly UsageHistoryRow[]): string {
+  const lines = ['day,source,model,input,cache_read,cache_write,output,total'];
+  for (const row of sortDetailedRows(rows)) {
+    lines.push(
+      [
+        row.day ?? '',
+        csvField(row.source ?? ''),
+        csvField(row.model ?? ''),
+        row.inputTokens,
+        row.cachedInputTokens,
+        row.cacheWriteTokens,
+        row.outputTokens,
+        row.totalTokens,
+      ].join(','),
+    );
+  }
+  return lines.join('\n');
 }
 
 export function toCsv(points: readonly DailyPoint[]): string {
