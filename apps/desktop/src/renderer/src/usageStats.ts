@@ -1,4 +1,11 @@
-import type { UsageHistoryRow, UsageSourceId } from '@nest/shared';
+import {
+  formatCompactTokens,
+  type UsageHistoryRow,
+  type UsageProviderId,
+  type UsageQuotaHistoryRow,
+  type UsageQuotaUnit,
+  type UsageSourceId,
+} from '@nest/shared';
 import { errorMessage } from './utils';
 
 export type UsageRangePreset = 'today' | '7d' | '30d' | '60d' | '90d' | 'thisMonth' | 'lastMonth';
@@ -250,6 +257,138 @@ export function toCsv(points: readonly DailyPoint[]): string {
         point.outputTokens,
         point.totalTokens,
         point.sessions,
+      ].join(','),
+    );
+  }
+  return lines.join('\n');
+}
+
+/** One provider/window/model/unit series aggregated across the selected days. */
+export interface QuotaSeries {
+  provider: UsageProviderId;
+  windowId: string;
+  label: string;
+  model: string | null;
+  unit: UsageQuotaUnit;
+  spent: number;
+  samples: number;
+  partial: boolean;
+}
+
+function compareQuotaRows(a: UsageQuotaHistoryRow, b: UsageQuotaHistoryRow): number {
+  return (
+    compareText(a.day, b.day) ||
+    compareText(a.provider, b.provider) ||
+    compareText(a.windowId, b.windowId) ||
+    compareText(a.model ?? '', b.model ?? '') ||
+    compareText(a.unit, b.unit)
+  );
+}
+
+/** Aggregates daily quota rows into one series per provider/window/model/unit. */
+export function aggregateQuotaRows(rows: readonly UsageQuotaHistoryRow[]): QuotaSeries[] {
+  const byKey = new Map<string, QuotaSeries>();
+  for (const row of rows) {
+    const key = JSON.stringify([row.provider, row.windowId, row.model, row.unit]);
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.label = row.label;
+      existing.spent += row.spent;
+      existing.samples += row.samples;
+      existing.partial = existing.partial || row.partial;
+      continue;
+    }
+    byKey.set(key, {
+      provider: row.provider,
+      windowId: row.windowId,
+      label: row.label,
+      model: row.model,
+      unit: row.unit,
+      spent: row.spent,
+      samples: row.samples,
+      partial: row.partial,
+    });
+  }
+  return [...byKey.values()].sort(
+    (a, b) =>
+      compareText(a.provider, b.provider) ||
+      compareText(a.windowId, b.windowId) ||
+      compareText(a.model ?? '', b.model ?? '') ||
+      compareText(a.unit, b.unit),
+  );
+}
+
+/** Keeps quota rows of the selected source; quota providers are a subset of sources. */
+export function filterQuotaRows(
+  rows: readonly UsageQuotaHistoryRow[],
+  source: UsageSourceId | null,
+): UsageQuotaHistoryRow[] {
+  return rows.filter((row) => source === null || row.provider === source);
+}
+
+export function sortQuotaRows(rows: readonly UsageQuotaHistoryRow[]): UsageQuotaHistoryRow[] {
+  return [...rows].sort(compareQuotaRows);
+}
+
+export function quotaUnitLabel(unit: UsageQuotaUnit): string {
+  switch (unit) {
+    case 'percent':
+      return 'pp';
+    case 'requests':
+      return 'requests';
+    case 'credits':
+      return 'credits';
+    case 'tokens':
+      return 'tokens';
+    case 'currency':
+      return 'currency';
+  }
+}
+
+function plainQuotaNumber(value: number): string {
+  if (!Number.isFinite(value)) return '\u2014';
+  return String(Math.round(value * 100) / 100);
+}
+
+function compactQuotaCount(value: number): string {
+  if (!Number.isFinite(value)) return '\u2014';
+  if (Math.abs(value) < 1_000) return plainQuotaNumber(value);
+  return formatCompactTokens(value);
+}
+
+/**
+ * Formats a spent amount for its own unit, never adding a currency symbol:
+ * currency keeps a fixed decimal value so the UI can show its unit separately.
+ */
+export function formatQuotaSpent(spent: number, unit: UsageQuotaUnit): string {
+  if (!Number.isFinite(spent)) return '\u2014';
+  switch (unit) {
+    case 'percent':
+      return `${plainQuotaNumber(spent)} pp`;
+    case 'requests':
+    case 'credits':
+      return `${compactQuotaCount(spent)} ${unit}`;
+    case 'tokens':
+      return formatCompactTokens(spent);
+    case 'currency':
+      return spent.toFixed(2);
+  }
+}
+
+export function toQuotaCsv(rows: readonly UsageQuotaHistoryRow[]): string {
+  const lines = ['day,provider,window_id,label,model,unit,spent,samples,partial'];
+  for (const row of sortQuotaRows(rows)) {
+    lines.push(
+      [
+        row.day,
+        csvField(row.provider),
+        csvField(row.windowId),
+        csvField(row.label),
+        csvField(row.model ?? ''),
+        csvField(row.unit),
+        String(row.spent),
+        String(row.samples),
+        row.partial ? 'true' : 'false',
       ].join(','),
     );
   }

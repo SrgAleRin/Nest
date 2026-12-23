@@ -1,20 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { UsageHistoryRow } from '@nest/shared';
+import type { UsageHistoryRow, UsageQuotaHistoryRow } from '@nest/shared';
 import {
+  aggregateQuotaRows,
   dailySeries,
   detailedRowsForDay,
   filterDetailedRows,
+  filterQuotaRows,
   forceUsageRefresh,
   formatDelta,
+  formatQuotaSpent,
   listDays,
   localDay,
   previousRange,
   projectLabel,
+  quotaUnitLabel,
   rangeFor,
   sortDetailedRows,
   sumRows,
   toCsv,
   toModelCsv,
+  toQuotaCsv,
   topRows,
   USAGE_RANGE_LABELS,
   USAGE_RANGE_PRESETS,
@@ -391,6 +396,153 @@ describe('toModelCsv', () => {
 
   it('writes only the header when there are no detailed rows', () => {
     expect(toModelCsv([])).toBe('day,source,model,input,cache_read,cache_write,output,total');
+  });
+});
+
+function quotaRow(overrides: Partial<UsageQuotaHistoryRow> = {}): UsageQuotaHistoryRow {
+  return {
+    day: '2026-12-18',
+    provider: 'codex',
+    windowId: 'primary',
+    label: '5h window',
+    model: null,
+    unit: 'percent',
+    spent: 10,
+    samples: 2,
+    partial: false,
+    ...overrides,
+  };
+}
+
+describe('quota history helpers', () => {
+  it('aggregates daily rows per provider, window, model and unit', () => {
+    const series = aggregateQuotaRows([
+      quotaRow({ day: '2026-12-17', spent: 10, samples: 2, partial: true }),
+      quotaRow({ day: '2026-12-18', spent: 5.5, samples: 3, partial: false }),
+      quotaRow({
+        model: 'gpt-6.2-sol',
+        unit: 'tokens',
+        spent: 900,
+        samples: 1,
+      }),
+      quotaRow({ windowId: 'secondary', label: 'Weekly', spent: 1, samples: 4 }),
+      quotaRow({ model: 'gpt-6.2-sol', unit: 'tokens', spent: 100, samples: 1 }),
+      quotaRow({
+        provider: 'copilot',
+        windowId: 'premium',
+        label: 'Premium',
+        unit: 'requests',
+        spent: 12,
+        samples: 1,
+        partial: true,
+      }),
+    ]);
+
+    expect(
+      series.map((item) => ({
+        key: `${item.provider}/${item.windowId}/${item.model ?? ''}/${item.unit}`,
+        spent: item.spent,
+        samples: item.samples,
+        partial: item.partial,
+        label: item.label,
+      })),
+    ).toEqual([
+      {
+        key: 'codex/primary//percent',
+        spent: 15.5,
+        samples: 5,
+        partial: true,
+        label: '5h window',
+      },
+      {
+        key: 'codex/primary/gpt-6.2-sol/tokens',
+        spent: 1000,
+        samples: 2,
+        partial: false,
+        label: '5h window',
+      },
+      {
+        key: 'codex/secondary//percent',
+        spent: 1,
+        samples: 4,
+        partial: false,
+        label: 'Weekly',
+      },
+      {
+        key: 'copilot/premium//requests',
+        spent: 12,
+        samples: 1,
+        partial: true,
+        label: 'Premium',
+      },
+    ]);
+  });
+
+  it('filters quota rows by the token source filter', () => {
+    const rows = [
+      quotaRow({ provider: 'codex' }),
+      quotaRow({ provider: 'copilot', windowId: 'premium', label: 'Premium', unit: 'requests' }),
+      quotaRow({ provider: 'claude', windowId: 'primary', label: 'Claude 5h' }),
+    ];
+    expect(filterQuotaRows(rows, null)).toHaveLength(3);
+    expect(filterQuotaRows(rows, 'codex').map((item) => item.provider)).toEqual(['codex']);
+    expect(filterQuotaRows(rows, 'copilot').map((item) => item.provider)).toEqual(['copilot']);
+    expect(filterQuotaRows(rows, 'claude').map((item) => item.provider)).toEqual(['claude']);
+    expect(filterQuotaRows(rows, 'pi')).toEqual([]);
+  });
+
+  it('formats spent values by unit without inventing a currency symbol', () => {
+    expect(formatQuotaSpent(12.5, 'percent')).toBe('12.5 pp');
+    expect(formatQuotaSpent(1200, 'requests')).toBe('1.2K requests');
+    expect(formatQuotaSpent(750, 'credits')).toBe('750 credits');
+    expect(formatQuotaSpent(0.5, 'credits')).toBe('0.5 credits');
+    expect(formatQuotaSpent(1_500_000, 'tokens')).toBe('1.5M');
+    expect(formatQuotaSpent(12.5, 'currency')).toBe('12.50');
+    expect(formatQuotaSpent(12.5, 'currency')).not.toContain('$');
+    expect(quotaUnitLabel('percent')).toBe('pp');
+    expect(quotaUnitLabel('requests')).toBe('requests');
+    expect(quotaUnitLabel('credits')).toBe('credits');
+    expect(quotaUnitLabel('tokens')).toBe('tokens');
+    expect(quotaUnitLabel('currency')).toBe('currency');
+  });
+
+  it('writes quota CSV sorted with quoting and no trailing newline', () => {
+    const csv = toQuotaCsv([
+      quotaRow({
+        day: '2026-12-17',
+        provider: 'codex',
+        windowId: 'primary',
+        label: '5h "max", window',
+        model: 'gpt "max", v2',
+        unit: 'percent',
+        spent: 12.5,
+        samples: 4,
+        partial: true,
+      }),
+      quotaRow({
+        day: '2026-12-18',
+        provider: 'copilot',
+        windowId: 'premium',
+        label: 'Premium',
+        model: null,
+        unit: 'requests',
+        spent: 200,
+        samples: 12,
+        partial: false,
+      }),
+    ]);
+
+    expect(csv).toBe(
+      [
+        'day,provider,window_id,label,model,unit,spent,samples,partial',
+        '2026-12-17,codex,primary,"5h ""max"", window","gpt ""max"", v2",percent,12.5,4,true',
+        '2026-12-18,copilot,premium,Premium,,requests,200,12,false',
+      ].join('\n'),
+    );
+    expect(csv.endsWith('\n')).toBe(false);
+    expect(toQuotaCsv([])).toBe(
+      'day,provider,window_id,label,model,unit,spent,samples,partial',
+    );
   });
 });
 

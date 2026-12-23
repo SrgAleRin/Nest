@@ -574,7 +574,25 @@ export function registerIpc(context: IpcContext): void {
       if (refresh) await core.usageHistory.refresh({ budgetMs: 1_500, rediscover: true });
       return core.usageHistory.query({ from, to, groupBy: groupBy ?? ['day'] });
     },
-    'usage.refresh': async () => core.usageHistory.refresh({ budgetMs: 1_500, rediscover: true }),
+    'usage.quotaHistory': ({ from, to }) => {
+      assertUsageRange(from, to);
+      return core.usageQuotaHistory.query({ from, to });
+    },
+    'usage.refresh': async () => {
+      const [{ pending }] = await Promise.all([
+        core.usageHistory.refresh({ budgetMs: 1_500, rediscover: true }),
+        // A quota failure must not cost the local token refresh; the snapshot
+        // is still recorded into quota history when it succeeds.
+        (async () => {
+          try {
+            await core.usage.getSnapshot({ force: true });
+          } catch {
+            // Best effort: the local token index result is what the caller needs.
+          }
+        })(),
+      ]);
+      return { pending };
+    },
 
     'notifications.show': (input) => ({ shown: context.showNotification?.(input) ?? false }),
 

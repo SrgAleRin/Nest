@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { UsageSnapshotSchema, type NestEvent } from '@nest/shared';
+import { UsageQuotaHistorySchema, UsageSnapshotSchema, type NestEvent } from '@nest/shared';
 import { createMockClient } from './mock';
 
 /**
@@ -308,6 +308,25 @@ describe('mock usage', () => {
     expect(usage.providers.map((provider) => provider.provider)).toEqual(['codex', 'copilot']);
     expect(usage.providers.every((provider) => provider.status === 'ok')).toBe(true);
     expect(await client.invoke('usage.get', { force: true })).toEqual(usage);
+  });
+
+  it('answers with deterministic schema-valid quota history for the range', async () => {
+    const client = createMockClient();
+
+    const history = await client.invoke('usage.quotaHistory', {
+      from: '2026-11-18',
+      to: '2026-11-20',
+    });
+
+    expect(UsageQuotaHistorySchema.safeParse(history).success).toBe(true);
+    expect(history.recordingStartedAt).toBe('2026-11-17T08:00:00.000Z');
+    expect(history.rows).toHaveLength(12);
+    expect(await client.invoke('usage.quotaHistory', { from: '2026-11-18', to: '2026-11-20' })).toEqual(
+      history,
+    );
+    expect(
+      await client.invoke('usage.quotaHistory', { from: '2026-11-19', to: '2026-11-19' }),
+    ).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ day: '2026-11-19' })]) });
   });
 });
 

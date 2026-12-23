@@ -77,6 +77,7 @@ import {
   UsageDaySchema,
   UsageDimensionSchema,
   UsageHistorySchema,
+  UsageQuotaHistorySchema,
   UsageSnapshotSchema,
 } from './usage.js';
 
@@ -1030,6 +1031,13 @@ export const rpcMethods = {
       refresh: z.boolean().optional(),
     }),
     result: UsageHistorySchema,
+  },
+  'usage.quotaHistory': {
+    params: z.object({
+      from: UsageDaySchema,
+      to: UsageDaySchema,
+    }),
+    result: UsageQuotaHistorySchema,
   },
   'usage.refresh': {
     params: empty,

@@ -3,35 +3,66 @@ import {
   formatCompactTokens,
   USAGE_SOURCE_LABELS,
   type NestClient,
+  type UsageSnapshot,
   type UsageSourceId,
+  type UsageWindow,
 } from '@nest/shared';
 import { CloseIcon } from './Icons';
+import { formatWindowValue } from './StatusBar';
 import { useUsageHistory } from '../hooks/useUsageHistory';
+import { useUsageQuotaHistory } from '../hooks/useUsageQuotaHistory';
 import {
+  aggregateQuotaRows,
   dailySeries,
   detailedRowsForDay,
   filterDetailedRows,
+  filterQuotaRows,
   forceUsageRefresh,
   formatDelta,
+  formatQuotaSpent,
   previousRange,
   projectLabel,
+  quotaUnitLabel,
   rangeFor,
+  sortQuotaRows,
   sumRows,
   toCsv,
   toModelCsv,
+  toQuotaCsv,
   topRows,
   USAGE_RANGE_LABELS,
   USAGE_RANGE_PRESETS,
+  type QuotaSeries,
   type UsageRangePreset,
 } from '../usageStats';
 import './UsageStatsDialog.css';
 
 export interface UsageStatsDialogProps {
   client: NestClient;
+  usage: UsageSnapshot | null;
   onClose: () => void;
 }
 
 const SOURCE_ORDER = Object.keys(USAGE_SOURCE_LABELS) as UsageSourceId[];
+const PARTIAL_QUOTA_TITLE =
+  'Partial coverage: some intervals were not sampled, changed basis or crossed a reset';
+
+function currentQuotaWindow(
+  usage: UsageSnapshot | null,
+  series: QuotaSeries,
+): UsageWindow | null {
+  if (!usage) return null;
+  const provider = usage.providers.find((entry) => entry.provider === series.provider);
+  if (!provider) return null;
+  return (
+    provider.windows.find(
+      (candidate) =>
+        candidate.id === series.windowId &&
+        candidate.model === series.model &&
+        candidate.unit === series.unit,
+    ) ?? null
+  );
+}
 
 function updatedTime(iso: string): string | null {
   const date = new Date(iso);
@@ -39,7 +70,7 @@ function updatedTime(iso: string): string | null {
   return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 }
 
-export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
+export function UsageStatsDialog({ client, usage, onClose }: UsageStatsDialogProps) {
   const [preset, setPreset] = useState<UsageRangePreset>('30d');
   const [source, setSource] = useState<UsageSourceId | null>(null);
   const [showAllModels, setShowAllModels] = useState(false);
@@ -47,7 +78,7 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
   const [modelFilter, setModelFilter] = useState<string | null>(null);
   const [expandedDays, setExpandedDays] = useState<readonly string[]>([]);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [copied, setCopied] = useState<'daily' | 'model' | null>(null);
+  const [copied, setCopied] = useState<'daily' | 'model' | 'quota' | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const aliveRef = useRef(true);
@@ -85,6 +116,7 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
     to: previous.to,
     groupBy: ['day', 'source'],
   });
+  const quota = useUsageQuotaHistory(client, { from: range.from, to: range.to });
 
   useEffect(() => {
     aliveRef.current = true;
@@ -112,7 +144,15 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
   const totals = sumRows(filteredDailyRows);
   const previousTotals = sumRows(filteredPreviousRows);
   const points = dailySeries(dailyRows, range, source);
-  const availableSources = SOURCE_ORDER.filter((id) => dailyRows.some((row) => row.source === id));
+  const quotaRowsAll = quota.data?.rows ?? [];
+  const availableSources = SOURCE_ORDER.filter(
+    (id) =>
+      dailyRows.some((row) => row.source === id) ||
+      quotaRowsAll.some((row) => row.provider === id),
+  );
+  const filteredQuotaRows = filterQuotaRows(quotaRowsAll, source);
+  const quotaSeries = aggregateQuotaRows(filteredQuotaRows);
+  const quotaByDay = sortQuotaRows(filteredQuotaRows).reverse();
 
   const detailedRows = details.data?.rows ?? [];
   const availableModels = [
@@ -164,7 +204,10 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
     null;
   const updated = !indexing && scannedAt ? updatedTime(scannedAt) : null;
 
-  const copyWithFeedback = async (text: string, target: 'daily' | 'model'): Promise<void> => {
+  const copyWithFeedback = async (
+    text: string,
+    target: 'daily' | 'model' | 'quota',
+  ): Promise<void> => {
     try {
       await client.invoke('clipboard.write', { text });
       if (!aliveRef.current) return;
@@ -182,6 +225,7 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
   const copyCsv = (): Promise<void> => copyWithFeedback(toCsv(points), 'daily');
   const copyModelCsv = (): Promise<void> =>
     copyWithFeedback(toModelCsv(filterDetailedRows(detailedRows, source, activeModel)), 'model');
+  const copyQuotaCsv = (): Promise<void> => copyWithFeedback(toQuotaCsv(filteredQuotaRows), 'quota');
 
   const toggleDay = (day: string): void => {
     setExpandedDays((days) =>
@@ -193,7 +237,7 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
     if (refreshing) return;
     setRefreshing(true);
     setRefreshError(null);
-    const reloads = [daily.reload, models.reload, details.reload, previousUsage.reload];
+    const reloads = [daily.reload, models.reload, details.reload, previousUsage.reload, quota.reload];
     if (advancedOpen) reloads.push(projects.reload);
     const error = await forceUsageRefresh(() => client.invoke('usage.refresh', {}), reloads);
     if (!aliveRef.current) return;
@@ -261,6 +305,129 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
               </button>
             ))}
           </div>
+
+          <section className="usage-stats-section usage-stats-quota" aria-label="Quota spent">
+            <div className="usage-stats-section-head">
+              <h3>Quota spent</h3>
+              {quota.data?.recordingStartedAt ? (
+                <span className="usage-stats-quota-meta" title={quota.data.recordingStartedAt}>
+                  Recording since {quota.data.recordingStartedAt}
+                </span>
+              ) : null}
+            </div>
+            {quota.error ? (
+              <div className="usage-stats-detail-state usage-stats-error" role="alert">
+                {quota.error}
+              </div>
+            ) : quota.data === null ? (
+              <div className="usage-stats-detail-state">Loading quota history…</div>
+            ) : filteredQuotaRows.length === 0 ? (
+              <div className="usage-stats-detail-state">
+                No quota history recorded for this range
+              </div>
+            ) : (
+              <>
+                <table className="usage-stats-table">
+                  <thead>
+                    <tr>
+                      <th>Provider</th>
+                      <th>Window</th>
+                      <th>Model</th>
+                      <th className="usage-stats-num">Spent</th>
+                      <th className="usage-stats-num">Current</th>
+                      <th>Coverage</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {quotaSeries.map((series) => {
+                      const current = currentQuotaWindow(usage, series);
+                      return (
+                        <tr
+                          key={`${series.provider}|${series.windowId}|${series.model ?? ''}|${
+                            series.unit
+                          }`}
+                        >
+                          <td>{USAGE_SOURCE_LABELS[series.provider]}</td>
+                          <td title={series.windowId}>{series.label}</td>
+                          <td title={series.model ?? undefined}>{series.model ?? '—'}</td>
+                          <td
+                            className="usage-stats-num"
+                            title={series.partial ? PARTIAL_QUOTA_TITLE : undefined}
+                          >
+                            {series.partial ? '≈ ' : ''}
+                            {formatQuotaSpent(series.spent, series.unit)}
+                            {series.unit === 'currency' ? (
+                              <span className="usage-stats-quota-unit">
+                                {' '}
+                                {quotaUnitLabel(series.unit)}
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="usage-stats-num">
+                            {current ? formatWindowValue(current) : '—'}
+                          </td>
+                          <td>
+                            {series.samples} {series.samples === 1 ? 'sample' : 'samples'}
+                            {series.partial ? ' · partial' : ''}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <details className="usage-stats-advanced">
+                  <summary className="usage-stats-advanced-summary">Quota by day</summary>
+                  <table className="usage-stats-table">
+                    <thead>
+                      <tr>
+                        <th>Day</th>
+                        <th>Provider</th>
+                        <th>Window</th>
+                        <th>Model</th>
+                        <th className="usage-stats-num">Spent</th>
+                        <th>Coverage</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {quotaByDay.map((row, index) => (
+                        <tr
+                          key={`${row.day}|${row.provider}|${row.windowId}|${
+                            row.model ?? ''
+                          }|${row.unit}|${index}`}
+                        >
+                          <td>{row.day}</td>
+                          <td>{USAGE_SOURCE_LABELS[row.provider]}</td>
+                          <td title={row.windowId}>{row.label}</td>
+                          <td title={row.model ?? undefined}>{row.model ?? '—'}</td>
+                          <td
+                            className="usage-stats-num"
+                            title={row.partial ? PARTIAL_QUOTA_TITLE : undefined}
+                          >
+                            {row.partial ? '≈ ' : ''}
+                            {formatQuotaSpent(row.spent, row.unit)}
+                            {row.unit === 'currency' ? (
+                              <span className="usage-stats-quota-unit">
+                                {' '}
+                                {quotaUnitLabel(row.unit)}
+                              </span>
+                            ) : null}
+                          </td>
+                          <td>
+                            {row.samples} {row.samples === 1 ? 'sample' : 'samples'}
+                            {row.partial ? ' · partial' : ''}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </details>
+              </>
+            )}
+            <p className="usage-stats-quota-note">
+              Quota history starts with this feature, is recorded only while Nest runs, and rolling or
+              partial windows may undercount.
+            </p>
+          </section>
 
           {daily.error ? (
             <div className="usage-stats-state usage-stats-error" role="alert">
@@ -633,6 +800,14 @@ export function UsageStatsDialog({ client, onClose }: UsageStatsDialogProps) {
               onClick={() => void copyModelCsv()}
             >
               {copied === 'model' ? 'Copied' : 'Copy model CSV'}
+            </button>
+            <button
+              type="button"
+              className="usage-stats-copy usage-stats-copy-secondary"
+              disabled={quota.data === null}
+              onClick={() => void copyQuotaCsv()}
+            >
+              {copied === 'quota' ? 'Copied' : 'Copy quota CSV'}
             </button>
           </div>
         </footer>

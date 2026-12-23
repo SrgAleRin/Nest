@@ -15,6 +15,7 @@ import type {
   Session,
   Task,
   UsageHistory,
+  UsageQuotaHistory,
   UsageSnapshot,
 } from '@nest/shared';
 import { TaskPreviewSchema, UsageSnapshotSchema, type TaskPreview } from '@nest/shared';
@@ -147,6 +148,9 @@ const usage = { getSnapshot: vi.fn() };
 /** The usage history index; the router only forwards to it. */
 const usageHistory = { refresh: vi.fn(), query: vi.fn(), hasScanned: vi.fn() };
 
+/** The quota history store; the router only forwards reads to it. */
+const usageQuotaHistory = { query: vi.fn() };
+
 /** The sandbox runtime; the router only forwards to it. */
 const plugins = {
   sync: vi.fn(),
@@ -272,6 +276,7 @@ beforeEach(() => {
   usageHistory.refresh.mockReset();
   usageHistory.query.mockReset();
   usageHistory.hasScanned.mockReset();
+  usageQuotaHistory.query.mockReset();
   usageHistory.hasScanned.mockReturnValue(true);
   plugins.sync.mockReset();
   plugins.snapshot.mockReset();
@@ -287,6 +292,7 @@ beforeEach(() => {
       sessions,
       usage,
       usageHistory,
+      usageQuotaHistory,
       tasks,
     } as unknown as Core,
     info: () => info,
@@ -411,6 +417,7 @@ describe('nest:rpc usage', () => {
           {
             id: 'primary',
             label: '5h window',
+            model: null,
             percentRemaining: 74,
             used: null,
             remaining: null,
@@ -446,6 +453,26 @@ describe('nest:rpc usage', () => {
     rows: [],
     indexing: false,
     scannedAt: null,
+  };
+
+  const quotaHistory: UsageQuotaHistory = {
+    from: '2026-12-01',
+    to: '2026-12-31',
+    rows: [
+      {
+        day: '2026-12-18',
+        provider: 'codex',
+        windowId: 'primary',
+        label: '5h window',
+        model: null,
+        unit: 'percent',
+        spent: 12.5,
+        samples: 4,
+        partial: false,
+      },
+    ],
+    recordingStartedAt: '2026-12-17T08:00:00.000Z',
+    lastSampleAt: '2026-12-18T10:00:00.000Z',
   };
 
   it('forwards a forced refresh and returns the snapshot', async () => {
@@ -558,16 +585,78 @@ describe('nest:rpc usage', () => {
     expect(usageHistory.query).not.toHaveBeenCalled();
   });
 
-  it('rescans the history index on usage.refresh', async () => {
-    usageHistory.refresh.mockResolvedValue({ pending: 3 });
+  it('forwards quota history reads without refreshing any service', async () => {
+    usageQuotaHistory.query.mockReturnValue(quotaHistory);
+
+    await expect(
+      router()(event(windowFrame), 'usage.quotaHistory', {
+        from: '2026-12-01',
+        to: '2026-12-31',
+      }),
+    ).resolves.toEqual({ ok: true, data: quotaHistory });
+
+    expect(usageQuotaHistory.query).toHaveBeenCalledTimes(1);
+    expect(usageQuotaHistory.query).toHaveBeenCalledWith({
+      from: '2026-12-01',
+      to: '2026-12-31',
+    });
+    expect(usageHistory.refresh).not.toHaveBeenCalled();
+    expect(usage.getSnapshot).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an impossible day', { from: '2026-02-30', to: '2026-03-01' }],
+    ['a reversed range', { from: '2026-03-02', to: '2026-03-01' }],
+    ['a range over 366 days', { from: '2026-01-01', to: '2027-01-03' }],
+  ])('rejects %s for quota history', async (_label, params) => {
+    await expect(router()(event(windowFrame), 'usage.quotaHistory', params)).resolves.toMatchObject(
+      {
+        ok: false,
+        error: { code: 'invalid_usage_range' },
+      },
+    );
+
+    expect(usageQuotaHistory.query).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the token index and quota snapshot concurrently on usage.refresh', async () => {
+    let resolveRefresh: (value: { pending: number }) => void = () => undefined;
+    let resolveSnapshot: (value: UsageSnapshot) => void = () => undefined;
+    usageHistory.refresh.mockImplementation(
+      () =>
+        new Promise<{ pending: number }>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    usage.getSnapshot.mockImplementation(
+      () =>
+        new Promise<UsageSnapshot>((resolve) => {
+          resolveSnapshot = resolve;
+        }),
+    );
+
+    const pending = router()(event(windowFrame), 'usage.refresh', {});
+    expect(usageHistory.refresh).toHaveBeenCalledTimes(1);
+    expect(usageHistory.refresh).toHaveBeenCalledWith({ budgetMs: 1_500, rediscover: true });
+    expect(usage.getSnapshot).toHaveBeenCalledTimes(1);
+    expect(usage.getSnapshot).toHaveBeenCalledWith({ force: true });
+
+    resolveSnapshot(snapshot);
+    resolveRefresh({ pending: 3 });
+    await expect(pending).resolves.toEqual({ ok: true, data: { pending: 3 } });
+  });
+
+  it('keeps the token refresh result when the quota snapshot rejects', async () => {
+    usageHistory.refresh.mockResolvedValue({ pending: 2 });
+    usage.getSnapshot.mockRejectedValue(new Error('quota unavailable'));
 
     await expect(router()(event(windowFrame), 'usage.refresh', {})).resolves.toEqual({
       ok: true,
-      data: { pending: 3 },
+      data: { pending: 2 },
     });
 
-    expect(usageHistory.refresh).toHaveBeenCalledTimes(1);
     expect(usageHistory.refresh).toHaveBeenCalledWith({ budgetMs: 1_500, rediscover: true });
+    expect(usage.getSnapshot).toHaveBeenCalledWith({ force: true });
   });
 });
 

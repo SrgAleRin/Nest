@@ -361,6 +361,43 @@ describe('usage.history rpc method', () => {
   });
 });
 
+describe('usage.quotaHistory rpc method', () => {
+  it('validates the day range and the quota history result', () => {
+    const { params, result } = rpcMethods['usage.quotaHistory'];
+    expect(params.parse({ from: '2026-01-01', to: '2026-01-31' })).toEqual({
+      from: '2026-01-01',
+      to: '2026-01-31',
+    });
+    expect(() => params.parse({ from: '2026-1-1', to: '2026-01-31' })).toThrow();
+    expect(() => params.parse({ from: '2026-01-01' })).toThrow();
+
+    const parsed = result.parse({
+      from: '2026-01-01',
+      to: '2026-01-31',
+      rows: [
+        {
+          day: '2026-01-02',
+          provider: 'codex',
+          windowId: 'primary',
+          label: '5h window',
+          model: null,
+          unit: 'percent',
+          spent: 12.5,
+          samples: 4,
+          partial: false,
+        },
+      ],
+      recordingStartedAt: null,
+      lastSampleAt: null,
+    });
+    expect(parsed.rows[0]?.windowId).toBe('primary');
+    expect(UsageQuotaHistorySchema.parse(parsed)).toEqual(parsed);
+    expect(() =>
+      result.parse({ from: '2026-01-01', to: '2026-01-31', rows: [], lastSampleAt: null }),
+    ).toThrow();
+  });
+});
+
 describe('usage.get rpc method', () => {
   it('accepts optional force and validates the snapshot result', () => {
     const { params, result } = rpcMethods['usage.get'];
