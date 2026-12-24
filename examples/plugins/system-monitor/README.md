@@ -16,33 +16,50 @@ the projects at once; every detail (Electron processes, a tab's processes, the
 background list, the machine table) is closed until you open it.
 
 - **Machine** (open) — overall CPU load and memory use as
-  meters, their 30-sample history sparklines, disk free vs. total, disk **read**
-  and **write** throughput in bytes per second and a read history sparkline.
-  The I/O rates are the process I/O counters of Windows: they include reads
-  served from the file cache, so they can exceed the physical disk throughput
-  that Task Manager graphs.
+  meters, their 30-sample history sparklines, disk free vs. total, the machine's
+  physical disk throughput as `Disk read` and `Disk write` in bytes per second
+  and a `Disk read history` sparkline. The throughput comes from the physical
+  disk performance counters, so cache hits are excluded and it matches what Task
+  Manager graphs; the process table's `Read` / `Write` columns are process I/O
+  counters, which include reads served from the file cache and can therefore
+  exceed the physical disk throughput.
   The CPU model, logical core count and machine uptime sit in the panel header.
+- **Nest total** — a top-level indicator right above `Nest app` that adds up the
+  Electron app, every live session and Nest background as
+  `RAM · proc · CPU`. It hides together with the Nest sections when
+  `showNestTree` is off.
 - **Nest app** (open) — the app's total working set, process count and combined
   CPU in the section header; the **Electron processes** child section
   (`nest-app.processes`, on demand) lists the main, renderer, GPU and utility
   processes with `Process`, `PID`, `CPU` and `RAM`, the busiest first.
-- **Projects** (open, new in 0.4.0) — one section per project
-  (`project.<projectId>`), one per task (`task.<taskId>`, titled
-  `<projectName> / <taskTitle>`) and one per live tab (`tab.<sessionId>`, titled
-  `<harnessLabel> · <title>`). Each section header carries its totals as
-  `memory · proc · CPU · disk rate`; a tab whose process is gone shows its
-  session status instead. Inside a tab, the on-demand
-  `tab.<sessionId>.processes` section shows the process chain
-  (`cmd → node → codex`) and one table of that tab's processes with the same
-  columns as the machine table.
+- **Projects** (open, new in 0.4.0) — one aligned table with columns `Name`,
+  `RAM`, `Proc`, `CPU` and `I/O` (numbers right-aligned). It has one row per
+  project, then its task rows (`<projectName> / <taskTitle>`) and its live tab
+  rows (`<harnessLabel> · <title>`), indented in the `Name` column with
+  non-breaking spaces (two per task, four per tab) and ordered by the current
+  sort buttons. Each row splits its totals across the numeric columns, as in
+  `7.3 GB | 25 | 1.3% | 18.1 KB/s`. The closed `projects.details`
+  (`Tab processes`) child section holds the per-tab details: one
+  `tab.<sessionId>` section per live tab (titled `<harnessLabel> · <title>`,
+  value compact totals or the session status when its process is gone) and,
+  inside each, the `tab.<sessionId>.processes` section with the process chain
+  (`cmd → node → codex`) and one table of that tab's processes in the six
+  columns `Name`, `PID`, `CPU`, `RAM`, `Read`, `Write` (`Read` / `Write` are
+  Windows process I/O counters).
 - **Nest background** (collapsed by default) — the descendants of Nest that
-  belong to no session (git, helpers, conhost), as one table and a totals line.
+  belong to no session (git, helpers, conhost), as one table and a totals line;
+  its totals count toward `Nest total` too.
 - **Machine processes** (collapsed by default) — every process on the machine,
-  sorted the way Task Manager sorts them. The `CPU`, `Memory` and `I/O` buttons
-  switch the sort and apply to the groups and the rows alike: CPU first, memory
-  as the secondary key, so a column of zeros still has a stable order. Columns
-  are `Name`, `PID`, `CPU`, `RAM`, `Read` and `Write`; the table keeps the top
-  `maxProcesses` rows.
+  sorted the way Task Manager sorts them. The `CPU`, `Memory`, `I/O` and `Name`
+  buttons switch the sort and apply to the groups and the rows alike: CPU first,
+  memory as the secondary key, so a column of zeros still has a stable order;
+  `Name` sorts A→Z, case-insensitive, and sorts the project, task and tab groups
+  the same way. Columns are `Name`, `Group`, `PID`, `CPU`, `RAM`, `Read` and
+  `Write`. `Group` names the process' owner — `Nest app`, the project's display
+  name, `Nest background`, or `—` for a process that is not Nest's (long names
+  are clipped to 16 characters). `Read` and `Write` are process I/O counters in
+  bytes per second, cache hits included. The table keeps the top `maxProcesses`
+  rows.
 
 A section header is a button: clicking it runs
 `system-monitor.toggle-section` with `args: { section: '<id>' }`. The host is
@@ -64,12 +81,13 @@ sends no tree and shows an error text in the panel asking to update Nest.
 The host refuses a panel tree over 200 nodes, 8 levels deep or 128 KB of JSON,
 so the plugin caps its own tree and measures it before sending:
 
-- at most **8 task groups** under `Projects`; the rest sit in one closed section
-  titled `N more tasks` (open it to list the remaining tasks);
-- at most **10 tabs** per task (the rest are counted in a `+N more tabs` line);
+- at most **200 group rows** in the `Projects` table (one per project, task and
+  tab); extra rows are counted in a `Showing X of Y groups.` line;
+- the `Tab processes` list covers the first **8 tasks** with at most **10 tabs**
+  each;
 - at most **20 process rows** per tab table and per background table, with a
   `Showing X of Y processes.` line when rows were cut;
-- the structure is seven levels deep at most (root → projects → project → task →
+- the structure is six levels deep at most (root → projects → tab processes →
   tab → tab processes → table), under the host's limit of 8.
 
 If a tree with open sections still breaks the budget, the plugin rebuilds it
@@ -116,18 +134,18 @@ falls back to the header and one caption, so the host never rejects the panel.
 - `notifyHighLoad` shows one desktop notification when CPU or RAM enters its
   danger zone, with at least a 60-second cooldown, so it never spams.
 - On a platform without a process sampler, the machine table is replaced by one
-  caption saying why while the project, task and tab sections still list the
-  sessions. When the host cannot list machine processes at all, the sections
+  caption saying why while the `Projects` table still lists the project, task
+  and tab rows. When the host cannot list machine processes at all, the sections
   carry the reason instead of a table.
 
 ## Manifest
 
 `nest-plugin.json` declares `manifestVersion: 2`, `execution: "sandbox"`,
-`pluginApi: 1`, version `0.4.1` and `engines.nest: ">=0.38.0"` (there is no
-fallback to the flat tree of 0.3.0). `0.4.1` keeps the grouped tree of `0.4.0`
-and opens the `Machine` section by default again, so the CPU, memory and disk
-readings are on screen without a click. Its capabilities are the whole permission
-surface:
+`pluginApi: 1`, version `0.5.0` and `engines.nest: ">=0.38.0"` (there is no
+fallback to the flat tree of 0.3.0). `0.5.0` keeps the grouped tree of `0.4.0`,
+shows the machine's physical disk throughput, adds the `Nest total` indicator,
+a `Group` column in the machine table and a `Name` sort. Its capabilities are
+the whole permission surface:
 
 - `system:metrics` — read CPU, memory, disk space and the app's process metrics.
 - `system:processes` — read every machine process: name, pid, parent pid, CPU,

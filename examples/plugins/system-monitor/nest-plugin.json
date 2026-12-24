@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "system-monitor",
   "name": "System Monitor",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Monitors CPU, RAM, disk throughput and the machine's busiest processes with live meters, history sparklines, a sortable process table, a Nest usage section and a status bar summary.",
   "execution": "sandbox",
   "pluginApi": 1,
@@ -46,7 +46,7 @@
       },
       {
         "id": "system-monitor.sort",
-        "title": "System Monitor: Sort processes by CPU, memory or disk"
+        "title": "System Monitor: Sort processes and groups by CPU, memory, disk or name"
       },
       {
         "id": "system-monitor.toggle-section",

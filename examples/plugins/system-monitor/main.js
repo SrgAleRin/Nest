@@ -84,10 +84,32 @@ var PROCESS_COLUMNS = [
   { key: 'write', label: 'Write', align: 'right' },
 ];
 
+var MACHINE_COLUMNS = [
+  { key: 'name', label: 'Name' },
+  { key: 'group', label: 'Group' },
+  { key: 'pid', label: 'PID', align: 'right' },
+  { key: 'cpu', label: 'CPU', align: 'right' },
+  { key: 'ram', label: 'RAM', align: 'right' },
+  { key: 'read', label: 'Read', align: 'right' },
+  { key: 'write', label: 'Write', align: 'right' },
+];
+
+var PROJECT_COLUMNS = [
+  { key: 'name', label: 'Name' },
+  { key: 'ram', label: 'RAM', align: 'right' },
+  { key: 'proc', label: 'Proc', align: 'right' },
+  { key: 'cpu', label: 'CPU', align: 'right' },
+  { key: 'io', label: 'I/O', align: 'right' },
+];
+
+/** Most group rows the Projects table keeps; the host schema caps rows at 200. */
+var MAX_PROJECT_ROWS = 200;
+
 var SORTS = {
   cpu: { label: 'CPU', column: 'cpu' },
   memory: { label: 'Memory', column: 'ram' },
   disk: { label: 'I/O', column: 'read' },
+  name: { label: 'Name', column: 'name' },
 };
 
 var state = {
@@ -675,13 +697,13 @@ function diskIoNodes() {
   var nodes = [
     {
       type: 'indicator',
-      label: 'I/O read',
+      label: 'Disk read',
       value: rate(disk.readBytesPerSec),
       tone: 'accent',
     },
     {
       type: 'indicator',
-      label: 'I/O write',
+      label: 'Disk write',
       value: rate(disk.writeBytesPerSec),
       tone: 'accent',
     },
@@ -689,7 +711,7 @@ function diskIoNodes() {
   if (state.diskReadHistory.length > 1) {
     nodes.push({
       type: 'sparkline',
-      label: 'I/O read history',
+      label: 'Disk read history',
       value: rate(peak(state.diskReadHistory) * 1024 * 1024) + ' peak',
       values: state.diskReadHistory,
       min: 0,
@@ -710,8 +732,6 @@ function diskIoNodes() {
  */
 function sectionDefaultOpen(sectionId) {
   if (sectionId === 'machine' || sectionId === 'nest-app' || sectionId === 'projects') return true;
-  if (sectionId.indexOf('project.') === 0) return true;
-  if (sectionId.indexOf('task.') === 0) return true;
   return false;
 }
 
@@ -725,13 +745,9 @@ function knownSection(sectionId) {
   if (sectionId === 'machine' || sectionId === 'nest-app' || sectionId === 'nest-app.processes') {
     return true;
   }
-  if (sectionId === 'projects' || sectionId === 'projects.more') return true;
+  if (sectionId === 'projects' || sectionId === 'projects.details') return true;
   if (sectionId === 'nest-background' || sectionId === 'machine-processes') return true;
-  return (
-    sectionId.indexOf('project.') === 0 ||
-    sectionId.indexOf('task.') === 0 ||
-    sectionId.indexOf('tab.') === 0
-  );
+  return sectionId.indexOf('tab.') === 0;
 }
 
 /**
@@ -784,7 +800,7 @@ function totalsOf(rows) {
   return totals;
 }
 
-/** `1.3 GB · 5 proc · 4.1% CPU`, plus the disk rate for the bigger groups. */
+/** `1.3 GB · 5 proc · 4.1% CPU`, plus the I/O rate for the bigger groups. */
 function totalsText(totals, withDisk) {
   var value =
     bytes(totals.ram, true) +
@@ -795,6 +811,17 @@ function totalsText(totals, withDisk) {
     '% CPU';
   if (withDisk) value += ' · ' + rate(totals.read + totals.write);
   return clip(value, 160);
+}
+
+/** One Projects table row: a project, task or tab with its compact totals. */
+function projectTableRow(name, totals) {
+  return {
+    name: name,
+    ram: bytes(totals.ram, true),
+    proc: whole(totals.count),
+    cpu: decimal(totals.cpu) + '%',
+    io: rate(totals.read + totals.write),
+  };
 }
 
 /** The value a sort key reads from a totals summary. */
@@ -814,9 +841,31 @@ function compareTotals(left, right) {
   return diff !== 0 ? diff : count(right.ram) - count(left.ram);
 }
 
+/** Case-insensitive ascending label compare for the Name sort. */
+function compareText(left, right) {
+  var a = String(left || '').toLowerCase();
+  var b = String(right || '').toLowerCase();
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/** Orders two group items: name ascending for `name`, else by their totals. */
+function compareGroupItems(left, right, leftName, rightName) {
+  if (state.sortBy === 'name') {
+    return compareText(leftName, rightName) || compareTotals(left.totals, right.totals);
+  }
+  return compareTotals(left.totals, right.totals);
+}
+
 /** Process rows in the current sort order; memory breaks ties. */
 function compareRows(left, right) {
   var key = state.sortBy;
+  if (key === 'name') {
+    return (
+      compareText(shortName(left.name), shortName(right.name)) || count(left.pid) - count(right.pid)
+    );
+  }
   var diff = sortValue(right, key) - sortValue(left, key);
   return diff !== 0 ? diff : count(right.workingSetBytes) - count(left.workingSetBytes);
 }
@@ -881,6 +930,7 @@ function workspaceModel() {
   var projects = [];
   var projectsById = Object.create(null);
   var tasks = [];
+  var owners = Object.create(null);
   for (var s = 0; s < workspace.sessions.length; s += 1) {
     var session = workspace.sessions[s];
     if (!session || typeof session.rootPid !== 'number') continue;
@@ -898,6 +948,10 @@ function workspaceModel() {
       };
       projectsById[projectId] = project;
       projects.push(project);
+    }
+    for (var ownedIndex = 0; ownedIndex < owned.length; ownedIndex += 1) {
+      var ownedRow = owned[ownedIndex];
+      if (ownedRow && typeof ownedRow.pid === 'number') owners[ownedRow.pid] = project.name;
     }
     var task = project.tasksById[taskId];
     if (!task) {
@@ -932,7 +986,7 @@ function workspaceModel() {
 
   for (var t = 0; t < tasks.length; t += 1) {
     tasks[t].tabs.sort(function (left, right) {
-      return compareTotals(left.totals, right.totals);
+      return compareGroupItems(left, right, left.title, right.title);
     });
   }
 
@@ -951,11 +1005,15 @@ function workspaceModel() {
     background.push(backgroundRow);
   }
   background.sort(compareRows);
+  for (var backgroundIndex = 0; backgroundIndex < background.length; backgroundIndex += 1) {
+    owners[background[backgroundIndex].pid] = 'Nest background';
+  }
 
   return {
     projects: projects,
     projectsById: projectsById,
     tasks: tasks,
+    owners: owners,
     totals: totals,
     background: background,
     backgroundTotals: totalsOf(background),
@@ -972,6 +1030,33 @@ function processTableRow(item) {
     read: rate(item.diskReadBytesPerSec),
     write: rate(item.diskWriteBytesPerSec),
   };
+}
+
+/** Pid -> group label for the machine table; no entry means "not Nest". */
+function processOwnerMap(model) {
+  var owners = Object.create(null);
+  var app =
+    state.metrics && state.metrics.app && Array.isArray(state.metrics.app.processes)
+      ? state.metrics.app.processes
+      : [];
+  for (var i = 0; i < app.length; i += 1) {
+    var own = app[i];
+    if (own && typeof own.pid === 'number' && own.pid > 0) owners[own.pid] = 'Nest app';
+  }
+  if (model && model.owners) {
+    Object.keys(model.owners).forEach(function (pid) {
+      owners[pid] = model.owners[pid];
+    });
+  }
+  return owners;
+}
+
+/** A table row plus the machine table's Group cell: the group or an em dash. */
+function machineTableRow(item, owners) {
+  var row = processTableRow(item);
+  var owner = owners ? owners[item.pid] : '';
+  row.group = owner ? clip(owner, 16) : '—';
+  return row;
 }
 
 /** A table of at most `maxRows` process rows in the current sort order. */
@@ -1068,6 +1153,9 @@ function nestAppSection(metrics) {
   ]);
 }
 
+var INDENT_TASK = '\u00A0\u00A0';
+var INDENT_TAB = '\u00A0\u00A0\u00A0\u00A0';
+
 function tabSection(tab, limits) {
   var rows = tab.rows;
   var children = [];
@@ -1090,29 +1178,11 @@ function tabSection(tab, limits) {
     }
   }
   var id = 'tab.' + scopedId(tab.id);
-  return sectionNode(id, tab.title, rows.length > 0 ? totalsText(tab.totals, false) : tab.status, [
+  var value =
+    rows.length > 0 ? totalsText(tab.totals, true) : tab.status || totalsText(tab.totals, true);
+  return sectionNode(id, tab.title, value, [
     sectionNode(id + '.processes', 'Processes of the tab', tab.chain, children),
   ]);
-}
-
-function taskSection(task, limits) {
-  var tabs = task.tabs.slice(0, limits.tabs);
-  var children = [];
-  for (var i = 0; i < tabs.length; i += 1) children.push(tabSection(tabs[i], limits));
-  if (task.tabs.length > tabs.length) {
-    children.push({
-      type: 'text',
-      text: '+' + whole(task.tabs.length - tabs.length) + ' more tabs',
-      variant: 'caption',
-      tone: 'muted',
-    });
-  }
-  return sectionNode(
-    'task.' + scopedId(task.id),
-    task.projectName + ' / ' + task.title,
-    totalsText(task.totals, true),
-    children,
-  );
 }
 
 function projectsSection(model, limits) {
@@ -1128,17 +1198,25 @@ function projectsSection(model, limits) {
   }
 
   var sorted = model.tasks.slice().sort(function (left, right) {
-    return compareTotals(left.totals, right.totals);
+    return compareGroupItems(left, right, left.title, right.title);
   });
-  var visible = sorted.slice(0, limits.tasks);
-  var hidden = sorted.slice(limits.tasks);
+  if (sorted.length === 0) {
+    return sectionNode('projects', 'Projects', '', [
+      {
+        type: 'text',
+        text: 'No live sessions right now.',
+        variant: 'caption',
+        tone: 'muted',
+      },
+    ]);
+  }
 
-  // Projects appear in the order of their busiest visible task; their totals
-  // still cover every task of the project.
+  // Projects appear in the order of their busiest task; their totals cover
+  // every task of the project.
   var projectOrder = [];
   var projectTasks = Object.create(null);
-  for (var i = 0; i < visible.length; i += 1) {
-    var task = visible[i];
+  for (var i = 0; i < sorted.length; i += 1) {
+    var task = sorted[i];
     var project = model.projectsById[task.projectId];
     if (!project) continue;
     if (!projectTasks[project.id]) {
@@ -1148,46 +1226,56 @@ function projectsSection(model, limits) {
     projectTasks[project.id].push(task);
   }
   projectOrder.sort(function (left, right) {
-    return compareTotals(left.totals, right.totals);
+    return compareGroupItems(left, right, left.name, right.name);
   });
 
-  var children = [];
+  var rows = [];
   for (var p = 0; p < projectOrder.length; p += 1) {
     var entry = projectOrder[p];
-    var taskNodes = [];
+    rows.push(projectTableRow(entry.name, entry.totals));
     var list = projectTasks[entry.id];
-    for (var t = 0; t < list.length; t += 1) taskNodes.push(taskSection(list[t], limits));
-    children.push(
-      sectionNode(
-        'project.' + scopedId(entry.id),
-        entry.name,
-        totalsText(entry.totals, true),
-        taskNodes,
-      ),
-    );
+    for (var t = 0; t < list.length; t += 1) {
+      var taskItem = list[t];
+      rows.push(
+        projectTableRow(
+          INDENT_TASK + taskItem.projectName + ' / ' + taskItem.title,
+          taskItem.totals,
+        ),
+      );
+      for (var b = 0; b < taskItem.tabs.length; b += 1) {
+        rows.push(projectTableRow(INDENT_TAB + taskItem.tabs[b].title, taskItem.tabs[b].totals));
+      }
+    }
   }
 
-  if (sorted.length === 0) {
+  var children = [];
+  var shown = rows.slice(0, MAX_PROJECT_ROWS);
+  children.push({
+    type: 'table',
+    columns: PROJECT_COLUMNS,
+    rows: shown,
+    emptyText: 'No session data.',
+  });
+  if (rows.length > shown.length) {
     children.push({
       type: 'text',
-      text: 'No live sessions right now.',
+      text: 'Showing ' + whole(shown.length) + ' of ' + whole(rows.length) + ' groups.',
       variant: 'caption',
       tone: 'muted',
     });
-  } else if (hidden.length > 0) {
-    var moreNodes = [];
-    for (var h = 0; h < hidden.length; h += 1) moreNodes.push(taskSection(hidden[h], limits));
-    children.push(
-      sectionNode('projects.more', whole(hidden.length) + ' more tasks', '', moreNodes),
-    );
   }
 
-  return sectionNode(
-    'projects',
-    'Projects',
-    sorted.length > 0 ? totalsText(model.totals, true) : '',
-    children,
-  );
+  var detailsChildren = [];
+  var taskCount = Math.min(sorted.length, limits.tasks);
+  for (var d = 0; d < taskCount; d += 1) {
+    var detailsTabs = sorted[d].tabs.slice(0, limits.tabs);
+    for (var k = 0; k < detailsTabs.length; k += 1) {
+      detailsChildren.push(tabSection(detailsTabs[k], limits));
+    }
+  }
+  children.push(sectionNode('projects.details', 'Tab processes', '', detailsChildren));
+
+  return sectionNode('projects', 'Projects', totalsText(model.totals, true), children);
 }
 
 function backgroundSection(model, limits) {
@@ -1230,7 +1318,35 @@ function backgroundSection(model, limits) {
   );
 }
 
-function machineProcessesSection(limits) {
+/** `1.2 GB · 62 proc · 3.8% CPU`: the combined Nest line, compact enough not to wrap. */
+function nestTotalsText(totals) {
+  return clip(
+    bytes(totals.ram, true) +
+      ' · ' +
+      whole(totals.count) +
+      ' proc · ' +
+      decimal(totals.cpu) +
+      '% CPU',
+    160,
+  );
+}
+
+/** Electron totals plus every session and background row. */
+function nestTotals(metrics, model) {
+  var app = metrics && metrics.app && typeof metrics.app === 'object' ? metrics.app : {};
+  var totals = emptyTotals();
+  totals.count =
+    typeof app.processCount === 'number' && app.processCount > 0 ? app.processCount : 0;
+  totals.cpu = count(app.totalCpuPercent);
+  totals.ram = count(app.totalWorkingSetBytes);
+  if (model) {
+    addTotals(totals, model.totals);
+    addTotals(totals, model.backgroundTotals);
+  }
+  return totals;
+}
+
+function machineProcessesSection(limits, model) {
   var total =
     state.processes && Array.isArray(state.processes.processes)
       ? state.processes.processes.length
@@ -1239,7 +1355,7 @@ function machineProcessesSection(limits) {
     'machine-processes',
     'Machine processes',
     'By ' + SORTS[state.sortBy].label + ' · ' + whole(total) + ' proc',
-    processNodes(limits.machineRows),
+    processNodes(limits.machineRows, processOwnerMap(model)),
   );
 }
 
@@ -1249,11 +1365,17 @@ function buildPanelTree(metrics, model, limits) {
   nodes.push({ type: 'divider' });
   nodes.push(machineSection(metrics));
   if (state.settings.showNestTree) {
+    nodes.push({
+      type: 'indicator',
+      label: 'Nest total',
+      value: nestTotalsText(nestTotals(metrics, model)),
+      tone: 'accent',
+    });
     nodes.push(nestAppSection(metrics));
     nodes.push(projectsSection(model, limits));
     nodes.push(backgroundSection(model, limits));
   }
-  if (state.settings.showProcesses) nodes.push(machineProcessesSection(limits));
+  if (state.settings.showProcesses) nodes.push(machineProcessesSection(limits, model));
   nodes.push({ type: 'divider' });
   nodes.push({
     type: 'text',
@@ -1350,8 +1472,12 @@ function sortedProcesses() {
   return list;
 }
 
-function processRows(maxRows) {
-  return sortedProcesses().slice(0, Math.max(0, maxRows)).map(processTableRow);
+function processRows(maxRows, owners) {
+  return sortedProcesses()
+    .slice(0, Math.max(0, maxRows))
+    .map(function (item) {
+      return machineTableRow(item, owners);
+    });
 }
 
 function sortButtons() {
@@ -1370,9 +1496,10 @@ function sortButtons() {
 }
 
 /** The sortable process table, or the reason there is none. */
-function processNodes(maxRows) {
+function processNodes(maxRows, owners) {
+  var groups = owners || Object.create(null);
   var nodes = [];
-  var rows = processRows(maxRows);
+  var rows = processRows(maxRows, groups);
   nodes.push({
     type: 'text',
     text: 'Processes by ' + SORTS[state.sortBy].label,
@@ -1398,7 +1525,7 @@ function processNodes(maxRows) {
   }
   nodes.push({
     type: 'table',
-    columns: PROCESS_COLUMNS,
+    columns: MACHINE_COLUMNS,
     rows: rows,
     emptyText: 'No process data.',
   });
@@ -1514,7 +1641,7 @@ function tooltip(metrics) {
     'CPU ' + one(metrics.cpu && metrics.cpu.usagePercent) + '%',
     'RAM ' + bytes(memory.usedBytes, true) + ' / ' + bytes(memory.totalBytes, true),
   ];
-  if (io) parts.push('I/O read ' + rate(io.readBytesPerSec));
+  if (io) parts.push('Disk read ' + rate(io.readBytesPerSec));
   if (disk) parts.push('Disk ' + bytes(disk.freeBytes, true) + ' free');
   parts.push('Nest ' + bytes(app.totalWorkingSetBytes, true));
   parts.push('Click to open Resources panel');

@@ -180,7 +180,7 @@ function PluginSection({
           {head}
         </button>
       )}
-      {command !== undefined && !open ? null : (
+      {command !== undefined && !open ? null : node.children.length === 0 ? null : (
         <div className="plugin-section-children">
           {node.children.map((child, index) => (
             <PluginNode key={`${child.type}:${index}`} node={child} onRunCommand={onRunCommand} />

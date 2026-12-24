@@ -578,14 +578,23 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(electronHead).toBeVisible();
     await expect(electronHead).toHaveAttribute('aria-expanded', 'false');
 
-    // Projects groups the live session under its project and task, then tab.
-    const taskHead = panel.locator('[data-testid^="plugin-section-task."]').first();
-    await expect(taskHead).toContainText('demo-repo / main checkout', { timeout: 60_000 });
+    // Projects lists the live session in one aligned table, with per-tab
+    // details folded under the closed Tab processes section.
+    const projectsTable = panel.locator('.plugin-table').first();
+    await expect(projectsTable.locator('thead')).toContainText('Name');
+    await expect(projectsTable.locator('thead')).toContainText('I/O');
+    await expect(projectsTable).toContainText('demo-repo / main checkout', { timeout: 60_000 });
+    await expect(projectsTable).toContainText('Fake harness ·');
+    const tabProcessesHead = panel.locator('[data-testid="plugin-section-projects.details"]');
+    await expect(tabProcessesHead).toHaveAttribute('aria-expanded', 'false');
+    await tabProcessesHead.click();
+    await expect(tabProcessesHead).toHaveAttribute('aria-expanded', 'true');
     const tabHead = panel.locator('[data-testid^="plugin-section-tab."]').first();
     await expect(tabHead).toContainText('Fake harness ·');
+    await expect(indicator(page, 'Nest total')).toBeVisible({ timeout: 60_000 });
 
     // The machine load is what the panel is for: the meters, their history
-    // sparklines and the I/O readings are on screen without a click.
+    // sparklines and the disk readings are on screen without a click.
     await expect(panel.locator('.plugin-meter')).toHaveCount(2);
     await expect(panel.locator('.plugin-meter-track[role="progressbar"]')).toHaveCount(2);
     await expect(
@@ -594,7 +603,8 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(
       panel.locator('.plugin-sparkline-label').filter({ hasText: 'Memory history' }),
     ).toHaveCount(1);
-    await expect(indicator(page, 'I/O read')).toBeVisible({ timeout: 60_000 });
+    await expect(indicator(page, 'Disk read')).toBeVisible({ timeout: 60_000 });
+    await expect(indicator(page, 'Disk write')).toBeVisible({ timeout: 60_000 });
 
     // The header still folds it, and a folded section sends no children at all.
     await machineHead.click();
@@ -619,6 +629,7 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     const processTable = panel.locator('.plugin-table').last();
     await expect(processTable.locator('thead')).toContainText('Read');
     await expect(processTable.locator('thead')).toContainText('Write');
+    await expect(processTable.locator('thead')).toContainText('Group');
 
     // Sorting redraws from the last snapshot, without a restart.
     await panel.getByRole('button', { name: 'I/O', exact: true }).click();
@@ -626,6 +637,9 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(machineProcessesHead).toContainText('By I/O');
     await panel.getByRole('button', { name: 'Memory', exact: true }).click();
     await expect(panel).toContainText('Processes by Memory');
+    await panel.getByRole('button', { name: 'Name', exact: true }).click();
+    await expect(panel).toContainText('Processes by Name');
+    await expect(machineProcessesHead).toContainText('By Name');
     await panel.getByRole('button', { name: 'CPU', exact: true }).click();
     await expect(panel).toContainText('Processes by CPU');
 
@@ -658,8 +672,9 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(machineProcessesHead).toHaveCount(0);
     await expect(panel).not.toContainText('Processes by CPU');
     await expect(panel.getByRole('button', { name: 'I/O', exact: true })).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Name', exact: true })).toHaveCount(0);
     await expect(nestAppHead).toBeVisible();
-    await expect(taskHead).toContainText('demo-repo / main checkout');
+    await expect(projectsTable).toContainText('demo-repo / main checkout');
 
     // The Nest sections have their own switch; hiding them leaves the machine meters.
     await openSettingsTab(page, 'Extensions');
