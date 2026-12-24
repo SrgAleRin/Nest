@@ -1,247 +1,278 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_UI_ACCENT, STATUS_COLOR_SLOTS, type StatusColorSlot } from './schemas.js';
+import {
+  contrastRatio,
+  hexToOklch,
+  hueDistance,
+  oklabDistance,
+  oklchToHex,
+  type Oklch,
+} from './color.js';
+import type { ThemeBase, ThemeTokenKey } from './extensions.js';
 import {
   BASE_SCHEME_PALETTE,
-  STATUS_SLOT_BASE_TOKEN,
+  BUILTIN_CATALOG_THEMES,
+  BUILTIN_WINDOW_BACKGROUNDS,
   resolveAppearanceStatusPalette,
   resolveStatusPalette,
+  type StatusPaletteInput,
 } from './themes.js';
+import {
+  DEFAULT_UI_ACCENT,
+  STATUS_COLOR_SLOTS,
+  STATUS_PALETTE_PRESETS,
+  UI_ACCENT_PRESETS,
+  type StatusColorSlot,
+  type StatusPalettePreset,
+} from './schemas.js';
 
-/**
- * A local HSL conversion so the assertions do not reuse the implementation they
- * check. Rounding a colour to 8-bit bytes moves the derived hue, saturation and
- * lightness slightly, so every band assertion allows a small tolerance.
- */
-function hexToHsl(hex: string): { h: number; s: number; l: number } {
-  const value = hex.replace('#', '');
-  const r = parseInt(value.slice(0, 2), 16) / 255;
-  const g = parseInt(value.slice(2, 4), 16) / 255;
-  const b = parseInt(value.slice(4, 6), 16) / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const delta = max - min;
-  const l = (max + min) / 2;
-  if (delta === 0) return { h: 0, s: 0, l };
+const HEX = /^#[0-9a-f]{6}$/;
 
-  const s = delta / (1 - Math.abs(2 * l - 1));
-  let h: number;
-  if (max === r) h = ((g - b) / delta) % 6;
-  else if (max === g) h = (b - r) / delta + 2;
-  else h = (r - g) / delta + 4;
-  h *= 60;
-  if (h < 0) h += 360;
-  return { h, s, l };
+/** Parses a hex colour, failing loudly instead of asserting non-null everywhere. */
+function lch(hex: string): Oklch {
+  const parsed = hexToOklch(hex);
+  if (!parsed) throw new Error(`not a hex colour: ${hex}`);
+  return parsed;
 }
 
-function hueDistance(left: number, right: number): number {
-  const diff = Math.abs(left - right) % 360;
-  return diff > 180 ? 360 - diff : diff;
+const BASE_SCHEMES: readonly ThemeBase[] = ['dark', 'dim', 'light'];
+
+/** 36 hues times three lightness/chroma pairs. */
+const GENERATED_ACCENTS: string[] = [];
+for (let hue = 0; hue <= 350; hue += 10) {
+  for (const [l, c] of [
+    [0.6, 0.15],
+    [0.85, 0.12],
+    [0.35, 0.12],
+  ] as const) {
+    GENERATED_ACCENTS.push(oklchToHex({ l, c, h: hue }));
+  }
 }
 
-const ACCENT_SLOTS: readonly StatusColorSlot[] = ['running', 'gitUntracked', 'gitBehind'];
-const DERIVED_SLOTS = STATUS_COLOR_SLOTS.filter((slot) => !ACCENT_SLOTS.includes(slot));
+const GRID_ACCENTS: readonly string[] = [
+  ...UI_ACCENT_PRESETS.map((preset) => preset.value),
+  '#808080',
+  '#f5f5f5',
+  '#0a0a0a',
+  ...GENERATED_ACCENTS,
+];
 
-/** The hue each derived slot keeps in the `accent` preset, in degrees. */
-const PINNED_HUES: Partial<Record<StatusColorSlot, number>> = {
-  ready: 115,
-  waiting: 40,
-  failed: 350,
-  idle: 175,
-  gitAdded: 115,
-  gitModified: 40,
-  gitDeleted: 350,
-  gitConflict: 5,
-  gitRenamed: 265,
-};
+interface GridTheme {
+  name: string;
+  base: ThemeBase;
+  tokens: Partial<Record<ThemeTokenKey, string>>;
+  background: string;
+  surface: string;
+}
 
-/** Tolerance that covers the 8-bit rounding of every hex channel. */
-const ROUNDING = 0.01;
+const GRID_THEMES: readonly GridTheme[] = [
+  ...BASE_SCHEMES.map((base) => ({
+    name: base,
+    base,
+    tokens: BASE_SCHEME_PALETTE[base],
+    background: BUILTIN_WINDOW_BACKGROUNDS[base],
+    surface: BUILTIN_WINDOW_BACKGROUNDS[base],
+  })),
+  ...BUILTIN_CATALOG_THEMES.map((theme) => {
+    const background = theme.tokens['--bg'] ?? BUILTIN_WINDOW_BACKGROUNDS[theme.base];
+    const surface = theme.tokens['--panel'] ?? background;
+    return { name: theme.id, base: theme.base, tokens: theme.tokens, background, surface };
+  }),
+];
+
+function resolve(
+  preset: StatusPalettePreset,
+  accent: string,
+  overrides: Partial<StatusPaletteInput> = {},
+): Record<StatusColorSlot, string> {
+  return resolveStatusPalette({
+    preset,
+    colors: {},
+    accent,
+    base: 'dark',
+    tokens: {},
+    background: BUILTIN_WINDOW_BACKGROUNDS.dark,
+    surface: BUILTIN_WINDOW_BACKGROUNDS.dark,
+    ...overrides,
+  });
+}
 
 describe('resolveStatusPalette', () => {
-  it('derives readable hues from the default accent on dark', () => {
-    const palette = resolveStatusPalette({
-      preset: 'accent',
-      colors: {},
-      accent: DEFAULT_UI_ACCENT,
-      base: 'dark',
-      tokens: {},
-    });
+  it('keeps every palette invariant across the accent, preset and theme grid', () => {
+    for (const preset of STATUS_PALETTE_PRESETS) {
+      for (const accent of GRID_ACCENTS) {
+        for (const theme of GRID_THEMES) {
+          const label = `${preset} / ${accent} / ${theme.name}`;
+          const palette = resolveStatusPalette({
+            preset,
+            colors: {},
+            accent,
+            base: theme.base,
+            tokens: theme.tokens,
+            background: theme.background,
+            surface: theme.surface,
+          });
+          const accentColor = lch(accent);
 
-    for (const slot of ACCENT_SLOTS) {
-      expect(palette[slot], slot).toBe('#7aa2f7');
-    }
-    for (const slot of DERIVED_SLOTS) {
-      const color = palette[slot];
-      expect(color, slot).toMatch(/^#[0-9a-f]{6}$/);
-      expect(color, slot).not.toBe('#7aa2f7');
+          for (const slot of STATUS_COLOR_SLOTS) {
+            const color = palette[slot];
+            expect(color, `${label} ${slot}`).toMatch(HEX);
+            expect(color, `${label} ${slot}`).not.toBe(accent.toLowerCase());
+            expect(
+              oklabDistance(lch(color), accentColor),
+              `${label} ${slot}`,
+            ).toBeGreaterThanOrEqual(0.035);
+            expect(
+              contrastRatio(color, theme.background),
+              `${label} ${slot} bg`,
+            ).toBeGreaterThanOrEqual(4.5);
+            expect(
+              contrastRatio(color, theme.surface),
+              `${label} ${slot} panel`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
 
-      const { h, s, l } = hexToHsl(color);
-      expect(hueDistance(h, PINNED_HUES[slot] ?? 0), slot).toBeLessThanOrEqual(2);
-      expect(s, slot).toBeGreaterThanOrEqual(0.4 - ROUNDING);
-      expect(s, slot).toBeLessThanOrEqual(0.8 + ROUNDING);
-      expect(l, slot).toBeGreaterThanOrEqual(0.58 - ROUNDING);
-      expect(l, slot).toBeLessThanOrEqual(0.78 + ROUNDING);
-    }
-  });
-
-  it('keeps derived slots dark enough for the light scheme', () => {
-    const palette = resolveStatusPalette({
-      preset: 'accent',
-      colors: {},
-      accent: '#0969da',
-      base: 'light',
-      tokens: {},
-    });
-
-    expect(palette.running).toBe('#0969da');
-    for (const slot of DERIVED_SLOTS) {
-      const { s, l } = hexToHsl(palette[slot]);
-      expect(l, slot).toBeGreaterThanOrEqual(0.25 - ROUNDING);
-      expect(l, slot).toBeLessThanOrEqual(0.36 + ROUNDING);
-      expect(s, slot).toBeGreaterThanOrEqual(0.4 - ROUNDING);
-      expect(s, slot).toBeLessThanOrEqual(0.75 + ROUNDING);
-    }
-  });
-
-  it('clamps a grey accent into a saturated readable band', () => {
-    const palette = resolveStatusPalette({
-      preset: 'accent',
-      colors: {},
-      accent: '#808080',
-      base: 'dark',
-      tokens: {},
-    });
-
-    for (const slot of DERIVED_SLOTS) {
-      const { s, l } = hexToHsl(palette[slot]);
-      expect(s, slot).toBeGreaterThanOrEqual(0.4 - ROUNDING);
-      expect(s, slot).toBeLessThanOrEqual(0.4 + ROUNDING);
-      expect(l, slot).toBeGreaterThanOrEqual(0.58 - ROUNDING);
-      expect(l, slot).toBeLessThanOrEqual(0.58 + ROUNDING);
+          for (let i = 0; i < STATUS_COLOR_SLOTS.length; i += 1) {
+            for (let j = i + 1; j < STATUS_COLOR_SLOTS.length; j += 1) {
+              const left = STATUS_COLOR_SLOTS[i];
+              const right = STATUS_COLOR_SLOTS[j];
+              if (!left || !right) continue;
+              expect(
+                oklabDistance(lch(palette[left]), lch(palette[right])),
+                `${label} ${left} vs ${right}`,
+              ).toBeGreaterThanOrEqual(0.03);
+            }
+          }
+        }
+      }
     }
   });
 
-  it('derives from the base blue for a functional accent it cannot parse', () => {
-    const accent = 'oklch(0.7 0.1 250)';
-    const palette = resolveStatusPalette({
-      preset: 'accent',
-      colors: {},
-      accent,
-      base: 'dark',
-      tokens: {},
-    });
-
-    for (const slot of DERIVED_SLOTS) {
-      expect(palette[slot], slot).toMatch(/^#[0-9a-f]{6}$/);
-      expect(palette[slot], slot).not.toContain('NaN');
-      expect(palette[slot], slot).toBe(
-        resolveStatusPalette({
-          preset: 'accent',
-          colors: {},
-          accent: BASE_SCHEME_PALETTE.dark['--blue'],
-          base: 'dark',
-          tokens: {},
-        })[slot],
-      );
-    }
-    for (const slot of ACCENT_SLOTS) {
-      expect(palette[slot], slot).toBe(accent);
+  it('keeps family slots on one hue and splits them by lightness', () => {
+    const pairs: readonly (readonly [StatusColorSlot, StatusColorSlot])[] = [
+      ['ready', 'gitAdded'],
+      ['waiting', 'gitModified'],
+      ['failed', 'gitDeleted'],
+      ['gitUntracked', 'gitBehind'],
+    ];
+    for (const base of BASE_SCHEMES) {
+      for (const preset of STATUS_PALETTE_PRESETS) {
+        const palette = resolve(preset, '#7aa2f7', {
+          base,
+          background: BUILTIN_WINDOW_BACKGROUNDS[base],
+          surface: BUILTIN_WINDOW_BACKGROUNDS[base],
+        });
+        for (const [primary, secondary] of pairs) {
+          const label = `${preset} / ${base} ${primary} vs ${secondary}`;
+          expect(palette[primary], label).not.toBe(palette[secondary]);
+          expect(
+            hueDistance(lch(palette[primary]).h, lch(palette[secondary]).h),
+            label,
+          ).toBeLessThanOrEqual(3);
+        }
+      }
     }
   });
 
-  it('derives from the base blue for a three-digit accent', () => {
-    const palette = resolveStatusPalette({
-      preset: 'accent',
-      colors: {},
-      accent: '#abc',
-      base: 'light',
-      tokens: {},
-    });
+  it('does not derive running from the accent in the classic preset', () => {
+    // Both accents sit in the one hue window no classic anchor uses, so no
+    // family is pushed and the anchors show through untouched.
+    const first = resolve('classic', oklchToHex({ l: 0.6, c: 0.15, h: 110 }));
+    const second = resolve('classic', oklchToHex({ l: 0.85, c: 0.12, h: 112 }));
+    expect(hueDistance(lch(first.running).h, 275)).toBeLessThanOrEqual(3);
+    expect(first.running).toBe(second.running);
 
-    for (const slot of DERIVED_SLOTS) {
-      expect(palette[slot], slot).toMatch(/^#[0-9a-f]{6}$/);
-      expect(palette[slot], slot).toBe(
-        resolveStatusPalette({
-          preset: 'accent',
-          colors: {},
-          accent: BASE_SCHEME_PALETTE.light['--blue'],
-          base: 'light',
-          tokens: {},
-        })[slot],
-      );
-    }
-    expect(palette.running).toBe('#abc');
+    // An accent near the info anchor pushes that family, so gitUntracked moves.
+    const colliding = resolve('classic', oklchToHex({ l: 0.6, c: 0.15, h: 235 }));
+    expect(hueDistance(lch(colliding.gitUntracked).h, lch(first.gitUntracked).h)).toBeGreaterThan(
+      3,
+    );
   });
 
-  it('layers theme tokens over the base scheme in the theme preset', () => {
-    const palette = resolveStatusPalette({
-      preset: 'theme',
-      colors: {},
-      accent: DEFAULT_UI_ACCENT,
-      base: 'dark',
-      tokens: { '--green': '#123456', '--amber': '#abcdef' },
-    });
-
-    expect(palette.ready).toBe('#123456');
-    expect(palette.gitAdded).toBe('#123456');
-    expect(palette.waiting).toBe('#abcdef');
-    expect(palette.gitModified).toBe('#abcdef');
-    expect(palette.failed).toBe('#f7768e');
-    expect(palette.gitConflict).toBe('#f7768e');
-    expect(palette.idle).toBe(BASE_SCHEME_PALETTE.dark['--teal']);
-    expect(palette.gitRenamed).toBe(BASE_SCHEME_PALETTE.dark['--purple']);
-
-    // The three `--blue` slots follow the accent instead of the theme blue.
-    const accented = resolveStatusPalette({
-      preset: 'theme',
-      colors: {},
-      accent: '#e0af68',
-      base: 'dark',
-      tokens: { '--blue': '#123456' },
-    });
-    for (const slot of ACCENT_SLOTS) {
-      expect(accented[slot], slot).toBe('#e0af68');
-    }
-  });
-
-  it('ignores the accent and the theme tokens in the classic preset', () => {
-    const palette = resolveStatusPalette({
-      preset: 'classic',
-      colors: {},
-      accent: '#e0af68',
-      base: 'light',
-      tokens: { '--green': '#123456', '--amber': '#abcdef', '--blue': '#010203' },
-    });
-
+  it('adapts the classic palette to the accent', () => {
+    const green = resolve('classic', '#9ece6a');
+    const blue = resolve('classic', '#7aa2f7');
+    expect(green.ready).not.toBe(blue.ready);
     for (const slot of STATUS_COLOR_SLOTS) {
-      const expected = BASE_SCHEME_PALETTE.light[STATUS_SLOT_BASE_TOKEN[slot]];
-      expect(palette[slot], slot).toBe(expected);
+      expect(green[slot], slot).not.toBe('#9ece6a');
+      expect(blue[slot], slot).not.toBe('#7aa2f7');
     }
   });
 
-  it('applies a trimmed lowercase override over every preset', () => {
-    for (const preset of ['accent', 'theme', 'classic'] as const) {
-      const palette = resolveStatusPalette({
-        preset,
+  it('takes family hues from the theme tokens in the theme preset', () => {
+    // `--blue` is moved away from the green token so the ok family is not
+    // pushed off its anchor by the info family placed before it.
+    const palette = resolve('theme', '#e0af68', {
+      tokens: { '--green': '#123456', '--blue': '#9ece6a' },
+    });
+    const tokenHue = lch('#123456').h;
+    expect(hueDistance(lch(palette.ready).h, tokenHue)).toBeLessThanOrEqual(3);
+    expect(hueDistance(lch(palette.gitAdded).h, tokenHue)).toBeLessThanOrEqual(3);
+    expect(palette.gitAdded).not.toBe(palette.ready);
+  });
+
+  it('follows the accent in the accent preset', () => {
+    const blue = resolve('accent', '#7aa2f7');
+    const amber = resolve('accent', '#e0af68');
+    expect(blue.gitUntracked).not.toBe(amber.gitUntracked);
+    expect(blue.running).not.toBe(amber.running);
+  });
+
+  it('applies a trimmed lowercase override over every preset and keeps the rest', () => {
+    for (const preset of STATUS_PALETTE_PRESETS) {
+      const palette = resolve(preset, '#e0af68', {
         colors: { running: '  #AABBCC  ', gitDeleted: '#FF00AA' },
-        accent: '#e0af68',
-        base: 'dark',
         tokens: { '--green': '#123456' },
       });
-
       expect(palette.running, preset).toBe('#aabbcc');
       expect(palette.gitDeleted, preset).toBe('#ff00aa');
 
-      // An untouched slot still comes from the preset.
-      const reference = resolveStatusPalette({
-        preset,
-        colors: {},
-        accent: '#e0af68',
-        base: 'dark',
-        tokens: { '--green': '#123456' },
+      const reference = resolve(preset, '#e0af68', { tokens: { '--green': '#123456' } });
+      for (const slot of STATUS_COLOR_SLOTS) {
+        if (slot === 'running' || slot === 'gitDeleted') continue;
+        expect(palette[slot], `${preset} ${slot}`).toBe(reference[slot]);
+      }
+    }
+  });
+
+  it('falls back to the base blue for accents it cannot parse', () => {
+    for (const accent of ['oklch(0.7 0.1 250)', '#abc']) {
+      for (const base of BASE_SCHEMES) {
+        const palette = resolve('accent', accent, {
+          base,
+          background: BUILTIN_WINDOW_BACKGROUNDS[base],
+          surface: BUILTIN_WINDOW_BACKGROUNDS[base],
+        });
+        const reference = resolve('accent', BASE_SCHEME_PALETTE[base]['--blue'], {
+          base,
+          background: BUILTIN_WINDOW_BACKGROUNDS[base],
+          surface: BUILTIN_WINDOW_BACKGROUNDS[base],
+        });
+        for (const slot of STATUS_COLOR_SLOTS) {
+          const color = palette[slot];
+          expect(color, `${accent} ${slot}`).toMatch(HEX);
+          expect(color, `${accent} ${slot}`).not.toContain('NaN');
+          expect(color, `${accent} ${slot}`).toBe(reference[slot]);
+        }
+      }
+    }
+  });
+
+  it('falls back to the base window background for an unparsable background', () => {
+    for (const base of BASE_SCHEMES) {
+      const palette = resolve('accent', '#7aa2f7', {
+        base,
+        background: 'rgb(10, 10, 10)',
+        surface: undefined,
       });
-      expect(palette.ready, preset).toBe(reference.ready);
-      expect(palette.waiting, preset).toBe(reference.waiting);
+      const reference = resolve('accent', '#7aa2f7', {
+        base,
+        background: BUILTIN_WINDOW_BACKGROUNDS[base],
+        surface: BUILTIN_WINDOW_BACKGROUNDS[base],
+      });
+      for (const slot of STATUS_COLOR_SLOTS) {
+        expect(palette[slot], `${base} ${slot}`).toMatch(HEX);
+        expect(palette[slot], `${base} ${slot}`).toBe(reference[slot]);
+      }
     }
   });
 });
@@ -261,36 +292,25 @@ describe('resolveAppearanceStatusPalette', () => {
         accent: '#7aa2f7',
         base: 'dark',
         tokens: {},
+        background: BUILTIN_WINDOW_BACKGROUNDS.dark,
+        surface: BUILTIN_WINDOW_BACKGROUNDS.dark,
       }),
     );
   });
 
   it('uses the selected theme blue as the accent when none is explicit', () => {
-    const resolved = resolveAppearanceStatusPalette({
-      uiTheme: 'dark',
-      uiThemeId: 'tokyo-night',
-      uiAccent: DEFAULT_UI_ACCENT,
-    });
-
-    expect(resolved).toEqual(
-      resolveStatusPalette({
-        preset: 'accent',
-        colors: {},
-        accent: '#7aa2f7',
-        base: 'dark',
-        tokens: { '--blue': '#7aa2f7' },
-      }),
-    );
-
-    // A theme whose blue differs from the base blue proves the theme wins.
     const latte = resolveAppearanceStatusPalette({
       uiTheme: 'light',
       uiThemeId: 'catppuccin-latte',
       uiAccent: DEFAULT_UI_ACCENT,
     });
-    expect(latte.running).toBe('#195de6');
-    expect(latte.gitUntracked).toBe('#195de6');
-    expect(latte.gitBehind).toBe('#195de6');
+    const plainLight = resolveAppearanceStatusPalette({
+      uiTheme: 'light',
+      uiThemeId: null,
+      uiAccent: DEFAULT_UI_ACCENT,
+    });
+    expect(latte.gitUntracked).not.toBe(plainLight.gitUntracked);
+    expect(latte.running).not.toBe('#195de6');
   });
 
   it('carries the preset, the overrides and an explicit accent', () => {
@@ -301,8 +321,13 @@ describe('resolveAppearanceStatusPalette', () => {
       statusPalette: { preset: 'theme', colors: { failed: '#123456' } },
     });
 
-    expect(resolved.running).toBe('#e0af68');
-    expect(resolved.ready).toBe('#9ece6a');
     expect(resolved.failed).toBe('#123456');
+    expect(resolved.running).toMatch(HEX);
+    expect(resolved.running).not.toBe('#e0af68');
+    for (const slot of STATUS_COLOR_SLOTS) {
+      expect(resolved[slot], slot).toMatch(HEX);
+    }
+    // The theme preset keeps the tokyo-night green family hue.
+    expect(hueDistance(lch(resolved.ready).h, lch('#9ece6a').h)).toBeLessThanOrEqual(3);
   });
 });

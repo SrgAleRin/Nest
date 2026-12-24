@@ -585,7 +585,7 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(tabHead).toContainText('Fake harness ·');
 
     // The machine load is what the panel is for: the meters, their history
-    // sparklines and the disk readings are on screen without a click.
+    // sparklines and the I/O readings are on screen without a click.
     await expect(panel.locator('.plugin-meter')).toHaveCount(2);
     await expect(panel.locator('.plugin-meter-track[role="progressbar"]')).toHaveCount(2);
     await expect(
@@ -594,7 +594,7 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(
       panel.locator('.plugin-sparkline-label').filter({ hasText: 'Memory history' }),
     ).toHaveCount(1);
-    await expect(indicator(page, 'Disk read')).toBeVisible({ timeout: 60_000 });
+    await expect(indicator(page, 'I/O read')).toBeVisible({ timeout: 60_000 });
 
     // The header still folds it, and a folded section sends no children at all.
     await machineHead.click();
@@ -621,9 +621,9 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
     await expect(processTable.locator('thead')).toContainText('Write');
 
     // Sorting redraws from the last snapshot, without a restart.
-    await panel.getByRole('button', { name: 'Disk', exact: true }).click();
-    await expect(panel).toContainText('Processes by Disk');
-    await expect(machineProcessesHead).toContainText('By Disk');
+    await panel.getByRole('button', { name: 'I/O', exact: true }).click();
+    await expect(panel).toContainText('Processes by I/O');
+    await expect(machineProcessesHead).toContainText('By I/O');
     await panel.getByRole('button', { name: 'Memory', exact: true }).click();
     await expect(panel).toContainText('Processes by Memory');
     await panel.getByRole('button', { name: 'CPU', exact: true }).click();
@@ -657,7 +657,7 @@ test('installs system-monitor from Included with Nest, opens Resources from the 
 
     await expect(machineProcessesHead).toHaveCount(0);
     await expect(panel).not.toContainText('Processes by CPU');
-    await expect(panel.getByRole('button', { name: 'Disk', exact: true })).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'I/O', exact: true })).toHaveCount(0);
     await expect(nestAppHead).toBeVisible();
     await expect(taskHead).toContainText('demo-repo / main checkout');
 

@@ -7,12 +7,10 @@ import {
   type ResolvedExtensionTheme,
 } from './extensions.js';
 import {
-  BASE_SCHEME_PALETTE,
   BUILTIN_CATALOG_THEMES,
   BUILTIN_TERMINAL_SCHEMES,
   BUILTIN_TERMINAL_THEMES,
   BUILTIN_WINDOW_BACKGROUNDS,
-  STATUS_SLOT_BASE_TOKEN,
   TERMINAL_ANSI_COLOR_KEYS,
   applyTerminalColorOverrides,
   computeAppearanceStylePlan,
@@ -467,8 +465,8 @@ describe('computeAppearanceStylePlan', () => {
       ).toThrow();
     }
 
-    // An explicit accent writes `--blue` only: the classic preset ignores it,
-    // so no status token follows the accent.
+    // An explicit accent writes `--blue` and never lands on a status slot, not
+    // even in the classic preset that adapts to it.
     const plan = computeAppearanceStylePlan({
       uiTheme: 'dark',
       uiThemeId: null,
@@ -479,9 +477,11 @@ describe('computeAppearanceStylePlan', () => {
     });
     expect(plan.setProperties['--blue']).toBe('#e0af68');
     for (const slot of STATUS_COLOR_SLOTS) {
-      expect(plan.setProperties[STATUS_COLOR_TOKENS[slot]], slot).toBe(
-        BASE_SCHEME_PALETTE.dark[STATUS_SLOT_BASE_TOKEN[slot]],
-      );
+      const token = STATUS_COLOR_TOKENS[slot];
+      const value = plan.setProperties[token];
+      expect(value, slot).toMatch(/^#[0-9a-f]{6}$/);
+      expect(value, slot).not.toBe('#e0af68');
+      expect(plan.removeProperties, slot).not.toContain(token);
     }
   });
 

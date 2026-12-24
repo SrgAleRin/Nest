@@ -400,28 +400,51 @@ test('status palette: preset, override and reset survive a reload', async () => 
         name,
       );
 
-    // Fresh profile: the accent preset follows the default accent.
-    expect(await token('--status-running')).toBe('#7aa2f7');
-    expect(await token('--git-behind')).toBe('#7aa2f7');
-    const ready = await token('--status-ready');
-    expect(ready).toMatch(/^#[0-9a-f]{6}$/);
-    expect(ready).not.toBe('#7aa2f7');
+    // Fresh profile: the accent preset derives every slot from the default accent.
+    const hex = /^#[0-9a-f]{6}$/;
+    const blue = await token('--blue');
+    expect(blue).toBe('#7aa2f7');
+    const fresh = {
+      running: await token('--status-running'),
+      ready: await token('--status-ready'),
+      behind: await token('--git-behind'),
+      untracked: await token('--git-untracked'),
+    };
+    for (const value of Object.values(fresh)) {
+      expect(value).toMatch(hex);
+      expect(value).not.toBe(blue);
+    }
+    expect(fresh.running).not.toBe(fresh.ready);
+    expect(fresh.untracked).not.toBe(fresh.behind);
 
-    // Accent preset follows a changed accent.
+    // The accent preset follows a changed accent and still avoids it.
     await openSettingsTab(page, 'Appearance');
     await page.getByRole('button', { name: 'Teal accent' }).click();
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.locator('.settings-modal')).toHaveCount(0);
-    expect(await token('--status-running')).toBe('#2ac3de');
-    expect(await token('--git-behind')).toBe('#2ac3de');
+    expect(await token('--blue')).toBe('#2ac3de');
+    const tealRunning = await token('--status-running');
+    const tealBehind = await token('--git-behind');
+    expect(tealRunning).not.toBe(fresh.running);
+    expect(tealBehind).not.toBe(fresh.behind);
+    expect(tealRunning).not.toBe('#2ac3de');
+    expect(tealBehind).not.toBe('#2ac3de');
 
-    // Traffic light ignores the accent.
+    // Traffic light keeps semantic hues but still adapts to the accent.
     await openSettingsTab(page, 'Appearance');
     await page.getByLabel('Status palette').selectOption('classic');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.locator('.settings-modal')).toHaveCount(0);
-    expect(await token('--status-running')).toBe('#7aa2f7');
-    expect(await token('--status-ready')).toBe('#9ece6a');
+    const classic = {
+      running: await token('--status-running'),
+      ready: await token('--status-ready'),
+      behind: await token('--git-behind'),
+    };
+    expect(classic.ready).not.toBe(fresh.ready);
+    for (const value of Object.values(classic)) {
+      expect(value).toMatch(hex);
+      expect(value).not.toBe('#2ac3de');
+    }
 
     // A single override wins over the preset.
     await openSettingsTab(page, 'Appearance');
@@ -429,20 +452,20 @@ test('status palette: preset, override and reset survive a reload', async () => 
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.locator('.settings-modal')).toHaveCount(0);
     expect(await token('--status-running')).toBe('#ff0000');
-    expect(await token('--git-behind')).toBe('#7aa2f7');
+    expect(await token('--git-behind')).toBe(classic.behind);
 
     // The override is persisted, not only previewed.
     await page.reload();
     await page.waitForSelector('.app', { timeout: 60_000 });
     expect(await token('--status-running')).toBe('#ff0000');
-    expect(await token('--git-behind')).toBe('#7aa2f7');
+    expect(await token('--git-behind')).toBe(classic.behind);
 
-    // Reset returns the slot to the preset.
+    // Reset returns the slot to the current preset.
     await openSettingsTab(page, 'Appearance');
     await page.getByRole('button', { name: 'Reset Running colour' }).click();
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.locator('.settings-modal')).toHaveCount(0);
-    expect(await token('--status-running')).toBe('#7aa2f7');
+    expect(await token('--status-running')).toBe(classic.running);
   } finally {
     await app.close();
   }

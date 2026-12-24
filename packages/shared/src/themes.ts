@@ -1,3 +1,4 @@
+import { contrastRatio, hexToOklch, hueDistance, oklchToHex, type Oklch } from './color.js';
 import {
   ALLOWED_THEME_TOKENS,
   ThemeFileSchema,
@@ -977,18 +978,97 @@ export const STATUS_SLOT_BASE_TOKEN: Readonly<Record<StatusColorSlot, StatusBase
   gitBehind: '--blue',
 };
 
-/** Hue, in degrees, each derived slot takes in the `accent` preset. */
-const ACCENT_PRESET_HUES: Readonly<Partial<Record<StatusColorSlot, number>>> = {
-  ready: 115,
-  waiting: 40,
-  failed: 350,
-  idle: 175,
-  gitAdded: 115,
-  gitModified: 40,
-  gitDeleted: 350,
-  gitConflict: 5,
-  gitRenamed: 265,
+/** The eight semantic families the twelve status slots are grouped into. */
+export type StatusFamily =
+  'info' | 'active' | 'ok' | 'warn' | 'error' | 'critical' | 'neutral' | 'renamed';
+
+/** Order in which family hues are placed and pushed away from collisions. */
+export const STATUS_FAMILY_ORDER: readonly StatusFamily[] = [
+  'info',
+  'active',
+  'ok',
+  'warn',
+  'error',
+  'critical',
+  'neutral',
+  'renamed',
+];
+
+/** The family each slot belongs to. */
+export const STATUS_SLOT_FAMILY: Readonly<Record<StatusColorSlot, StatusFamily>> = {
+  running: 'active',
+  ready: 'ok',
+  waiting: 'warn',
+  failed: 'error',
+  idle: 'neutral',
+  gitAdded: 'ok',
+  gitModified: 'warn',
+  gitDeleted: 'error',
+  gitConflict: 'critical',
+  gitRenamed: 'renamed',
+  gitUntracked: 'info',
+  gitBehind: 'info',
 };
+
+/** OKLCH hue anchors of the `classic` preset, in degrees. */
+export const CLASSIC_FAMILY_HUES: Readonly<Record<StatusFamily, number>> = {
+  info: 235,
+  active: 275,
+  ok: 145,
+  warn: 75,
+  error: 27,
+  critical: 350,
+  neutral: 195,
+  renamed: 305,
+};
+
+/** Minimum hue distance, in degrees, kept from the accent and between families. */
+export const STATUS_FAMILY_HUE_GAPS = { accent: 30, family: 26 } as const;
+
+/** Minimum WCAG contrast every slot keeps against the theme background and panel. */
+export const STATUS_MIN_CONTRAST = 4.5;
+
+/** Leftmost slot of each family. */
+const FAMILY_PRIMARY_SLOT: Readonly<Record<StatusFamily, StatusColorSlot>> = {
+  active: 'running',
+  ok: 'ready',
+  warn: 'waiting',
+  error: 'failed',
+  critical: 'gitConflict',
+  neutral: 'idle',
+  renamed: 'gitRenamed',
+  info: 'gitUntracked',
+};
+
+/** Second slot of the families that carry one; it shares the hue, not the lightness. */
+const FAMILY_SECONDARY_SLOT: Readonly<Partial<Record<StatusFamily, StatusColorSlot>>> = {
+  ok: 'gitAdded',
+  warn: 'gitModified',
+  error: 'gitDeleted',
+  info: 'gitBehind',
+};
+
+/** Per-family chroma multiplier applied to the family base chroma. */
+const FAMILY_CHROMA_SCALE: Readonly<Record<StatusFamily, number>> = {
+  info: 0.9,
+  active: 1,
+  ok: 1,
+  warn: 1,
+  error: 1,
+  critical: 1,
+  neutral: 0.55,
+  renamed: 0.9,
+};
+
+/** Theme tokens the `theme` preset takes its family anchors and chroma from. */
+const THEME_FAMILY_TOKENS = {
+  ok: '--green',
+  warn: '--amber',
+  error: '--red',
+  neutral: '--teal',
+  renamed: '--purple',
+  info: '--blue',
+} as const satisfies Record<Exclude<StatusFamily, 'active' | 'critical'>, StatusBaseToken>;
 
 export interface StatusPaletteInput {
   preset: StatusPalettePreset;
@@ -998,45 +1078,212 @@ export interface StatusPaletteInput {
   base: ThemeBase;
   /** The theme tokens layered over the base scheme. */
   tokens: Partial<Record<ThemeTokenKey, string>>;
+  /** The background the slots are painted on; unparsable values fall back to the base scheme. */
+  background: string;
+  /** The panel the slots are painted on; defaults to the background. */
+  surface?: string;
 }
 
 /** Every slot as a lowercase `#rrggbb`. Pure. */
 export function resolveStatusPalette(input: StatusPaletteInput): Record<StatusColorSlot, string> {
   const accent = input.accent.trim().toLowerCase();
+  const computed = presetColors(input, accent);
   const palette = {} as Record<StatusColorSlot, string>;
   for (const slot of STATUS_COLOR_SLOTS) {
     const override = input.colors[slot]?.trim().toLowerCase();
-    palette[slot] = override || presetColor(slot, input, accent);
+    palette[slot] = override || computed[slot];
   }
   return palette;
 }
 
-/** The colour the accent preset derives its hues from: six-digit hex, else the base blue. */
-function derivableAccent(accent: string, base: ThemeBase): string {
-  return /^#[0-9a-f]{6}$/.test(accent) ? accent : BASE_SCHEME_PALETTE[base]['--blue'];
+/** Normalises an angle to [0, 360). */
+function normalizeHue(hue: number): number {
+  const wrapped = hue % 360;
+  return wrapped < 0 ? wrapped + 360 : wrapped;
 }
 
-/** The colour one slot takes from the preset, before overrides are applied. */
-function presetColor(slot: StatusColorSlot, input: StatusPaletteInput, accent: string): string {
-  const base = BASE_SCHEME_PALETTE[input.base];
-  const token = STATUS_SLOT_BASE_TOKEN[slot];
-  const baseColor = base[token];
+/** Keeps a value inside the band a readable status colour lives in. */
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
 
-  if (input.preset === 'classic') return baseColor;
+/**
+ * Places every family hue: an anchor that collides with the accent or with an
+ * already placed family walks outward in one-degree steps until it fits.
+ */
+function resolveFamilyHues(
+  anchors: Readonly<Record<StatusFamily, number>>,
+  accentHue: number,
+  accentGap: number = STATUS_FAMILY_HUE_GAPS.accent,
+  familyGap: number = STATUS_FAMILY_HUE_GAPS.family,
+): Record<StatusFamily, number> {
+  const placed: number[] = [];
+  const result = {} as Record<StatusFamily, number>;
+  for (const family of STATUS_FAMILY_ORDER) {
+    const start = normalizeHue(anchors[family]);
+    const acceptable = (candidate: number): boolean =>
+      hueDistance(candidate, accentHue) >= accentGap &&
+      placed.every((other) => hueDistance(candidate, other) >= familyGap);
+    let chosen = start;
+    if (!acceptable(start)) {
+      for (let step = 1; step <= 180; step += 1) {
+        const forward = normalizeHue(start + step);
+        if (acceptable(forward)) {
+          chosen = forward;
+          break;
+        }
+        const backward = normalizeHue(start - step);
+        if (acceptable(backward)) {
+          chosen = backward;
+          break;
+        }
+      }
+    }
+    placed.push(chosen);
+    result[family] = chosen;
+  }
+  return result;
+}
 
-  if (input.preset === 'theme') {
-    if (token === '--blue') return accent;
-    const themed = input.tokens[token];
-    return themed ? themed.trim().toLowerCase() : baseColor;
+/** Family anchors and base chroma for a preset. */
+function presetFamilies(
+  input: StatusPaletteInput,
+  accentLch: Oklch,
+): { anchors: Record<StatusFamily, number>; chroma: Record<StatusFamily, number> } {
+  const uniformChroma = (value: number): Record<StatusFamily, number> => {
+    const record = {} as Record<StatusFamily, number>;
+    for (const family of STATUS_FAMILY_ORDER) record[family] = value;
+    return record;
+  };
+
+  if (input.preset === 'accent') {
+    return {
+      anchors: { ...CLASSIC_FAMILY_HUES, info: accentLch.h },
+      chroma: uniformChroma(clamp(accentLch.c, 0.11, 0.17)),
+    };
   }
 
-  if (token === '--blue') return accent;
+  if (input.preset === 'classic') {
+    return { anchors: { ...CLASSIC_FAMILY_HUES }, chroma: uniformChroma(0.15) };
+  }
 
-  const { s, l } = hexToHsl(derivableAccent(accent, input.base));
-  const light = input.base === 'light';
-  const saturation = clamp(s, 0.4, light ? 0.75 : 0.8);
-  const lightness = light ? clamp(l, 0.25, 0.36) : clamp(l, 0.58, 0.78);
-  return hslToHex(ACCENT_PRESET_HUES[slot] ?? 0, saturation, lightness);
+  const basePalette = BASE_SCHEME_PALETTE[input.base];
+  const fromTheme = (family: keyof typeof THEME_FAMILY_TOKENS): { h: number; c: number } => {
+    const token = THEME_FAMILY_TOKENS[family];
+    const themed = input.tokens[token]?.trim();
+    const raw = themed && hexToOklch(themed) ? themed : basePalette[token];
+    const lch = hexToOklch(raw) ?? { l: 0.5, c: 0, h: 0 };
+    return { h: lch.h, c: clamp(lch.c, 0.11, 0.17) };
+  };
+  const ok = fromTheme('ok');
+  const warn = fromTheme('warn');
+  const error = fromTheme('error');
+  const neutral = fromTheme('neutral');
+  const renamed = fromTheme('renamed');
+  const info = fromTheme('info');
+  return {
+    anchors: {
+      info: info.h,
+      active: normalizeHue(info.h + 40),
+      ok: ok.h,
+      warn: warn.h,
+      error: error.h,
+      critical: normalizeHue(error.h - 37),
+      neutral: neutral.h,
+      renamed: renamed.h,
+    },
+    chroma: {
+      info: info.c,
+      active: info.c,
+      ok: ok.c,
+      warn: warn.c,
+      error: error.c,
+      critical: error.c,
+      neutral: neutral.c,
+      renamed: renamed.c,
+    },
+  };
+}
+
+/** Whether an OKLCH colour is readable on every background. */
+function passesContrast(h: number, c: number, l: number, backgrounds: readonly string[]): boolean {
+  const hex = oklchToHex({ l, c, h });
+  return backgrounds.every((bg) => contrastRatio(hex, bg) >= STATUS_MIN_CONTRAST);
+}
+
+/**
+ * Picks the lightness closest to the preferred one that still reaches the
+ * minimum contrast on every background, moving away from the background.
+ */
+function solveLightness(
+  h: number,
+  c: number,
+  preferred: number,
+  dark: boolean,
+  backgrounds: readonly string[],
+): number {
+  if (passesContrast(h, c, preferred, backgrounds)) return preferred;
+  const extreme = dark ? 1 : 0;
+  if (!passesContrast(h, c, extreme, backgrounds)) return extreme;
+  let lo = dark ? preferred : 0;
+  let hi = dark ? 1 : preferred;
+  for (let i = 0; i < 24; i += 1) {
+    const mid = (lo + hi) / 2;
+    if (passesContrast(h, c, mid, backgrounds)) {
+      if (dark) hi = mid;
+      else lo = mid;
+    } else if (dark) lo = mid;
+    else hi = mid;
+  }
+  return dark ? hi : lo;
+}
+
+/** The preset colours of every slot, before overrides. */
+function presetColors(input: StatusPaletteInput, accent: string): Record<StatusColorSlot, string> {
+  const accentHex = /^#[0-9a-f]{6}$/.test(accent)
+    ? accent
+    : BASE_SCHEME_PALETTE[input.base]['--blue'];
+  const accentLch = hexToOklch(accentHex) ?? { l: 0.5, c: 0, h: 0 };
+
+  const parsedBackgrounds: string[] = [];
+  for (const candidate of [input.background, input.surface]) {
+    if (typeof candidate === 'string' && hexToOklch(candidate)) parsedBackgrounds.push(candidate);
+  }
+  const backgrounds =
+    parsedBackgrounds.length > 0 ? parsedBackgrounds : [BUILTIN_WINDOW_BACKGROUNDS[input.base]];
+  const firstBackground = backgrounds[0] ?? BUILTIN_WINDOW_BACKGROUNDS[input.base];
+  const dark =
+    contrastRatio('#ffffff', firstBackground) >= contrastRatio('#000000', firstBackground);
+
+  const { anchors, chroma } = presetFamilies(input, accentLch);
+  const hues = resolveFamilyHues(anchors, accentLch.h);
+
+  const preferredPrimary = dark ? 0.76 : 0.48;
+  const palette = {} as Record<StatusColorSlot, string>;
+  for (const family of STATUS_FAMILY_ORDER) {
+    const hue = hues[family];
+    const familyChroma = chroma[family] * FAMILY_CHROMA_SCALE[family];
+    const primaryLightness = solveLightness(hue, familyChroma, preferredPrimary, dark, backgrounds);
+    palette[FAMILY_PRIMARY_SLOT[family]] = oklchToHex({
+      l: primaryLightness,
+      c: familyChroma,
+      h: hue,
+    });
+
+    const secondary = FAMILY_SECONDARY_SLOT[family];
+    if (!secondary) continue;
+    const secondaryChroma = familyChroma * 0.85;
+    const preferredSecondary = clamp(primaryLightness + (dark ? 0.09 : -0.09), 0, 1);
+    const secondaryLightness = solveLightness(
+      hue,
+      secondaryChroma,
+      preferredSecondary,
+      dark,
+      backgrounds,
+    );
+    palette[secondary] = oklchToHex({ l: secondaryLightness, c: secondaryChroma, h: hue });
+  }
+  return palette;
 }
 
 /** The palette one appearance resolves to; `computeAppearanceStylePlan` uses it. */
@@ -1049,78 +1296,17 @@ export function resolveAppearanceStatusPalette(
     appearance.uiAccent.toLowerCase() === DEFAULT_UI_ACCENT.toLowerCase()
       ? (resolved.tokens['--blue'] ?? BASE_SCHEME_PALETTE[resolved.base]['--blue'])
       : appearance.uiAccent.toLowerCase();
+  const background = resolved.tokens['--bg'] ?? BUILTIN_WINDOW_BACKGROUNDS[resolved.base];
+  const surface = resolved.tokens['--panel'] ?? background;
   return resolveStatusPalette({
     preset: appearance.statusPalette?.preset ?? 'accent',
     colors: appearance.statusPalette?.colors ?? {},
     accent,
     base: resolved.base,
     tokens: resolved.tokens,
+    background,
+    surface,
   });
-}
-
-/** Keeps a value inside the band a readable status colour lives in. */
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
-/** Converts a six-digit hex colour to hue (degrees), saturation and lightness (0..1). */
-function hexToHsl(hex: string): { h: number; s: number; l: number } {
-  const value = hex.replace('#', '');
-  const r = parseInt(value.slice(0, 2), 16) / 255;
-  const g = parseInt(value.slice(2, 4), 16) / 255;
-  const b = parseInt(value.slice(4, 6), 16) / 255;
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const delta = max - min;
-  const l = (max + min) / 2;
-  if (delta === 0) return { h: 0, s: 0, l };
-
-  const s = delta / (1 - Math.abs(2 * l - 1));
-  let h: number;
-  if (max === r) h = ((g - b) / delta) % 6;
-  else if (max === g) h = (b - r) / delta + 2;
-  else h = (r - g) / delta + 4;
-  h *= 60;
-  if (h < 0) h += 360;
-  return { h, s, l };
-}
-
-/** Converts hue (degrees), saturation and lightness (0..1) to lowercase `#rrggbb`. */
-function hslToHex(h: number, s: number, l: number): string {
-  const hue = ((h % 360) + 360) % 360;
-  const chroma = (1 - Math.abs(2 * l - 1)) * s;
-  const x = chroma * (1 - Math.abs(((hue / 60) % 2) - 1));
-  const m = l - chroma / 2;
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  if (hue < 60) {
-    r = chroma;
-    g = x;
-  } else if (hue < 120) {
-    r = x;
-    g = chroma;
-  } else if (hue < 180) {
-    g = chroma;
-    b = x;
-  } else if (hue < 240) {
-    g = x;
-    b = chroma;
-  } else if (hue < 300) {
-    r = x;
-    b = chroma;
-  } else {
-    r = chroma;
-    b = x;
-  }
-  return `#${hexChannel(r + m)}${hexChannel(g + m)}${hexChannel(b + m)}`;
-}
-
-/** One 0..1 channel as two lowercase hex digits. */
-function hexChannel(value: number): string {
-  return clamp(Math.round(value * 255), 0, 255)
-    .toString(16)
-    .padStart(2, '0');
 }
 
 export interface AppearanceInput {

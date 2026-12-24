@@ -48,6 +48,7 @@ they stay in the language they were written in.
 | [resources-panel-plan.md](resources-panel-plan.md)                   | Resources panel rework: group the processes Nest launched by project, task and session tab instead of one flat tree                                     |
 | [diff-slow-plan.md](diff-slow-plan.md)                             | diagnosis and fix plan for a slow Diff tab in a huge repository: cancelled reloads, git queue priority, per-file spawn count, Resources disk rates         |
 | [ask-agent-rules-plan.md](ask-agent-rules-plan.md)                   | Ask Agent: make the base rules of the prompt editable per request instead of hand-editing the whole prompt                                                |
+| [status-palette-plan.md](status-palette-plan.md)                     | status and git-label palette: per-family hues, OKLCH and a contrast solver, accent-aware presets                                                          |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.
