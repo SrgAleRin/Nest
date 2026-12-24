@@ -1,5 +1,6 @@
 import {
   DEFAULT_DIFF_APPEARANCE,
+  DEFAULT_LOGGING_SETTINGS,
   DEFAULT_STATUS_PALETTE,
   DEFAULT_TERMINAL_PREFERENCES,
   DiffAppearanceSchema,
@@ -338,6 +339,7 @@ export function createMockClient(): NestClient {
     uiFontFamily: '',
     uiAccent: DEFAULT_UI_ACCENT,
     statusPalette: DEFAULT_STATUS_PALETTE,
+    logging: { ...DEFAULT_LOGGING_SETTINGS },
   };
 
   // Extensions are data-only packages installed by the main process. A browser
@@ -1440,6 +1442,16 @@ export function createMockClient(): NestClient {
         return profiles(Boolean(params.includeDisabled));
       case 'settings.get':
         return settings;
+      case 'logs.info':
+        return {
+          enabled: settings.logging.enabled,
+          directory: settings.logging.directory.trim() || 'logs',
+          file: 'nest.log',
+          sizeBytes: 0,
+          error: null,
+        };
+      case 'logs.open':
+        return { opened: false };
       case 'settings.update': {
         const disabled = params.disabledHarnesses;
         settings = {
@@ -1513,6 +1525,13 @@ export function createMockClient(): NestClient {
             params.statusPalette === undefined
               ? settings.statusPalette
               : StatusPaletteSchema.parse(params.statusPalette),
+          logging:
+            params.logging === undefined
+              ? settings.logging
+              : {
+                  ...settings.logging,
+                  ...(params.logging as Partial<AppSettings['logging']>),
+                },
         };
         return settings;
       }

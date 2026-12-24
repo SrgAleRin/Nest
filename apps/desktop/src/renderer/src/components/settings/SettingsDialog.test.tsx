@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReactNode } from 'react';
 import {
   DEFAULT_DIFF_APPEARANCE,
+  DEFAULT_LOGGING_SETTINGS,
   DEFAULT_STATUS_PALETTE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
@@ -31,6 +32,7 @@ import {
 import { DiffSection } from './DiffSection';
 import { ExtensionsSection, describeCapabilities } from './ExtensionsSection';
 import { HarnessesSection } from './HarnessesSection';
+import { LoggingSection } from './LoggingSection';
 import { TerminalSection } from './TerminalSection';
 import {
   cleanOverridePatch,
@@ -77,6 +79,7 @@ function settings(overrides: Partial<AppSettings> = {}): AppSettings {
     uiFontFamily: '',
     uiAccent: DEFAULT_UI_ACCENT,
     statusPalette: DEFAULT_STATUS_PALETTE,
+    logging: DEFAULT_LOGGING_SETTINGS,
     ...overrides,
   };
 }
@@ -239,6 +242,13 @@ describe('matchSettingsCategories', () => {
       expect(category.keywords.length).toBeGreaterThan(0);
     }
   });
+
+  it('finds the Logs category by its words', () => {
+    expect(matchSettingsCategories('logs')).toContain('logs');
+    expect(matchSettingsCategories('rotate')).toContain('logs');
+    expect(matchSettingsCategories('diagnostics')).toContain('logs');
+    expect(matchSettingsCategories('zzz')).not.toContain('logs');
+  });
 });
 
 describe('isSettingsDirty', () => {
@@ -358,6 +368,15 @@ describe('isSettingsDirty', () => {
   it('detects update changes', () => {
     expect(isSettingsDirty(settings(), settings({ updateFeedUrl: 'https://x/y/' }))).toBe(true);
     expect(isSettingsDirty(settings(), settings({ updatesEnabled: false }))).toBe(true);
+  });
+
+  it('counts a changed logging section as dirty', () => {
+    expect(
+      isSettingsDirty(
+        settings(),
+        settings({ logging: { ...DEFAULT_LOGGING_SETTINGS, enabled: true } }),
+      ),
+    ).toBe(true);
   });
 
   it('fingerprints harness arguments order-independently', () => {
@@ -971,6 +990,21 @@ describe('WorkspaceSection', () => {
     );
     expect(markup).toContain('placeholder="One level above each repository"');
     expect(markup).toContain('one level above its repository');
+  });
+});
+
+describe('LoggingSection', () => {
+  it('renders the logging controls', () => {
+    const markup = html(
+      <LoggingSection client={client} logging={DEFAULT_LOGGING_SETTINGS} onChange={noop} />,
+    );
+    expect(markup).toContain('Write diagnostic logs to a file');
+    expect(markup).toContain('Log folder');
+    expect(markup).toContain('File size (MB)');
+    expect(markup).toContain('Files to keep');
+    expect(markup).toContain('Log every git command');
+    const firstCheckbox = markup.slice(markup.indexOf('<input type="checkbox"'));
+    expect(firstCheckbox.slice(0, firstCheckbox.indexOf('>'))).not.toContain('checked=""');
   });
 });
 

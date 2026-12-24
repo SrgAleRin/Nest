@@ -10,6 +10,7 @@ import type {
 import {
   AppSettingsSchema,
   DEFAULT_DIFF_APPEARANCE,
+  DEFAULT_LOGGING_SETTINGS,
   DEFAULT_STATUS_PALETTE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
@@ -45,6 +46,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   uiFontFamily: '',
   uiAccent: DEFAULT_UI_ACCENT,
   statusPalette: DEFAULT_STATUS_PALETTE,
+  logging: { ...DEFAULT_LOGGING_SETTINGS },
 };
 
 /**
@@ -196,6 +198,7 @@ function cloneSettings(settings: AppSettings): AppSettings {
       preset: settings.statusPalette.preset,
       colors: { ...settings.statusPalette.colors },
     },
+    logging: { ...settings.logging },
   };
 }
 
@@ -211,6 +214,7 @@ function cloneDefaults(): AppSettings {
       preset: DEFAULT_SETTINGS.statusPalette.preset,
       colors: { ...DEFAULT_SETTINGS.statusPalette.colors },
     },
+    logging: { ...DEFAULT_SETTINGS.logging },
   };
 }
 
@@ -310,6 +314,7 @@ function normalize(settings: AppSettings): AppSettings {
     uiFontFamily: settings.uiFontFamily.trim(),
     uiAccent: settings.uiAccent.toLowerCase(),
     statusPalette: normalizeStatusPalette(settings.statusPalette),
+    logging: { ...settings.logging, directory: settings.logging.directory.trim() },
   };
 }
 

@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   DEFAULT_DIFF_APPEARANCE,
+  DEFAULT_LOGGING_SETTINGS,
   DEFAULT_STATUS_PALETTE,
   DEFAULT_TERMINAL_PREFERENCES,
   DEFAULT_UI_ACCENT,
@@ -25,6 +26,7 @@ import {
   type ExtensionRecord,
   type HarnessId,
   type HarnessProfile,
+  type LoggingSettings,
   type NestClient,
   type NewSessionDefault,
   type ResolvedExtensionTheme,
@@ -40,6 +42,7 @@ import {
   DiffSplitIcon,
   EyeIcon,
   FolderIcon,
+  FolderOpenIcon,
   GearIcon,
   PlayIcon,
   RefreshIcon,
@@ -56,6 +59,7 @@ import { AppearanceSection } from './settings/AppearanceSection';
 import { DiffSection } from './settings/DiffSection';
 import { ExtensionsSection } from './settings/ExtensionsSection';
 import { HarnessesSection } from './settings/HarnessesSection';
+import { LoggingSection } from './settings/LoggingSection';
 import { TerminalSection } from './settings/TerminalSection';
 import { UpdatesSection } from './settings/UpdatesSection';
 import { WorkspaceSection } from './settings/WorkspaceSection';
@@ -108,6 +112,8 @@ function SettingsCategoryIcon({ id }: { id: SettingsCategoryId }) {
       return <GearIcon size={size} />;
     case 'updates':
       return <RefreshIcon size={size} />;
+    case 'logs':
+      return <FolderOpenIcon size={size} />;
     default:
       return null;
   }
@@ -144,6 +150,7 @@ export function SettingsDialog({
   const [uiAccent, setUiAccent] = useState(DEFAULT_UI_ACCENT);
   const [diffAppearance, setDiffAppearance] = useState<DiffAppearance>(DEFAULT_DIFF_APPEARANCE);
   const [statusPalette, setStatusPalette] = useState<StatusPalette>(DEFAULT_STATUS_PALETTE);
+  const [logging, setLogging] = useState<LoggingSettings>(DEFAULT_LOGGING_SETTINGS);
   const [extensionList, setExtensionList] = useState<ExtensionRecord[]>(initialExtensions ?? []);
   /** The packages that ship with the app, offered whether or not they are installed. */
   const [bundledExtensions, setBundledExtensions] = useState<BundledExtension[]>([]);
@@ -235,6 +242,7 @@ export function SettingsDialog({
       uiFontFamily,
       uiAccent,
       statusPalette,
+      logging,
     }),
     [
       disabled,
@@ -256,6 +264,7 @@ export function SettingsDialog({
       uiFontFamily,
       uiAccent,
       statusPalette,
+      logging,
     ],
   );
   const dirty = isSettingsDirty(loadedSettings, currentSettings);
@@ -330,6 +339,7 @@ export function SettingsDialog({
       setUiAccent(settings.uiAccent);
       setDiffAppearance(settings.diffAppearance);
       setStatusPalette(settings.statusPalette);
+      setLogging(settings.logging);
       setExtensionList(installed);
       setBundledExtensions(bundled);
       setExtensionsLoaded(true);
@@ -653,6 +663,7 @@ export function SettingsDialog({
         uiFontFamily: uiFontFamily.trim(),
         uiAccent,
         statusPalette,
+        logging,
       });
       // The saved values are the new baseline: unmounting must not undo them.
       previewRef.current = false;
@@ -828,6 +839,15 @@ export function SettingsDialog({
             onInstallUpdate={() => void installUpdate()}
             onUpdatesEnabledChange={setUpdatesEnabled}
             onFeedUrlChange={setUpdateFeedUrl}
+          />
+        );
+      case 'logs':
+        return (
+          <LoggingSection
+            client={client}
+            logging={logging}
+            onChange={(patch) => setLogging((current) => ({ ...current, ...patch }))}
+            onError={setError}
           />
         );
       default:

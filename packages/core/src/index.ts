@@ -266,14 +266,30 @@ export {
 } from './git/exec.js';
 export type { GitConcurrencyLimiter, GitPriority } from './git/exec.js';
 export {
+  LOG_FILE_NAME,
+  LogFile,
+  closeLogging,
+  configureLogging,
+  flushLogging,
+  log,
+  logFileInfo,
+  logFileSize,
+  loggingEnabled,
+  loggingVerbose,
+} from './logging.js';
+export type { LogFileInfo, LogFileOptions, LoggingConfig, LogLevel } from './logging.js';
+export {
   getStartupProfileSummary,
   isStartupProfileEnabled,
   markStartupPhase,
   recordStartupSpawn,
   resetStartupProfile,
+  setSpawnCounting,
+  setStartupProfileSink,
 } from './startup-profile.js';
 export type {
   StartupPhaseMark,
+  StartupProfileSink,
   StartupProfileSummary,
   StartupSpawnKind,
   StartupSpawnStats,
@@ -281,9 +297,17 @@ export type {
 export {
   getRuntimeProfileSummary,
   isRuntimeProfileEnabled,
+  recordGitQueueWait,
   recordRpcCall,
   resetRuntimeProfile,
+  setRuntimeProfileEnabled,
+  setRuntimeProfileSink,
 } from './runtime-profile.js';
-export type { RpcStat, RuntimeProfileSummary } from './runtime-profile.js';
+export type {
+  GitQueueStat,
+  RpcStat,
+  RuntimeProfileSink,
+  RuntimeProfileSummary,
+} from './runtime-profile.js';
 export { detectOperation } from './git/conflicts.js';
 export type { ConflictOperationInfo } from './git/conflicts.js';

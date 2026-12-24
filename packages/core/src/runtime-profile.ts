@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import {
   getStartupProfileSummary,
+  setSpawnCounting,
   type StartupSpawnKind,
   type StartupSpawnStats,
 } from './startup-profile.js';
@@ -21,21 +22,55 @@ export interface RpcStat {
   slow: number;
 }
 
+export interface GitQueueStat {
+  calls: number;
+  totalMs: number;
+  maxMs: number;
+}
+
+/** Receives the runtime profile lines besides the console; null writes nothing. */
+export type RuntimeProfileSink = (level: 'info' | 'warn', line: string) => void;
+
+let sink: RuntimeProfileSink | null = null;
+let enabledByHost = false;
+
+/** Turns the profile on or off without an environment variable (file logging). */
+export function setRuntimeProfileEnabled(enabled: boolean): void {
+  enabledByHost = enabled;
+  setSpawnCounting(enabled);
+  if (enabled) ensureSummaryTimer();
+}
+
+/** Where the runtime profile lines go besides the console; null turns the sink off. */
+export function setRuntimeProfileSink(next: RuntimeProfileSink | null): void {
+  sink = next;
+}
+
 export interface RuntimeProfileSummary {
   enabled: boolean;
   uptimeMs: number;
   rpcs: Record<string, RpcStat>;
   spawns: Record<StartupSpawnKind, StartupSpawnStats>;
+  gitQueue: GitQueueStat;
 }
 
 const MAX_SUMMARY_METHODS = 8;
 
 let originMs = performance.now();
 const rpcStats = new Map<string, RpcStat>();
+const gitQueue: GitQueueStat = { calls: 0, totalMs: 0, maxMs: 0 };
 let summaryTimer: NodeJS.Timeout | undefined;
 
 export function isRuntimeProfileEnabled(): boolean {
-  return process.env.NEST_PROFILE_RUNTIME === '1';
+  return process.env.NEST_PROFILE_RUNTIME === '1' || enabledByHost;
+}
+
+function emit(level: 'info' | 'warn', line: string): void {
+  if (process.env.NEST_PROFILE_RUNTIME === '1') {
+    if (level === 'warn') console.warn(`[nest:runtime] ${line}`);
+    else console.info(`[nest:runtime] ${line}`);
+  }
+  sink?.(level, line);
 }
 
 function formatStat(method: string, stat: RpcStat): string {
@@ -55,9 +90,15 @@ function logSummary(): void {
     .map(([kind, stats]) => `${kind}:${stats.total}`)
     .join('/');
   const uptime = Math.round(summary.uptimeMs / 1000);
-  console.info(
-    `[nest:runtime] summary uptime=${uptime}s${methods.length > 0 ? ` ${methods.join(' ')}` : ''} spawns=${spawns}`,
-  );
+  const queueAvg =
+    summary.gitQueue.calls === 0
+      ? 0
+      : Math.round(summary.gitQueue.totalMs / summary.gitQueue.calls);
+  const gitQueue = ` gitQueue:calls=${summary.gitQueue.calls} avg=${queueAvg} max=${Math.round(
+    summary.gitQueue.maxMs,
+  )}`;
+  const text = `summary uptime=${uptime}s${methods.length > 0 ? ` ${methods.join(' ')}` : ''} spawns=${spawns}${gitQueue}`;
+  emit('info', text);
 }
 
 function ensureSummaryTimer(): void {
@@ -84,7 +125,7 @@ export function recordRpcCall(method: string, durationMs: number): void {
     if (durationMs >= RUNTIME_SLOW_RPC_MS) stat.slow += 1;
   }
   if (durationMs >= RUNTIME_SLOW_RPC_MS) {
-    console.warn(`[nest:runtime] slow rpc method=${method} ms=${Math.round(durationMs)}`);
+    emit('warn', `slow rpc method=${method} ms=${Math.round(durationMs)}`);
   }
   ensureSummaryTimer();
 }
@@ -98,7 +139,17 @@ export function getRuntimeProfileSummary(): RuntimeProfileSummary {
     rpcs,
     // `getStartupProfileSummary()` already hands out fresh copies of every spawn record.
     spawns: getStartupProfileSummary().spawns,
+    gitQueue: { ...gitQueue },
   };
+}
+
+/** How long one git command waited for a slot of the shared limiter. */
+export function recordGitQueueWait(durationMs: number): void {
+  if (!isRuntimeProfileEnabled()) return;
+  gitQueue.calls += 1;
+  gitQueue.totalMs += durationMs;
+  if (durationMs > gitQueue.maxMs) gitQueue.maxMs = durationMs;
+  ensureSummaryTimer();
 }
 
 /** Clears the collected state and timers. Intended for tests. */
@@ -108,5 +159,8 @@ export function resetRuntimeProfile(): void {
     summaryTimer = undefined;
   }
   rpcStats.clear();
+  gitQueue.calls = 0;
+  gitQueue.totalMs = 0;
+  gitQueue.maxMs = 0;
   originMs = performance.now();
 }

@@ -496,6 +496,42 @@ export const CustomShellSchema = z.object({
 });
 export type CustomShell = z.infer<typeof CustomShellSchema>;
 
+/** Smallest log file size, in megabytes. */
+export const LOG_FILE_SIZE_MB_MIN = 1;
+/** Largest log file size, in megabytes. */
+export const LOG_FILE_SIZE_MB_MAX = 500;
+/** Fewest rotated log files kept beside the current one. */
+export const LOG_FILES_MIN = 1;
+/** Most rotated log files kept beside the current one. */
+export const LOG_FILES_MAX = 50;
+
+/**
+ * Diagnostic file logging. Off by default: nothing is written and no profiling
+ * runs until it is switched on, and the files stay on disk until they rotate
+ * out or the folder is emptied.
+ */
+export const LoggingSettingsSchema = z.object({
+  /** Writes diagnostics to a file; off by default. */
+  enabled: z.boolean().default(false),
+  /** Folder the log files live in; empty means `logs` inside the app's data folder. */
+  directory: z.string().max(2000).default(''),
+  /** Size of one file in megabytes; a full file is rotated. */
+  maxFileSizeMb: z.number().int().min(LOG_FILE_SIZE_MB_MIN).max(LOG_FILE_SIZE_MB_MAX).default(10),
+  /** Number of rotated files kept beside the current one. */
+  maxFiles: z.number().int().min(LOG_FILES_MIN).max(LOG_FILES_MAX).default(5),
+  /** Writes one line per git command with its duration and queue wait. */
+  verbose: z.boolean().default(false),
+});
+export type LoggingSettings = z.infer<typeof LoggingSettingsSchema>;
+
+export const DEFAULT_LOGGING_SETTINGS: LoggingSettings = {
+  enabled: false,
+  directory: '',
+  maxFileSizeMb: 10,
+  maxFiles: 5,
+  verbose: false,
+};
+
 export const AppSettingsSchema = z.object({
   /** Harness ids hidden from the start pickers; existing sessions still resume. */
   disabledHarnesses: z.array(HarnessIdSchema),
@@ -547,6 +583,8 @@ export const AppSettingsSchema = z.object({
     .default(DEFAULT_UI_ACCENT),
   /** Status and git label colours: a preset plus per-slot overrides. */
   statusPalette: StatusPaletteSchema.default(DEFAULT_STATUS_PALETTE),
+  /** Diagnostic file logging; off by default. */
+  logging: LoggingSettingsSchema.default(DEFAULT_LOGGING_SETTINGS),
 });
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
 
@@ -573,6 +611,7 @@ export const AppSettingsPatchSchema = z.object({
     .regex(/^#[0-9a-fA-F]{6}$/)
     .optional(),
   statusPalette: StatusPaletteSchema.optional(),
+  logging: LoggingSettingsSchema.optional(),
 });
 export type AppSettingsPatch = z.infer<typeof AppSettingsPatchSchema>;
 

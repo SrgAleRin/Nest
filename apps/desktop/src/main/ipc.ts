@@ -1,9 +1,11 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
+import { mkdirSync } from 'node:fs';
 import {
   formatConflictDelegationPrompt,
   isLiveSessionStatus,
   rpcMethods,
   type AppInfo,
+  type AppSettings,
   type ConflictDelegateFailureReason,
   type ExtensionRecord,
   type NestEvent,
@@ -12,7 +14,7 @@ import {
   type RpcMethod,
   type RpcResponse,
 } from '@nest/shared';
-import { NestError, recordRpcCall, type Core } from '@nest/core';
+import { NestError, log, logFileInfo, logFileSize, recordRpcCall, type Core } from '@nest/core';
 import { currentAppUrl } from './appUrl';
 import { decideExternalLink, isTrustedSenderFrame } from './boundaries';
 import type { NotificationInput } from './notifications';
@@ -26,6 +28,8 @@ export interface IpcContext {
   getWindow: () => BrowserWindow | null;
   /** Called after a project/task mutation so filesystem watches can be reconciled. */
   onTasksChanged?: () => void;
+  /** Called with the stored settings after every successful `settings.update`. */
+  onSettingsChanged?: (settings: AppSettings) => void;
   /** Called before a task worktree is removed so Windows directory watch handles are released. */
   beforeRemoveTask?: (taskId: string) => Promise<void>;
   /**
@@ -468,6 +472,9 @@ export function registerIpc(context: IpcContext): void {
 
     'settings.update': (patch) => {
       const settings = core.settings.update(patch);
+      // Re-opening the log file on every save would add a header line each time;
+      // only a changed logging section needs the main process to act.
+      if (patch.logging !== undefined) context.onSettingsChanged?.(settings);
       // The custom command may have changed, so cached PATH lookups are stale.
       core.harnesses.invalidate();
       if (patch.updateFeedUrl !== undefined || patch.updatesEnabled !== undefined) {
@@ -480,6 +487,16 @@ export function registerIpc(context: IpcContext): void {
         }
       }
       return settings;
+    },
+
+    'logs.info': async () => ({ ...logFileInfo(), sizeBytes: await logFileSize() }),
+
+    'logs.open': async () => {
+      const { directory } = logFileInfo();
+      if (!directory) return { opened: false };
+      mkdirSync(directory, { recursive: true });
+      // `shell.openPath` answers with an empty string on success and with the reason otherwise.
+      return { opened: (await shell.openPath(directory)) === '' };
     },
 
     // Data-only extension packages: the folder picker hands the chosen
@@ -671,6 +688,11 @@ export function registerIpc(context: IpcContext): void {
         }
         return { ok: true, data: result.data };
       } catch (error) {
+        log(
+          'error',
+          'rpc',
+          `failed method=${key} ${error instanceof Error ? error.message : String(error)}`,
+        );
         return { ok: false, error: toRpcError(key, error) };
       } finally {
         recordRpcCall(key, performance.now() - startedAt);

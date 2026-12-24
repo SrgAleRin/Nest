@@ -28,6 +28,30 @@ export interface StartupProfileSummary {
 const SPAWN_KINDS: readonly StartupSpawnKind[] = ['git', 'pty', 'watcher', 'plugin', 'cli'];
 const SUMMARY_DELAY_MS = 15_000;
 
+/** Receives the profile lines in addition to the console; null writes nothing. */
+export type StartupProfileSink = (line: string) => void;
+
+let sink: StartupProfileSink | null = null;
+let spawnCounting = false;
+/** Phases marked before anything was listening; replayed when a sink is attached. */
+const MAX_PENDING_PHASES = 200;
+let pendingPhases: { name: string; atMs: number }[] = [];
+
+/** Where the startup profile lines go besides the console; null turns the sink off. */
+export function setStartupProfileSink(next: StartupProfileSink | null): void {
+  sink = next;
+  if (next === null) return;
+  // Phases marked before this moment were dropped by the early return below;
+  // a log that is switched on at runtime still wants them.
+  for (const phase of pendingPhases) next(`+${phase.atMs}ms phase=${phase.name}`);
+  pendingPhases = [];
+}
+
+/** Collects spawn counters without an environment variable; used when file logging is on. */
+export function setSpawnCounting(enabled: boolean): void {
+  spawnCounting = enabled;
+}
+
 /** Shared no-op returned while profiling is off: no allocation per spawn. */
 const noop = (): void => {};
 
@@ -66,9 +90,9 @@ function logSummary(): void {
       stats.totalDurationMs,
     )}`;
   });
-  console.info(
-    `[nest:startup] +${summary.uptimeMs}ms summary phases=${summary.phases.length} ${parts.join(' ')}`,
-  );
+  const text = `+${summary.uptimeMs}ms summary phases=${summary.phases.length} ${parts.join(' ')}`;
+  if (isStartupProfileEnabled()) console.info(`[nest:startup] ${text}`);
+  sink?.(text);
 }
 
 /** Schedules the one-shot summary log unless it is already pending. */
@@ -84,15 +108,24 @@ export function isStartupProfileEnabled(): boolean {
 
 /** The spawn counters feed both profiles: a runtime profile without them cannot say what spawned. */
 export function isSpawnCountingEnabled(): boolean {
-  return process.env.NEST_PROFILE_STARTUP === '1' || process.env.NEST_PROFILE_RUNTIME === '1';
+  return (
+    process.env.NEST_PROFILE_STARTUP === '1' ||
+    process.env.NEST_PROFILE_RUNTIME === '1' ||
+    spawnCounting
+  );
 }
 
 /** Records a named point in time and logs it. No-op when profiling is off. */
 export function markStartupPhase(name: string): void {
-  if (!isStartupProfileEnabled()) return;
+  if (!isStartupProfileEnabled() && sink === null) {
+    if (pendingPhases.length < MAX_PENDING_PHASES) pendingPhases.push({ name, atMs: elapsedMs() });
+    return;
+  }
   const atMs = elapsedMs();
   phases.push({ name, atMs });
-  console.info(`[nest:startup] +${atMs}ms phase=${name}`);
+  const line = `+${atMs}ms phase=${name}`;
+  if (isStartupProfileEnabled()) console.info(`[nest:startup] ${line}`);
+  sink?.(line);
   ensureSummaryTimer();
 }
 
@@ -142,6 +175,7 @@ export function resetStartupProfile(): void {
     summaryTimer = undefined;
   }
   phases = [];
+  pendingPhases = [];
   spawns = emptySpawnStats();
   lastDetail = new Map<StartupSpawnKind, string>();
   originMs = performance.now();

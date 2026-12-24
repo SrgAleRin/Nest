@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,8 +20,20 @@ import type {
   UsageQuotaHistory,
   UsageSnapshot,
 } from '@nest/shared';
-import { TaskPreviewSchema, UsageSnapshotSchema, type TaskPreview } from '@nest/shared';
-import { NestError, getRuntimeProfileSummary, resetRuntimeProfile, type Core } from '@nest/core';
+import {
+  AppSettingsSchema,
+  TaskPreviewSchema,
+  UsageSnapshotSchema,
+  type TaskPreview,
+} from '@nest/shared';
+import {
+  NestError,
+  closeLogging,
+  configureLogging,
+  getRuntimeProfileSummary,
+  resetRuntimeProfile,
+  type Core,
+} from '@nest/core';
 import type { PluginRuntimeManager } from './pluginHost';
 import type { UpdateService } from './updates';
 
@@ -124,6 +138,15 @@ const sessions = {
 
 /** Watcher reconciliation the router asks for after a mutation. */
 const tasksChanged = vi.fn();
+
+/** The settings store; every save is reported back to the context. */
+const settings = { get: vi.fn(), update: vi.fn() };
+
+/** The harness registry; a save invalidates cached command lookups. */
+const harnesses = { invalidate: vi.fn() };
+
+/** The settings hook the router calls after a successful save. */
+const settingsChanged = vi.fn();
 
 /** The watcher hook that lifts a removal marker once the removal is settled. */
 const afterRemoveTask = vi.fn();
@@ -264,6 +287,10 @@ beforeEach(() => {
   sessions.resume.mockReset();
   sessions.acknowledgeReady.mockReset();
   tasksChanged.mockReset();
+  settings.get.mockReset();
+  settings.update.mockReset();
+  harnesses.invalidate.mockReset();
+  settingsChanged.mockReset();
   afterRemoveTask.mockReset();
   tasks.list.mockReset();
   tasks.preview.mockReset();
@@ -294,11 +321,14 @@ beforeEach(() => {
       usageHistory,
       usageQuotaHistory,
       tasks,
+      settings,
+      harnesses,
     } as unknown as Core,
     info: () => info,
     updates: {} as UpdateService,
     getWindow: () => window as never,
     onTasksChanged: tasksChanged,
+    onSettingsChanged: settingsChanged,
     afterRemoveTask,
     plugins: plugins as unknown as PluginRuntimeManager,
   });
@@ -1505,6 +1535,94 @@ describe('nest:rpc files.reveal', () => {
 
     expect(state.showItemInFolder).not.toHaveBeenCalled();
     expect(state.openPath).not.toHaveBeenCalled();
+  });
+});
+
+describe('nest:rpc settings and logging', () => {
+  it('reports a changed logging section to onSettingsChanged', async () => {
+    const saved = AppSettingsSchema.parse({
+      disabledHarnesses: [],
+      customCommand: '',
+      logging: { enabled: true, directory: '', maxFileSizeMb: 10, maxFiles: 5, verbose: false },
+    });
+    settings.update.mockReturnValue(saved);
+
+    await expect(
+      router()(event(windowFrame), 'settings.update', {
+        logging: { enabled: true, directory: '', maxFileSizeMb: 10, maxFiles: 5, verbose: false },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+
+    expect(settingsChanged).toHaveBeenCalledTimes(1);
+    expect(settingsChanged).toHaveBeenCalledWith(
+      expect.objectContaining({
+        logging: expect.objectContaining({ enabled: true }),
+      }),
+    );
+  });
+
+  it('does not report a save that leaves logging alone', async () => {
+    const saved = AppSettingsSchema.parse({ disabledHarnesses: [], customCommand: '' });
+    settings.update.mockReturnValue({ ...saved, copyEnvFiles: true });
+
+    await expect(
+      router()(event(windowFrame), 'settings.update', { copyEnvFiles: true }),
+    ).resolves.toMatchObject({ ok: true });
+
+    expect(settingsChanged).not.toHaveBeenCalled();
+  });
+
+  it('answers logs.info with the configured log file', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'nest-logs-info-'));
+    try {
+      await configureLogging({
+        enabled: true,
+        directory: dir,
+        maxFileBytes: 1_000_000,
+        maxFiles: 2,
+        verbose: false,
+      });
+
+      const result = await router()(event(windowFrame), 'logs.info', {});
+
+      expect(result).toMatchObject({
+        ok: true,
+        data: {
+          enabled: true,
+          directory: dir,
+          file: path.join(dir, 'nest.log'),
+          error: null,
+        },
+      });
+      // The enabled log opens with a header line, so the file is never empty.
+      expect((result.data as { sizeBytes: number }).sizeBytes).toBeGreaterThan(0);
+    } finally {
+      await closeLogging();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('opens the log folder', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'nest-logs-open-'));
+    try {
+      await configureLogging({
+        enabled: false,
+        directory: dir,
+        maxFileBytes: 1_000_000,
+        maxFiles: 2,
+        verbose: false,
+      });
+      state.openPath.mockResolvedValue('');
+
+      await expect(router()(event(windowFrame), 'logs.open', {})).resolves.toEqual({
+        ok: true,
+        data: { opened: true },
+      });
+      expect(state.openPath).toHaveBeenCalledWith(dir);
+    } finally {
+      await closeLogging();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

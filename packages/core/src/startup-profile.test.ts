@@ -6,13 +6,20 @@ import {
   markStartupPhase,
   recordStartupSpawn,
   resetStartupProfile,
+  setSpawnCounting,
+  setStartupProfileSink,
 } from './startup-profile.js';
 
 const originalEnv = process.env.NEST_PROFILE_STARTUP;
+const originalRuntime = process.env.NEST_PROFILE_RUNTIME;
 
 afterEach(() => {
   if (originalEnv === undefined) delete process.env.NEST_PROFILE_STARTUP;
   else process.env.NEST_PROFILE_STARTUP = originalEnv;
+  if (originalRuntime === undefined) delete process.env.NEST_PROFILE_RUNTIME;
+  else process.env.NEST_PROFILE_RUNTIME = originalRuntime;
+  setStartupProfileSink(null);
+  setSpawnCounting(false);
   vi.restoreAllMocks();
   resetStartupProfile();
 });
@@ -139,5 +146,75 @@ describe('startup profile', () => {
     expect(summary.phases).toEqual([]);
     expect(summary.spawns.watcher.total).toBe(0);
     expect(summary.spawns.watcher.peakConcurrent).toBe(0);
+  });
+
+  it('sends phase lines to the sink without the environment variable', () => {
+    delete process.env.NEST_PROFILE_STARTUP;
+    resetStartupProfile();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const lines: string[] = [];
+    setStartupProfileSink((line) => lines.push(line));
+    markStartupPhase('core-created');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^\+\d+ms phase=core-created$/);
+    expect(info).not.toHaveBeenCalled();
+    setStartupProfileSink(null);
+  });
+
+  it('replays phases marked before the sink was attached', () => {
+    delete process.env.NEST_PROFILE_STARTUP;
+    resetStartupProfile();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    markStartupPhase('first');
+    markStartupPhase('second');
+    expect(getStartupProfileSummary().phases).toEqual([]);
+    expect(info).not.toHaveBeenCalled();
+
+    const lines: string[] = [];
+    setStartupProfileSink((line) => lines.push(line));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^\+\d+ms phase=first$/);
+    expect(lines[1]).toMatch(/^\+\d+ms phase=second$/);
+
+    markStartupPhase('third');
+    const thirdLines = lines.filter((line) => line.endsWith('phase=third'));
+    expect(thirdLines).toHaveLength(1);
+    expect(thirdLines[0]).toMatch(/^\+\d+ms phase=third$/);
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it('does not replay twice', () => {
+    delete process.env.NEST_PROFILE_STARTUP;
+    resetStartupProfile();
+    markStartupPhase('first');
+
+    const lines: string[] = [];
+    setStartupProfileSink((line) => lines.push(line));
+    expect(lines).toHaveLength(1);
+    setStartupProfileSink(null);
+
+    const laterLines: string[] = [];
+    setStartupProfileSink((line) => laterLines.push(line));
+    expect(laterLines).toEqual([]);
+  });
+
+  it('forgets pending phases on reset', () => {
+    delete process.env.NEST_PROFILE_STARTUP;
+    resetStartupProfile();
+    markStartupPhase('first');
+    resetStartupProfile();
+
+    const lines: string[] = [];
+    setStartupProfileSink((line) => lines.push(line));
+    expect(lines).toEqual([]);
+  });
+
+  it('counts spawns when setSpawnCounting is on', () => {
+    delete process.env.NEST_PROFILE_STARTUP;
+    delete process.env.NEST_PROFILE_RUNTIME;
+    resetStartupProfile();
+    setSpawnCounting(true);
+    expect(isSpawnCountingEnabled()).toBe(true);
+    setSpawnCounting(false);
   });
 });

@@ -996,6 +996,18 @@ export const rpcMethods = {
   'settings.get': { params: empty, result: AppSettingsSchema },
   'settings.update': { params: AppSettingsPatchSchema, result: AppSettingsSchema },
 
+  'logs.info': {
+    params: empty,
+    result: z.object({
+      enabled: z.boolean(),
+      directory: z.string(),
+      file: z.string(),
+      sizeBytes: z.number().int().nonnegative(),
+      error: z.string().nullable(),
+    }),
+  },
+  'logs.open': { params: empty, result: z.object({ opened: z.boolean() }) },
+
   'extensions.list': { params: empty, result: z.array(ExtensionRecordSchema) },
   'extensions.install': { params: empty, result: ExtensionInstallResultSchema.nullable() },
   'extensions.setEnabled': {

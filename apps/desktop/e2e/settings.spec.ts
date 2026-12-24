@@ -7,6 +7,7 @@ import { _electron as electron, type ElectronApplication, type Page } from 'play
 import type { NestBridge } from '@nest/shared';
 import {
   DEFAULT_DIFF_APPEARANCE,
+  DEFAULT_LOGGING_SETTINGS,
   DEFAULT_STATUS_PALETTE,
   DEFAULT_TERMINAL_PREFERENCES,
 } from '@nest/shared';
@@ -242,6 +243,7 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
       statusPalette: DEFAULT_STATUS_PALETTE,
+      logging: DEFAULT_LOGGING_SETTINGS,
     });
 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();

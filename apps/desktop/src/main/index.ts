@@ -2,9 +2,15 @@ import { app, BrowserWindow, Menu, shell } from 'electron';
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import {
+  closeLogging,
+  configureLogging,
   createCore,
+  log,
   markStartupPhase,
   resolveWorktreesRoot,
+  setRuntimeProfileEnabled,
+  setRuntimeProfileSink,
+  setStartupProfileSink,
   startHookServer,
   type Core,
   type HookServer,
@@ -128,6 +134,26 @@ function appearanceScript(
 }
 
 /**
+ * Applies the saved logging settings. Called once after the core exists and
+ * again after every save, so switching logging on or changing the folder takes
+ * effect without a restart. Off by default: nothing is written and the
+ * profilers stay idle until it is switched on.
+ */
+function applyLogging(settings: AppSettings['logging']): void {
+  const directory = settings.directory.trim() || path.join(userData, 'logs');
+  void configureLogging({
+    enabled: settings.enabled,
+    directory,
+    maxFileBytes: settings.maxFileSizeMb * 1024 * 1024,
+    maxFiles: settings.maxFiles,
+    verbose: settings.verbose,
+  });
+  setRuntimeProfileEnabled(settings.enabled);
+  setRuntimeProfileSink(settings.enabled ? (level, line) => log(level, 'runtime', line) : null);
+  setStartupProfileSink(settings.enabled ? (line) => log('info', 'startup', line) : null);
+}
+
+/**
  * Releases every handle Nest holds on the filesystem and on child processes:
  * workspace watches, plugin window sandboxes, PTY sessions and the database.
  *
@@ -154,10 +180,11 @@ function releaseResources(trace: ShutdownTrace = () => {}): Promise<void> {
   watcher = null;
   const hooksClosed = hookServer?.close().catch(() => {}) ?? Promise.resolve();
   hookServer = null;
+  const loggingClosed = closeLogging().catch(() => {});
   const coreClosed =
     core?.shutdown({ onPhase: (phase) => trace(`core:${phase}`) }) ?? Promise.resolve();
   core = null;
-  return Promise.all([watchesClosed, hooksClosed, coreClosed]).then(() => {
+  return Promise.all([watchesClosed, hooksClosed, loggingClosed, coreClosed]).then(() => {
     trace('released');
   });
 }
@@ -436,6 +463,7 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       },
     });
     markStartupPhase('core-created');
+    applyLogging(core.settings.get().logging);
 
     watcher = new WorkspaceWatcher(broadcast, { subscribeYieldMs: 25 });
 
@@ -484,6 +512,7 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
           void watcher.sync(core.tasks.list(undefined, { includeArchived: false }));
         }
       },
+      onSettingsChanged: (settings) => applyLogging(settings.logging),
       beforeRemoveTask: async (taskId) => {
         await watcher?.unwatchTask(taskId);
       },

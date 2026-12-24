@@ -5,7 +5,14 @@ import type { AppSettings, TerminalColorOverrides } from '@nest/shared';
  * one pane and one entry of the search index.
  */
 export type SettingsCategoryId =
-  'appearance' | 'terminal' | 'diff' | 'harnesses' | 'workspace' | 'extensions' | 'updates';
+  | 'appearance'
+  | 'terminal'
+  | 'diff'
+  | 'harnesses'
+  | 'workspace'
+  | 'extensions'
+  | 'updates'
+  | 'logs';
 
 export interface SettingsCategoryMeta {
   id: SettingsCategoryId;
@@ -238,6 +245,33 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
       'db',
       'db path',
       'info',
+    ],
+  },
+  {
+    id: 'logs',
+    label: 'Logs',
+    description:
+      'Diagnostic file logging: the switch, the folder, the file size and how many files to keep.',
+    keywords: [
+      'logs',
+      'log',
+      'logging',
+      'diagnostics',
+      'diagnostic',
+      'profile',
+      'profiling',
+      'performance',
+      'slow',
+      'debug',
+      'file',
+      'folder',
+      'directory',
+      'rotate',
+      'rotation',
+      'size',
+      'verbose',
+      'git commands',
+      'troubleshooting',
     ],
   },
 ];

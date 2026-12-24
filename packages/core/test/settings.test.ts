@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AppSettings } from '@nest/shared';
-import { normalizeTerminalFontFamily } from '@nest/shared';
+import { DEFAULT_LOGGING_SETTINGS, normalizeTerminalFontFamily } from '@nest/shared';
 import { afterAll, describe, expect, it } from 'vitest';
 import { migrate, openDatabase } from '../src/db/database.js';
 import { HarnessRegistry } from '../src/harness/registry.js';
@@ -100,6 +100,7 @@ describe('settings service', () => {
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
       statusPalette: DEFAULT_SETTINGS.statusPalette,
+      logging: DEFAULT_SETTINGS.logging,
     });
 
     second.db.prepare('UPDATE settings SET value = ? WHERE key = ?').run('{not json', 'app');
@@ -132,6 +133,7 @@ describe('settings service', () => {
       uiFontFamily: '',
       uiAccent: '#7aa2f7',
       statusPalette: DEFAULT_SETTINGS.statusPalette,
+      logging: DEFAULT_SETTINGS.logging,
     });
     db.close();
   });
@@ -644,6 +646,81 @@ describe('terminal font family normalization', () => {
   it('falls back to the default list when nothing usable is left', () => {
     expect(normalizeTerminalFontFamily('')).toBe(DEFAULT_SETTINGS.terminal.fontFamily);
     expect(normalizeTerminalFontFamily(' ;{} ')).toBe(DEFAULT_SETTINGS.terminal.fontFamily);
+  });
+});
+
+describe('logging settings', () => {
+  it('is off by default with the default file settings', () => {
+    const { db, settings } = openSettings('logging-defaults.db');
+    expect(settings.get().logging).toEqual({
+      enabled: false,
+      directory: '',
+      maxFileSizeMb: 10,
+      maxFiles: 5,
+      verbose: false,
+    });
+    db.close();
+  });
+
+  it('saves, trims and returns a copy', () => {
+    const { db, settings } = openSettings('logging-save.db');
+
+    const updated = settings.update({
+      logging: {
+        enabled: true,
+        directory: '  C:\\logs  ',
+        maxFileSizeMb: 25,
+        maxFiles: 3,
+        verbose: true,
+      },
+    });
+    expect(updated.logging).toEqual({
+      enabled: true,
+      directory: 'C:\\logs',
+      maxFileSizeMb: 25,
+      maxFiles: 3,
+      verbose: true,
+    });
+
+    // A patch that omits the section keeps it.
+    expect(settings.update({ customCommand: 'agent' }).logging).toEqual(updated.logging);
+
+    // Mutating the object handed out does not reach the next read.
+    const first = settings.get();
+    first.logging.enabled = false;
+    first.logging.maxFiles = 1;
+    expect(settings.get().logging).toEqual(updated.logging);
+    db.close();
+  });
+
+  it('refuses values outside the allowed range', () => {
+    const { db, settings } = openSettings('logging-range.db');
+    settings.update({
+      logging: {
+        enabled: true,
+        directory: 'C:\\logs',
+        maxFileSizeMb: 25,
+        maxFiles: 3,
+        verbose: true,
+      },
+    });
+
+    expect(() =>
+      settings.update({ logging: { ...DEFAULT_LOGGING_SETTINGS, maxFileSizeMb: 0 } }),
+    ).toThrow();
+    expect(() =>
+      settings.update({ logging: { ...DEFAULT_LOGGING_SETTINGS, maxFiles: 51 } }),
+    ).toThrow();
+
+    // The stored row survives a rejected patch.
+    expect(settings.get().logging).toEqual({
+      enabled: true,
+      directory: 'C:\\logs',
+      maxFileSizeMb: 25,
+      maxFiles: 3,
+      verbose: true,
+    });
+    db.close();
   });
 });
 
