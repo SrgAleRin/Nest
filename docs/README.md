@@ -46,6 +46,7 @@ they stay in the language they were written in.
 | [startup-optimization-plan.md](startup-optimization-plan.md)         | startup load diagnosis and optimization plan (git concurrency, lazy session resume, deferred background work, code splitting)                             |
 | [audit-perf.md](audit-perf.md)                                       | performance audit: untracked counting, merged-into-base probes, status sorting, usage index cadence, graph layout, sidebar subscriptions, highlight cache |
 | [resources-panel-plan.md](resources-panel-plan.md)                   | Resources panel rework: group the processes Nest launched by project, task and session tab instead of one flat tree                                     |
+| [diff-slow-plan.md](diff-slow-plan.md)                             | diagnosis and fix plan for a slow Diff tab in a huge repository: cancelled reloads, git queue priority, per-file spawn count, Resources disk rates         |
 | [ask-agent-rules-plan.md](ask-agent-rules-plan.md)                   | Ask Agent: make the base rules of the prompt editable per request instead of hand-editing the whole prompt                                                |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
