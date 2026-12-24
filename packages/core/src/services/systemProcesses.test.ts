@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   SYSTEM_PROCESS_MAX_ROWS,
   SystemProcessSampler,
+  type SystemPhysicalDiskRawRow,
   type SystemProcessQuery,
+  type SystemProcessQueryResult,
   type SystemProcessRawRow,
 } from './systemProcesses.js';
 
@@ -20,6 +22,11 @@ function row(pid: number, name: string, counters: Partial<SystemProcessRawRow> =
     UserModeTime: 0,
     ...counters,
   };
+}
+
+/** A physical disk row; the counters are cumulative bytes. */
+function disk(name: string, read: number, write: number): SystemPhysicalDiskRawRow {
+  return { Name: name, DiskReadBytesPersec: read, DiskWriteBytesPersec: write };
 }
 
 describe('SystemProcessSampler', () => {
@@ -286,5 +293,45 @@ describe('SystemProcessSampler', () => {
 
     expect(sample?.processes).toHaveLength(2);
     expect(sample?.sampledAt).toBe(new Date(START).toISOString());
+  });
+
+  it('reports physical disk throughput from the raw physical disk counters', async () => {
+    let clock = START;
+    const query = vi
+      .fn<() => Promise<SystemProcessQueryResult>>()
+      .mockResolvedValueOnce({
+        at: START,
+        rows: [row(10, 'a.exe', { ReadTransferCount: 1_000_000, WriteTransferCount: 0 })],
+        disks: [
+          disk('1 C:', 10_000_000, 2_000_000),
+          disk('2 D:', 5_000_000, 1_000_000),
+          disk('_Total', 15_000_000, 3_000_000),
+        ],
+      })
+      .mockResolvedValueOnce({
+        at: START + 1000,
+        rows: [row(10, 'a.exe', { ReadTransferCount: 5_000_000, WriteTransferCount: 0 })],
+        disks: [
+          disk('1 C:', 10_600_000, 2_300_000),
+          disk('2 D:', 5_400_000, 1_200_000),
+          disk('_Total', 105_000_000, 93_500_000),
+        ],
+      });
+    const sampler = new SystemProcessSampler({
+      now: () => clock,
+      platform: () => 'win32',
+      logicalCores: () => 4,
+      query,
+    });
+
+    const first = await sampler.sample();
+    clock += 1000;
+    const second = await sampler.sample();
+
+    expect(first?.diskReadBytesPerSec).toBe(0);
+    expect(first?.diskWriteBytesPerSec).toBe(0);
+    expect(second?.diskReadBytesPerSec).toBe(1_000_000);
+    expect(second?.diskWriteBytesPerSec).toBe(500_000);
+    expect(second?.processes[0]?.diskReadBytesPerSec).toBe(4_000_000);
   });
 });

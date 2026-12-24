@@ -4,7 +4,9 @@
  * `SystemMetricsSampler` answers "how loaded is the machine"; this one answers
  * "who is loading it". It lists every process with its working set, its CPU
  * time and its disk transfer counters, and turns two readings into per-second
- * rates, exactly as Task Manager does.
+ * rates, exactly as Task Manager does. The machine-wide disk throughput comes
+ * from the physical disk performance counters, which exclude cache-served reads;
+ * the per-process disk rates stay process I/O counters and include cache hits.
  *
  * Windows is the only supported platform: the readings come from
  * `Get-CimInstance Win32_Process`, whose class and property names are locale
@@ -32,15 +34,19 @@ export interface SystemProcessSample {
   /** Share of the whole machine's CPU, `0..100`, as Task Manager reports it. */
   cpuPercent: number;
   workingSetBytes: number;
+  /** Process I/O counter, in bytes per second; includes reads served from the file cache. */
   diskReadBytesPerSec: number;
+  /** Process I/O counter, in bytes per second; includes writes served from the file cache. */
   diskWriteBytesPerSec: number;
 }
 
 export interface SystemProcessesSample {
   sampledAt: string;
-  /** Sum of every process' read and write rate, in bytes per second. */
+  /** Physical disk read throughput, in bytes per second, summed over physical disks. */
   diskReadBytesPerSec: number;
+  /** Physical disk write throughput, in bytes per second, summed over physical disks. */
   diskWriteBytesPerSec: number;
+  /** Per-process rows; their disk counters are process I/O counters and include cache hits. */
   processes: SystemProcessSample[];
 }
 
@@ -56,9 +62,21 @@ export interface SystemProcessRawRow {
   UserModeTime?: unknown;
 }
 
+/** One row of the `Win32_PerfRawData_PerfDisk_PhysicalDisk` query. */
+export interface SystemPhysicalDiskRawRow {
+  Name?: unknown;
+  DiskReadBytesPersec?: unknown;
+  DiskWriteBytesPersec?: unknown;
+}
+
 /** A reading with the moment its counters were taken, or the bare rows of a query that reports none. */
 export type SystemProcessQueryResult =
-  readonly SystemProcessRawRow[] | { at: number; rows: readonly SystemProcessRawRow[] };
+  | readonly SystemProcessRawRow[]
+  | {
+      at: number;
+      rows: readonly SystemProcessRawRow[];
+      disks?: readonly SystemPhysicalDiskRawRow[];
+    };
 
 export type SystemProcessQuery = () => Promise<SystemProcessQueryResult>;
 
@@ -107,8 +125,9 @@ const WORKER_SCRIPT = [
   // `-Property` keeps the query to the counters it needs, and the projection
   // keeps `ConvertTo-Json` from serialising the whole CIM instance.
   '  $rows = Get-CimInstance Win32_Process -Property $properties | Select-Object $properties',
+  '  $disks = Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk -Property Name,DiskReadBytesPersec,DiskWriteBytesPersec | Select-Object Name,DiskReadBytesPersec,DiskWriteBytesPersec',
   '  $at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
-  '  [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ at = $at; rows = @($rows) } -Compress -Depth 4))',
+  '  [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ at = $at; rows = @($rows); disks = @($disks) } -Compress -Depth 4))',
   '  [Console]::Out.Flush()',
   '}',
 ].join('\n');
@@ -291,18 +310,25 @@ function parseRows(stdout: string): SystemProcessQueryResult {
     );
   }
   if (typeof parsed === 'object' && parsed !== null) {
-    const envelope = parsed as { at?: unknown; rows?: unknown };
+    const envelope = parsed as { at?: unknown; rows?: unknown; disks?: unknown };
     if (
       typeof envelope.at === 'number' &&
       Number.isFinite(envelope.at) &&
       Array.isArray(envelope.rows)
     ) {
-      return {
-        at: envelope.at,
-        rows: envelope.rows.filter(
-          (row): row is SystemProcessRawRow => typeof row === 'object' && row !== null,
-        ),
-      };
+      const rows = envelope.rows.filter(
+        (row): row is SystemProcessRawRow => typeof row === 'object' && row !== null,
+      );
+      if (Array.isArray(envelope.disks)) {
+        return {
+          at: envelope.at,
+          rows,
+          disks: envelope.disks.filter(
+            (disk): disk is SystemPhysicalDiskRawRow => typeof disk === 'object' && disk !== null,
+          ),
+        };
+      }
+      return { at: envelope.at, rows };
     }
   }
   return [parsed as SystemProcessRawRow];
@@ -315,9 +341,11 @@ interface PreviousRow {
 }
 
 /** True for the helper's envelope; `Array.isArray` cannot exclude a readonly array. */
-function isEnvelope(
-  result: SystemProcessQueryResult,
-): result is { at: number; rows: readonly SystemProcessRawRow[] } {
+function isEnvelope(result: SystemProcessQueryResult): result is {
+  at: number;
+  rows: readonly SystemProcessRawRow[];
+  disks?: readonly SystemPhysicalDiskRawRow[];
+} {
   return !Array.isArray(result);
 }
 
@@ -329,7 +357,12 @@ export class SystemProcessSampler {
   /** The shared helper, when the sampler owns the query. */
   private readonly worker: ProcessQueryWorker | null;
   /** Counters of the previous reading, by pid, with the time it was taken. */
-  private previous: { at: number; rows: Map<number, PreviousRow> } | null = null;
+  private previous: {
+    at: number;
+    rows: Map<number, PreviousRow>;
+    diskReadBytes: number;
+    diskWriteBytes: number;
+  } | null = null;
 
   constructor(options: SystemProcessSamplerOptions = {}) {
     this.now = options.now ?? (() => Date.now());
@@ -382,8 +415,24 @@ export class SystemProcessSampler {
     const measurable = elapsedMs >= SYSTEM_PROCESS_MIN_INTERVAL_MS;
     const next = new Map<number, PreviousRow>();
     const processes: SystemProcessSample[] = [];
+    let processDiskRead = 0;
+    let processDiskWrite = 0;
     let diskReadBytesPerSec = 0;
     let diskWriteBytesPerSec = 0;
+
+    const diskRows = isEnvelope(result) ? result.disks : undefined;
+    const hasDisks = Array.isArray(diskRows) && diskRows.length > 0;
+    let diskReadBytes = 0;
+    let diskWriteBytes = 0;
+    if (hasDisks) {
+      for (const disk of diskRows) {
+        const name = (typeof disk.Name === 'string' ? disk.Name : '').trim().toLowerCase();
+        // `_Total` is the sum of every instance and would double the counters.
+        if (name.length === 0 || name === '_total') continue;
+        diskReadBytes += counter(disk.DiskReadBytesPersec);
+        diskWriteBytes += counter(disk.DiskWriteBytesPersec);
+      }
+    }
 
     for (const row of rows) {
       const pid = Math.trunc(counter(row.ProcessId));
@@ -410,8 +459,8 @@ export class SystemProcessSampler {
       }
 
       next.set(pid, { cpuUnits, readBytes, writeBytes });
-      diskReadBytesPerSec += diskRead;
-      diskWriteBytesPerSec += diskWrite;
+      processDiskRead += diskRead;
+      processDiskWrite += diskWrite;
       processes.push({
         pid,
         parentPid: Math.max(0, Math.trunc(counter(row.ParentProcessId))),
@@ -424,7 +473,19 @@ export class SystemProcessSampler {
       if (processes.length >= SYSTEM_PROCESS_MAX_ROWS) break;
     }
 
-    if (measurable || previous === null) this.previous = { at, rows: next };
+    if (hasDisks) {
+      if (measurable && previous) {
+        diskReadBytesPerSec = perSecond(diskReadBytes - previous.diskReadBytes, elapsedMs);
+        diskWriteBytesPerSec = perSecond(diskWriteBytes - previous.diskWriteBytes, elapsedMs);
+      }
+    } else {
+      diskReadBytesPerSec = processDiskRead;
+      diskWriteBytesPerSec = processDiskWrite;
+    }
+
+    if (measurable || previous === null) {
+      this.previous = { at, rows: next, diskReadBytes, diskWriteBytes };
+    }
     return {
       sampledAt: new Date(at).toISOString(),
       diskReadBytesPerSec,

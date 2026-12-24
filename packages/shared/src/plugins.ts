@@ -555,7 +555,12 @@ export const PluginSystemProcessSchema = z.object({
   name: z.string().min(1).max(120),
   cpuPercent: z.number().finite().min(0).max(100),
   workingSetBytes: z.number().finite().nonnegative(),
+  /**
+   * The process' Windows I/O counters in bytes per second; reads served from the
+   * file cache are included, so this can exceed the physical disk throughput.
+   */
   diskReadBytesPerSec: z.number().finite().nonnegative(),
+  /** The process' Windows write I/O counter in bytes per second, cache included. */
   diskWriteBytesPerSec: z.number().finite().nonnegative(),
 });
 export type PluginSystemProcess = z.infer<typeof PluginSystemProcessSchema>;
@@ -567,6 +572,10 @@ export type PluginSystemProcess = z.infer<typeof PluginSystemProcessSchema>;
 export const PluginSystemProcessesSchema = z.object({
   sampledAt: z.string().min(1),
   supported: z.boolean(),
+  /**
+   * The machine's physical disk throughput in bytes per second (cache-served
+   * I/O excluded), or null when the platform reports no disk counters.
+   */
   disk: z
     .object({
       readBytesPerSec: z.number().finite().nonnegative(),
