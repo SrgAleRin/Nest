@@ -25,7 +25,7 @@ pnpm typecheck    # tsc across all packages
 pnpm lint         # eslint
 pnpm test         # vitest, all packages
 pnpm test:e2e     # package the app, then playwright (Windows, slow)
-pnpm test:e2e:dev # build without packaging, then playwright (fast loop; packaged specs skip)
+pnpm test:e2e:dev # build without packaging, then playwright (fast loop)
 pnpm format       # prettier --write
 ```
 
@@ -52,6 +52,9 @@ pnpm format       # prettier --write
 - The renderer never sends shell commands — only a `harnessId` from the registry.
 - Throw `NestError(code, message)` with a stable snake_case code; the UI surfaces the message.
 - Verify every path stays inside the registered project or worktree before using it.
+- Run UI tests through `pnpm test:e2e` or `pnpm test:e2e:dev`, never against a binary you built
+  earlier. A direct `playwright test` run rebuilds `out/` when a source is newer than it, and a
+  packaged spec skips itself when `release/win-unpacked` is older than the sources.
 - Pass process arguments as arrays, never concatenated strings (Windows paths with spaces and
   Cyrillic).
 - Schema changes go through `packages/core/src/db/migrations.ts`. SQLite runs in WAL mode.

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
+import { packagedSkipReason } from './freshness';
 import { pinWideWindow, removeTempRoot, startHarness } from './helpers';
 import { writeEscapeProbe } from './pluginFixtures';
 
@@ -18,6 +19,7 @@ const expectedVersion = JSON.parse(readFileSync(path.join(appDir, 'package.json'
 const unpackedExe = path.join(appDir, 'release', 'win-unpacked', 'Nest.exe');
 // NEST_E2E_EXE lets the same smoke run against an installed copy of Nest.
 const packagedExe = process.env.NEST_E2E_EXE ?? unpackedExe;
+const skipReason = packagedSkipReason(packagedExe, appDir);
 const resourcesDir = path.join(path.dirname(packagedExe), 'resources');
 const fakeHarnessResource = path.join(resourcesDir, 'fake-harness.mjs');
 /** The package the installer ships in resources/plugins. */
@@ -52,7 +54,7 @@ test.afterAll(async () => {
 });
 
 test('the packaged app starts, runs a PTY and keeps its database', async () => {
-  test.skip(!existsSync(packagedExe), 'release/win-unpacked is missing: run pnpm dist first');
+  test.skip(skipReason !== null, skipReason ?? '');
   expect(existsSync(fakeHarnessResource)).toBe(true);
   // extraResources must carry the bundled package next to the executable.
   expect(existsSync(path.join(bundledSystemMonitor, 'nest-plugin.json'))).toBe(true);
@@ -137,7 +139,7 @@ test('the packaged app starts, runs a PTY and keeps its database', async () => {
  * a declarative panel, a command and a stored counter.
  */
 test('the packaged app runs sandboxed plugins behind the same boundary', async () => {
-  test.skip(!existsSync(packagedExe), 'release/win-unpacked is missing: run pnpm dist first');
+  test.skip(skipReason !== null, skipReason ?? '');
 
   const root = path.join(tempRoot, 'plugins');
   const escapeProbeDir = writeEscapeProbe(path.join(root, 'escape-probe'));
@@ -238,7 +240,7 @@ test('the packaged app runs sandboxed plugins behind the same boundary', async (
  * is a valid package with a working sandbox host.
  */
 test('the packaged app installs the bundled System Monitor from Included with Nest', async () => {
-  test.skip(!existsSync(packagedExe), 'release/win-unpacked is missing: run pnpm dist first');
+  test.skip(skipReason !== null, skipReason ?? '');
   test.skip(
     !existsSync(path.join(bundledSystemMonitor, 'nest-plugin.json')),
     'bundled plugin missing',

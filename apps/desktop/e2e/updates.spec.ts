@@ -5,6 +5,7 @@ import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import type { NestBridge } from '@nest/shared';
+import { packagedSkipReason } from './freshness';
 import { removeTempRoot } from './helpers';
 
 declare global {
@@ -35,6 +36,7 @@ async function openUpdatesTab(page: Page): Promise<void> {
 const appVersion = JSON.parse(readFileSync(path.join(appDir, 'package.json'), 'utf8')).version;
 const unpackedExe = path.join(appDir, 'release', 'win-unpacked', 'Nest.exe');
 const packagedExe = process.env.NEST_E2E_EXE ?? unpackedExe;
+const skipReason = packagedSkipReason(packagedExe, appDir);
 // Point the test at a real `pnpm dist` output to serve its latest.yml.
 const feedDir = process.env.NEST_UPDATE_FEED_DIR
   ? path.resolve(process.env.NEST_UPDATE_FEED_DIR)
@@ -98,7 +100,7 @@ test.afterAll(async () => {
 });
 
 test('packaged app checks a generic feed and reports up to date', async () => {
-  test.skip(!existsSync(packagedExe), 'release/win-unpacked is missing: run pnpm dist first');
+  test.skip(skipReason !== null, skipReason ?? '');
 
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -136,7 +138,7 @@ test('packaged app checks a generic feed and reports up to date', async () => {
 });
 
 test('rejects a plain HTTP feed and shows the error in settings and statusbar', async () => {
-  test.skip(!existsSync(packagedExe), 'release/win-unpacked is missing: run pnpm dist first');
+  test.skip(skipReason !== null, skipReason ?? '');
 
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;

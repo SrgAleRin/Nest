@@ -116,6 +116,9 @@ The gear in the top right corner opens **Settings**:
   permissions, enable, disable and remove them. A theme pack only sets colours; a plugin draws its
   panels, status bar items and commands through the host and never gets the app's window.
 - **Updates & About** — the generic-feed URL for auto-updates, a manual check and the app version.
+- **Logs** — diagnostic file logging, off by default. The switch, the folder the files go to (empty
+  means `logs` inside the Nest data folder), the size of one file, how many files to keep, and
+  whether every git command is logged. Nothing is written until it is switched on.
 
 ## Updates
 
@@ -164,7 +167,7 @@ pnpm lint
 pnpm test
 pnpm check:language
 pnpm test:e2e    # packages the app first, so the packaged specs never run a stale binary
-pnpm test:e2e:dev # build only, then playwright; the packaged specs skip themselves
+pnpm test:e2e:dev # build only, then playwright; a packaged spec skips itself unless release/win-unpacked is newer than the sources
 pnpm dist        # NSIS installer and latest.yml
 ```
 
