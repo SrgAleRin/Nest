@@ -475,7 +475,7 @@ export class CommentsService {
   async bulkAction(input: {
     taskId: string;
     action: CommentBulkAction;
-    mode?: DiffMode | undefined;
+    mode?: CommentAnchorMode | undefined;
   }): Promise<{ affected: number }> {
     this.tasks.get(input.taskId);
 

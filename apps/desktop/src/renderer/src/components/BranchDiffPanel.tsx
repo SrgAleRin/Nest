@@ -12,6 +12,7 @@ import {
 } from 'react';
 import type {
   BaseRefSource,
+  CommentBulkAction,
   CommentView,
   DiffFile,
   DiffFileStatus,
@@ -60,7 +61,16 @@ import {
 import { DIFF_OVERVIEW_SLOTS } from '../diffEditor/chunks';
 import type { DiffOverviewMark } from '../diffEditor/chunks';
 import type { DiffCommentComposerState } from '../diffEditor/commentsExtension';
-import { batchSendSummary, pickActiveSession, sendFailureNotice } from '../commentPlacement';
+import {
+  batchSendSummary,
+  countNotes,
+  defaultNotesTab,
+  notesToolbarLabel,
+  pickActiveSession,
+  sendFailureNotice,
+  type NotesFilterTab,
+} from '../commentPlacement';
+import { isTypingTarget } from '../diffTarget';
 import { readDiffShowWhitespace, writeDiffShowWhitespace } from '../diffWhitespace';
 import type { HunkHighlight } from '../highlight';
 import type { Notify } from '../hooks/useAppBootstrap';
@@ -77,7 +87,9 @@ import type {
 } from './CodeMirrorDiffEditor';
 import { buildRows, renderCompareRow } from './DiffPanel';
 import type { AskAgentHost } from './DiffPanel';
+import { notesButtonLabel } from './diffPanel/rows';
 import { FileTree } from './FileTree';
+import { NotesDrawer } from './NotesDrawer';
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -209,6 +221,8 @@ export interface BranchDiffPanelProps {
   onUpdateTarget: (partial: Partial<BranchDiffTarget>) => void;
   /** Opens a file in the preview tab; absent, the `Open file` button is disabled. */
   onOpenFile?: (target: FilePreviewTarget) => void;
+  /** Opens a working-diff note from the Branch Diff notes drawer. */
+  onOpenWorkingNote?: (comment: CommentView) => void;
   onGitChanged: () => void;
   onNotify: Notify;
   askAgent?: AskAgentHost | null;
@@ -229,6 +243,7 @@ export function BranchDiffPanel({
   target,
   onUpdateTarget,
   onOpenFile,
+  onOpenWorkingNote,
   onGitChanged,
   onNotify,
   askAgent = null,
@@ -949,6 +964,24 @@ export function BranchDiffPanel({
       ? [pickerValue]
       : [];
 
+  const openNote = useCallback(
+    (comment: CommentView): void => {
+      if (comment.anchorMode === 'branch') {
+        selectFile(comment.filePath);
+        if (comment.scope === 'line') {
+          setPendingJump({ path: comment.filePath, line: comment.line });
+        }
+        return;
+      }
+      if (onOpenWorkingNote !== undefined) {
+        onOpenWorkingNote(comment);
+        return;
+      }
+      onNotify('info', 'This note belongs to the working diff');
+    },
+    [onNotify, onOpenWorkingNote, selectFile],
+  );
+
   if (task === null || taskId === null) {
     return (
       <EmptyState title="No workspace selected">
@@ -993,6 +1026,7 @@ export function BranchDiffPanel({
       askAgent={askAgent}
       onNotify={onNotify}
       onOpenFile={onOpenFile}
+      onOpenNote={openNote}
       onPickScope={(commitHash) => applyTarget({ commitHash })}
       onPickBase={(base) => applyTarget({ base, baseTouched: true })}
       onOpenBasePicker={() => setBranchesNonce((nonce) => nonce + 1)}
@@ -1098,6 +1132,8 @@ export interface BranchDiffViewProps {
   askAgent: AskAgentHost | null;
   onNotify: Notify;
   onOpenFile?: (target: FilePreviewTarget) => void;
+  /** Opens a note from the drawer: a branch note here, a working note elsewhere. */
+  onOpenNote: (comment: CommentView) => void;
   onPickScope: (commitHash: string | null) => void;
   onPickBase: (base: string) => void;
   /** The base picker opened: the branch list has to be read. */
@@ -1159,6 +1195,7 @@ export function BranchDiffView({
   askAgent,
   onNotify,
   onOpenFile,
+  onOpenNote,
   onPickScope,
   onPickBase,
   onOpenBasePicker,
@@ -1198,6 +1235,8 @@ export function BranchDiffView({
   const [comments, setComments] = useState<CommentView[]>([]);
   const [commentsBusy, setCommentsBusy] = useState(false);
   const [composer, setComposer] = useState<DiffCommentComposerState | null>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesTab, setNotesTab] = useState<NotesFilterTab>('unsent');
   const composerSeq = useRef(0);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -1259,6 +1298,10 @@ export function BranchDiffView({
           path: selectedPath,
         });
   const commentsVersion = `${refreshKey}`;
+  const commentsScopeRef = useRef(commentsScope);
+  commentsScopeRef.current = commentsScope;
+  const commentsVersionRef = useRef(commentsVersion);
+  commentsVersionRef.current = commentsVersion;
 
   // Another task, file, base or commit is another comparison: drop the draft
   // composer and the notes that belonged to the previous one.
@@ -1345,7 +1388,21 @@ export function BranchDiffView({
     taskId,
   ]);
 
+  /** Escape closes the notes drawer before the center closes the tab. */
+  useEffect(() => {
+    if (!notesOpen) return;
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (composer !== null || ask.dialog !== null || isTypingTarget(event.target)) return;
+      event.preventDefault();
+      setNotesOpen(false);
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [ask.dialog, composer, notesOpen]);
+
   const editorComments = editorCommentsForBranchFile(comments, selectedPath);
+  const notesCounts = useMemo(() => countNotes(comments), [comments]);
 
   const prevPath = adjacentBranchDiffFile(visibleFiles, selectedPath, -1);
   const nextPath = adjacentBranchDiffFile(visibleFiles, selectedPath, 1);
@@ -1491,6 +1548,62 @@ export function BranchDiffView({
     } finally {
       setCommentsBusy(false);
     }
+  }
+
+  /** Runs one of the drawer's task-wide cleanup actions against the branch view. */
+  async function runBranchBulkAction(action: CommentBulkAction): Promise<void> {
+    if (taskId === null || commentsBusy) return;
+    const scope = commentsScope;
+    const path = selectedPath;
+    if (scope === null) return;
+    setCommentsBusy(true);
+    try {
+      const { affected } = await client.invoke('comments.bulkAction', {
+        taskId,
+        action,
+        mode: 'branch',
+      });
+      if (commentsScopeRef.current !== scope) return;
+      const seq = ++commentsGate.seq;
+      commentsGate.inFlight = null;
+      commentsGate.queued = null;
+      const fresh = await client.invoke('comments.list', {
+        taskId,
+        mode: 'branch',
+        ...(path !== null ? { path } : {}),
+      });
+      if (seq !== commentsGate.seq || commentsScopeRef.current !== scope) return;
+      commentsGate.loaded = { scope, version: commentsVersionRef.current };
+      setComments(fresh);
+      if (affected === 0) return;
+      const notes = `${affected} note${affected === 1 ? '' : 's'}`;
+      switch (action) {
+        case 'resolve_stale':
+          onNotify('info', `Resolved ${notes} whose code changed`);
+          break;
+        case 'clear_resolved':
+          onNotify('info', `Deleted ${notes} that were resolved`);
+          break;
+        case 'clear_stale':
+          onNotify('info', `Deleted ${notes} whose code changed`);
+          break;
+        default:
+          onNotify('info', `Deleted ${notes}`);
+      }
+    } catch (error) {
+      onNotify('error', errorMessage(error));
+    } finally {
+      setCommentsBusy(false);
+    }
+  }
+
+  /**
+   * The toolbar `Notes` button: the first click opens the drawer on the tab
+   * that still needs work, every click after it only toggles.
+   */
+  function toggleNotes(): void {
+    if (!notesOpen) setNotesTab(defaultNotesTab(notesCounts));
+    setNotesOpen(!notesOpen);
   }
 
   async function copyNoteTexts(texts: string[]): Promise<void> {
@@ -2204,6 +2317,16 @@ export function BranchDiffView({
             </button>
             <button
               type="button"
+              className={`mini-btn diff-notes-toggle${notesOpen ? ' primary' : ''}${notesCounts.unsent > 0 ? ' has-unsent' : ''}`}
+              data-testid="branch-diff-notes-toggle"
+              aria-pressed={notesOpen}
+              title={notesToolbarLabel(notesCounts)}
+              onClick={toggleNotes}
+            >
+              {notesButtonLabel(notesCounts)}
+            </button>
+            <button
+              type="button"
               className="mini-btn"
               data-testid="branch-diff-open-file"
               title={
@@ -2233,8 +2356,32 @@ export function BranchDiffView({
           </div>
         </header>
 
-        <div className="branch-diff-body" data-testid="branch-diff-body">
-          {body}
+        <div className="branch-diff-content">
+          <div className="branch-diff-body" data-testid="branch-diff-body">
+            {body}
+          </div>
+          {notesOpen ? (
+            <NotesDrawer
+              comments={comments}
+              currentTargetPath={selectedPath}
+              tab={notesTab}
+              busy={commentsBusy}
+              activeSession={activeSession}
+              onTabChange={setNotesTab}
+              onClose={() => setNotesOpen(false)}
+              onOpen={onOpenNote}
+              onSend={(comment) => void sendBranchComments([comment])}
+              onSendBatch={(targets) => void sendBranchComments(targets)}
+              onResolve={(comment) =>
+                void updateBranchComment(comment, {
+                  status: comment.status === 'resolved' ? 'open' : 'resolved',
+                })
+              }
+              onSaveEdit={(comment, body) => void updateBranchComment(comment, { body })}
+              onDelete={(comment) => void removeBranchComment(comment)}
+              onBulkAction={(action) => void runBranchBulkAction(action)}
+            />
+          ) : null}
         </div>
       </main>
 

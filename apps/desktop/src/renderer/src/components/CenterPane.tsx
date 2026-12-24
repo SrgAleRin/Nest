@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
+  CommentView,
   HarnessConversation,
   HarnessProfile,
   NestClient,
@@ -140,6 +141,8 @@ export interface CenterPaneProps {
   onUpdateBranchDiff?: (partial: Partial<BranchDiffTarget>) => void;
   /** Opens a file from a diff view and positions the Files tree on it. */
   onOpenFile?: (target: FilePreviewTarget) => void;
+  /** Opens a working-diff note from the Branch Diff notes drawer. */
+  onOpenWorkingNote?: (comment: CommentView) => void;
   /**
    * The start screen reopens a saved conversation. Optional: the app wires it
    * once the session slice is in place, and the screen simply omits the list
@@ -602,6 +605,7 @@ export function CenterPane(props: CenterPaneProps) {
               target={center.branchDiffTarget}
               onUpdateTarget={props.onUpdateBranchDiff ?? (() => undefined)}
               onOpenFile={props.onOpenFile}
+              onOpenWorkingNote={props.onOpenWorkingNote}
               onGitChanged={props.onGitChanged}
               onNotify={props.onNotify}
               askAgent={{

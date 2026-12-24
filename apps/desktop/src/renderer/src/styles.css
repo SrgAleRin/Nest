@@ -13075,6 +13075,20 @@ button.status-plugin-item:hover {
   font-weight: 600;
 }
 
+/*
+ * The body row under the file header: the diff keeps every pixel of height and
+ * the notes drawer sits beside it instead of above it. `container-type` lets a
+ * narrow panel overlay the drawer rather than crush the code.
+ */
+.branch-diff-content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  container-type: inline-size;
+}
+
 .branch-diff-body {
   position: relative;
   flex: 1;

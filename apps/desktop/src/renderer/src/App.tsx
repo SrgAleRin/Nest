@@ -8,7 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { NestClient, PluginCommandArgs, Session } from '@nest/shared';
+import type { CommentView, NestClient, PluginCommandArgs, Session } from '@nest/shared';
 import {
   DEFAULT_TERMINAL_PREFERENCES,
   isLiveSessionStatus,
@@ -555,6 +555,21 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     gitStore.updateMemory(selectedTaskId, { selection: null });
     openWorkingDiff();
   }, [gitStore, openWorkingDiff, selectedTaskId]);
+
+  /** A working-diff note opened from the Branch Diff notes drawer. */
+  const openWorkingNote = useCallback(
+    (comment: CommentView) => {
+      if (!selectedTaskId) return;
+      gitStore.updateMemory(selectedTaskId, {
+        selection: {
+          path: comment.filePath,
+          mode: comment.anchorMode === 'staged' ? 'staged' : 'unstaged',
+        },
+      });
+      openWorkingDiff();
+    },
+    [gitStore, openWorkingDiff, selectedTaskId],
+  );
 
   /** `Branch diff`: the whole branch against its base, in the center workbench. */
   const openBranchDiff = useCallback(() => {
@@ -1320,6 +1335,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onOpenHistoryDiff={openHistoryDiff}
           onUpdateBranchDiff={updateBranchDiff}
           onOpenFile={openFileFromDiff}
+          onOpenWorkingNote={openWorkingNote}
           onOpenConversation={(taskId, conversation) => void openConversation(taskId, conversation)}
           onOpenDiff={openWholeDiff}
           onOpenGraph={() => openGraph()}

@@ -879,7 +879,8 @@ export const rpcMethods = {
     params: z.object({
       taskId: id,
       action: CommentBulkActionSchema,
-      mode: DiffModeSchema.optional(),
+      /** Comparison the cleanup judges stale notes against; `branch` for Branch Diff. */
+      mode: CommentAnchorModeSchema.optional(),
     }),
     result: z.object({ affected: z.number().int().nonnegative() }),
   },

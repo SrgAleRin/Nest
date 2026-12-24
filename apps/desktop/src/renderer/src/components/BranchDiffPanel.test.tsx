@@ -184,6 +184,7 @@ function props(patch: Partial<BranchDiffViewProps> = {}): BranchDiffViewProps {
     askAgent: null,
     onNotify: noop,
     onOpenFile: noop,
+    onOpenNote: noop,
     onPickScope: noop,
     onPickBase: noop,
     onOpenBasePicker: noop,
@@ -492,6 +493,15 @@ describe('branch diff file header', () => {
     expect(tag(loading, 'branch-diff-ask')).toContain('disabled');
     expect(loading).toContain('>Ask Agent</button>');
     // The range label itself is `branchDiffAskLabel`, pinned in `branchDiff.test.ts`.
+  });
+
+  it('offers the Notes toggle in the toolbar, closed until asked', () => {
+    const html = render({ selectedFile: added, fileContent: null, fileLoading: true });
+    const button = tag(html, 'branch-diff-notes-toggle');
+    expect(button).toContain('aria-pressed="false"');
+    expect(button).toContain('title="Notes"');
+    expect(html).toContain('>Notes</button>');
+    expect(html).not.toContain('data-testid="notes-drawer"');
   });
 
   it('offers Prev file and Next file only where there is a neighbour', () => {

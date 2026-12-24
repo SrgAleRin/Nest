@@ -258,6 +258,16 @@ test('opens Branch Diff from Source Control, reviews branch+uncommitted work, wa
     await noteDialog.getByRole('button', { name: 'Close' }).click();
     await expect(noteDialog).toHaveCount(0);
 
+    // The Notes button opens the drawer that manages the saved branch notes.
+    const notesToggle = page.getByTestId('branch-diff-notes-toggle');
+    await expect(notesToggle).toContainText('Notes (1)');
+    await notesToggle.click();
+    const notesDrawer = page.getByTestId('notes-drawer');
+    await expect(notesDrawer).toBeVisible();
+    await expect(notesDrawer).toContainText('Check the branch note');
+    await notesDrawer.getByTestId('notes-drawer-close').click();
+    await expect(notesDrawer).toHaveCount(0);
+
     // Switch scope to a specific commit, then back to All branch changes.
     const commitOptions = await scopeSelect.locator('option').allInnerTexts();
     const firstCommitIndex = commitOptions.findIndex((text) => text.includes('feat: sort'));
