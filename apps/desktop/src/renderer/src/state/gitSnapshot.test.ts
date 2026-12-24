@@ -1078,6 +1078,38 @@ describe('git snapshot store', () => {
     expect(snapshots.getTask('t1')?.status.data?.files[0]?.additions).toBe(1);
   });
 
+  it('upgrades a background snapshot when the panel claims counts as the first holder', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke((method) => {
+      const answer = status('main', ['a.ts']);
+      // A plain read leaves the counters empty, as `git.status` does.
+      if (method === 'git.status') {
+        const entry = answer.files[0]!;
+        entry.additions = null;
+        entry.deletions = null;
+        entry.unstagedAdditions = null;
+        entry.unstagedDeletions = null;
+      }
+      return answer;
+    });
+    const snapshots = makeStore(invoke);
+
+    // A sidebar card reads the task cheaply before it is selected.
+    snapshots.setBackgroundTasks(['t1']);
+    snapshots.invalidate('t1');
+    await vi.advanceTimersByTimeAsync(BACKGROUND_RELOAD_DEBOUNCE_MS + 50);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(countedCalls(calls)).toHaveLength(0);
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.additions).toBeNull();
+
+    // The panel opens on that task: its counts claim must not trust the cheap
+    // snapshot that is already on screen.
+    snapshots.retain('t1', { counts: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(countedCalls(calls)).toHaveLength(1);
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.additions).toBe(1);
+  });
+
   it('forgets the counts holder together with the task', async () => {
     vi.useFakeTimers();
     const { invoke, calls } = createInvoke(() => status('main', ['a.ts']));

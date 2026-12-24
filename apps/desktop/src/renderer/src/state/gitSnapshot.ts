@@ -893,14 +893,16 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       // already sees the holder and asks for `git.statusWithCounts` at once,
       // so a newly selected task never spawns a plain and a counted read.
       if (options?.counts) countsVisible.set(taskId, prevCounts + 1);
+      // Counts joining a task that already has a snapshot upgrade the read the
+      // same way `retainCounts` does; a counted read already in flight covers
+      // it. This is also the case for the panel being the first visible holder
+      // of a task a sidebar card already read cheaply in the background.
+      const claimsCounts =
+        options?.counts === true && prevCounts === 0 && !hasCountedRead(taskId);
       // A second holder must not start a second read: the task is already on
       // screen, so it is loaded and caught up.
       if (prevHolders > 0) {
-        // Counts arriving on an already held task upgrade the read exactly as
-        // `retainCounts` does; a counted read already in flight covers it.
-        if (options?.counts && prevCounts === 0 && !hasCountedRead(taskId)) {
-          void requestStatus(taskId);
-        }
+        if (claimsCounts) void requestStatus(taskId);
         return;
       }
       // Reading a task loads it, and a reload missed while it was hidden
@@ -909,7 +911,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       const missed = pendingReload.delete(taskId);
       const missedBranches = pendingBranches.delete(taskId);
       reloadSlices(taskId, {
-        status: missed || currentRevision(taskId) === 0,
+        status: missed || currentRevision(taskId) === 0 || claimsCounts,
         branches: missedBranches,
       });
     },
