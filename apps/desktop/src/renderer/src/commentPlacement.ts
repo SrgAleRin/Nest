@@ -275,7 +275,9 @@ export function openTargetMode(comment: CommentView, current: DiffMode): DiffMod
   if (comment.placement.kind === 'outside' && comment.placement.reason === 'staged') {
     return 'staged';
   }
-  return comment.anchorMode ?? current;
+  // A branch-diff note has no working-diff view to open in: stay where we are.
+  const mode = comment.anchorMode;
+  return mode === null || mode === 'branch' ? current : mode;
 }
 
 /** True when "Open" has to switch the panel to another comparison. */

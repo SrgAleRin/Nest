@@ -6,6 +6,7 @@ import {
   newId,
   nowIso,
   sanitizeTerminalText,
+  type CommentAnchorMode,
   type CommentBulkAction,
   type CommentOutsideReason,
   type CommentPlacement,
@@ -29,7 +30,7 @@ import {
   type SideSource,
 } from '../git/sides.js';
 import { anchorBlockText, findAnchorLine } from './anchor.js';
-import { toComment, type CommentRow } from './rows.js';
+import { toComment, toCommentAnchorMode, type CommentRow } from './rows.js';
 import type { GitService } from './git.js';
 import type { SessionService } from './sessions.js';
 import type { TaskService } from './tasks.js';
@@ -42,9 +43,11 @@ const WHOLE_DIFF_CONTEXT = 3;
 
 export interface CommentAnchorInput {
   /** Comparison the commented line numbers came from. */
-  mode: DiffMode;
-  /** Base ref of the comparison on screen; used by `base` mode. */
+  mode: CommentAnchorMode;
+  /** Base ref of the comparison on screen; used by `base`, and the old side of `branch`. */
   baseRef?: string | null;
+  /** New side ref of a branch-diff note; null/omitted means the worktree. */
+  headRef?: string | null;
   /** The commented row was the staged side of a `both` view. */
   staged?: boolean;
 }
@@ -95,7 +98,7 @@ export class CommentsService {
    */
   async list(
     taskId: string,
-    options: { mode?: DiffMode; path?: string | undefined } = {},
+    options: { mode?: CommentAnchorMode; path?: string | undefined } = {},
   ): Promise<CommentView[]> {
     const task = this.tasks.get(taskId);
     const comments = await this.readAnchoredComments(task);
@@ -255,8 +258,8 @@ export class CommentsService {
       .prepare(
         `INSERT INTO review_comments
            (id, task_id, file_path, line, end_line, anchor_text, side, body, status,
-            anchor_mode, anchor_base, anchor_staged, created_at, updated_at, scope)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`,
+            anchor_mode, anchor_base, anchor_head, anchor_staged, created_at, updated_at, scope)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -269,6 +272,7 @@ export class CommentsService {
         input.body,
         input.descriptor?.mode ?? null,
         input.descriptor?.baseRef ?? null,
+        input.descriptor?.headRef ?? null,
         input.descriptor?.staged ? 1 : 0,
         timestamp,
         timestamp,
@@ -524,6 +528,16 @@ export class CommentsService {
       // index, so anchoring no longer reads HEAD for old-side notes.
       return { mode: DEFAULT_DIFF_MODE, baseRef: null, staged: false };
     }
+    if (anchor.mode === 'branch') {
+      // The Branch Diff comparison names both sides itself: no fallback to the
+      // task base or HEAD, so a null old side stays empty (unborn branch).
+      return {
+        mode: 'branch',
+        baseRef: anchor.baseRef ?? null,
+        headRef: anchor.headRef ?? null,
+        staged: false,
+      };
+    }
     const baseRef =
       anchor.mode === 'base' ? (anchor.baseRef ?? taskBaseRef ?? 'HEAD') : (anchor.baseRef ?? null);
     return {
@@ -540,11 +554,15 @@ export class CommentsService {
    */
   private async place(
     taskId: string,
-    mode: DiffMode,
+    mode: CommentAnchorMode,
     comments: ReviewComment[],
     path?: string,
   ): Promise<CommentPlacement[]> {
     if (comments.length === 0) return [];
+    // The Branch Diff comparison needs no git call at all: a branch note is
+    // anchored to the sides it was created with, so its placement follows from
+    // the row itself and the file the panel is showing.
+    if (mode === 'branch') return placeBranch(comments, path);
 
     // A stale note already lost its hunk on the side it was written on, so no
     // patch can draw it: it needs no diff at all. Switching files in a task
@@ -751,6 +769,19 @@ export class CommentsService {
   }
 }
 
+/** Placement of a note in the Branch Diff view, from the rows alone. */
+function placeBranch(comments: ReviewComment[], path?: string): CommentPlacement[] {
+  return comments.map((comment): CommentPlacement => {
+    if (comment.anchorMode !== 'branch') return { kind: 'outside', reason: 'other_mode' };
+    const sameFile = path === undefined || comment.filePath === path;
+    if (comment.scope === 'file') {
+      return sameFile ? { kind: 'file' } : { kind: 'outside', reason: 'file_not_in_diff' };
+    }
+    if (comment.stale) return { kind: 'stale' };
+    return sameFile ? { kind: 'inline' } : { kind: 'outside', reason: 'file_not_in_diff' };
+  });
+}
+
 interface LocalChange {
   staged: boolean;
   unstaged: boolean;
@@ -831,24 +862,13 @@ function anchorKey(filePath: string, side: CommentSide, line: number): string {
 function sourceForRow(row: CommentRow): SideSource | null {
   try {
     return sidesFor({
-      mode: toDiffMode(row.anchor_mode) ?? DEFAULT_DIFF_MODE,
+      mode: toCommentAnchorMode(row.anchor_mode) ?? DEFAULT_DIFF_MODE,
       baseRef: row.anchor_base,
+      headRef: row.anchor_head,
       staged: Number(row.anchor_staged) === 1,
     })[row.side];
   } catch {
     return null;
-  }
-}
-
-function toDiffMode(value: string | null): DiffMode | null {
-  switch (value) {
-    case 'both':
-    case 'unstaged':
-    case 'staged':
-    case 'base':
-      return value;
-    default:
-      return null;
   }
 }
 

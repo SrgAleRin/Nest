@@ -836,7 +836,11 @@ remote mirror → the closest ancestor branch by `merge-base` (skipping descenda
 branches already merged into it) → the repository default (`origin/HEAD`, `origin/main|master`,
 `main|master`). Only a real branch is ever returned: a reflog entry naming a commit (`HEAD~1`, a
 SHA) is skipped. The result carries its source (`BaseRefSource`); the Branch Diff tab shows it
-beside the picker, and a base picked by hand is a per-session choice. `projects.baseCheck` compares
+beside the picker, and a base picked by hand is a per-session choice. A resolved base is cached by
+repository, branch identity and explicit inputs (task/project base, upstream, `origin/HEAD`) rather
+than by ref tips, so new commits do not re-run the graph search; a cached base whose branch no longer
+exists is recomputed, and `Find base` (`forceBase` in `git.branchDiffSummary`) forces a fresh search.
+`projects.baseCheck` compares
 `default_base_ref` with the project's branches — the main checkout and every active worktree — and
 a project base still fits each of them when the branch is that base or was cut from it (the same
 git resolution names the branch it came from); only branches based on something else are a
@@ -1276,14 +1280,16 @@ Fields:
   re-anchored and never `stale`;
 - `side` (`old`/`new`), `line`, `end_line` (`end_line = line` for a single line);
 - `anchor_text` — the text of the commented block (lines with trailing spaces trimmed, joined with `\n`);
-- `anchor_mode`, `anchor_base`, `anchor_staged` — the comparison the note was written against (the same
-  descriptor the Diff showed);
+- `anchor_mode`, `anchor_base`, `anchor_head`, `anchor_staged` — the comparison the note was written
+  against (the same descriptor the Diff showed). `branch` names the Branch Diff comparison: old side is
+  `anchor_base` (null on an unborn branch), new side is the worktree or `anchor_head` for a selected
+  commit;
 - `body`, `status` (`open`/`resolved`).
 
 UI:
 
-- `+` on a line opens the composer; Shift+click on the `+` of another line on the same side extends the
-  range, and the selected lines are highlighted;
+- `+` on a line opens the composer (in the working diff and in the Branch Diff editor); Shift+click on
+  the `+` of another line on the same side extends the range, and the selected lines are highlighted;
 - a `Note` button in the file header opens the composer for the whole file; that note is drawn once
   under the same header (its header reads `<path> (file)`), not under a line;
 - the comment is rendered inline under the last line of the range; the header reads
@@ -1302,8 +1308,9 @@ Re-anchor:
 1. On creation the core reads the content of the needed side **of the comparison the Diff showed**
    (`anchor_mode`/`anchor_base`/`anchor_staged`): `unstaged` — old from the index
    (`git show :0:<path>`), new from the workspace; `staged` — old `HEAD`, new from the index; `base` —
-   old base ref, new from the workspace; `both` — by the `staged` flag of the line. There is no
-   hardcoded `HEAD` for old any more: on a partially staged file the old-side anchor quotes the index.
+   old base ref, new from the workspace; `both` — by the `staged` flag of the line; `branch` — old
+   `anchor_base` (none when null), new the worktree or `anchor_head`. There is no hardcoded `HEAD`
+   for old any more: on a partially staged file the old-side anchor quotes the index.
 2. Before returning, `comments.list` compares the anchor with the current content: if the text on the
    previous line does not match, it is searched across the whole file.
 3. The single or nearest match to the previous position is the new line; the core updates
@@ -1315,8 +1322,10 @@ Re-anchor:
    `file_not_in_diff`, `not_in_patch`). A `file` note is placed as soon as its file is on the viewed
    patch; when the file is gone it falls into `outside` with only `staged`, `committed` or
    `file_not_in_diff` — it has no hunk and no comparison of its own, so it is never `not_in_patch`, never
-   `other_mode` and never `stale`. The decision is made by the core: only it reads git. A note whose hunk
-   left the current patch stays in the list and is sent like any other.
+   `other_mode` and never `stale`. The decision is made by the core: only it reads git. In the `branch`
+   view placement needs no git call — a branch note of the viewed file is inline or stale, a note of
+   another comparison is `other_mode`, and a note of another file is `file_not_in_diff`. A note whose
+   hunk left the current patch stays in the list and is sent like any other.
 
 Sending:
 

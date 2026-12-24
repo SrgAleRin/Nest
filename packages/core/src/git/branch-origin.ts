@@ -112,6 +112,8 @@ export interface BranchOriginInput {
   projectBaseRef?: string | null;
   /** `origin/HEAD` short name when that symbolic ref resolves, else null. */
   originHead?: string | null;
+  /** Ignore a cached answer and resolve again. */
+  force?: boolean;
   /** Refs the caller already read; without them the function reads them itself. */
   refs?: BranchOriginRefs;
 }
@@ -262,26 +264,48 @@ export async function resolveBranchOrigin(
       : await gitReadOrNull(repoPath, ['rev-parse', '--verify', '-q', `${headRef}^{commit}`]);
   if (!headSha) return { base: null, source: 'default' };
 
-  const cacheKey = [
-    repoPath,
-    headSha,
-    input.branch ?? '',
-    input.upstream ?? '',
-    input.taskBaseRef ?? '',
-    input.projectBaseRef ?? '',
-    input.originHead ?? '',
-    input.local.join(','),
-    input.remote.join(','),
-    [...refTips.entries()]
-      .map(([name, tip]) => `${name}=${tip}`)
-      .sort()
-      .join('|'),
-  ].join('|');
-  const cached = originCache.get(cacheKey);
-  if (cached) return cached;
+  // Only a branch git actually has counts as a base: a commit hash or a rev
+  // expression (`HEAD~1`, a tag) from the reflog or from a task row is skipped.
+  const known = new Set<string>([...input.local, ...input.remote]);
+  if (input.originHead) known.add(input.originHead);
+
+  // A named branch keeps its answer while its identity and explicit inputs stay
+  // the same: new commits and moved ref tips do not invalidate it. A detached
+  // HEAD has no branch identity, so its key stays exact.
+  const cacheKey =
+    input.branch !== null
+      ? [
+          repoPath,
+          'branch',
+          input.branch,
+          headSha ? 'head' : 'unborn',
+          input.upstream ?? '',
+          input.taskBaseRef ?? '',
+          input.projectBaseRef ?? '',
+          input.originHead ?? '',
+        ].join('|')
+      : [
+          repoPath,
+          headSha,
+          input.branch ?? '',
+          input.upstream ?? '',
+          input.taskBaseRef ?? '',
+          input.projectBaseRef ?? '',
+          input.originHead ?? '',
+          input.local.join(','),
+          input.remote.join(','),
+          [...refTips.entries()]
+            .map(([name, tip]) => `${name}=${tip}`)
+            .sort()
+            .join('|'),
+        ].join('|');
+  if (!input.force) {
+    const cached = originCache.get(cacheKey);
+    if (cached && (cached.base === null || known.has(cached.base))) return cached;
+  }
 
   const remember = (result: BranchOriginResult): BranchOriginResult => {
-    if (originCache.size >= ORIGIN_CACHE_LIMIT) {
+    if (!originCache.has(cacheKey) && originCache.size >= ORIGIN_CACHE_LIMIT) {
       const oldest = originCache.keys().next();
       if (!oldest.done) originCache.delete(oldest.value);
     }
@@ -289,10 +313,6 @@ export async function resolveBranchOrigin(
     return result;
   };
 
-  // Only a branch git actually has counts as a base: a commit hash or a rev
-  // expression (`HEAD~1`, a tag) from the reflog or from a task row is skipped.
-  const known = new Set<string>([...input.local, ...input.remote]);
-  if (input.originHead) known.add(input.originHead);
   const branchName = (candidate: string | null | undefined): string | null => {
     if (!candidate) return null;
     const name = candidate.trim();

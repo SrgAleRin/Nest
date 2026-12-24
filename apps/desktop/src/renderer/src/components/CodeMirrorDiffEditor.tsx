@@ -216,9 +216,10 @@ export interface CodeMirrorDiffEditorProps {
   readOnly?: boolean;
   /**
    * Draws an already-read pair of sides instead of the working file: no
-   * `git.readDiffEdit`, no draft, no save bar and no comment gutter. The
-   * editor still reconfigures the same view, so switching snapshots keeps the
-   * scroll position and the grammar.
+   * `git.readDiffEdit`, no draft and no save bar. Commenting is controlled by
+   * `commentCallbacks`, so an external snapshot with them still gets the `+`
+   * gutter. The editor still reconfigures the same view, so switching
+   * snapshots keeps the scroll position and the grammar.
    */
   externalSnapshot?: ExternalDiffSnapshot;
   /** Hides the bar with the path, the status and Save/Discard. */
@@ -396,7 +397,7 @@ export function CodeMirrorDiffEditor({
   const unsupportedRef = useRef(onUnsupported);
   const selectionListenerRef = useRef(onSelectionChange);
   /** Line numbers of a note must match the disk, so a dirty file has no `+`. */
-  const canComment = !external && !entry.dirty && !readOnly;
+  const canComment = commentCallbacks !== undefined && !entry.dirty && (external || !readOnly);
   /**
    * The widgets of the comment extension read their handlers from here, so a
    * re-render of the panel never rebuilds the DOM of a thread the user is

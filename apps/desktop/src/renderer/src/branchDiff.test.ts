@@ -1,20 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import type { BranchDiffRemoteStatus, GitBranchDiffFile } from '@nest/shared';
+import type { BranchDiffRemoteStatus, CommentView, GitBranchDiffFile } from '@nest/shared';
 import {
   adjacentBranchDiffFile,
   branchBaseSourceLabel,
   branchDiffAskLabel,
   branchDiffCacheKey,
+  branchDiffCommentAnchor,
   branchDiffPatchPlan,
   branchDiffScopeKey,
   branchDiffHeadLabel,
   branchDiffScopeLabel,
+  branchDiffSnapshotKey,
   branchDiffTotals,
   createBranchDiffCache,
   createBranchDiffLru,
   describeBranchRemoteNotice,
+  editorCommentsForBranchFile,
   filterBranchDiffFiles,
   pickInitialBranchDiffFile,
+  planBranchDiffReload,
 } from './branchDiff';
 
 function file(path: string, patch: Partial<GitBranchDiffFile> = {}): GitBranchDiffFile {
@@ -32,6 +36,30 @@ function file(path: string, patch: Partial<GitBranchDiffFile> = {}): GitBranchDi
 
 function remote(patch: Partial<BranchDiffRemoteStatus> = {}): BranchDiffRemoteStatus {
   return { remoteRef: 'origin/main', remoteAhead: 0, remoteBehind: 0, gone: false, ...patch };
+}
+
+function comment(id: string, patch: Partial<CommentView> = {}): CommentView {
+  return {
+    id,
+    taskId: 'task-a',
+    filePath: 'src/app.ts',
+    line: 1,
+    endLine: 1,
+    side: 'new',
+    scope: 'line',
+    body: 'note',
+    status: 'open',
+    stale: false,
+    excerpt: null,
+    anchorMode: 'branch',
+    sentAt: null,
+    sentSessionId: null,
+    sentSessionTitle: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    placement: { kind: 'inline' },
+    ...patch,
+  };
 }
 
 const FILES = [
@@ -217,6 +245,68 @@ describe('branchDiffScopeLabel', () => {
   });
 });
 
+describe('branchDiffCommentAnchor', () => {
+  it('forwards the compared refs as the branch anchor', () => {
+    expect(branchDiffCommentAnchor({ fromRef: 'main', toRef: 'abc123' })).toEqual({
+      mode: 'branch',
+      baseRef: 'main',
+      headRef: 'abc123',
+    });
+  });
+
+  it('keeps null refs for an unborn branch or the worktree head', () => {
+    expect(branchDiffCommentAnchor({ fromRef: null, toRef: null })).toEqual({
+      mode: 'branch',
+      baseRef: null,
+      headRef: null,
+    });
+    expect(branchDiffCommentAnchor({ fromRef: 'main', toRef: null })).toEqual({
+      mode: 'branch',
+      baseRef: 'main',
+      headRef: null,
+    });
+  });
+});
+
+describe('editorCommentsForBranchFile', () => {
+  const inline = comment('inline');
+  const stale = comment('stale', { placement: { kind: 'stale' }, stale: true });
+
+  it('keeps inline branch notes of the selected file', () => {
+    expect(editorCommentsForBranchFile([inline], 'src/app.ts')).toEqual([inline]);
+  });
+
+  it('maps a stale note to an inline placement so the editor draws its warning', () => {
+    expect(editorCommentsForBranchFile([stale], 'src/app.ts')).toEqual([
+      { ...stale, placement: { kind: 'inline' } },
+    ]);
+  });
+
+  it('drops resolved and non-line notes', () => {
+    const resolved = comment('resolved', { status: 'resolved' });
+    const fileNote = comment('file', { scope: 'file' });
+    expect(editorCommentsForBranchFile([resolved, fileNote], 'src/app.ts')).toEqual([]);
+  });
+
+  it('drops working-diff notes and notes without a branch anchor', () => {
+    const working = comment('working', { anchorMode: 'both' });
+    const legacy = comment('legacy', { anchorMode: null });
+    expect(editorCommentsForBranchFile([working, legacy], 'src/app.ts')).toEqual([]);
+  });
+
+  it('drops notes of another file and off-patch placements', () => {
+    const other = comment('other', { filePath: 'src/other.ts' });
+    const outside = comment('outside', {
+      placement: { kind: 'outside', reason: 'file_not_in_diff' },
+    });
+    expect(editorCommentsForBranchFile([other, outside], 'src/app.ts')).toEqual([]);
+  });
+
+  it('keeps nothing without a selected path', () => {
+    expect(editorCommentsForBranchFile([inline, stale], null)).toEqual([]);
+  });
+});
+
 describe('branchDiffTotals', () => {
   it('sums the counted files and treats binary files as zero', () => {
     const totals = branchDiffTotals([
@@ -225,6 +315,62 @@ describe('branchDiffTotals', () => {
       file('c.ts', { additions: 1, deletions: 7 }),
     ]);
     expect(totals).toEqual({ additions: 5, deletions: 9 });
+  });
+});
+
+describe('planBranchDiffReload', () => {
+  const loaded = { scope: 's1', version: '2:0' };
+
+  it('does nothing when the scope is already loaded at this version', () => {
+    expect(planBranchDiffReload({ scope: 's1', version: '2:0', loaded, inFlightScope: null })).toBe(
+      'loaded',
+    );
+  });
+
+  it('queues one follow-up for a newer version of the scope that is in flight', () => {
+    expect(planBranchDiffReload({ scope: 's1', version: '3:0', loaded, inFlightScope: 's1' })).toBe(
+      'follow-up',
+    );
+  });
+
+  it('loads at once for another scope, even while the old one is in flight', () => {
+    expect(planBranchDiffReload({ scope: 's2', version: '3:0', loaded, inFlightScope: 's1' })).toBe(
+      'load',
+    );
+  });
+
+  it('loads when the loaded version is older and nothing is in flight', () => {
+    expect(planBranchDiffReload({ scope: 's1', version: '3:0', loaded, inFlightScope: null })).toBe(
+      'load',
+    );
+  });
+});
+
+describe('branchDiffSnapshotKey', () => {
+  const base = { base: 'main', commitHash: null, path: 'src/app.ts' };
+
+  it('keeps one key for the same file across a watcher refresh', () => {
+    // The signature has no refresh input at all, so a tick cannot change the key.
+    expect(branchDiffSnapshotKey(base)).toBe(branchDiffSnapshotKey({ ...base }));
+  });
+
+  it('changes with the base, the commit and the path', () => {
+    expect(branchDiffSnapshotKey(base)).not.toBe(
+      branchDiffSnapshotKey({ ...base, base: 'origin/main' }),
+    );
+    expect(branchDiffSnapshotKey(base)).not.toBe(
+      branchDiffSnapshotKey({ ...base, commitHash: 'abc123' }),
+    );
+    expect(branchDiffSnapshotKey(base)).not.toBe(
+      branchDiffSnapshotKey({ ...base, path: 'src/other.ts' }),
+    );
+  });
+
+  it('names an unborn branch and an empty selection without dropping the parts', () => {
+    expect(branchDiffSnapshotKey({ base: null, commitHash: null, path: null })).toBe(':worktree:');
+    expect(branchDiffSnapshotKey({ base: null, commitHash: null, path: 'a.ts' })).toBe(
+      ':worktree:a.ts',
+    );
   });
 });
 

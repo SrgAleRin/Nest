@@ -153,6 +153,7 @@ function props(patch: Partial<BranchDiffViewProps> = {}): BranchDiffViewProps {
     client,
     taskId: 'task-a',
     refreshKey: 1,
+    active: true,
     target: { ...EMPTY_BRANCH_DIFF_TARGET },
     layout,
     summary: summary(),
@@ -186,6 +187,7 @@ function props(patch: Partial<BranchDiffViewProps> = {}): BranchDiffViewProps {
     onPickScope: noop,
     onPickBase: noop,
     onOpenBasePicker: noop,
+    onFindBase: noop,
     onFetch: noop,
     onRefresh: noop,
     onFilterChange: noop,
@@ -408,6 +410,12 @@ describe('branch diff base source', () => {
   it('draws no source label before the summary arrives', () => {
     const loading = render({ selectedFile: selected, baseSource: null });
     expect(loading).not.toContain('data-testid="branch-diff-base-source"');
+  });
+
+  it('offers Find base beside the base picker', () => {
+    const html = render({ selectedFile: selected });
+    expect(tag(html, 'branch-diff-find-base')).toContain('title="Detect the base branch again"');
+    expect(html).toContain('>Find base</button>');
   });
 });
 

@@ -12,6 +12,7 @@ import {
 } from 'react';
 import type {
   BaseRefSource,
+  CommentView,
   DiffFile,
   DiffFileStatus,
   DiffHunk,
@@ -23,6 +24,7 @@ import type {
   GitBranches,
   GitDiff,
   NestClient,
+  ReviewComment,
   Session,
   Task,
 } from '@nest/shared';
@@ -32,15 +34,19 @@ import {
   branchBaseSourceLabel,
   branchDiffAskLabel,
   branchDiffCacheKey,
+  branchDiffCommentAnchor,
   branchDiffHeadLabel,
   branchDiffPatchPlan,
   branchDiffScopeKey,
   branchDiffScopeLabel,
+  branchDiffSnapshotKey,
   branchDiffTotals,
   createBranchDiffCache,
   describeBranchRemoteNotice,
+  editorCommentsForBranchFile,
   filterBranchDiffFiles,
   pickInitialBranchDiffFile,
+  planBranchDiffReload,
   type BranchDiffRemoteNotice,
 } from '../branchDiff';
 import {
@@ -53,10 +59,13 @@ import {
 } from '../branchDiffLayout';
 import { DIFF_OVERVIEW_SLOTS } from '../diffEditor/chunks';
 import type { DiffOverviewMark } from '../diffEditor/chunks';
+import type { DiffCommentComposerState } from '../diffEditor/commentsExtension';
+import { batchSendSummary, pickActiveSession, sendFailureNotice } from '../commentPlacement';
 import { readDiffShowWhitespace, writeDiffShowWhitespace } from '../diffWhitespace';
 import type { HunkHighlight } from '../highlight';
 import type { Notify } from '../hooks/useAppBootstrap';
 import { askBranchDiffFileContext } from '../state/askAgent';
+import { sessionSending } from '../state/sessionSending';
 import type { BranchDiffTarget, FilePreviewTarget } from '../state/centerTabs';
 import { basename, diffStatusLetter, diffStatusTone, errorMessage, shortHash } from '../utils';
 import { AskAgentDialog } from './AskAgentDialog';
@@ -113,6 +122,52 @@ const EMPTY_CHUNKS: CodeMirrorDiffChunksInfo = {
 
 /** No syntax tokens on the fallback patch rows: the patch is the text itself. */
 const NO_HIGHLIGHTS = new Map<DiffHunk, HunkHighlight>();
+
+/**
+ * The reload bookkeeping of one git read: what is loaded, what is running and
+ * the one follow-up a burst of refreshes coalesces into. `seq` drops the answer
+ * of a scope the tab has already left.
+ */
+interface ReloadGate<Q extends { scope: string; version: string }> {
+  loaded: { scope: string; version: string } | null;
+  inFlight: Q | null;
+  queued: Q | null;
+  seq: number;
+}
+
+function createReloadGate<Q extends { scope: string; version: string }>(): ReloadGate<Q> {
+  return { loaded: null, inFlight: null, queued: null, seq: 0 };
+}
+
+/** One summary read, running or queued behind the running one. */
+interface SummaryRequest {
+  scope: string;
+  version: string;
+  cacheKey: string;
+  base: string | null;
+  commitHash: string | null;
+  forceBase: boolean;
+}
+
+/** One file read, running or queued behind the running one. */
+interface FileRequest {
+  scope: string;
+  version: string;
+  cacheKey: string;
+}
+
+/** One oversized-file patch read, running or queued behind the running one. */
+interface PatchRequest {
+  scope: string;
+  version: string;
+  cacheKey: string;
+}
+
+/** One comments read, running or queued behind the running one. */
+interface CommentsRequest {
+  scope: string;
+  version: string;
+}
 
 /** The badge word of each status, uppercase like the mockup. */
 const STATUS_LABEL: Record<DiffFileStatus, string> = {
@@ -216,11 +271,35 @@ export function BranchDiffPanel({
 
   /** A manual reload drops the cached answers of the task and re-asks git. */
   const [reloadNonce, setReloadNonce] = useState(0);
+  /** Bumped by a watcher tick or a manual reload; the version the loads coalesce on. */
+  const loadVersion = `${refreshKey}:${reloadNonce}`;
 
   const refreshAll = useCallback((): void => {
     if (taskId !== null) cache.clearTask(taskId);
     setReloadNonce((nonce) => nonce + 1);
   }, [cache, taskId]);
+
+  /** The newest active flag, so a late completion knows whether git may be asked again. */
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  /** Set by `Find base`: the next summary request that starts carries `forceBase` once. */
+  const pendingForceBase = useRef(false);
+
+  // One reload bookkeeping per git read of the tab. A watcher tick never cancels
+  // a running read: it queues one follow-up behind it.
+  const summaryGate =
+    useRef<ReloadGate<SummaryRequest>>(createReloadGate<SummaryRequest>()).current;
+  const fileGate = useRef<ReloadGate<FileRequest>>(createReloadGate<FileRequest>()).current;
+  const patchGate = useRef<ReloadGate<PatchRequest>>(createReloadGate<PatchRequest>()).current;
+  useEffect(
+    () => () => {
+      // The tab unmounted: drop every answer still on its way.
+      summaryGate.seq += 1;
+      fileGate.seq += 1;
+      patchGate.seq += 1;
+    },
+    [fileGate, patchGate, summaryGate],
+  );
 
   // ---- branch list (for the base picker) ----
   const [branches, setBranches] = useState<GitBranches | null>(null);
@@ -266,46 +345,114 @@ export function BranchDiffPanel({
 
   useEffect(() => {
     if (taskId === null || summaryKey === null || summaryScope === null || !active) return;
+    const scope = summaryScope;
+    const version = loadVersion;
+    const gate = summaryGate;
+    const id = taskId;
+
+    function runQueued(scopeOfRun: string): void {
+      const queued = gate.queued;
+      if (queued === null || queued.scope !== scopeOfRun) return;
+      // A hidden tab asks git for nothing: the queued read waits for `active`.
+      if (!activeRef.current) return;
+      gate.queued = null;
+      start(queued);
+    }
+
+    function start(request: SummaryRequest): void {
+      const seq = ++gate.seq;
+      gate.inFlight = request;
+      setSummaryLoading(true);
+      setSummaryError(null);
+      void client
+        .invoke('git.branchDiffSummary', {
+          taskId: id,
+          ...(request.base !== null ? { base: request.base } : {}),
+          ...(request.commitHash !== null ? { commitHash: request.commitHash } : {}),
+          ...(request.forceBase ? { forceBase: true } : {}),
+        })
+        .then(
+          (next) => {
+            if (seq !== gate.seq) return;
+            gate.inFlight = null;
+            gate.loaded = { scope: request.scope, version: request.version };
+            cache.summary.set(request.cacheKey, next);
+            setSummaryState({ scope: request.scope, key: request.cacheKey, summary: next });
+            setSummaryLoading(false);
+            setSummaryError(null);
+            runQueued(request.scope);
+          },
+          (error: unknown) => {
+            if (seq !== gate.seq) return;
+            gate.inFlight = null;
+            setSummaryError(errorMessage(error));
+            setSummaryLoading(false);
+            runQueued(request.scope);
+          },
+        );
+    }
+
+    const plan = planBranchDiffReload({
+      scope,
+      version,
+      loaded: gate.loaded,
+      inFlightScope: gate.inFlight?.scope ?? null,
+    });
+    if (plan === 'loaded') {
+      gate.queued = null;
+      return;
+    }
+    if (plan === 'follow-up') {
+      // The running read already asks for this exact version.
+      if (gate.inFlight?.version === version) return;
+      const carried =
+        gate.queued !== null && gate.queued.scope === scope ? gate.queued.forceBase : false;
+      gate.queued = {
+        scope,
+        version,
+        cacheKey: summaryKey,
+        base: local.base,
+        commitHash: local.commitHash,
+        forceBase: pendingForceBase.current || carried,
+      };
+      pendingForceBase.current = false;
+      return;
+    }
+    // Either nothing ran for this scope or the scope changed: an answer of the
+    // previous scope is dropped by the sequence number of the new read.
+    const staged =
+      gate.queued !== null && gate.queued.scope === scope ? gate.queued.forceBase : false;
+    const forceBase = pendingForceBase.current || staged;
+    pendingForceBase.current = false;
+    gate.queued = null;
     const cached = cache.summary.get(summaryKey);
     if (cached !== null) {
-      setSummaryState({ scope: summaryScope, key: summaryKey, summary: cached });
+      gate.seq += 1;
+      gate.inFlight = null;
+      gate.loaded = { scope, version };
+      setSummaryState({ scope, key: summaryKey, summary: cached });
       setSummaryError(null);
       setSummaryLoading(false);
       return;
     }
-    let live = true;
-    setSummaryLoading(true);
-    setSummaryError(null);
-    void client
-      .invoke('git.branchDiffSummary', {
-        taskId,
-        ...(local.base !== null ? { base: local.base } : {}),
-        ...(local.commitHash !== null ? { commitHash: local.commitHash } : {}),
-      })
-      .then(
-        (next) => {
-          if (!live) return;
-          cache.summary.set(summaryKey, next);
-          setSummaryState({ scope: summaryScope, key: summaryKey, summary: next });
-          setSummaryLoading(false);
-        },
-        (error: unknown) => {
-          if (!live) return;
-          setSummaryError(errorMessage(error));
-          setSummaryLoading(false);
-        },
-      );
-    return () => {
-      live = false;
-    };
+    start({
+      scope,
+      version,
+      cacheKey: summaryKey,
+      base: local.base,
+      commitHash: local.commitHash,
+      forceBase,
+    });
   }, [
     active,
     cache,
     client,
+    loadVersion,
     local.base,
     local.commitHash,
     refreshKey,
     reloadNonce,
+    summaryGate,
     summaryKey,
     summaryScope,
     taskId,
@@ -355,6 +502,19 @@ export function BranchDiffPanel({
 
   const selectedFilePath = selectedFile?.path ?? null;
   const selectedOldPath = selectedFile?.oldPath ?? null;
+  /** The request parameters of the newest render: a follow-up reads them when it starts. */
+  const fileParamsRef = useRef<{
+    base: string | null;
+    commitHash: string | null;
+    path: string | null;
+    oldPath: string | null;
+  }>({ base: null, commitHash: null, path: null, oldPath: null });
+  fileParamsRef.current = {
+    base: requestBase,
+    commitHash: local.commitHash,
+    path: selectedFilePath,
+    oldPath: selectedOldPath,
+  };
 
   useEffect(() => {
     if (
@@ -366,52 +526,93 @@ export function BranchDiffPanel({
     ) {
       return;
     }
+    const scope = fileScope;
+    const version = loadVersion;
+    const gate = fileGate;
+    const id = taskId;
+
+    function runQueued(scopeOfRun: string): void {
+      const queued = gate.queued;
+      if (queued === null || queued.scope !== scopeOfRun) return;
+      // A hidden tab asks git for nothing: the queued read waits for `active`.
+      if (!activeRef.current) return;
+      gate.queued = null;
+      start(queued);
+    }
+
+    function start(request: FileRequest): void {
+      const params = fileParamsRef.current;
+      if (params.path === null) return;
+      const seq = ++gate.seq;
+      gate.inFlight = request;
+      setFileLoading(true);
+      setFileError(null);
+      void client
+        .invoke('git.branchDiffFile', {
+          taskId: id,
+          ...(params.base !== null ? { base: params.base } : {}),
+          path: params.path,
+          ...(params.oldPath !== null ? { oldPath: params.oldPath } : {}),
+          ...(params.commitHash !== null ? { commitHash: params.commitHash } : {}),
+        })
+        .then(
+          (next) => {
+            if (seq !== gate.seq) return;
+            gate.inFlight = null;
+            gate.loaded = { scope: request.scope, version: request.version };
+            cache.file.set(request.cacheKey, next);
+            setFileState({ scope: request.scope, key: request.cacheKey, content: next });
+            setFileLoading(false);
+            runQueued(request.scope);
+          },
+          (error: unknown) => {
+            if (seq !== gate.seq) return;
+            gate.inFlight = null;
+            setFileError(errorMessage(error));
+            setFileLoading(false);
+            runQueued(request.scope);
+          },
+        );
+    }
+
+    const plan = planBranchDiffReload({
+      scope,
+      version,
+      loaded: gate.loaded,
+      inFlightScope: gate.inFlight?.scope ?? null,
+    });
+    if (plan === 'loaded') {
+      gate.queued = null;
+      return;
+    }
+    if (plan === 'follow-up') {
+      if (gate.inFlight?.version === version) return;
+      gate.queued = { scope, version, cacheKey: fileKey };
+      return;
+    }
+    gate.queued = null;
     const cached = cache.file.get(fileKey);
     if (cached !== null) {
-      setFileState({ scope: fileScope, key: fileKey, content: cached });
+      gate.seq += 1;
+      gate.inFlight = null;
+      gate.loaded = { scope, version };
+      setFileState({ scope, key: fileKey, content: cached });
       setFileError(null);
       setFileLoading(false);
       return;
     }
-    let live = true;
-    setFileLoading(true);
-    setFileError(null);
-    void client
-      .invoke('git.branchDiffFile', {
-        taskId,
-        ...(requestBase !== null ? { base: requestBase } : {}),
-        path: selectedFilePath,
-        ...(selectedOldPath !== null ? { oldPath: selectedOldPath } : {}),
-        ...(local.commitHash !== null ? { commitHash: local.commitHash } : {}),
-      })
-      .then(
-        (next) => {
-          if (!live) return;
-          cache.file.set(fileKey, next);
-          setFileState({ scope: fileScope, key: fileKey, content: next });
-          setFileLoading(false);
-        },
-        (error: unknown) => {
-          if (!live) return;
-          setFileError(errorMessage(error));
-          setFileLoading(false);
-        },
-      );
-    return () => {
-      live = false;
-    };
+    start({ scope, version, cacheKey: fileKey });
   }, [
     active,
     cache,
     client,
+    fileGate,
     fileKey,
     fileScope,
-    local.commitHash,
+    loadVersion,
     refreshKey,
     reloadNonce,
-    requestBase,
     selectedFilePath,
-    selectedOldPath,
     taskId,
   ]);
 
@@ -435,87 +636,131 @@ export function BranchDiffPanel({
     ) {
       return;
     }
+    const scope = patchScope;
+    const version = loadVersion;
+    const gate = patchGate;
+    const id = taskId;
+
+    function runQueued(scopeOfRun: string): void {
+      const queued = gate.queued;
+      if (queued === null || queued.scope !== scopeOfRun) return;
+      // A hidden tab asks git for nothing: the queued read waits for `active`.
+      if (!activeRef.current) return;
+      gate.queued = null;
+      start(queued);
+    }
+
+    function start(request: PatchRequest): void {
+      const params = fileParamsRef.current;
+      const path = params.path;
+      if (path === null) return;
+      const seq = ++gate.seq;
+      gate.inFlight = request;
+      setPatchLoading(true);
+      /**
+       * The patch of one oversized file, from the first source that can answer.
+       *
+       * `git.compareDiff` reads commits only: a file whose whole change is staged,
+       * unstaged or untracked has no patch there, and an unborn branch has no
+       * `HEAD` to compare at all. Both cases fall through to the working diff,
+       * which is exactly the patch of the file on disk.
+       */
+      const readPatch = async (): Promise<readonly DiffFile[]> => {
+        const sources = branchDiffPatchPlan({ commitHash: params.commitHash, base: params.base });
+        for (const source of sources) {
+          if (source === 'commit' && params.commitHash !== null) {
+            const result = await client.invoke('git.commitDiff', {
+              taskId: id,
+              hash: params.commitHash,
+              path,
+              ...(params.oldPath !== null ? { oldPath: params.oldPath } : {}),
+            });
+            return result.files;
+          }
+          if (source === 'compare' && params.base !== null) {
+            try {
+              const compared = await client.invoke('git.compareDiff', {
+                taskId: id,
+                base: params.base,
+                path,
+              });
+              // An empty answer means the change is not committed yet: the working
+              // diff of the next source is the patch the user is looking for.
+              if (compared.files.length > 0) return compared.files;
+            } catch {
+              // A comparison that cannot be read (a moved ref, an unborn branch)
+              // must not hide the file: the working diff below is the fallback.
+            }
+            continue;
+          }
+          if (source === 'worktree') {
+            const working = await client.invoke('git.diff', {
+              taskId: id,
+              mode: 'both',
+              path,
+            });
+            return working.files;
+          }
+        }
+        return [];
+      };
+      void readPatch().then(
+        (next) => {
+          if (seq !== gate.seq) return;
+          gate.inFlight = null;
+          gate.loaded = { scope: request.scope, version: request.version };
+          cache.patch.set(request.cacheKey, next);
+          setPatchState({ scope: request.scope, key: request.cacheKey, files: next });
+          setPatchLoading(false);
+          runQueued(request.scope);
+        },
+        () => {
+          if (seq !== gate.seq) return;
+          gate.inFlight = null;
+          setPatchState({ scope: request.scope, key: request.cacheKey, files: [] });
+          setPatchLoading(false);
+          runQueued(request.scope);
+        },
+      );
+    }
+
+    const plan = planBranchDiffReload({
+      scope,
+      version,
+      loaded: gate.loaded,
+      inFlightScope: gate.inFlight?.scope ?? null,
+    });
+    if (plan === 'loaded') {
+      gate.queued = null;
+      return;
+    }
+    if (plan === 'follow-up') {
+      if (gate.inFlight?.version === version) return;
+      gate.queued = { scope, version, cacheKey: patchKey };
+      return;
+    }
+    gate.queued = null;
     const cached = cache.patch.get(patchKey);
     if (cached !== null) {
-      setPatchState({ scope: patchScope, key: patchKey, files: cached });
+      gate.seq += 1;
+      gate.inFlight = null;
+      gate.loaded = { scope, version };
+      setPatchState({ scope, key: patchKey, files: cached });
       setPatchLoading(false);
       return;
     }
-    let live = true;
-    setPatchLoading(true);
-    /**
-     * The patch of one oversized file, from the first source that can answer.
-     *
-     * `git.compareDiff` reads commits only: a file whose whole change is staged,
-     * unstaged or untracked has no patch there, and an unborn branch has no
-     * `HEAD` to compare at all. Both cases fall through to the working diff,
-     * which is exactly the patch of the file on disk.
-     */
-    const readPatch = async (): Promise<readonly DiffFile[]> => {
-      const sources = branchDiffPatchPlan({ commitHash: local.commitHash, base: requestBase });
-      for (const source of sources) {
-        if (source === 'commit' && local.commitHash !== null) {
-          const result = await client.invoke('git.commitDiff', {
-            taskId,
-            hash: local.commitHash,
-            path: selectedFilePath,
-            ...(selectedOldPath !== null ? { oldPath: selectedOldPath } : {}),
-          });
-          return result.files;
-        }
-        if (source === 'compare' && requestBase !== null) {
-          try {
-            const compared = await client.invoke('git.compareDiff', {
-              taskId,
-              base: requestBase,
-              path: selectedFilePath,
-            });
-            // An empty answer means the change is not committed yet: the working
-            // diff of the next source is the patch the user is looking for.
-            if (compared.files.length > 0) return compared.files;
-          } catch {
-            // A comparison that cannot be read (a moved ref, an unborn branch)
-            // must not hide the file: the working diff below is the fallback.
-          }
-          continue;
-        }
-        if (source === 'worktree') {
-          const working = await client.invoke('git.diff', {
-            taskId,
-            mode: 'both',
-            path: selectedFilePath,
-          });
-          return working.files;
-        }
-      }
-      return [];
-    };
-    void readPatch().then(
-      (next) => {
-        if (!live) return;
-        cache.patch.set(patchKey, next);
-        setPatchState({ scope: patchScope, key: patchKey, files: next });
-        setPatchLoading(false);
-      },
-      () => {
-        if (!live) return;
-        setPatchState({ scope: patchScope, key: patchKey, files: [] });
-        setPatchLoading(false);
-      },
-    );
-    return () => {
-      live = false;
-    };
+    start({ scope, version, cacheKey: patchKey });
   }, [
     active,
     cache,
     client,
-    local.commitHash,
+    loadVersion,
+    patchGate,
     patchKey,
     patchScope,
-    requestBase,
+    refreshKey,
+    reloadNonce,
     selectedFilePath,
-    selectedOldPath,
     taskId,
   ]);
   const patchFiles =
@@ -527,7 +772,7 @@ export function BranchDiffPanel({
   /** The query the shown matches belong to; typing only refilters the form. */
   const [searchSubmitted, setSearchSubmitted] = useState('');
   const [searchState, setSearchState] = useState<{
-    key: string;
+    scope: string;
     result: GitBranchDiffSearchResult;
   } | null>(null);
   const [searchBusy, setSearchBusy] = useState(false);
@@ -535,12 +780,16 @@ export function BranchDiffPanel({
   const searchBase = summary?.base ?? local.base ?? null;
   const searchScope =
     taskId === null ? null : { taskId, base: searchBase, commitHash: local.commitHash };
-  const currentSearchKey =
+  const currentSearchScope =
     searchScope === null || searchSubmitted === ''
       ? null
-      : branchDiffCacheKey({ ...searchScope, path: searchSubmitted, refreshKey });
+      : branchDiffScopeKey({ ...searchScope, path: searchSubmitted });
+  // The scope of a shown result leaves the refresh counter out, so a watcher
+  // tick keeps the last matches on screen instead of blanking them.
   const searchResult =
-    currentSearchKey !== null && searchState?.key === currentSearchKey ? searchState.result : null;
+    currentSearchScope !== null && searchState?.scope === currentSearchScope
+      ? searchState.result
+      : null;
 
   const runSearch = useCallback(
     (query: string): void => {
@@ -552,6 +801,12 @@ export function BranchDiffPanel({
         setSearchBusy(false);
         return;
       }
+      const searchOf = branchDiffScopeKey({
+        taskId,
+        base: searchBase,
+        commitHash: local.commitHash,
+        path: trimmed,
+      });
       const key = branchDiffCacheKey({
         taskId,
         base: searchBase,
@@ -561,7 +816,7 @@ export function BranchDiffPanel({
       });
       const cached = cache.search.get(key);
       if (cached !== null) {
-        setSearchState({ key, result: cached });
+        setSearchState({ scope: searchOf, result: cached });
         setSearchBusy(false);
         return;
       }
@@ -578,7 +833,7 @@ export function BranchDiffPanel({
           (result) => {
             if (seq !== searchSeq.current) return;
             cache.search.set(key, result);
-            setSearchState({ key, result });
+            setSearchState({ scope: searchOf, result });
             setSearchBusy(false);
           },
           (error: unknown) => {
@@ -658,6 +913,18 @@ export function BranchDiffPanel({
     );
   }, [cache, client, onGitChanged, onNotify, taskId]);
 
+  /**
+   * `Find base` asks git to detect the base branch again: the task's cached
+   * base is dropped, the target goes back to auto and the next summary request
+   * that starts carries `forceBase` once.
+   */
+  const findBase = useCallback((): void => {
+    if (taskId !== null) cache.clearTask(taskId);
+    pendingForceBase.current = true;
+    applyTarget({ base: null, baseTouched: false });
+    setReloadNonce((nonce) => nonce + 1);
+  }, [applyTarget, cache, taskId]);
+
   const copyPath = useCallback((): void => {
     if (selectedFilePath === null) return;
     void client.invoke('clipboard.write', { text: selectedFilePath }).then(
@@ -695,6 +962,7 @@ export function BranchDiffPanel({
       client={client}
       taskId={taskId}
       refreshKey={refreshKey}
+      active={active}
       target={local}
       layout={layout}
       summary={summary}
@@ -728,6 +996,7 @@ export function BranchDiffPanel({
       onPickScope={(commitHash) => applyTarget({ commitHash })}
       onPickBase={(base) => applyTarget({ base, baseTouched: true })}
       onOpenBasePicker={() => setBranchesNonce((nonce) => nonce + 1)}
+      onFindBase={findBase}
       onFetch={fetchRemote}
       onRefresh={refreshAll}
       onFilterChange={setFilter}
@@ -794,6 +1063,8 @@ export interface BranchDiffViewProps {
   client: NestClient;
   taskId: string;
   refreshKey: number;
+  /** False while another center surface is on top: no note read while hidden. */
+  active: boolean;
   target: BranchDiffTarget;
   layout: BranchDiffLayout;
   summary: GitBranchDiffSummary | null;
@@ -831,6 +1102,8 @@ export interface BranchDiffViewProps {
   onPickBase: (base: string) => void;
   /** The base picker opened: the branch list has to be read. */
   onOpenBasePicker: () => void;
+  /** Detect the base branch again, dropping the cached resolution. */
+  onFindBase: () => void;
   onFetch: () => void;
   onRefresh: () => void;
   onFilterChange: (value: string) => void;
@@ -855,6 +1128,7 @@ export function BranchDiffView({
   client,
   taskId,
   refreshKey,
+  active,
   target,
   layout,
   summary,
@@ -888,6 +1162,7 @@ export function BranchDiffView({
   onPickScope,
   onPickBase,
   onOpenBasePicker,
+  onFindBase,
   onFetch,
   onRefresh,
   onFilterChange,
@@ -920,6 +1195,20 @@ export function BranchDiffView({
   const chunksInfo = chunks.path === selectedPath ? chunks.info : EMPTY_CHUNKS;
   const lineSelection = selection.path === selectedPath ? selection.range : null;
 
+  const [comments, setComments] = useState<CommentView[]>([]);
+  const [commentsBusy, setCommentsBusy] = useState(false);
+  const [composer, setComposer] = useState<DiffCommentComposerState | null>(null);
+  const composerSeq = useRef(0);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const commentsGate =
+    useRef<ReloadGate<CommentsRequest>>(createReloadGate<CommentsRequest>()).current;
+
+  const activeSession = useMemo(
+    () => pickActiveSession(sessions, selectedSessionId),
+    [sessions, selectedSessionId],
+  );
+
   const ask = useAskAgent({
     client,
     taskId,
@@ -931,12 +1220,132 @@ export function BranchDiffView({
     onStartSession: askAgent?.onStartSession ?? (() => undefined),
     onActivateSurface: askAgent?.onActivateSurface ?? (() => undefined),
     onNotify,
+    /**
+     * A delivered batch is a sent batch: the note keeps its text, gains the
+     * session it went to and shows the `Sent` badge without a reload.
+     */
+    onDelivered: async ({ target: askTarget, session, displayName }) => {
+      if (askTarget.kind !== 'review-comments' || askTarget.comments.length === 0) return;
+      const commentIds = askTarget.comments.map((item) => item.id);
+      await client.invoke('comments.markSent', {
+        commentIds,
+        sessionId: session.id,
+        sessionTitle: displayName,
+      });
+      const sentAt = new Date().toISOString();
+      const idSet = new Set(commentIds);
+      setComments((prev) =>
+        prev.map((item) =>
+          idSet.has(item.id)
+            ? { ...item, sentAt, sentSessionId: session.id, sentSessionTitle: displayName }
+            : item,
+        ),
+      );
+    },
   });
 
   const totals = useMemo(() => branchDiffTotals(visibleFiles), [visibleFiles]);
   const compareBase = target.base ?? summary?.base ?? null;
   const headLabel = branchDiffHeadLabel(summary, target.commitHash);
   const pathSegments = selectedFile === null ? [] : branchDiffPathSegments(selectedFile.path);
+
+  const commentsScope =
+    taskId === null
+      ? null
+      : branchDiffScopeKey({
+          taskId,
+          base: compareBase,
+          commitHash: target.commitHash,
+          path: selectedPath,
+        });
+  const commentsVersion = `${refreshKey}`;
+
+  // Another task, file, base or commit is another comparison: drop the draft
+  // composer and the notes that belonged to the previous one.
+  useEffect(() => {
+    setComposer(null);
+    setComments([]);
+  }, [taskId, selectedPath, compareBase, target.commitHash]);
+
+  useEffect(
+    () => () => {
+      commentsGate.seq += 1;
+    },
+    [commentsGate],
+  );
+
+  useEffect(() => {
+    if (taskId === null || commentsScope === null || !active) return;
+    const scope = commentsScope;
+    const version = commentsVersion;
+    const gate = commentsGate;
+    const id = taskId;
+    const path = selectedPath;
+
+    function runQueued(scopeOfRun: string): void {
+      const queued = gate.queued;
+      if (queued === null || queued.scope !== scopeOfRun) return;
+      // A hidden tab asks nothing: the queued read waits for `active`.
+      if (!activeRef.current) return;
+      gate.queued = null;
+      start(queued);
+    }
+
+    function start(request: CommentsRequest): void {
+      const seq = ++gate.seq;
+      gate.inFlight = request;
+      void client
+        .invoke('comments.list', {
+          taskId: id,
+          mode: 'branch',
+          ...(path !== null ? { path } : {}),
+        })
+        .then(
+          (next) => {
+            if (seq !== gate.seq) return;
+            gate.inFlight = null;
+            gate.loaded = { scope: request.scope, version: request.version };
+            setComments(next);
+            runQueued(request.scope);
+          },
+          (error: unknown) => {
+            if (seq !== gate.seq) return;
+            gate.inFlight = null;
+            onNotify('error', errorMessage(error));
+            runQueued(request.scope);
+          },
+        );
+    }
+
+    const plan = planBranchDiffReload({
+      scope,
+      version,
+      loaded: gate.loaded,
+      inFlightScope: gate.inFlight?.scope ?? null,
+    });
+    if (plan === 'loaded') {
+      gate.queued = null;
+      return;
+    }
+    if (plan === 'follow-up') {
+      if (gate.inFlight?.version === version) return;
+      gate.queued = { scope, version };
+      return;
+    }
+    gate.queued = null;
+    start({ scope, version });
+  }, [
+    active,
+    client,
+    commentsGate,
+    commentsScope,
+    commentsVersion,
+    onNotify,
+    selectedPath,
+    taskId,
+  ]);
+
+  const editorComments = editorCommentsForBranchFile(comments, selectedPath);
 
   const prevPath = adjacentBranchDiffFile(visibleFiles, selectedPath, -1);
   const nextPath = adjacentBranchDiffFile(visibleFiles, selectedPath, 1);
@@ -979,6 +1388,203 @@ export function BranchDiffView({
     });
   };
 
+  /** Opens a new-side line note on the selected file; Shift+click extends it. */
+  function openLineComposer(line: number, extend: boolean): void {
+    if (selectedPath === null) return;
+    const id = (composerSeq.current += 1);
+    setComposer((current) => {
+      if (extend && current && current.filePath === selectedPath && current.side === 'new') {
+        return {
+          ...current,
+          line: Math.min(current.line, line),
+          endLine: Math.max(current.endLine, line),
+        };
+      }
+      return {
+        filePath: selectedPath,
+        id,
+        line,
+        endLine: line,
+        side: 'new',
+        staged: false,
+      };
+    });
+  }
+
+  async function addBranchComment(body: string): Promise<void> {
+    const text = body.trim();
+    if (
+      taskId === null ||
+      selectedFile === null ||
+      fileContent === null ||
+      composer === null ||
+      text === ''
+    ) {
+      return;
+    }
+    setCommentsBusy(true);
+    try {
+      const comment = await client.invoke('comments.create', {
+        taskId,
+        filePath: composer.filePath,
+        line: composer.line,
+        endLine: composer.endLine,
+        side: 'new',
+        body: text,
+        // The note is anchored to the branch comparison shown right now.
+        anchor: branchDiffCommentAnchor(fileContent),
+      });
+      // The note was just written on a visible line of this view.
+      const added: CommentView = { ...comment, placement: { kind: 'inline' } };
+      setComments((prev) => [...prev, added]);
+      setComposer(null);
+    } catch (error) {
+      onNotify('error', errorMessage(error));
+    } finally {
+      setCommentsBusy(false);
+    }
+  }
+
+  async function updateBranchComment(
+    comment: ReviewComment,
+    patch: { body?: string; status?: 'open' | 'resolved' },
+  ): Promise<void> {
+    setCommentsBusy(true);
+    try {
+      const next = await client.invoke('comments.update', {
+        commentId: comment.id,
+        ...(patch.body ? { body: patch.body } : {}),
+        ...(patch.status ? { status: patch.status } : {}),
+      });
+      // Editing or resolving does not move the note; keep the placement. The
+      // sent state comes from the answer, so an edited note loses its badge.
+      setComments((prev) =>
+        prev.map((item) =>
+          item.id === next.id
+            ? {
+                ...item,
+                body: next.body,
+                status: next.status,
+                excerpt: next.excerpt,
+                updatedAt: next.updatedAt,
+                sentAt: next.sentAt,
+                sentSessionId: next.sentSessionId,
+                sentSessionTitle: next.sentSessionTitle,
+              }
+            : item,
+        ),
+      );
+    } catch (error) {
+      onNotify('error', errorMessage(error));
+    } finally {
+      setCommentsBusy(false);
+    }
+  }
+
+  async function removeBranchComment(comment: ReviewComment): Promise<void> {
+    setCommentsBusy(true);
+    try {
+      await client.invoke('comments.remove', { commentId: comment.id });
+      setComments((prev) => prev.filter((item) => item.id !== comment.id));
+    } catch (error) {
+      onNotify('error', errorMessage(error));
+    } finally {
+      setCommentsBusy(false);
+    }
+  }
+
+  async function copyNoteTexts(texts: string[]): Promise<void> {
+    if (texts.length === 0) return;
+    try {
+      await client.invoke('clipboard.write', { text: texts.join('\n') });
+    } catch {
+      // Clipboard access is a convenience here; the message already explains it.
+    }
+  }
+
+  /** Sends one branch note or a batch; opens the composer when a host exists. */
+  async function sendBranchComments(targets: ReviewComment[]): Promise<void> {
+    if (targets.length === 0 || commentsBusy) return;
+    if (askAgent !== null) {
+      ask.open({
+        kind: 'review-comments',
+        comments: targets.map(({ id, filePath, scope, line, endLine, side, body }) => ({
+          id,
+          filePath,
+          scope,
+          line,
+          endLine,
+          side,
+          body,
+        })),
+      });
+      return;
+    }
+    setCommentsBusy(true);
+    try {
+      const sentTexts: string[] = [];
+      const unsentTexts: string[] = [];
+      const sentIds = new Set<string>();
+      let failure: string | undefined;
+
+      for (const comment of targets) {
+        // Optimistically mark the target as sending until the IPC call resolves,
+        // even before core's `session:sending` event reaches the renderer.
+        const done = activeSession === null ? null : sessionSending.begin(activeSession.id);
+        const result = await client
+          .invoke('comments.send', {
+            commentId: comment.id,
+            ...(activeSession ? { sessionId: activeSession.id } : {}),
+          })
+          .finally(() => done?.());
+        if (result.sent) {
+          sentTexts.push(result.text);
+          sentIds.add(comment.id);
+        } else {
+          unsentTexts.push(result.text);
+          failure = result.reason ?? failure;
+        }
+      }
+
+      // The PTY has the prompt: the note shows where it went, without a reload.
+      if (sentIds.size > 0) {
+        const sentAt = new Date().toISOString();
+        setComments((prev) =>
+          prev.map((item) =>
+            sentIds.has(item.id)
+              ? {
+                  ...item,
+                  sentAt,
+                  sentSessionId: activeSession?.id ?? null,
+                  sentSessionTitle: activeSession?.title ?? null,
+                }
+              : item,
+          ),
+        );
+      }
+
+      if (targets.length === 1) {
+        const notice = sendFailureNotice(
+          sentTexts.length === 1 ? undefined : failure,
+          activeSession?.title ?? null,
+        );
+        if (notice.copy) await copyNoteTexts(unsentTexts);
+        onNotify(notice.level, notice.message);
+      } else {
+        if (unsentTexts.length > 0) await copyNoteTexts(unsentTexts);
+        const level = unsentTexts.length === 0 ? 'info' : 'warn';
+        onNotify(
+          level,
+          batchSendSummary(sentTexts.length, unsentTexts.length, activeSession?.title ?? null),
+        );
+      }
+    } catch (error) {
+      onNotify('error', errorMessage(error));
+    } finally {
+      setCommentsBusy(false);
+    }
+  }
+
   // The editor is the only place that knows the line range: it reports the
   // selection and the chunk map, and the toolbar, `Ask Agent` and the overview
   // strip all read what it published for this file.
@@ -990,21 +1596,28 @@ export function BranchDiffView({
   };
 
   /**
-   * The read-only pair of sides the editor draws. Its identity is the cache key
-   * of the comparison, so switching files, a base or a commit is a new
-   * snapshot while a plain re-render is not.
+   * The read-only pair of sides the editor draws. Its identity is the compared
+   * base, commit and file — without the refresh counter — so switching files, a
+   * base or a commit is a new snapshot while a watcher refresh of the same file
+   * keeps it, and the editor does not jump back to the first change.
    */
-  const snapshotKey = `${compareBase ?? ''}:${target.commitHash ?? 'worktree'}:${refreshKey}:${selectedPath ?? ''}`;
+  const snapshotKey = branchDiffSnapshotKey({
+    base: compareBase,
+    commitHash: target.commitHash,
+    path: selectedPath,
+  });
+  const snapshotOldText = fileContent?.oldText ?? null;
+  const snapshotNewText = fileContent?.newText ?? null;
   const snapshot = useMemo(
     () =>
-      fileContent === null
+      snapshotOldText === null || snapshotNewText === null
         ? undefined
         : {
-            oldText: fileContent.oldText,
-            newText: fileContent.newText,
+            oldText: snapshotOldText,
+            newText: snapshotNewText,
             cacheKey: snapshotKey,
           },
-    [fileContent, snapshotKey],
+    [snapshotKey, snapshotNewText, snapshotOldText],
   );
   const copyFileText = useCallback(
     (text: string, label: string) => {
@@ -1131,6 +1744,22 @@ export function BranchDiffView({
             showWhitespace={showWhitespace}
             collapseUnchanged
             editorHandleRef={editorHandleRef}
+            comments={editorComments}
+            composer={composer}
+            commentCallbacks={{
+              activeSessionTitle: activeSession?.title ?? null,
+              busy: commentsBusy,
+              onOpenComposer: openLineComposer,
+              onSubmitComposer: (body) => void addBranchComment(body),
+              onCancelComposer: () => setComposer(null),
+              onSend: (comment) => void sendBranchComments([comment]),
+              onResolve: (comment) =>
+                void updateBranchComment(comment, {
+                  status: comment.status === 'resolved' ? 'open' : 'resolved',
+                }),
+              onSaveEdit: (comment, body) => void updateBranchComment(comment, { body }),
+              onDelete: (comment) => void removeBranchComment(comment),
+            }}
             onChunksChange={onChunksChange}
             onSelectionChange={onSelectionChange}
             onOpenAtLine={
@@ -1199,6 +1828,15 @@ export function BranchDiffView({
                     {branchBaseSourceLabel(baseSource)}
                   </span>
                 ) : null}
+                <button
+                  type="button"
+                  className="mini-btn"
+                  data-testid="branch-diff-find-base"
+                  title="Detect the base branch again"
+                  onClick={onFindBase}
+                >
+                  Find base
+                </button>
                 <button
                   type="button"
                   className="mini-btn"

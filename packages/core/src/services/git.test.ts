@@ -683,6 +683,37 @@ describe('branchDiffSummary', () => {
     });
   });
 
+  it('re-resolves the cached branch base when forceBase is set', async () => {
+    const box = await sandbox('branch-diff-force-base');
+    writeFileSync(path.join(box.repo, 'main.txt'), 'main work\n', 'utf8');
+    commit(box.repo, 'main work');
+    git(['branch', 'develop', 'main~1'], box.repo);
+    git(['checkout', 'develop'], box.repo);
+    writeFileSync(path.join(box.repo, 'develop.txt'), 'develop work\n', 'utf8');
+    commit(box.repo, 'develop work');
+    git(['checkout', '-b', 'feature', 'develop'], box.repo);
+    writeFileSync(path.join(box.repo, 'feature.txt'), 'feature work\n', 'utf8');
+    commit(box.repo, 'feature work');
+    git(['config', 'core.logAllRefUpdates', 'false'], box.repo);
+    rmSync(path.join(box.repo, '.git', 'logs'), { recursive: true, force: true });
+
+    const first = await core!.git.branchDiffSummary(box.taskId);
+    expect(first.base).toBe('develop');
+    expect(first.baseSource).toBe('topology');
+
+    writeFileSync(path.join(box.repo, 'feature2.txt'), 'feature two\n', 'utf8');
+    commit(box.repo, 'feature two');
+    git(['branch', 'closer', 'feature~1'], box.repo);
+
+    const cached = await core!.git.branchDiffSummary(box.taskId);
+    expect(cached.base).toBe('develop');
+    expect(cached.baseSource).toBe('topology');
+
+    const forced = await core!.git.branchDiffSummary(box.taskId, { forceBase: true });
+    expect(forced.base).toBe('closer');
+    expect(forced.baseSource).toBe('topology');
+  });
+
   it('reports an origin that moved ahead of the local base', async () => {
     const box = await pushedSandbox('branch-diff-remote-ahead');
     const task = await core!.tasks.create({

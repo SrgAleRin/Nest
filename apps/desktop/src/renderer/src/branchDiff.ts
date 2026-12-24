@@ -1,6 +1,7 @@
 import type {
   BaseRefSource,
   BranchDiffRemoteStatus,
+  CommentView,
   DiffFile,
   GitBranchDiffFile,
   GitBranchDiffFileContent,
@@ -219,6 +220,48 @@ export function branchDiffScopeLabel(
   return `All branch changes (${commits}${uncommitted})`;
 }
 
+/** What a rendered reload request has to do with the read already running. */
+export type BranchDiffReloadPlan = 'loaded' | 'follow-up' | 'load';
+
+/**
+ * Decides what one load request does when a newer version of the tab is on
+ * screen.
+ *
+ * A refresh of the same scope never cancels the read that is already running:
+ * a burst of watcher ticks queues one follow-up behind it instead of starving
+ * the panel, and the running answer still paints when it lands. Only another
+ * scope starts a read at once.
+ */
+export function planBranchDiffReload(input: {
+  scope: string | null;
+  version: string;
+  loaded: { scope: string; version: string } | null;
+  inFlightScope: string | null;
+}): BranchDiffReloadPlan {
+  const { scope, version, loaded, inFlightScope } = input;
+  if (scope !== null && loaded !== null && loaded.scope === scope && loaded.version === version) {
+    return 'loaded';
+  }
+  if (scope !== null && inFlightScope !== null && inFlightScope === scope) return 'follow-up';
+  return 'load';
+}
+
+/**
+ * The identity of the compared file for the diff editor: the base, the commit
+ * and the path, with no refresh counter.
+ *
+ * A watcher refresh of the same file must keep the key, so the editor replaces
+ * the text in place without jumping back to the first change; only switching
+ * the base, the commit or the file is a new snapshot.
+ */
+export function branchDiffSnapshotKey(input: {
+  base: string | null;
+  commitHash: string | null;
+  path: string | null;
+}): string {
+  return `${input.base ?? ''}:${input.commitHash ?? 'worktree'}:${input.path ?? ''}`;
+}
+
 /** Added and deleted lines of the files on screen; a binary file counts zero. */
 export interface BranchDiffTotals {
   additions: number;
@@ -235,6 +278,40 @@ export function branchDiffTotals(
     deletions += file.deletions ?? 0;
   }
   return { additions, deletions };
+}
+
+/** The branch comparison a note is anchored against. */
+export function branchDiffCommentAnchor(
+  content: Pick<GitBranchDiffFileContent, 'fromRef' | 'toRef'>,
+): { mode: 'branch'; baseRef: string | null; headRef: string | null } {
+  return { mode: 'branch', baseRef: content.fromRef, headRef: content.toRef };
+}
+
+/**
+ * The notes the branch editor draws inline for one file: open branch line notes
+ * of that file. A stale note maps to an inline placement so the editor draws
+ * its thread (with the stale warning) at the clamped line; everything else —
+ * resolved notes, other files, other comparisons and off-patch notes — is the
+ * panel's concern.
+ */
+export function editorCommentsForBranchFile(
+  comments: readonly CommentView[],
+  path: string | null,
+): CommentView[] {
+  if (path === null) return [];
+  const visible: CommentView[] = [];
+  for (const comment of comments) {
+    if (comment.anchorMode !== 'branch') continue;
+    if (comment.scope !== 'line') continue;
+    if (comment.status !== 'open') continue;
+    if (comment.filePath !== path) continue;
+    if (comment.placement.kind === 'inline') {
+      visible.push(comment);
+    } else if (comment.placement.kind === 'stale') {
+      visible.push({ ...comment, placement: { kind: 'inline' } });
+    }
+  }
+  return visible;
 }
 
 /** The identity of one cached answer of the tab. */

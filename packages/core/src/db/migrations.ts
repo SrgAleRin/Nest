@@ -534,4 +534,9 @@ export const migrations: Migration[] = [
         ON usage_quota_samples (provider, window_id, sampled_at);
     `,
   },
+  {
+    id: 28,
+    name: 'branch_comment_anchor',
+    sql: `ALTER TABLE review_comments ADD COLUMN anchor_head TEXT;`,
+  },
 ];

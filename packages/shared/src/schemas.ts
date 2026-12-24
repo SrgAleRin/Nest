@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { SafeColorSchema } from './extensions.js';
-import { DiffModeSchema } from './git.js';
 
 export const ProjectSchema = z.object({
   id: z.string().min(1),
@@ -724,6 +723,13 @@ export const CommentScopeSchema = z.enum(['line', 'file']);
 export type CommentScope = z.infer<typeof CommentScopeSchema>;
 
 /**
+ * Comparison a note was anchored against: the working-diff modes plus `branch`
+ * for the Branch Diff comparison (base ref → worktree or selected commit).
+ */
+export const CommentAnchorModeSchema = z.enum(['both', 'unstaged', 'staged', 'base', 'branch']);
+export type CommentAnchorMode = z.infer<typeof CommentAnchorModeSchema>;
+
+/**
  * Bulk cleanup of a task's notes: resolve or delete the ones whose hunk left
  * the current view, or drop every note of the task.
  */
@@ -755,7 +761,7 @@ export const ReviewCommentSchema = z.object({
    * *that* comparison, not a fixed `HEAD` → workspace pair. Null on rows
    * created before the comparison was recorded.
    */
-  anchorMode: DiffModeSchema.nullable(),
+  anchorMode: CommentAnchorModeSchema.nullable(),
   /** ISO timestamp when this note was last sent to an agent; null when unsent or edited since sending. */
   sentAt: z.string().min(1).nullable(),
   /** Session ID the note was last sent to, when known. */

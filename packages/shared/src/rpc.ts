@@ -4,6 +4,7 @@ import { CommentViewSchema } from './comments.js';
 import {
   AppSettingsPatchSchema,
   AppSettingsSchema,
+  CommentAnchorModeSchema,
   CommentBulkActionSchema,
   CommentScopeSchema,
   HarnessProfileSchema,
@@ -412,6 +413,8 @@ export const rpcMethods = {
       base: z.string().min(1).max(250).nullable().optional(),
       /** Show one commit instead of the whole branch when set. */
       commitHash: z.string().min(1).max(250).optional(),
+      /** Re-resolve the base ignoring the cached answer. */
+      forceBase: z.boolean().optional(),
     }),
     result: GitBranchDiffSummarySchema,
   },
@@ -762,11 +765,11 @@ export const rpcMethods = {
       /** File opened with expanded context; all notes are still returned. */
       path: z.string().min(1).optional(),
       /**
-       * Comparison the panel is showing. The server keeps every saved note and
-       * reports where it belongs in this view: on a row, stale, or outside the
-       * patch with a reason.
+       * Comparison the panel is showing; `branch` for the Branch Diff view. The
+       * server keeps every saved note and reports where it belongs in this
+       * view: on a row, stale, or outside the patch with a reason.
        */
-      mode: DiffModeSchema.optional(),
+      mode: CommentAnchorModeSchema.optional(),
     }),
     result: z.array(CommentViewSchema),
   },
@@ -788,11 +791,13 @@ export const rpcMethods = {
          */
         anchor: z
           .object({
-            mode: DiffModeSchema,
+            mode: CommentAnchorModeSchema,
             /** Base ref of the diff that was on screen; required for `base`. */
             baseRef: z.string().min(1).max(250).nullable().optional(),
             /** The row was the staged side of a `both` view. */
             staged: z.boolean().optional(),
+            /** New side ref of a branch-diff note; null/omitted means the worktree. */
+            headRef: z.string().min(1).max(250).nullable().optional(),
           })
           .optional(),
       })

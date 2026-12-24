@@ -95,6 +95,7 @@ describe('baseline migration', () => {
       expect.arrayContaining([
         'end_line',
         'anchor_text',
+        'anchor_head',
         'sent_at',
         'sent_session_id',
         'sent_session_title',
@@ -151,6 +152,21 @@ describe('baseline migration', () => {
     const migration = db.prepare('SELECT name FROM schema_migrations WHERE id = 27').get() as
       { name: string } | undefined;
     expect(migration?.name).toBe('usage_quota_history');
+    db.close();
+  });
+
+  it('adds the branch anchor column in migration 28', () => {
+    const db = openDatabase(':memory:');
+    migrate(db);
+
+    const columns = (
+      db.prepare('PRAGMA table_info(review_comments)').all() as Array<{ name: string }>
+    ).map((row) => row.name);
+    expect(columns).toContain('anchor_head');
+
+    const migration = db.prepare('SELECT name FROM schema_migrations WHERE id = 28').get() as
+      { name: string } | undefined;
+    expect(migration?.name).toBe('branch_comment_anchor');
     db.close();
   });
 

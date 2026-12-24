@@ -230,6 +230,34 @@ test('opens Branch Diff from Source Control, reviews branch+uncommitted work, wa
     await expect(baseInput).toHaveValue('origin/main');
     await expect(scopeSelect).toContainText('feat: sort', { timeout: 10_000 });
 
+    // Find base asks git to resolve the base again without breaking the view.
+    await page.getByTestId('branch-diff-find-base').click();
+    await expect(baseInput).toHaveValue('origin/main', { timeout: 15_000 });
+
+    // A review note can be written on a line of the branch diff and sent to an
+    // agent through the same composer as the working diff.
+    const commentButton = layer
+      .locator('.cm-comment-add-btn[aria-label="Comment on new line 1"]')
+      .first();
+    await commentButton.hover();
+    await commentButton.click();
+    await expect(layer.locator('.comment-composer-head')).toContainText(':1');
+    await layer.locator('.comment-composer textarea').fill('Check the branch note');
+    const addComment = page.getByRole('button', { name: 'Add comment' });
+    await expect(addComment).toBeEnabled();
+    await addComment.dispatchEvent('click');
+    const thread = layer.locator('.comment-thread');
+    await expect(thread).toContainText('Check the branch note');
+    await expect(thread.locator('.comment-anchor')).not.toBeEmpty();
+    await thread.locator('button[title^="Send to"]').click();
+    const noteDialog = page.locator('[role="dialog"]');
+    await expect(noteDialog).toBeVisible();
+    await expect
+      .poll(() => noteDialog.getByTestId('ask-agent-preview').inputValue())
+      .toContain('Check the branch note');
+    await noteDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(noteDialog).toHaveCount(0);
+
     // Switch scope to a specific commit, then back to All branch changes.
     const commitOptions = await scopeSelect.locator('option').allInnerTexts();
     const firstCommitIndex = commitOptions.findIndex((text) => text.includes('feat: sort'));

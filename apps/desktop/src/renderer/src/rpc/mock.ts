@@ -28,6 +28,7 @@ import type {
   ConflictReadResult,
   ConflictSnapshot,
   ConflictSnapshotRef,
+  CommentAnchorMode,
   DiffDescriptor,
   DiffMode,
   ExtensionRecord,
@@ -2995,8 +2996,33 @@ export function createMockClient(): NestClient {
             ]
           : [];
       }
-      case 'comments.list':
-        return comments;
+      case 'comments.list': {
+        const mode = params.mode as CommentAnchorMode | undefined;
+        if (mode !== 'branch') return comments;
+        // The Branch Diff view places notes from the rows alone: no git call.
+        const path = typeof params.path === 'string' ? params.path : undefined;
+        return comments.map((comment): CommentView => {
+          if (comment.anchorMode !== 'branch') {
+            return { ...comment, placement: { kind: 'outside', reason: 'other_mode' } };
+          }
+          const sameFile = path === undefined || comment.filePath === path;
+          if (comment.scope === 'file') {
+            return {
+              ...comment,
+              placement: sameFile
+                ? { kind: 'file' }
+                : { kind: 'outside', reason: 'file_not_in_diff' },
+            };
+          }
+          if (comment.stale) return { ...comment, placement: { kind: 'stale' } };
+          return {
+            ...comment,
+            placement: sameFile
+              ? { kind: 'inline' }
+              : { kind: 'outside', reason: 'file_not_in_diff' },
+          };
+        });
+      }
       case 'comments.create': {
         // A file note carries no anchor: the sentinel row below is what core
         // stores, and its `scope` is the truth about the note.
@@ -3016,7 +3042,7 @@ export function createMockClient(): NestClient {
           excerpt: null,
           anchorMode: fileScope
             ? null
-            : ((params.anchor as { mode?: DiffMode } | undefined)?.mode ?? null),
+            : ((params.anchor as { mode?: CommentAnchorMode } | undefined)?.mode ?? null),
           sentAt: null,
           sentSessionId: null,
           sentSessionTitle: null,

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import type { DiffMode } from '@nest/shared';
+import type { CommentAnchorMode, DiffMode } from '@nest/shared';
 import { NestError } from '../errors.js';
 import { resolveInsideWorkspace } from '../paths.js';
 import { git } from './exec.js';
@@ -16,18 +16,27 @@ import { assertRef } from './refs.js';
 export type SideSource =
   | { kind: 'worktree' }
   | { kind: 'index' }
-  | { kind: 'ref'; ref: string };
+  | { kind: 'ref'; ref: string }
+  /** No content at all: the old side of a branch diff on an unborn branch. */
+  | { kind: 'empty' };
 
 export interface AnchorSides {
   old: SideSource;
   new: SideSource;
 }
 
+/** Sides of a working-diff mode: the old side is a real source, never empty. */
+export interface WorkingAnchorSides extends AnchorSides {
+  old: Exclude<SideSource, { kind: 'empty' }>;
+}
+
 /** Descriptor a note is anchored against, mirroring `GitService.diff`. */
 export interface AnchorDescriptor {
-  mode: DiffMode;
+  mode: CommentAnchorMode;
   /** Base ref of the comparison, when the mode needs one. */
   baseRef: string | null;
+  /** New side ref of a branch-diff note; null means the worktree. */
+  headRef?: string | null;
   /** The row came from the staged side of a `both` view. */
   staged: boolean;
 }
@@ -39,7 +48,10 @@ export interface AnchorDescriptor {
  * - `staged`: `HEAD` → index
  * - `base`: base ref → worktree (index included)
  * - `both`: per file, so `staged` decides which of the two pairs applies
+ * - `branch`: base ref (empty when null) → worktree or the selected commit
  */
+export function sidesFor(descriptor: AnchorDescriptor & { mode: DiffMode }): WorkingAnchorSides;
+export function sidesFor(descriptor: AnchorDescriptor): AnchorSides;
 export function sidesFor(descriptor: AnchorDescriptor): AnchorSides {
   switch (descriptor.mode) {
     case 'unstaged':
@@ -55,6 +67,15 @@ export function sidesFor(descriptor: AnchorDescriptor): AnchorSides {
       return descriptor.staged
         ? { old: { kind: 'ref', ref: 'HEAD' }, new: { kind: 'index' } }
         : { old: { kind: 'index' }, new: { kind: 'worktree' } };
+    case 'branch':
+      return {
+        old: descriptor.baseRef
+          ? { kind: 'ref', ref: assertRef(descriptor.baseRef, 'base ref') }
+          : { kind: 'empty' },
+        new: descriptor.headRef
+          ? { kind: 'ref', ref: assertRef(descriptor.headRef, 'head ref') }
+          : { kind: 'worktree' },
+      };
   }
 }
 
@@ -66,6 +87,7 @@ export async function readSideLines(
 ): Promise<string[] | null> {
   const relative = workspaceRelative(filePath);
   if (!relative) return null;
+  if (source.kind === 'empty') return null;
   try {
     if (source.kind === 'worktree') {
       // The path is resolved through symlinks and junctions first: a link that

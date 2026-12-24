@@ -192,6 +192,8 @@ export interface BranchDiffSummaryRequest {
   base?: string | null;
   /** Show one commit of the branch instead of the whole branch. */
   commitHash?: string;
+  /** Resolve the branch base again, ignoring the cached answer. */
+  forceBase?: boolean;
 }
 
 export interface BranchDiffFileRequest {
@@ -1199,6 +1201,7 @@ export class GitService {
           projectBaseRef: projectDefaultBaseRef(this.db, task.projectId),
           originHead: refs.originHead,
           refs,
+          force: request.forceBase,
         });
     const resolvedBaseName = resolved.base;
     const base = await this.resolveBranchDiffRequestBase(cwd, request.base, resolvedBaseName);

@@ -1,7 +1,7 @@
 import type {
+  CommentAnchorMode,
   CommentSide,
   CommentStatus,
-  DiffMode,
   HarnessId,
   Project,
   ProjectRoot,
@@ -89,6 +89,8 @@ export interface CommentRow {
   /** Comparison the note was written against; null on rows from before it was stored. */
   anchor_mode: string | null;
   anchor_base: string | null;
+  /** New side ref of a branch-diff note; null means the worktree. */
+  anchor_head: string | null;
   /** 1 when the note came from the staged side of a `both` view. */
   anchor_staged: number;
   /** When the note last went to an agent; null when unsent or edited since. */
@@ -184,7 +186,7 @@ export function toComment(row: CommentRow): ReviewComment {
     status: row.status,
     stale: false,
     excerpt: row.anchor_text,
-    anchorMode: toDiffMode(row.anchor_mode),
+    anchorMode: toCommentAnchorMode(row.anchor_mode),
     sentAt: row.sent_at ?? null,
     sentSessionId: row.sent_session_id ?? null,
     sentSessionTitle: row.sent_session_title ?? null,
@@ -193,12 +195,13 @@ export function toComment(row: CommentRow): ReviewComment {
   };
 }
 
-function toDiffMode(value: string | null): DiffMode | null {
+export function toCommentAnchorMode(value: string | null): CommentAnchorMode | null {
   switch (value) {
     case 'both':
     case 'unstaged':
     case 'staged':
     case 'base':
+    case 'branch':
       return value;
     default:
       return null;

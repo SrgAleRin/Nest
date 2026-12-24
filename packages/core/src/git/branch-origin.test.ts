@@ -351,6 +351,55 @@ describe('resolveBranchOrigin', () => {
     expect(refs.tips.has('origin/HEAD')).toBe(false);
   });
 
+  it('keeps a cached base across branch movement until force re-resolves it', async () => {
+    const repo = localRepo('cache-branch');
+    commitFile(repo, 'main.txt', 'main work');
+    git(['branch', 'develop', 'main~1'], repo);
+    git(['checkout', 'develop'], repo);
+    commitFile(repo, 'develop.txt', 'develop work');
+    git(['checkout', '-b', 'feature', 'develop'], repo);
+    commitFile(repo, 'feature.txt', 'feature work');
+    removeLogs(repo);
+
+    await expect(resolveBranchOrigin(repo, inputFor(repo))).resolves.toEqual({
+      base: 'develop',
+      source: 'topology',
+    });
+
+    commitFile(repo, 'feature2.txt', 'feature two');
+    git(['branch', 'closer', 'feature~1'], repo);
+    await expect(resolveBranchOrigin(repo, inputFor(repo))).resolves.toEqual({
+      base: 'develop',
+      source: 'topology',
+    });
+
+    await expect(resolveBranchOrigin(repo, inputFor(repo, { force: true }))).resolves.toEqual({
+      base: 'closer',
+      source: 'topology',
+    });
+  });
+
+  it('does not return a cached base that no longer exists', async () => {
+    const repo = localRepo('cache-gone');
+    commitFile(repo, 'main.txt', 'main work');
+    git(['branch', 'develop'], repo);
+    git(['checkout', 'develop'], repo);
+    commitFile(repo, 'develop.txt', 'develop work');
+    git(['checkout', '-b', 'feature', 'develop'], repo);
+    commitFile(repo, 'feature.txt', 'feature work');
+    removeLogs(repo);
+
+    await expect(resolveBranchOrigin(repo, inputFor(repo))).resolves.toEqual({
+      base: 'develop',
+      source: 'topology',
+    });
+
+    git(['branch', '-D', 'develop'], repo);
+    const result = await resolveBranchOrigin(repo, inputFor(repo));
+    expect(result.base).not.toBe('develop');
+    expect(result).toEqual({ base: 'main', source: 'topology' });
+  });
+
   it('uses the refs the caller already read', async () => {
     const repo = localRepo('refs-input');
     commitFile(repo, 'main.txt', 'main work');
