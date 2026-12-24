@@ -3,6 +3,7 @@ import path from 'node:path';
 import { subscribe, type AsyncSubscription } from '@parcel/watcher';
 import { gitDir } from '@nest/core';
 import type { NestEvent, Task } from '@nest/shared';
+import { listIgnoredDirectories } from './ignoredPaths';
 
 /** File events arrive in bursts; one refresh per burst is enough. */
 const DEBOUNCE_MS = 350;
@@ -300,6 +301,8 @@ export class WorkspaceWatcher {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly pendingEventCounts = new Map<string, number>();
   private readonly gitDirs = new Map<string, Promise<string | null>>();
+  /** Ignored directories per watched workspace; read once, when the watch is created. */
+  private readonly ignoredDirs = new Map<string, Promise<string[]>>();
   /** Linked worktree metadata directory name per task id and workspace path. */
   private readonly worktreeNames = new Map<string, string | null>();
   /**
@@ -394,6 +397,7 @@ export class WorkspaceWatcher {
     const targets = [...this.targets.values()];
     this.targets.clear();
     this.gitDirs.clear();
+    this.ignoredDirs.clear();
     this.worktreeNames.clear();
     await Promise.all(targets.map((target) => this.unsubscribe(target.subscription)));
   }
@@ -537,7 +541,12 @@ export class WorkspaceWatcher {
             }
             for (const [taskId, count] of counts) this.schedule(taskId, count);
           },
-          { ...SUBSCRIBE_BACKEND, ignore: isGitDir ? GIT_DIR_IGNORE : WORKSPACE_IGNORE },
+          {
+            ...SUBSCRIBE_BACKEND,
+            ignore: isGitDir
+              ? GIT_DIR_IGNORE
+              : [...WORKSPACE_IGNORE, ...(await this.ignoredFor(target.dir))],
+          },
         );
         const settled = await withTimeout(subscribing, this.nativeCallTimeoutMs);
         if (!settled) {
@@ -585,6 +594,17 @@ export class WorkspaceWatcher {
     }, delay);
     timer.unref?.();
     this.timers.set(taskId, timer);
+  }
+
+  /** The ignored directories of one workspace, read once per watched directory. */
+  private ignoredFor(dir: string): Promise<string[]> {
+    const cached = this.ignoredDirs.get(dir);
+    if (cached !== undefined) return cached;
+    // A failed listing leaves the static ignore globs in place rather than
+    // dropping the watch: a workspace without git, or a git that timed out.
+    const listing = listIgnoredDirectories(dir).catch(() => []);
+    this.ignoredDirs.set(dir, listing);
+    return listing;
   }
 
   private gitDirFor(repoPath: string): Promise<string | null> {

@@ -56,7 +56,11 @@ export interface SystemProcessRawRow {
   UserModeTime?: unknown;
 }
 
-export type SystemProcessQuery = () => Promise<readonly SystemProcessRawRow[]>;
+/** A reading with the moment its counters were taken, or the bare rows of a query that reports none. */
+export type SystemProcessQueryResult =
+  readonly SystemProcessRawRow[] | { at: number; rows: readonly SystemProcessRawRow[] };
+
+export type SystemProcessQuery = () => Promise<SystemProcessQueryResult>;
 
 export interface SystemProcessSamplerOptions {
   /** Clock in milliseconds since the epoch; defaults to `Date.now`. */
@@ -75,6 +79,11 @@ export interface SystemProcessSamplerOptions {
 
 /** Most rows one sample keeps; a machine with more processes is truncated. */
 export const SYSTEM_PROCESS_MAX_ROWS = 1000;
+/**
+ * Shortest interval two readings may be divided by. Closer readings report no
+ * rate and keep the previous baseline, so the next reading spans both.
+ */
+export const SYSTEM_PROCESS_MIN_INTERVAL_MS = 250;
 /** Longest process name kept; longer ones are cut. */
 const NAME_MAX = 120;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
@@ -98,13 +107,14 @@ const WORKER_SCRIPT = [
   // `-Property` keeps the query to the counters it needs, and the projection
   // keeps `ConvertTo-Json` from serialising the whole CIM instance.
   '  $rows = Get-CimInstance Win32_Process -Property $properties | Select-Object $properties',
-  '  [Console]::Out.WriteLine((ConvertTo-Json -InputObject @($rows) -Compress))',
+  '  $at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+  '  [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ at = $at; rows = @($rows) } -Compress -Depth 4))',
   '  [Console]::Out.Flush()',
   '}',
 ].join('\n');
 
 interface PendingRequest {
-  resolve: (rows: SystemProcessRawRow[]) => void;
+  resolve: (result: SystemProcessQueryResult) => void;
   reject: (error: Error) => void;
 }
 
@@ -130,7 +140,7 @@ class ProcessQueryWorker {
     this.idleTimeoutMs = idleTimeoutMs;
   }
 
-  request(): Promise<SystemProcessRawRow[]> {
+  request(): Promise<SystemProcessQueryResult> {
     const next = this.queue.then(
       () => this.ask(),
       () => this.ask(),
@@ -148,9 +158,9 @@ class ProcessQueryWorker {
     child?.kill();
   }
 
-  private ask(): Promise<SystemProcessRawRow[]> {
+  private ask(): Promise<SystemProcessQueryResult> {
     this.clearIdleTimer();
-    return new Promise<SystemProcessRawRow[]>((resolve, reject) => {
+    return new Promise<SystemProcessQueryResult>((resolve, reject) => {
       const child = this.ensureChild();
       if (!child) {
         reject(new Error('The process query helper did not start'));
@@ -164,10 +174,10 @@ class ProcessQueryWorker {
       }, this.requestTimeoutMs);
       timer.unref?.();
       this.pending = {
-        resolve: (rows) => {
+        resolve: (result) => {
           clearTimeout(timer);
           this.scheduleIdleStop();
-          resolve(rows);
+          resolve(result);
         },
         reject: (error) => {
           clearTimeout(timer);
@@ -270,19 +280,45 @@ function perSecond(delta: number, elapsedMs: number): number {
   return Math.round(delta / (elapsedMs / 1000));
 }
 
-/** Rows of a `ConvertTo-Json` payload: one object, an array, or nothing. */
-function parseRows(stdout: string): SystemProcessRawRow[] {
+/** A `ConvertTo-Json` payload: the helper's envelope, a bare array or a single row. */
+function parseRows(stdout: string): SystemProcessQueryResult {
   const trimmed = stdout.trim();
   if (trimmed.length === 0) return [];
   const parsed: unknown = JSON.parse(trimmed);
-  const rows = Array.isArray(parsed) ? parsed : [parsed];
-  return rows.filter((row): row is SystemProcessRawRow => typeof row === 'object' && row !== null);
+  if (Array.isArray(parsed)) {
+    return parsed.filter(
+      (row): row is SystemProcessRawRow => typeof row === 'object' && row !== null,
+    );
+  }
+  if (typeof parsed === 'object' && parsed !== null) {
+    const envelope = parsed as { at?: unknown; rows?: unknown };
+    if (
+      typeof envelope.at === 'number' &&
+      Number.isFinite(envelope.at) &&
+      Array.isArray(envelope.rows)
+    ) {
+      return {
+        at: envelope.at,
+        rows: envelope.rows.filter(
+          (row): row is SystemProcessRawRow => typeof row === 'object' && row !== null,
+        ),
+      };
+    }
+  }
+  return [parsed as SystemProcessRawRow];
 }
 
 interface PreviousRow {
   cpuUnits: number;
   readBytes: number;
   writeBytes: number;
+}
+
+/** True for the helper's envelope; `Array.isArray` cannot exclude a readonly array. */
+function isEnvelope(
+  result: SystemProcessQueryResult,
+): result is { at: number; rows: readonly SystemProcessRawRow[] } {
+  return !Array.isArray(result);
 }
 
 export class SystemProcessSampler {
@@ -324,17 +360,26 @@ export class SystemProcessSampler {
   async sample(): Promise<SystemProcessesSample | null> {
     if (this.platform() !== 'win32') return null;
 
-    let rows: readonly SystemProcessRawRow[];
+    const startedAt = this.now();
+    let result: SystemProcessQueryResult;
     try {
-      rows = await this.query();
+      result = await this.query();
     } catch {
       return null;
     }
 
-    const at = this.now();
+    // The counters were read inside the query: the helper reports when, and a
+    // query that does not is estimated by the middle of its run. The end of the
+    // query is not that moment, and dividing by an interval that is too short
+    // is what turns a burst into an impossible rate.
+    const at = isEnvelope(result) ? result.at : Math.round((startedAt + this.now()) / 2);
+    const rows = isEnvelope(result) ? result.rows : result;
     const previous = this.previous;
     const cores = Math.max(1, this.logicalCores());
     const elapsedMs = previous ? at - previous.at : 0;
+    // Too close to the previous reading to divide by: report no rate and keep
+    // the baseline, so the next reading spans both intervals.
+    const measurable = elapsedMs >= SYSTEM_PROCESS_MIN_INTERVAL_MS;
     const next = new Map<number, PreviousRow>();
     const processes: SystemProcessSample[] = [];
     let diskReadBytesPerSec = 0;
@@ -355,7 +400,7 @@ export class SystemProcessSampler {
       let diskWrite = 0;
       // A pid whose counters went backwards was reused by a new process: it
       // has no history, so it only becomes the baseline for the next reading.
-      if (before && elapsedMs > 0) {
+      if (before && measurable) {
         const cpuDelta = cpuUnits - before.cpuUnits;
         if (cpuDelta >= 0) {
           cpuPercent = clampPercent((cpuDelta / (elapsedMs * UNITS_PER_MS)) * (100 / cores));
@@ -379,7 +424,7 @@ export class SystemProcessSampler {
       if (processes.length >= SYSTEM_PROCESS_MAX_ROWS) break;
     }
 
-    this.previous = { at, rows: next };
+    if (measurable || previous === null) this.previous = { at, rows: next };
     return {
       sampledAt: new Date(at).toISOString(),
       diskReadBytesPerSec,

@@ -50,7 +50,15 @@ import type {
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
 import { NestError } from '../errors.js';
-import { git, gitOrNull, gitRead, gitReadOrNull, type GitResult } from '../git/exec.js';
+import {
+  git,
+  gitOrNull,
+  gitRead,
+  gitReadOrNull,
+  type GitOptions,
+  type GitPriority,
+  type GitResult,
+} from '../git/exec.js';
 import { gitReadTimeoutMs } from '../git/timeout.js';
 import {
   BRANCH_FORMAT,
@@ -436,25 +444,25 @@ export class GitService {
           return {
             descriptor: descriptorFor('staged', null),
             files: sortDiffFiles(
-              await this.readDiff(cwd, [...args, '--cached', ...pathspec], true),
+              await this.readDiff(cwd, [...args, '--cached', ...pathspec], true, 'interactive'),
             ),
           };
 
         case 'base': {
           const ref = baseRef ?? 'HEAD';
-          const files = await this.readDiff(cwd, [...args, ref, ...pathspec], false);
+          const files = await this.readDiff(cwd, [...args, ref, ...pathspec], false, 'interactive');
           return workingResult(files, ref, await untrackedEntries(files));
         }
 
         case 'unstaged': {
-          const files = await this.readDiff(cwd, [...args, ...pathspec], false);
+          const files = await this.readDiff(cwd, [...args, ...pathspec], false, 'interactive');
           return workingResult(files, null, await untrackedEntries(files));
         }
 
         case 'both': {
           const [unstaged, staged] = await Promise.all([
-            this.readDiff(cwd, [...args, ...pathspec], false),
-            this.readDiff(cwd, [...args, '--cached', ...pathspec], true),
+            this.readDiff(cwd, [...args, ...pathspec], false, 'interactive'),
+            this.readDiff(cwd, [...args, '--cached', ...pathspec], true, 'interactive'),
           ]);
           const files = [...unstaged, ...staged];
           return workingResult(files, null, await untrackedEntries(files));
@@ -555,8 +563,14 @@ export class GitService {
     }
   }
 
-  private async readDiff(cwd: string, args: string[], staged: boolean): Promise<DiffFile[]> {
-    const { stdout } = await gitRead(cwd, args);
+  private async readDiff(
+    cwd: string,
+    args: string[],
+    staged: boolean,
+    priority: GitPriority = 'background',
+  ): Promise<DiffFile[]> {
+    // A hung diff must end as `git_timeout` instead of leaving the panel on its skeleton forever.
+    const { stdout } = await gitRead(cwd, args, { priority, timeout: gitReadTimeoutMs() });
     return parseUnifiedDiff(stdout, { staged });
   }
 
@@ -2301,7 +2315,7 @@ export class GitService {
     if (normalizedOldPath) assertInsideWorkspace(cwd, normalizedOldPath);
     // The editability check resolves the base ref of `base` mode itself, once,
     // and hands it back so the snapshot compares against the same one.
-    const baseRef = await this.assertDiffEditable(task, cwd, relative, mode);
+    const baseRef = await this.assertDiffEditable(task, cwd, relative, mode, null, 'interactive');
     // Editable modes compare the worktree against the index or a base ref,
     // never against itself.
     const old = sidesFor({ mode, baseRef, staged: false }).old;
@@ -2312,7 +2326,7 @@ export class GitService {
     // together instead of one after the other.
     const [{ text, fileHash }, originalText] = await Promise.all([
       readDiffEditFile(cwd, relative),
-      readOriginalDiffEditText(cwd, relative, old, normalizedOldPath),
+      readOriginalDiffEditText(cwd, relative, old, normalizedOldPath, { priority: 'interactive' }),
     ]);
     return { text, originalText, fileHash };
   }
@@ -2348,6 +2362,7 @@ export class GitService {
     filePath: string,
     mode: DiffEditMode,
     baseRef: string | null = null,
+    priority: GitPriority = 'background',
   ): Promise<string | null> {
     // The conflict answer and the resolved ref are independent reads, so they
     // run together, and the side check follows the ref it needs. A broken base
@@ -2358,12 +2373,18 @@ export class GitService {
         ? this.resolveDiffBase(cwd, task)
         : Promise.resolve(baseRef)
     )
-      .then(async (ref) => ({ ref, editable: await editableSide(cwd, filePath, mode, ref) }))
+      .then(async (ref) => ({
+        ref,
+        editable: await editableSide(cwd, filePath, mode, ref, { priority }),
+      }))
       .then(
         (checked) => ({ ...checked, error: undefined as unknown }),
         (error: unknown) => ({ ref: null, editable: false, error }),
       );
-    const [unmerged, checked] = await Promise.all([hasUnmergedEntry(cwd, filePath), side]);
+    const [unmerged, checked] = await Promise.all([
+      hasUnmergedEntry(cwd, filePath, { priority }),
+      side,
+    ]);
     if (unmerged) {
       throw new NestError('diff_edit_conflict', 'Resolve this file in the conflict editor.');
     }
@@ -2938,20 +2959,25 @@ function isUntrackedDir(file: GitFile): boolean {
 }
 
 /** Files `git ls-files --others` reports under an untracked path. */
-async function listUntrackedFiles(cwd: string, prefix: string): Promise<string[]> {
-  return listUntrackedPaths(cwd, [prefix]);
+async function listUntrackedFiles(
+  cwd: string,
+  prefix: string,
+  options: GitOptions = {},
+): Promise<string[]> {
+  return listUntrackedPaths(cwd, [prefix], options);
 }
 
 /** Files `git ls-files --others` reports for a set of pathspecs, in one call. */
-async function listUntrackedPaths(cwd: string, paths: readonly string[]): Promise<string[]> {
-  const { stdout } = await gitRead(cwd, [
-    'ls-files',
-    '-z',
-    '--others',
-    '--exclude-standard',
-    '--',
-    ...paths,
-  ]);
+async function listUntrackedPaths(
+  cwd: string,
+  paths: readonly string[],
+  options: GitOptions = {},
+): Promise<string[]> {
+  const { stdout } = await gitRead(
+    cwd,
+    ['ls-files', '-z', '--others', '--exclude-standard', '--', ...paths],
+    options,
+  );
   return stdout.split('\0').filter(Boolean);
 }
 
@@ -3887,15 +3913,16 @@ async function buildUntrackedFile(repoPath: string, filePath: string): Promise<D
 }
 
 /** True when the index holds an unmerged entry for this path. */
-async function hasUnmergedEntry(cwd: string, filePath: string): Promise<boolean> {
-  const { stdout } = await gitRead(cwd, [
-    '--literal-pathspecs',
-    'ls-files',
-    '-u',
-    '-z',
-    '--',
-    filePath,
-  ]);
+async function hasUnmergedEntry(
+  cwd: string,
+  filePath: string,
+  options: GitOptions = {},
+): Promise<boolean> {
+  const { stdout } = await gitRead(
+    cwd,
+    ['--literal-pathspecs', 'ls-files', '-u', '-z', '--', filePath],
+    options,
+  );
   return stdout.length > 0;
 }
 
@@ -3959,24 +3986,20 @@ async function editableSide(
   filePath: string,
   mode: DiffEditMode,
   baseRef: string | null,
+  options: GitOptions = {},
 ): Promise<boolean> {
   const range = mode === 'base' ? [baseRef ?? 'HEAD'] : [];
-  const { stdout } = await gitRead(cwd, [
-    'diff',
-    '--no-color',
-    '-M',
-    '--numstat',
-    '-z',
-    ...range,
-    '--',
-    filePath,
-  ]);
+  const { stdout } = await gitRead(
+    cwd,
+    ['diff', '--no-color', '-M', '--numstat', '-z', ...range, '--', filePath],
+    options,
+  );
   const stat = parseNumstat(stdout).get(filePath);
   if (stat) {
     // Binary files report dashes instead of counters and have no text side.
     if (stat.additions === null || stat.deletions === null) return false;
     return (await lstat(path.join(cwd, filePath)).catch(() => null)) !== null;
   }
-  const untracked = await listUntrackedFiles(cwd, filePath);
+  const untracked = await listUntrackedFiles(cwd, filePath, options);
   return untracked.includes(filePath) && (await isDiffableFile(cwd, filePath));
 }

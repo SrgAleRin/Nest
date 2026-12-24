@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { NestError } from '../errors.js';
+import { log, loggingVerbose } from '../logging.js';
+import { recordGitQueueWait } from '../runtime-profile.js';
 import { recordStartupSpawn } from '../startup-profile.js';
 
 const execFileAsync = promisify(execFile);
@@ -15,7 +17,16 @@ export const DEFAULT_BACKGROUND_GIT_CONCURRENCY = 3;
 /** How many git commands of any priority may run at once. */
 export const DEFAULT_TOTAL_GIT_CONCURRENCY = 6;
 
-export type GitPriority = 'foreground' | 'background';
+/** Slots background work may never take; one stays free for a user action. */
+export const DEFAULT_BACKGROUND_RESERVE = 1;
+
+/**
+ * - `foreground`: a mutating command the user started.
+ * - `interactive`: a read of what the user is looking at; it jumps ahead of
+ *   background polls and may use any free slot.
+ * - `background`: a read-only poll; it is capped and never takes the reserved slot.
+ */
+export type GitPriority = 'foreground' | 'interactive' | 'background';
 
 export interface GitConcurrencyLimiter {
   run<T>(priority: GitPriority, task: () => Promise<T>): Promise<T>;
@@ -34,6 +45,8 @@ interface QueuedGitTask {
 export function createGitConcurrencyLimiter(limits?: {
   background?: number;
   total?: number;
+  /** Slots background work may never take; defaults to {@link DEFAULT_BACKGROUND_RESERVE}. */
+  reserve?: number;
 }): GitConcurrencyLimiter {
   const backgroundLimit = Math.max(
     1,
@@ -43,7 +56,12 @@ export function createGitConcurrencyLimiter(limits?: {
     backgroundLimit,
     Math.floor(limits?.total ?? DEFAULT_TOTAL_GIT_CONCURRENCY),
   );
+  const reserve = Math.max(
+    0,
+    Math.min(totalLimit - 1, Math.floor(limits?.reserve ?? DEFAULT_BACKGROUND_RESERVE)),
+  );
   const foregroundQueue: QueuedGitTask[] = [];
+  const interactiveQueue: QueuedGitTask[] = [];
   const backgroundQueue: QueuedGitTask[] = [];
   let active = 0;
 
@@ -54,7 +72,17 @@ export function createGitConcurrencyLimiter(limits?: {
       active += 1;
       next.start();
     }
-    while (active < backgroundLimit && backgroundQueue.length > 0) {
+    while (active < totalLimit && interactiveQueue.length > 0) {
+      const next = interactiveQueue.shift();
+      if (next === undefined) break;
+      active += 1;
+      next.start();
+    }
+    while (
+      active < backgroundLimit &&
+      active < totalLimit - reserve &&
+      backgroundQueue.length > 0
+    ) {
       const next = backgroundQueue.shift();
       if (next === undefined) break;
       active += 1;
@@ -88,7 +116,12 @@ export function createGitConcurrencyLimiter(limits?: {
           },
         );
       };
-      const queue = priority === 'foreground' ? foregroundQueue : backgroundQueue;
+      const queue =
+        priority === 'foreground'
+          ? foregroundQueue
+          : priority === 'interactive'
+            ? interactiveQueue
+            : backgroundQueue;
       queue.push({ start });
       pump();
     });
@@ -96,14 +129,18 @@ export function createGitConcurrencyLimiter(limits?: {
   return {
     run,
     activeCount: () => active,
-    pendingCount: () => foregroundQueue.length + backgroundQueue.length,
+    pendingCount: () => foregroundQueue.length + interactiveQueue.length + backgroundQueue.length,
   };
 }
 
 let gitLimiter = createGitConcurrencyLimiter();
 
 /** Replaces the module limiter. Calling with `undefined` restores defaults. */
-export function setGitConcurrencyLimits(limits?: { background?: number; total?: number }): void {
+export function setGitConcurrencyLimits(limits?: {
+  background?: number;
+  total?: number;
+  reserve?: number;
+}): void {
   gitLimiter = createGitConcurrencyLimiter(limits);
 }
 
@@ -193,8 +230,13 @@ export async function git(
   const fullArgs = options.noOptionalLocks ? ['--no-optional-locks', ...args] : args;
   const priority: GitPriority =
     options.priority ?? (options.noOptionalLocks ? 'background' : 'foreground');
+  const verbose = loggingVerbose();
+  const queuedAt = performance.now();
   return gitLimiter.run(priority, async () => {
+    const queuedMs = performance.now() - queuedAt;
+    recordGitQueueWait(queuedMs);
     const endProfile = recordStartupSpawn('git', args[0] ?? 'git');
+    const startedAt = performance.now();
     try {
       const process = execFileAsync('git', fullArgs, {
         cwd,
@@ -210,8 +252,22 @@ export async function git(
         process.child.stdin.end(options.input);
       }
       const { stdout, stderr } = await process;
+      if (verbose) {
+        log(
+          'info',
+          'git',
+          `ok ms=${Math.round(performance.now() - startedAt)} queued=${Math.round(queuedMs)} priority=${priority} cmd=${fullArgs.join(' ')}`,
+        );
+      }
       return { stdout, stderr };
     } catch (error) {
+      if (verbose) {
+        log(
+          'warn',
+          'git',
+          `failed ms=${Math.round(performance.now() - startedAt)} queued=${Math.round(queuedMs)} priority=${priority} cmd=${fullArgs.join(' ')}`,
+        );
+      }
       throw toGitError(fullArgs, error, options.timeout);
     } finally {
       endProfile();
@@ -249,8 +305,13 @@ export async function gitBuffer(
   const fullArgs = options.noOptionalLocks ? ['--no-optional-locks', ...args] : args;
   const priority: GitPriority =
     options.priority ?? (options.noOptionalLocks ? 'background' : 'foreground');
+  const verbose = loggingVerbose();
+  const queuedAt = performance.now();
   return gitLimiter.run(priority, async () => {
+    const queuedMs = performance.now() - queuedAt;
+    recordGitQueueWait(queuedMs);
     const endProfile = recordStartupSpawn('git', args[0] ?? 'git');
+    const startedAt = performance.now();
     try {
       const process = execFileAsync('git', fullArgs, {
         cwd,
@@ -265,8 +326,22 @@ export async function gitBuffer(
         process.child.stdin.end(options.input);
       }
       const result = (await process) as unknown as { stdout: Buffer };
+      if (verbose) {
+        log(
+          'info',
+          'git',
+          `ok ms=${Math.round(performance.now() - startedAt)} queued=${Math.round(queuedMs)} priority=${priority} cmd=${fullArgs.join(' ')}`,
+        );
+      }
       return result.stdout;
     } catch (error) {
+      if (verbose) {
+        log(
+          'warn',
+          'git',
+          `failed ms=${Math.round(performance.now() - startedAt)} queued=${Math.round(queuedMs)} priority=${priority} cmd=${fullArgs.join(' ')}`,
+        );
+      }
       throw toGitError(fullArgs, error, options.timeout);
     } finally {
       endProfile();

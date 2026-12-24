@@ -42,7 +42,9 @@ import type { GitSelection, GitSide } from '../state/gitSnapshot';
 import type { CompareDiffTarget, FilePreviewTarget, HistoryDiffTarget } from '../state/centerTabs';
 import { readDiffShowWhitespace, writeDiffShowWhitespace } from '../diffWhitespace';
 import { readDiffWordWrap, writeDiffWordWrap } from '../diffWordWrap';
+import { planDiffReload } from '../diffReload';
 import {
+  diffRequestKey,
   diffSideCounts,
   initialMode,
   isCurrentDiffAnswer,
@@ -381,7 +383,9 @@ function WorkingDiffPanel({
   loadedRef.current = loaded;
   const [highlights, setHighlights] = useState<Map<DiffHunk, HunkHighlight>>(new Map());
 
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<boolean>(
+    () => request !== null && readInitialWorking(request, refreshKey) === null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [discard, setDiscard] = useState<{
@@ -434,6 +438,17 @@ function WorkingDiffPanel({
   const [expandedLargeFiles, setExpandedLargeFiles] = useState<Set<string>>(() => new Set());
   /** Only the newest request may write state; mode or file switches race with reloads. */
   const requestSeq = useRef(0);
+  /** The load in flight: the view it reads, its sequence number and the refresh it started at. */
+  const inFlight = useRef<{ key: string; seq: number; version: number } | null>(null);
+  /** The newest refresh a tick asked for while a load was running; one reload follows. */
+  const queuedVersion = useRef<number | null>(null);
+
+  /** Drops the load in flight: its answer belongs to a view that is no longer wanted. */
+  function cancelInFlight(): void {
+    requestSeq.current += 1;
+    inFlight.current = null;
+    queuedVersion.current = null;
+  }
   /** Hands out composer ids; a new draft note is a new session. */
   const composerSeq = useRef(0);
   /** The request the view wants right now; an answer for anything else is dropped. */
@@ -487,7 +502,7 @@ function WorkingDiffPanel({
     const cached = diffCache.getWorking(request.taskId, request.mode, request.path, refreshKey);
     if (cached !== null) {
       // The cache answers this view: drop any in-flight fetch for the old one.
-      requestSeq.current += 1;
+      cancelInFlight();
       setDiff(cached.diff);
       setLoaded({ request, version: refreshKey });
       setComments(cached.comments);
@@ -581,6 +596,9 @@ function WorkingDiffPanel({
   const load = useCallback(
     async (wanted: DiffRequest, version: number, options?: { force?: boolean }) => {
       const seq = (requestSeq.current += 1);
+      const key = diffRequestKey(wanted);
+      inFlight.current = { key, seq, version };
+      queuedVersion.current = null;
       const epoch = commentsEpoch.current;
       // A manual Refresh must not trust the cache: the index or a ref may have
       // moved behind the panel's back, so both the diff and the editor re-read.
@@ -662,7 +680,24 @@ function WorkingDiffPanel({
         if (seq !== requestSeq.current) return;
         setError(errorMessage(loadError));
       } finally {
-        if (seq === requestSeq.current) setLoading(false);
+        // A newer load owns the queue; this one must not touch it.
+        if (seq === requestSeq.current) {
+          inFlight.current = null;
+          setLoading(false);
+          // A tick that arrived while this load ran: one reload of the view that
+          // is wanted now, never a restart of the read that was already running.
+          const current = wantedRequest.current;
+          const pending = queuedVersion.current;
+          queuedVersion.current = null;
+          if (
+            pending !== null &&
+            pending !== version &&
+            current !== null &&
+            diffRequestKey(current) === key
+          ) {
+            void load(current, pending);
+          }
+        }
       }
     },
     [client],
@@ -673,7 +708,7 @@ function WorkingDiffPanel({
     if (!request) {
       // Nothing is wanted any more: a late answer from the closed task must
       // not be drawn either.
-      requestSeq.current += 1;
+      cancelInFlight();
       setDiff(null);
       setLoaded(null);
       setComments([]);
@@ -681,23 +716,35 @@ function WorkingDiffPanel({
       setLoading(false);
       return;
     }
-    if (loadedRef.current?.request === request && loadedRef.current.version === refreshKey) {
+    const plan = planDiffReload({
+      request,
+      version: refreshKey,
+      loaded: loadedRef.current,
+      inFlightKey: inFlight.current?.key ?? null,
+    });
+    if (plan === 'loaded') {
       // The render-phase cache hit already drew this exact view: cancel any
       // older in-flight fetch and do nothing else, keeping zero IPC and zero
       // redundant state writes.
-      requestSeq.current += 1;
+      cancelInFlight();
       return;
     }
     const cached = diffCache.getWorking(request.taskId, request.mode, request.path, refreshKey);
     if (cached !== null) {
       // The cache holds exactly this view at this refresh: drop any request
       // still in flight and draw the cached diff and notes immediately.
-      requestSeq.current += 1;
+      cancelInFlight();
       setDiff(cached.diff);
       setLoaded({ request, version: refreshKey });
       setComments(cached.comments);
       setError(null);
       setLoading(false);
+      return;
+    }
+    if (plan === 'follow-up') {
+      // The same view is still being read: that read keeps its answer and one
+      // reload follows it, so a watcher burst cannot starve the panel.
+      queuedVersion.current = refreshKey;
       return;
     }
     void load(request, refreshKey);
@@ -1966,7 +2013,7 @@ function WorkingDiffPanel({
     return <EmptyState title="No workspace selected">Select a task to review its diff.</EmptyState>;
   }
 
-  if (phase === 'error') {
+  if (phase === 'error' || (phase === 'idle' && diff === null)) {
     return (
       <div className="diff-panel" ref={panelRef}>
         <DiffHead
@@ -1987,7 +2034,7 @@ function WorkingDiffPanel({
           title="Diff unavailable"
           onRetry={() => request && void load(request, refreshKey, { force: true })}
         >
-          {error}
+          {error ?? 'The diff could not be loaded.'}
         </ErrorState>
       </div>
     );

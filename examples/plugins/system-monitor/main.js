@@ -87,7 +87,7 @@ var PROCESS_COLUMNS = [
 var SORTS = {
   cpu: { label: 'CPU', column: 'cpu' },
   memory: { label: 'Memory', column: 'ram' },
-  disk: { label: 'Disk', column: 'read' },
+  disk: { label: 'I/O', column: 'read' },
 };
 
 var state = {
@@ -675,13 +675,13 @@ function diskIoNodes() {
   var nodes = [
     {
       type: 'indicator',
-      label: 'Disk read',
+      label: 'I/O read',
       value: rate(disk.readBytesPerSec),
       tone: 'accent',
     },
     {
       type: 'indicator',
-      label: 'Disk write',
+      label: 'I/O write',
       value: rate(disk.writeBytesPerSec),
       tone: 'accent',
     },
@@ -689,7 +689,7 @@ function diskIoNodes() {
   if (state.diskReadHistory.length > 1) {
     nodes.push({
       type: 'sparkline',
-      label: 'Disk read history',
+      label: 'I/O read history',
       value: rate(peak(state.diskReadHistory) * 1024 * 1024) + ' peak',
       values: state.diskReadHistory,
       min: 0,
@@ -1514,7 +1514,7 @@ function tooltip(metrics) {
     'CPU ' + one(metrics.cpu && metrics.cpu.usagePercent) + '%',
     'RAM ' + bytes(memory.usedBytes, true) + ' / ' + bytes(memory.totalBytes, true),
   ];
-  if (io) parts.push('Disk read ' + rate(io.readBytesPerSec));
+  if (io) parts.push('I/O read ' + rate(io.readBytesPerSec));
   if (disk) parts.push('Disk ' + bytes(disk.freeBytes, true) + ' free');
   parts.push('Nest ' + bytes(app.totalWorkingSetBytes, true));
   parts.push('Click to open Resources panel');

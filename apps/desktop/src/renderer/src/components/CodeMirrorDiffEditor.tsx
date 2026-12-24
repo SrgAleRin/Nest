@@ -17,6 +17,7 @@ import { getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView } from '@
 import type { CommentView, DiffEditMode, NestClient } from '@nest/shared';
 import { Button } from '@nest/ui';
 import { diffDrafts, diffDraftIsCurrent } from '../state/diffDrafts';
+import { createCoalescedRead } from '../state/coalescedRead';
 import {
   buildChunkOverviewMarks,
   chunkNavigationState,
@@ -374,6 +375,11 @@ export function CodeMirrorDiffEditor({
   const scrolledKeyRef = useRef<string | null>(externalKey);
 
   const saveRef = useRef<(overwrite: boolean) => Promise<void>>(async () => {});
+  /** The file read: one at a time, and a watcher tick never discards a running one. */
+  const reads = useMemo(() => createCoalescedRead(), []);
+  /** The newest git version; a read is recorded at the version it runs for. */
+  const versionRef = useRef(refreshKey);
+  versionRef.current = refreshKey;
   const chunksListenerRef = useRef(onChunksChange);
   /**
    * The last snapshot handed to the panel: an update that would publish the
@@ -586,47 +592,46 @@ export function CodeMirrorDiffEditor({
    * refreshes the baseline or raises the conflict banner. An entry already
    * loaded at the current version is up to date, so coming back to a file that
    * git has not touched costs no IPC at all.
+   *
+   * A tick that arrives while a read is running does not discard that read: it
+   * queues one more read behind it, so a watcher burst cannot leave the editor
+   * waiting for a file that is never delivered.
    */
   useEffect(() => {
     // The caller already read both sides: there is nothing to read or draft.
     if (external) return;
-    let active = true;
-    const current = diffDrafts.getEntry(taskId, path, mode);
-    // The entry is already the worktree at this version: switching back to a
-    // file git has not touched costs no IPC and no render.
-    if (diffDraftIsCurrent(current, refreshKey)) return;
-    if (current.fileHash === null) {
-      diffDrafts.beginLoad(taskId, path, mode);
-    }
-    void client
-      .invoke('git.readDiffEdit', { taskId, path, mode, ...(oldPath ? { oldPath } : {}) })
-      .then(
-        (snapshot) => {
-          if (active) diffDrafts.applyLoaded(taskId, path, mode, snapshot, refreshKey);
-        },
-        (error: unknown) => {
-          if (!active) return;
-          const message = errorMessage(error);
-          const failed = diffDrafts.getEntry(taskId, path, mode);
-          // A file that was editable a commit ago can become binary, too large
-          // or unavailable: that fallback matters even when a hash is known.
-          if (failed.fileHash === null || (failed.stale && !failed.dirty)) {
-            const code = errorCode(error);
-            if (UNSUPPORTED_CODES.has(code)) {
-              const handler = unsupportedRef.current;
-              if (handler !== undefined) {
-                handler(code, message);
-                return;
+    if (diffDraftIsCurrent(diffDrafts.getEntry(taskId, path, mode), refreshKey)) return;
+    // The handler of this render: a late answer for another file must not report
+    // itself through the handler of the file that is open now.
+    const unsupported = unsupportedRef.current;
+    reads.request(`${taskId}\u0000${mode}\u0000${path}`, () => {
+      const current = diffDrafts.getEntry(taskId, path, mode);
+      const version = versionRef.current;
+      if (diffDraftIsCurrent(current, version)) return Promise.resolve();
+      if (current.fileHash === null) diffDrafts.beginLoad(taskId, path, mode);
+      return client
+        .invoke('git.readDiffEdit', { taskId, path, mode, ...(oldPath ? { oldPath } : {}) })
+        .then(
+          (snapshot) => diffDrafts.applyLoaded(taskId, path, mode, snapshot, version),
+          (error: unknown) => {
+            const message = errorMessage(error);
+            const failed = diffDrafts.getEntry(taskId, path, mode);
+            // A file that was editable a commit ago can become binary, too large
+            // or unavailable: that fallback matters even when a hash is known.
+            if (failed.fileHash === null || (failed.stale && !failed.dirty)) {
+              const code = errorCode(error);
+              if (UNSUPPORTED_CODES.has(code)) {
+                if (unsupported !== undefined) {
+                  unsupported(code, message);
+                  return;
+                }
               }
             }
-          }
-          diffDrafts.applyLoadError(taskId, path, mode, message);
-        },
-      );
-    return () => {
-      active = false;
-    };
-  }, [client, external, taskId, path, oldPath, mode, refreshKey]);
+            diffDrafts.applyLoadError(taskId, path, mode, message);
+          },
+        );
+    });
+  }, [client, external, taskId, path, oldPath, mode, refreshKey, reads]);
 
   // The view itself: created once the file is known, destroyed with the editor
   // or when another file, task or mode takes its place.

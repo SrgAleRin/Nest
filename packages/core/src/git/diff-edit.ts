@@ -7,7 +7,7 @@ import { NestError } from '../errors.js';
 import { resolveInsideWorkspace } from '../paths.js';
 import { dominantEol, encodePreservingMixedEol, encodeRawLines, splitRawLines } from './eol.js';
 import type { RawLine } from './eol.js';
-import { gitReadBuffer } from './exec.js';
+import { gitReadBuffer, type GitOptions } from './exec.js';
 import { assertRef } from './refs.js';
 
 export { encodePreservingMixedEol, splitRawLines } from './eol.js';
@@ -117,6 +117,7 @@ export async function readOriginalDiffEditText(
   filePath: string,
   spec: { kind: 'index' } | { kind: 'ref'; ref: string },
   oldPath?: string | null,
+  options: GitOptions = {},
 ): Promise<string> {
   const revision = spec.kind === 'index' ? ':0' : assertRef(spec.ref, 'diff edit base ref');
   // A rename keeps its baseline at the source path; the index may still hold
@@ -131,7 +132,7 @@ export async function readOriginalDiffEditText(
     const relative = candidate.replace(/\\/g, '/');
     // The boundary check runs before git names the path in a revision.
     await resolveInsideWorkspace(cwd, relative);
-    const bytes = await showBlob(cwd, `${revision}:${relative}`);
+    const bytes = await showBlob(cwd, `${revision}:${relative}`, options);
     if (bytes === null) continue;
     return decodeBaselineText(bytes);
   }
@@ -146,9 +147,13 @@ export async function readOriginalDiffEditText(
  * only failure that means "nothing to show". A missing git binary or workspace
  * keeps its own code and still reaches the caller.
  */
-export async function showBlob(cwd: string, spec: string): Promise<Buffer | null> {
+export async function showBlob(
+  cwd: string,
+  spec: string,
+  options: GitOptions = {},
+): Promise<Buffer | null> {
   try {
-    return await gitReadBuffer(cwd, ['show', spec]);
+    return await gitReadBuffer(cwd, ['show', spec], options);
   } catch (error) {
     if (error instanceof NestError && error.code === 'git_failed') return null;
     throw error;

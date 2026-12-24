@@ -10,10 +10,12 @@ import type { Task } from '@nest/shared';
 const mocks = vi.hoisted(() => ({
   subscribe: vi.fn(),
   gitDir: vi.fn(),
+  listIgnoredDirectories: vi.fn(),
 }));
 
 vi.mock('@parcel/watcher', () => ({ subscribe: mocks.subscribe }));
 vi.mock('@nest/core', () => ({ gitDir: mocks.gitDir }));
+vi.mock('./ignoredPaths', () => ({ listIgnoredDirectories: mocks.listIgnoredDirectories }));
 
 // `vi.useFakeTimers` replaces `setTimeout` too; a real I/O turn still needs
 // the original timer when the watcher stats the filesystem under load.
@@ -27,6 +29,13 @@ async function waitForReal(predicate: () => boolean): Promise<void> {
 
 const REPO_PATH = 'C:/repo';
 const GIT_DIR = 'C:/repo/.git';
+
+// The ignored-directory listing shells out to git; every test that does not care
+// about it gets an empty answer, so the static globs alone decide the watch.
+beforeEach(() => {
+  mocks.listIgnoredDirectories.mockReset();
+  mocks.listIgnoredDirectories.mockResolvedValue([]);
+});
 
 interface WatchEvent {
   path: string;
@@ -708,6 +717,72 @@ describe('WorkspaceWatcher debounce', () => {
     await watcher.close();
     await vi.advanceTimersByTimeAsync(1000);
     expect(emit).not.toHaveBeenCalled();
+  });
+});
+
+describe('WorkspaceWatcher ignored directories', () => {
+  const registrations: WatchRegistration[] = [];
+
+  function registrationFor(dir: string): WatchRegistration {
+    const found = registrations.find((entry) => entry.dir === dir);
+    if (!found) throw new Error(`no watcher registered for ${dir}`);
+    return found;
+  }
+
+  beforeEach(() => {
+    registrations.length = 0;
+    mocks.subscribe.mockReset();
+    mocks.gitDir.mockReset();
+    mocks.subscribe.mockImplementation(
+      async (dir: string, callback: WatchCallback, options: { ignore: string[] }) => {
+        registrations.push({ dir, callback, ignore: options.ignore });
+        return { unsubscribe: async () => {} };
+      },
+    );
+    mocks.gitDir.mockImplementation(async () => GIT_DIR);
+  });
+
+  it('adds the ignored directories of the workspace to its watch', async () => {
+    const bin = path.resolve(REPO_PATH, 'bin');
+    const obj = path.resolve(REPO_PATH, 'obj');
+    mocks.listIgnoredDirectories.mockResolvedValue([bin, obj]);
+    const watcher = new WorkspaceWatcher(() => {});
+
+    await watcher.sync([makeCheckout()]);
+
+    expect(registrationFor(REPO_PATH).ignore).toEqual(
+      expect.arrayContaining(['**/node_modules/**', bin, obj]),
+    );
+    const gitIgnore = registrationFor(GIT_DIR).ignore;
+    expect(gitIgnore).toEqual(expect.arrayContaining(['**/objects/**']));
+    expect(gitIgnore).not.toContain(bin);
+
+    await watcher.close();
+  });
+
+  it('lists the ignored directories of a workspace once', async () => {
+    const watcher = new WorkspaceWatcher(() => {});
+
+    await watcher.sync([makeCheckout()]);
+    await watcher.sync([makeCheckout()]);
+
+    expect(mocks.listIgnoredDirectories).toHaveBeenCalledTimes(1);
+    expect(mocks.listIgnoredDirectories).toHaveBeenCalledWith(REPO_PATH);
+
+    await watcher.close();
+  });
+
+  it('keeps the static ignore list when the listing fails', async () => {
+    mocks.listIgnoredDirectories.mockRejectedValue(new Error('git failed'));
+    const watcher = new WorkspaceWatcher(() => {});
+
+    await watcher.sync([makeCheckout()]);
+
+    const ignore = registrationFor(REPO_PATH).ignore;
+    expect(ignore).toEqual(expect.arrayContaining(['**/node_modules/**', '**/.git/**']));
+    expect(ignore).toHaveLength(9);
+
+    await watcher.close();
   });
 });
 

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   SYSTEM_PROCESS_MAX_ROWS,
   SystemProcessSampler,
+  type SystemProcessQuery,
   type SystemProcessRawRow,
 } from './systemProcesses.js';
 
@@ -192,5 +193,98 @@ describe('SystemProcessSampler', () => {
     });
     const sample = await sampler.sample();
     expect(sample?.processes).toHaveLength(SYSTEM_PROCESS_MAX_ROWS);
+  });
+
+  it('divides by the interval the helper reports, not by the time the query took', async () => {
+    const times = [START, START + 5000];
+    let index = 0;
+    const now = () => times[Math.min(index++, times.length - 1)] ?? START;
+    const query = vi
+      .fn<SystemProcessQuery>()
+      .mockResolvedValueOnce({ at: START, rows: [row(10, 'a.exe', { ReadTransferCount: 0 })] })
+      .mockResolvedValueOnce({
+        at: START + 1000,
+        rows: [row(10, 'a.exe', { ReadTransferCount: 2_000_000 })],
+      });
+    const sampler = new SystemProcessSampler({
+      now,
+      platform: () => 'win32',
+      logicalCores: () => 4,
+      query,
+    });
+
+    await sampler.sample();
+    const sample = await sampler.sample();
+
+    expect(sample?.processes[0]?.diskReadBytesPerSec).toBe(2_000_000);
+    expect(sample?.diskReadBytesPerSec).toBe(2_000_000);
+  });
+
+  it('estimates the middle of a query that reports no moment', async () => {
+    let clock = START;
+    let reads = 0;
+    const query: SystemProcessQuery = async () => {
+      clock += 900;
+      reads += 1;
+      return [row(10, 'a.exe', { ReadTransferCount: reads === 1 ? 0 : 1_000_000 })];
+    };
+    const sampler = new SystemProcessSampler({
+      now: () => clock,
+      platform: () => 'win32',
+      logicalCores: () => 4,
+      query,
+    });
+
+    const first = await sampler.sample();
+    clock += 100;
+    const second = await sampler.sample();
+
+    expect(first?.diskReadBytesPerSec).toBe(0);
+    expect(second?.diskReadBytesPerSec).toBe(1_000_000);
+  });
+
+  it('reports no rate for readings closer than the minimum interval and keeps the baseline', async () => {
+    let clock = START;
+    let reads = 0;
+    const query: SystemProcessQuery = async () => {
+      const transfer = [0, 1_000_000, 3_000_000][reads] ?? 0;
+      reads += 1;
+      return [row(10, 'a.exe', { ReadTransferCount: transfer })];
+    };
+    const sampler = new SystemProcessSampler({
+      now: () => clock,
+      platform: () => 'win32',
+      logicalCores: () => 4,
+      query,
+    });
+
+    await sampler.sample();
+    clock = START + 100;
+    const close = await sampler.sample();
+    clock = START + 1000;
+    const later = await sampler.sample();
+
+    expect(close?.processes[0]).toMatchObject({
+      cpuPercent: 0,
+      diskReadBytesPerSec: 0,
+      diskWriteBytesPerSec: 0,
+    });
+    expect(close?.diskReadBytesPerSec).toBe(0);
+    expect(close?.diskWriteBytesPerSec).toBe(0);
+    expect(later?.diskReadBytesPerSec).toBe(3_000_000);
+  });
+
+  it('reads the rows of a helper envelope', async () => {
+    const sampler = new SystemProcessSampler({
+      now: () => START,
+      platform: () => 'win32',
+      logicalCores: () => 4,
+      query: async () => ({ at: START, rows: [row(10, 'a.exe'), row(11, 'b.exe')] }),
+    });
+
+    const sample = await sampler.sample();
+
+    expect(sample?.processes).toHaveLength(2);
+    expect(sample?.sampledAt).toBe(new Date(START).toISOString());
   });
 });

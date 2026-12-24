@@ -18,6 +18,9 @@ background list, the machine table) is closed until you open it.
 - **Machine** (open) — overall CPU load and memory use as
   meters, their 30-sample history sparklines, disk free vs. total, disk **read**
   and **write** throughput in bytes per second and a read history sparkline.
+  The I/O rates are the process I/O counters of Windows: they include reads
+  served from the file cache, so they can exceed the physical disk throughput
+  that Task Manager graphs.
   The CPU model, logical core count and machine uptime sit in the panel header.
 - **Nest app** (open) — the app's total working set, process count and combined
   CPU in the section header; the **Electron processes** child section
@@ -35,7 +38,7 @@ background list, the machine table) is closed until you open it.
 - **Nest background** (collapsed by default) — the descendants of Nest that
   belong to no session (git, helpers, conhost), as one table and a totals line.
 - **Machine processes** (collapsed by default) — every process on the machine,
-  sorted the way Task Manager sorts them. The `CPU`, `Memory` and `Disk` buttons
+  sorted the way Task Manager sorts them. The `CPU`, `Memory` and `I/O` buttons
   switch the sort and apply to the groups and the rows alike: CPU first, memory
   as the secondary key, so a column of zeros still has a stable order. Columns
   are `Name`, `PID`, `CPU`, `RAM`, `Read` and `Write`; the table keeps the top
