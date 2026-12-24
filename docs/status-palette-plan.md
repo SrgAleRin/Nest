@@ -1,6 +1,6 @@
 > Internal document. Russian is fine here; see [docs/language-policy.md](language-policy.md).
 
-Статус: варианты записаны, выбран вариант B; реализация в работе.
+Статус: варианты записаны, выбран вариант B; реализация выполнена (задачи 1–4).
 
 # Палитра статусов и git-меток: анализ и переработка вывода цветов
 
@@ -55,16 +55,16 @@
 
 ## Семейства и слоты
 
-| Семейство | Слоты                                  | Смысл                          |
-| --------- | -------------------------------------- | ------------------------------ |
-| `info`    | `gitUntracked`, `gitBehind`            | информационные git-метки       |
-| `active`  | `running`                              | активная сессия                |
-| `ok`      | `ready`, `gitAdded`                    | готово / добавлено             |
-| `warn`    | `waiting`, `gitModified`               | ожидание / изменено            |
-| `error`   | `failed`, `gitDeleted`                 | ошибка / удалено               |
-| `critical`| `gitConflict`                          | конфликт                       |
-| `neutral` | `idle`                                 | простой                        |
-| `renamed` | `gitRenamed`                           | переименовано                  |
+| Семейство  | Слоты                       | Смысл                    |
+| ---------- | --------------------------- | ------------------------ |
+| `info`     | `gitUntracked`, `gitBehind` | информационные git-метки |
+| `active`   | `running`                   | активная сессия          |
+| `ok`       | `ready`, `gitAdded`         | готово / добавлено       |
+| `warn`     | `waiting`, `gitModified`    | ожидание / изменено      |
+| `error`    | `failed`, `gitDeleted`      | ошибка / удалено         |
+| `critical` | `gitConflict`               | конфликт                 |
+| `neutral`  | `idle`                      | простой                  |
+| `renamed`  | `gitRenamed`                | переименовано            |
 
 В семействе из двух слотов первый — основной (primary), второй — вторичный: светлота отличается на
 ±0.09 (в сторону от фона), хрома × 0.85.
@@ -91,13 +91,13 @@
 Якоря по пресетам:
 
 - `classic`: `{ error: 27, critical: 350, warn: 75, ok: 145, neutral: 195, info: 235, active: 275,
-  renamed: 305 }`; хрома всех семейств `0.15`.
+renamed: 305 }`; хрома всех семейств `0.15`.
 - `accent`: те же семантические якоря, кроме `info = hue(accent)`; хрома всех семейств —
   `clamp(c(accent), 0.11, 0.17)`.
 - `theme`: якоря из токенов темы `ok←--green, warn←--amber, error←--red, neutral←--teal,
-  renamed←--purple, info←--blue` (значение токена, если это `#rrggbb`, иначе `BASE_SCHEME_PALETTE`);
+renamed←--purple, info←--blue` (значение токена, если это `#rrggbb`, иначе `BASE_SCHEME_PALETTE`);
   `critical = anchor(error) - 37°`; `active = anchor(info) + 40°`; хрома — `clamp(c(токена), 0.11,
-  0.17)`, у `critical`/`active` — хрома `error`/`info`.
+0.17)`, у `critical`/`active` — хрома `error`/`info`.
 
 Тон акцента берётся из эффективного акцента, если это `#rrggbb`, иначе из `BASE_SCHEME_PALETTE[base]`
 `--blue` (как раньше в `derivableAccent`).
