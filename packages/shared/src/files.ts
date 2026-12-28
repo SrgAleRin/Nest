@@ -1,6 +1,9 @@
 import { z } from 'zod';
 
-export const MAX_FILE_PREVIEW_LINES = 5000;
+/**
+ * The preview is bounded by bytes, not by lines: the read stops at 512 KB, and
+ * the panel virtualizes rows, so a 10k-line file is shown whole.
+ */
 export const MAX_DIFF_EDIT_BYTES = 512 * 1024;
 
 /** How many leading bytes every surface sniffs before it names an encoding. */

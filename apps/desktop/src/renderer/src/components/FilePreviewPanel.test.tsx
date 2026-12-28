@@ -83,20 +83,15 @@ describe('previewFileLines', () => {
 
   it('normalizes CRLF and treats an empty file as no lines', () => {
     expect(previewFileLines(content('a\r\nb\r\n')).lines).toEqual(['a', 'b']);
-    expect(previewFileLines(content(''))).toEqual({ lines: [], truncated: false });
+    expect(previewFileLines(content(''))).toEqual({ lines: [] });
   });
 
   it('returns no lines for a binary file', () => {
-    expect(previewFileLines(content('\u0000\u0001', { binary: true }))).toEqual({
-      lines: [],
-      truncated: false,
-    });
+    expect(previewFileLines(content('\u0000\u0001', { binary: true }))).toEqual({ lines: [] });
   });
 
-  it('caps the preview and flags the truncation', () => {
-    const { lines, truncated } = previewFileLines(content(numberedLines(5001)));
-    expect(lines).toHaveLength(5000);
-    expect(truncated).toBe(true);
+  it('keeps every line of a long file', () => {
+    expect(previewFileLines(content(numberedLines(12000))).lines).toHaveLength(12000);
   });
 });
 
@@ -302,16 +297,16 @@ describe('FilePreview virtualization fallback', () => {
     expect(html).toContain('code-line-ask-range');
   });
 
-  it('shows the truncated footer from parsed lines', () => {
+  it('shows the byte-truncation footer from the read', () => {
     const html = renderToStaticMarkup(
       createElement(FilePreview, {
-        content: content('one\ntwo\n'),
+        content: content('one\ntwo\n', { truncated: true }),
         path: 'src/app.ts',
         blame: undefined,
-        parsedLines: { lines: ['one', 'two'], truncated: true },
       }),
     );
-    expect(html).toContain('Showing the first 5000 lines.');
+    expect(html).toContain('Preview truncated.');
+    expect(html).not.toContain('Showing the first');
   });
 
   it('still renders a small file directly with the per-line ask button', () => {

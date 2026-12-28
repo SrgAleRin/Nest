@@ -2,7 +2,6 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { MAX_FILE_PREVIEW_LINES } from '@nest/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createCore, type Core } from '../src/index.js';
 import { parseWorktreeListing } from '../src/services/files.js';
@@ -28,7 +27,8 @@ function git(args: string[], cwd: string): void {
   execFileSync('git', args, { cwd, stdio: 'ignore', windowsHide: true });
 }
 
-/** Above the old 5000 cap, so a capped listing cannot pass the count check. */
+/** Above the old 5000-line preview cap, so a capped blame cannot pass the count check. */
+const LONG_FILE_LINES = 5200;
 const BULK_FILES = 5100;
 const BULK_PER_DIR = 100;
 const COMMIT_AUTHOR = '--author=Nest <nest@example.com>';
@@ -68,11 +68,7 @@ beforeAll(async () => {
   writeFileSync(path.join(repoPath, 'large-blob.bin'), largeBinary);
   writeFileSync(path.join(repoPath, 'huge-blob.bin'), hugeBinary);
   writeFileSync(path.join(repoPath, 'blame file.txt'), 'first\nlast\n', 'utf8');
-  writeFileSync(
-    path.join(repoPath, 'many-lines.txt'),
-    'line\n'.repeat(MAX_FILE_PREVIEW_LINES + 1),
-    'utf8',
-  );
+  writeFileSync(path.join(repoPath, 'many-lines.txt'), 'line\n'.repeat(LONG_FILE_LINES), 'utf8');
   writeFileSync(path.join(repoPath, 'файл с пробелом.txt'), '# файл\n', 'utf8');
   git(['add', '.'], repoPath);
   git(['commit', '--author=Nest <nest@example.com>', '-m', 'init'], repoPath);
@@ -179,9 +175,9 @@ describe('workspace files', () => {
     ]);
   });
 
-  it('only returns blame for preview lines', async () => {
+  it('blames a long file to its last line, with no line cap', async () => {
     expect(await core!.files.blame(taskId, 'many-lines.txt')).toMatchObject([
-      { startLine: 1, lineCount: MAX_FILE_PREVIEW_LINES },
+      { startLine: 1, lineCount: LONG_FILE_LINES },
     ]);
   });
 

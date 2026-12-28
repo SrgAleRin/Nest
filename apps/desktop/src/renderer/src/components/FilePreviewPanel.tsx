@@ -9,11 +9,11 @@ import {
   useState,
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { FILE_ENCODING_LABELS, MAX_FILE_PREVIEW_LINES } from '@nest/shared';
+import { FILE_ENCODING_LABELS } from '@nest/shared';
 import type { FileBlameRange, FileContent, NestClient, Session } from '@nest/shared';
 import { ErrorState } from '@nest/ui';
 import type { ThemedToken } from 'shiki/core';
-import { highlightLines, tokenStyle } from '../highlight';
+import { highlightLinesProgressively, tokenStyle } from '../highlight';
 import type { Notify } from '../hooks/useAppBootstrap';
 import {
   formatMatchCounter,
@@ -46,16 +46,16 @@ export function clampPreviewLine(
  * The lines a preview draws: the text of the file, split the way the editor
  * splits it. Exported because the `Ask Agent` excerpt must quote exactly what
  * the user selected, and a second split of the same text could drift.
+ *
+ * There is no line cap: the read already stops at its byte budget, and the rows
+ * are virtualized, so a 10k-line file is shown whole.
  */
-export function previewFileLines(content: FileContent): { lines: string[]; truncated: boolean } {
-  if (content.binary) return { lines: [], truncated: false };
+export function previewFileLines(content: FileContent): { lines: string[] } {
+  if (content.binary) return { lines: [] };
   const text = content.text.replace(/\r\n/g, '\n');
-  const all =
+  const lines =
     text === '' ? [] : text.endsWith('\n') ? text.slice(0, -1).split('\n') : text.split('\n');
-  return {
-    lines: all.slice(0, MAX_FILE_PREVIEW_LINES),
-    truncated: all.length > MAX_FILE_PREVIEW_LINES,
-  };
+  return { lines };
 }
 
 /** A prompt never carries more than this many lines of a file. */
@@ -77,8 +77,6 @@ export function previewLineExcerpt(
   const dropped = picked.length - MAX_ASK_EXCERPT_LINES;
   return `${picked.slice(0, MAX_ASK_EXCERPT_LINES).join('\n')}\n… (${dropped} more lines not included)`;
 }
-
-const MAX_HIGHLIGHT_LINES = 4000;
 
 /**
  * Files up to this many lines render as one block. A preview is usually a
@@ -243,8 +241,7 @@ export function FilePreviewPanel({
   // Split the file once and hand the result to `FilePreview`; both the excerpt
   // and the rows must read the same lines, and a second split could drift.
   const parsed = useMemo(
-    () =>
-      content === null ? { lines: [] as string[], truncated: false } : previewFileLines(content),
+    () => (content === null ? { lines: [] as string[] } : previewFileLines(content)),
     [content],
   );
   const lines = parsed.lines;
@@ -561,7 +558,7 @@ export function FilePreview({
    * Agent` excerpt: reusing them avoids splitting the file twice. `FilePreview`
    * still works standalone and splits `content` itself when absent.
    */
-  parsedLines?: { lines: string[]; truncated: boolean };
+  parsedLines?: { lines: string[] };
   targetLine?: number | null;
   lineNonce?: number;
   /**
@@ -577,10 +574,7 @@ export function FilePreview({
   activeMatchIndex?: number | null;
 }) {
   const previewRef = useRef<HTMLDivElement | null>(null);
-  const { lines, truncated } = useMemo(
-    () => parsedLines ?? previewFileLines(content),
-    [parsedLines, content],
-  );
+  const { lines } = useMemo(() => parsedLines ?? previewFileLines(content), [parsedLines, content]);
   const activeLine = clampPreviewLine(targetLine, lines.length);
   const virtualEnable = lines.length > VIRTUALIZE_THRESHOLD;
 
@@ -696,14 +690,18 @@ export function FilePreview({
     tokens: ThemedToken[][] | null;
   } | null>(null);
 
+  // Highlighting arrives chunk by chunk: the top of the file colours at once
+  // and the rest follows while the window stays responsive, so no file is drawn
+  // plain for being long.
   useEffect(() => {
-    if (lines.length === 0 || lines.length > MAX_HIGHLIGHT_LINES) return;
+    if (lines.length === 0) return;
     let cancelled = false;
-    void highlightLines(lines.join('\n'), path).then((tokens) => {
+    const job = highlightLinesProgressively(lines, path, (tokens) => {
       if (!cancelled) setHighlighted({ lines, tokens });
     });
     return () => {
       cancelled = true;
+      job.cancel();
     };
   }, [lines, path]);
 
@@ -724,7 +722,9 @@ export function FilePreview({
   }
 
   const tokens = highlighted?.lines === lines ? highlighted.tokens : null;
-  const tokenLines = tokens && tokens.length === lines.length ? tokens : null;
+  // A progressive run fills the array chunk by chunk, so a partial list is a
+  // valid one: rows past its end stay plain until their chunk lands.
+  const tokenLines = tokens && tokens.length <= lines.length ? tokens : null;
 
   const renderLine = (index: number) => {
     const lineNumber = index + 1;
@@ -769,9 +769,6 @@ export function FilePreview({
         {windowed ? <div style={{ height: paddingBottom }} aria-hidden /> : null}
       </div>
       {content.truncated ? <div className="files-note">Preview truncated.</div> : null}
-      {truncated ? (
-        <div className="files-note">Showing the first {MAX_FILE_PREVIEW_LINES} lines.</div>
-      ) : null}
     </div>
   );
 }

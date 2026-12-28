@@ -32,6 +32,21 @@ describe('createLruCache', () => {
     expect(cache.get('a')).toBe(10);
   });
 
+  it('deletes an entry, freeing its slot for a new one', () => {
+    const cache = createLruCache<string, number>(2);
+    cache.set('a', 1);
+    cache.set('b', 2);
+    cache.delete('a');
+    expect(cache.has('a')).toBe(false);
+    expect(cache.size).toBe(1);
+    cache.set('c', 3);
+    expect(cache.has('b')).toBe(true);
+    expect(cache.has('c')).toBe(true);
+
+    cache.delete('missing');
+    expect(cache.size).toBe(2);
+  });
+
   it('supports has, clear and size and keeps one entry for limits below one', () => {
     const cache = createLruCache<string, number>(0);
     cache.set('a', 1);

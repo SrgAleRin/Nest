@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { open, stat, type FileHandle } from 'node:fs/promises';
-import { MAX_ENCODING_SNIFF_BYTES, MAX_FILE_PREVIEW_LINES, detectFileEncoding } from '@nest/shared';
+import { MAX_ENCODING_SNIFF_BYTES, detectFileEncoding } from '@nest/shared';
 import type {
   FileBlameRange,
   FileContent,
@@ -168,7 +168,9 @@ export class FilesService {
         '--incremental',
         '--no-textconv',
         '-L',
-        `1,${MAX_FILE_PREVIEW_LINES}`,
+        // Open-ended: the preview shows its whole file, and blame has to cover
+        // every line the preview can draw, not a fixed first slice.
+        '1,',
         ...(ref ? [revision] : []),
         '--',
         relative,

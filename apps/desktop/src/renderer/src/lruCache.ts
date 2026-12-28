@@ -5,6 +5,7 @@
 export interface LruCache<K, V> {
   get(key: K): V | undefined;
   set(key: K, value: V): void;
+  delete(key: K): void;
   has(key: K): boolean;
   clear(): void;
   readonly size: number;
@@ -35,6 +36,9 @@ export function createLruCache<K, V>(limit: number): LruCache<K, V> {
       map.delete(key);
       map.set(key, value);
       evict();
+    },
+    delete(key) {
+      map.delete(key);
     },
     has(key) {
       return map.has(key);

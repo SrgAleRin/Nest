@@ -1,5 +1,5 @@
 import type { DiffHunk } from '@nest/shared';
-import type { HighlighterCore, ThemedToken } from 'shiki/core';
+import type { GrammarState, HighlighterCore, ThemedToken } from 'shiki/core';
 import { createLruCache } from './lruCache';
 
 /**
@@ -83,11 +83,14 @@ const BY_FILENAME: Record<string, LanguageSpec> = {
 };
 
 export function languageForPath(filePath: string): LanguageSpec | null {
-  const name = filePath.split('/').pop()?.toLowerCase() ?? '';
+  // Splits on both separators, the way `diffLanguageKey` does: a path that
+  // reaches the preview with Windows separators still finds its grammar.
+  const name = filePath.split(/[\\/]/).pop()?.toLowerCase() ?? '';
   const byName = BY_FILENAME[name];
   if (byName) return byName;
-  const extension = name.includes('.') ? (name.split('.').pop() ?? '') : '';
-  return BY_EXTENSION[extension] ?? null;
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return null;
+  return BY_EXTENSION[name.slice(dot + 1)] ?? null;
 }
 
 export interface HunkHighlight {
@@ -106,7 +109,7 @@ let highlighterPromise: Promise<HighlighterHandle> | null = null;
 
 function getHighlighter(): Promise<HighlighterHandle> {
   if (!highlighterPromise) {
-    highlighterPromise = (async () => {
+    const loading = (async () => {
       const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, theme] = await Promise.all(
         [
           import('shiki/core'),
@@ -120,7 +123,14 @@ function getHighlighter(): Promise<HighlighterHandle> {
         engine: createJavaScriptRegexEngine(),
       });
       return { highlighter, theme: theme.default.name ?? 'vitesse-dark' };
-    })();
+    })().catch((error: unknown) => {
+      // A chunk that failed to load (a rebuild while the window is open, a
+      // transient read error) must not poison the rest of the session: the next
+      // preview retries instead of drawing every file as plain text.
+      if (highlighterPromise === loading) highlighterPromise = null;
+      throw error;
+    });
+    highlighterPromise = loading;
   }
   return highlighterPromise;
 }
@@ -149,24 +159,32 @@ const MAX_CACHED_HUNKS = 500;
 const cache = createLruCache<string, Promise<HunkHighlight | null>>(MAX_CACHED_HUNKS);
 
 /**
- * Key of a highlighted hunk: language, hunk header, line count and a 32-bit
- * FNV-1a hash of the hunk's text. The text itself stays out of the key, so the
- * cache does not hold a second copy of every highlighted line.
+ * 32-bit FNV-1a of a list of lines plus the count and the total length, so a
+ * cache key stays short while still telling two lists apart. The separator is
+ * hashed in, so consecutive lines cannot run together into one run of text.
  */
-export function hunkCacheKey(hunk: DiffHunk, language: string): string {
+function hashLines(lines: readonly string[]): string {
   let hash = 0x811c9dc5;
   let length = 0;
-  for (const line of hunk.lines) {
-    length += line.text.length;
-    // A separator keeps consecutive lines from hashing as one run of text.
+  for (const line of lines) {
+    length += line.length;
     hash ^= 0x1f;
     hash = Math.imul(hash, 0x01000193) >>> 0;
-    for (let index = 0; index < line.text.length; index += 1) {
-      hash ^= line.text.charCodeAt(index);
+    for (let index = 0; index < line.length; index += 1) {
+      hash ^= line.charCodeAt(index);
       hash = Math.imul(hash, 0x01000193) >>> 0;
     }
   }
-  return `${language}\u0000${hunk.header}\u0000${hunk.lines.length}:${length}:${hash.toString(16)}`;
+  return `${lines.length}:${length}:${hash.toString(16)}`;
+}
+
+/**
+ * Key of a highlighted hunk: language, hunk header and a hash of the hunk's
+ * text. The text itself stays out of the key, so the cache does not hold a
+ * second copy of every highlighted line.
+ */
+export function hunkCacheKey(hunk: DiffHunk, language: string): string {
+  return `${language}\u0000${hunk.header}\u0000${hashLines(hunk.lines.map((line) => line.text))}`;
 }
 
 export function highlightHunk(hunk: DiffHunk, filePath: string): Promise<HunkHighlight | null> {
@@ -177,7 +195,12 @@ export function highlightHunk(hunk: DiffHunk, filePath: string): Promise<HunkHig
   const cached = cache.get(key);
   if (cached) return cached;
 
-  const pending = run(hunk, spec).catch(() => null);
+  const pending = run(hunk, spec).catch(() => {
+    // A failure is not an answer: drop the entry so the next request retries
+    // instead of handing out the same null for the rest of the session.
+    cache.delete(key);
+    return null;
+  });
   cache.set(key, pending);
   return pending;
 }
@@ -225,28 +248,156 @@ async function run(hunk: DiffHunk, spec: LanguageSpec): Promise<HunkHighlight | 
   };
 }
 
-/** Highlighting a whole file caches by text, so a watcher refresh does not re-tokenize. */
+/**
+ * Lines tokenized per turn of the event loop. A 20k-line file costs about a
+ * second of Shiki work, and doing it in one call would freeze input and paint
+ * for that whole time; chunks of 400 lines are roughly 25 ms each.
+ */
+const CHUNK_LINES = 400;
+
+/**
+ * Files up to this many lines keep their tokens in the cache. A huge file's
+ * token array is tens of megabytes, so it is tokenized again on reopen instead
+ * of being pinned in memory.
+ */
+const MAX_CACHED_FILE_LINES = 2000;
+
+/** Highlighting a file caches by its lines, so switching tabs does not re-tokenize. */
 const MAX_CACHED_FILES = 2;
 const fileCache = createLruCache<string, Promise<ThemedToken[][] | null>>(MAX_CACHED_FILES);
 
-/** Tokenize a whole file for the read-only preview; null for unknown languages. */
-export function highlightLines(text: string, filePath: string): Promise<ThemedToken[][] | null> {
-  const spec = languageForPath(filePath);
-  if (!spec) return Promise.resolve(null);
-
-  const key = `${spec.lang}\u0000${text}`;
-  const cached = fileCache.get(key);
-  if (cached) return cached;
-
-  const pending = runLines(text, spec).catch(() => null);
-  fileCache.set(key, pending);
-  return pending;
+function fileCacheKey(language: string, lines: readonly string[]): string {
+  return `${language}\u0000${hashLines(lines)}`;
 }
 
-async function runLines(text: string, spec: LanguageSpec): Promise<ThemedToken[][] | null> {
+/** One turn of the event loop, so paint and input run between two chunks. */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+interface TokenizeOptions {
+  lines: readonly string[];
+  spec: LanguageSpec;
+  /** Called after every chunk with the tokens of the lines tokenized so far. */
+  onChunk?: (tokens: ThemedToken[][]) => void;
+  /** Polled between chunks: a cancelled run stops and yields what it has so far. */
+  isCancelled?: () => boolean;
+}
+
+async function tokenizeLines({
+  lines,
+  spec,
+  onChunk,
+  isCancelled,
+}: TokenizeOptions): Promise<ThemedToken[][] | null> {
   await Promise.all(spec.modules.map(ensureGrammar));
   const { highlighter, theme } = await getHighlighter();
-  return highlighter.codeToTokensBase(text, { lang: spec.lang, theme });
+  const cancelled = (): boolean => isCancelled?.() === true;
+
+  // A short file is one call: no chunk bookkeeping, no yield, the same tokens
+  // the single-shot tokenizer always produced.
+  if (lines.length <= CHUNK_LINES) {
+    const tokens = highlighter.codeToTokensBase(lines.join('\n'), { lang: spec.lang, theme });
+    if (cancelled()) return null;
+    onChunk?.(tokens);
+    return tokens;
+  }
+
+  // Grammar state carries across the chunk boundaries, so a block comment or a
+  // raw string that starts in one chunk still colours the lines of the next.
+  const tokens: ThemedToken[][] = [];
+  let state: GrammarState | undefined;
+  for (let start = 0; start < lines.length; start += CHUNK_LINES) {
+    if (cancelled()) return null;
+    const chunk = lines.slice(start, start + CHUNK_LINES).join('\n');
+    const part = highlighter.codeToTokensBase(chunk, {
+      lang: spec.lang,
+      theme,
+      ...(state === undefined ? {} : { grammarState: state }),
+    });
+    tokens.push(...part);
+    state = highlighter.getLastGrammarState(part);
+    if (cancelled()) return null;
+    onChunk?.(tokens.slice());
+    if (start + CHUNK_LINES < lines.length) await yieldToEventLoop();
+  }
+  return tokens;
+}
+
+/** A running preview highlight: `done` settles when the file is tokenized or cancelled. */
+export interface LineHighlightJob {
+  /** The final tokens, or null for an unknown language or a failed tokenizer. */
+  done: Promise<ThemedToken[][] | null>;
+  /** Stops the run between chunks; `done` then resolves with what was tokenized so far. */
+  cancel(): void;
+}
+
+/**
+ * Highlight a preview file progressively: `onTokens` receives the tokens of the
+ * lines tokenized so far after every chunk, so the top of a 10k-line file
+ * colours at once and the rest follows without blocking the window.
+ */
+export function highlightLinesProgressively(
+  lines: readonly string[],
+  filePath: string,
+  onTokens: (tokens: ThemedToken[][]) => void,
+): LineHighlightJob {
+  return startHighlight(lines, filePath, onTokens);
+}
+
+/** Tokenize a whole file for the read-only preview; null for unknown languages. */
+export function highlightLines(text: string, filePath: string): Promise<ThemedToken[][] | null> {
+  return startHighlight(text.split('\n'), filePath, null).done;
+}
+
+function startHighlight(
+  lines: readonly string[],
+  filePath: string,
+  onTokens: ((tokens: ThemedToken[][]) => void) | null,
+): LineHighlightJob {
+  const spec = languageForPath(filePath);
+  if (!spec) return { done: Promise.resolve(null), cancel: () => undefined };
+
+  const key = fileCacheKey(spec.lang, lines);
+  const cached = fileCache.get(key);
+  if (cached !== undefined) {
+    return {
+      done: cached.then((tokens) => {
+        if (tokens !== null) onTokens?.(tokens);
+        return tokens;
+      }),
+      cancel: () => undefined,
+    };
+  }
+
+  let cancelled = false;
+  const keep = lines.length <= MAX_CACHED_FILE_LINES;
+  const pending = tokenizeLines({
+    lines,
+    spec,
+    ...(onTokens === null
+      ? {}
+      : {
+          onChunk: (tokens: ThemedToken[][]) => {
+            if (!cancelled) onTokens(tokens);
+          },
+        }),
+    isCancelled: () => cancelled,
+  }).catch(() => {
+    // Same as the hunk cache: keep failures out so a later open can retry.
+    fileCache.delete(key);
+    return null;
+  });
+  if (keep) fileCache.set(key, pending);
+
+  return {
+    done: pending,
+    cancel: () => {
+      cancelled = true;
+      // A cancelled run resolves null, which is not a result worth keeping.
+      fileCache.delete(key);
+    },
+  };
 }
 
 export function tokenStyle(token: ThemedToken): {
