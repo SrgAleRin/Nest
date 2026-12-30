@@ -4666,6 +4666,13 @@ code,
 
 /* ---------- modal, toast, status ---------- */
 
+/*
+ * No `backdrop-filter` here on purpose: a blur over the whole window forces
+ * Chromium to re-composite every frame that anything behind or inside the
+ * modal repaints (a streaming terminal, a blinking cursor, the scroll of the
+ * dialog itself), which is what made the settings window crawl on Windows. The
+ * scrim alone is dark enough to separate the dialog from the app.
+ */
 .modal-overlay {
   position: fixed;
   inset: 0;
@@ -4673,7 +4680,7 @@ code,
   display: grid;
   place-items: center;
   background: var(--scrim-strong);
-  backdrop-filter: blur(2px);
+  overscroll-behavior: contain;
 }
 
 .modal {
@@ -5139,6 +5146,8 @@ code,
   min-height: 0;
   padding: 20px 24px;
   overflow-y: auto;
+  /* The pane is the only scroller: the wheel must not chain to the shell. */
+  overscroll-behavior: contain;
 }
 
 .settings-pane {
@@ -12582,7 +12591,7 @@ button.status-plugin-item:hover {
   display: grid;
   place-items: center;
   background: var(--scrim-strong);
-  backdrop-filter: blur(2px);
+  overscroll-behavior: contain;
 }
 
 .update-install-card {

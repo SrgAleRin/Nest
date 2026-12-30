@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -119,7 +120,12 @@ function SettingsCategoryIcon({ id }: { id: SettingsCategoryId }) {
   }
 }
 
-export function SettingsDialog({
+/**
+ * Memoized: the shell re-renders on every git status tick and session status
+ * change, and the settings tree is large. The shell passes stable callbacks, so
+ * only the dialog's own state re-renders it.
+ */
+export const SettingsDialog = memo(function SettingsDialog({
   client,
   onClose,
   onSaved,
@@ -267,7 +273,10 @@ export function SettingsDialog({
       logging,
     ],
   );
-  const dirty = isSettingsDirty(loadedSettings, currentSettings);
+  const dirty = useMemo(
+    () => isSettingsDirty(loadedSettings, currentSettings),
+    [loadedSettings, currentSettings],
+  );
 
   useEffect(() => {
     aliveRef.current = true;
@@ -368,21 +377,23 @@ export function SettingsDialog({
 
   // D1/D2/D3/D9: every appearance control previews on the real window, so the
   // user judges the density, theme and accent on the layout they will keep.
+  // The write is coalesced into one animation frame: a slider drag fires an
+  // input event per pixel, and each `applyAppearance` invalidates the computed
+  // style of the whole document.
   useEffect(() => {
     if (!previewRef.current) return;
-    applyAppearance(
-      {
-        uiTheme,
-        uiThemeId,
-        uiDensity,
-        uiFontSize,
-        uiFontFamily,
-        uiAccent,
-        diffAppearance,
-        statusPalette,
-      },
-      activeThemes,
-    );
+    const appearance = {
+      uiTheme,
+      uiThemeId,
+      uiDensity,
+      uiFontSize,
+      uiFontFamily,
+      uiAccent,
+      diffAppearance,
+      statusPalette,
+    };
+    const frame = requestAnimationFrame(() => applyAppearance(appearance, activeThemes));
+    return () => cancelAnimationFrame(frame);
   }, [
     uiTheme,
     uiThemeId,
@@ -1014,4 +1025,4 @@ export function SettingsDialog({
       </div>
     </div>
   );
-}
+});
