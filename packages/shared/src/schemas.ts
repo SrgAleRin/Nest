@@ -538,6 +538,12 @@ export const AppSettingsSchema = z.object({
   customCommand: z.string().max(2000),
   /** Extra CLI arguments per harness id, parsed as words with optional quotes. */
   harnessArgs: z.partialRecord(HarnessIdSchema, z.string().max(2000)).default({}),
+  /**
+   * Environment overrides per harness id, one assignment per line. `KEY=value`
+   * sets the variable (value trimmed, quotes kept as written); `KEY=` or a
+   * whitespace-only value removes it; `KEY=""` or `KEY=''` sets an empty string.
+   */
+  harnessEnv: z.partialRecord(HarnessIdSchema, z.string().max(4000)).default({}),
   /** Plain-terminal command; empty auto-detects pwsh, powershell or the login shell. */
   shellCommand: z.string().max(2000).default(''),
   /** User-declared terminals; each one becomes a `shell:<id>` profile in the pickers. */
@@ -591,6 +597,7 @@ export const AppSettingsPatchSchema = z.object({
   disabledHarnesses: z.array(HarnessIdSchema).optional(),
   customCommand: z.string().max(2000).optional(),
   harnessArgs: z.partialRecord(HarnessIdSchema, z.string().max(2000)).optional(),
+  harnessEnv: z.partialRecord(HarnessIdSchema, z.string().max(4000)).optional(),
   shellCommand: z.string().max(2000).optional(),
   customShells: z.array(CustomShellSchema).optional(),
   terminal: TerminalPreferencesSchema.optional(),

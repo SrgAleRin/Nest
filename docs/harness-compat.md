@@ -276,8 +276,8 @@ custom profile does not support exact resume.
 
 Configure your CLI under **Settings → Custom command**:
 
-- **Command** takes an executable name on `PATH` or a full path; **Launch arguments** is a separate
-  field. The process starts in the task workspace;
+- **Command** takes an executable name on `PATH` or a full path; **Launch arguments** and
+  **Environment** are separate fields. The process starts in the task workspace;
 - an empty field removes the profile from the new-tab picker and the start screen;
 - the built-in profiles are switched off with checkboxes: they disappear from the selection, but existing
   sessions keep resuming;
@@ -285,7 +285,20 @@ Configure your CLI under **Settings → Custom command**:
 
 The settings live in the local SQLite database, so they survive a restart; the `NEST_CUSTOM_COMMAND` env
 is a dev fallback for an empty field. Exact resume and discovery are not supported for custom, only a new
-session. Environment variables and the icon are not editable in the UI.
+session. Every built-in profile (the agents and the built-in terminals) and the Custom command have an
+**Environment** field: one `KEY=value` per line. `KEY=value` sets the variable for that harness only,
+`KEY=` with nothing after the `=` removes it from that harness's process, and `KEY=""` or `KEY=''` sets
+it to an empty string (for example `SSL_CERT_FILE=` when a CLI trips over an inherited certificate path,
+or `SSL_CERT_FILE=""` when the setting has to be present but blank). Values are trimmed and quotes are
+kept as written, so only `""`/`''` is the empty form; the stored form keeps the difference, `KEY=''` is
+stored as `KEY=""` and a whitespace-only value as the removal form. `TERM`, `NEST`, `NEST_TASK_ID`,
+`NEST_SESSION_ID`, `NEST_HARNESS` (and `NEST_LAUNCH` on Windows) are written after the settings lines and
+always win, so `KEY=` cannot remove them; for `pi`, `PI_PROGRAM_STATUS` is written after them only as a
+default, so a line can give it a value but `KEY=` cannot remove it. `ELECTRON_RUN_AS_NODE` is always
+removed. The UTF-8 and colour defaults `COLORTERM`, `PYTHONUTF8` and `PYTHONIOENCODING` are filled in
+before the settings lines when the inherited value is missing or empty, so a line can override or remove
+them. A user-declared entry in **Custom shells** has no Environment field: its command and arguments
+live in the Custom shells row. The icon is not editable in the UI.
 
 The renderer cannot pass an arbitrary shell command: the only entry is a `harnessId` from the registry,
 and the custom command is stored in the database. Custom **terminals** are a separate list under

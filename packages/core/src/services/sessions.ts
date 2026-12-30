@@ -31,6 +31,7 @@ import {
 } from '../harness/paste.js';
 import { claudeHookSpawnConfig, ensureClaudeHookSettings } from '../harness/claudeHooks.js';
 import { copilotHookSpawnConfig, ensureCopilotHookPlugin } from '../harness/copilotHooks.js';
+import { buildSessionEnv, fillMissingEnv, withWindowsLaunch } from '../harness/env.js';
 import { PROMPT_SUBMIT_HOOK_EVENTS, type HarnessHookDispatch } from '../harness/hookServer.js';
 import { HarnessRegistry } from '../harness/registry.js';
 import { ProgramStatusTracker, PROGRAM_STATUS_REPLY } from '../harness/programStatus.js';
@@ -277,6 +278,13 @@ export interface SessionServiceOptions {
    * or disabled, in which case Claude Code launches without Nest hooks.
    */
   getClaudeHookContext?: () => CopilotHookContext | null;
+  /**
+   * Per-harness environment text from Settings, applied when the PTY starts:
+   * `KEY=value` sets a variable (value trimmed, quotes kept as written), `KEY=`
+   * removes it, `KEY=""` or `KEY=''` sets an empty string. Read at spawn time so
+   * a settings change applies to the next session without a restart.
+   */
+  getHarnessEnv?: (harnessId: string) => string;
 }
 
 interface DiscoveryState {
@@ -422,6 +430,7 @@ export class SessionService {
   private readonly inputEchoMs: number;
   private readonly getCopilotHookContext?: () => CopilotHookContext | null;
   private readonly getClaudeHookContext?: () => CopilotHookContext | null;
+  private readonly getHarnessEnv?: (harnessId: string) => string;
 
   constructor(
     private readonly db: Db,
@@ -451,6 +460,7 @@ export class SessionService {
     this.inputEchoMs = options.inputEchoMs ?? INPUT_ECHO_MS;
     this.getCopilotHookContext = options.getCopilotHookContext;
     this.getClaudeHookContext = options.getClaudeHookContext;
+    this.getHarnessEnv = options.getHarnessEnv;
   }
 
   list(taskId?: string): Session[] {
@@ -1001,28 +1011,15 @@ export class SessionService {
     /** Defaults to the stored row, so a resume keeps what the user chose. */
     titleSource?: SessionTitleSource;
   }): void {
-    const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(process.env)) {
-      if (value !== undefined) env[key] = value;
-    }
-    env.TERM = 'xterm-256color';
-    // UTF-8 and truecolour everywhere; only filled in when the shell profile
-    // has no opinion, so a user override still wins.
-    if (!env.COLORTERM) env.COLORTERM = 'truecolor';
-    if (!env.PYTHONUTF8) env.PYTHONUTF8 = '1';
-    if (!env.PYTHONIOENCODING) env.PYTHONIOENCODING = 'utf-8';
-    env.NEST = '1';
-    env.NEST_TASK_ID = input.taskId;
-    env.NEST_SESSION_ID = input.sessionId;
-    env.NEST_HARNESS = input.harness.id;
-    delete env.ELECTRON_RUN_AS_NODE;
-
-    // pi reports its state over OSC 7501 only after a terminal answers its detection
-    // query, and Windows ConPTY swallows that answer, so pi is asked to report
-    // unconditionally. An explicit setting from the user's environment still wins.
-    if (input.harness.id === 'pi' && env.PI_PROGRAM_STATUS === undefined) {
-      env.PI_PROGRAM_STATUS = '1';
-    }
+    // Inherited env first, then the encoding defaults, then the settings lines,
+    // then the Nest-owned variables the session protocol depends on.
+    const env = buildSessionEnv({
+      inherited: process.env,
+      harnessId: input.harness.id,
+      taskId: input.taskId,
+      sessionId: input.sessionId,
+      harnessEnv: this.getHarnessEnv?.(input.harness.id) ?? '',
+    });
 
     // Copilot attention hooks are best effort: a plugin directory that cannot
     // be written must never stop the CLI from launching.
@@ -1036,9 +1033,7 @@ export class SessionService {
             hookEndpoint: hookContext.endpoint,
           });
           const hookConfig = copilotHookSpawnConfig(hookContext.pluginDir, hookContext.token);
-          for (const [key, value] of Object.entries(hookConfig.env)) {
-            if (env[key] === undefined) env[key] = value;
-          }
+          fillMissingEnv(env, hookConfig.env);
           hookArgs = hookConfig.args;
         } catch (error) {
           console.warn(
@@ -1057,9 +1052,7 @@ export class SessionService {
             hookEndpoint: hookContext.endpoint,
           });
           const hookConfig = claudeHookSpawnConfig(settingsPath, hookContext.token);
-          for (const [key, value] of Object.entries(hookConfig.env)) {
-            if (env[key] === undefined) env[key] = value;
-          }
+          fillMissingEnv(env, hookConfig.env);
           hookArgs = hookConfig.args;
         } catch (error) {
           console.warn(
@@ -2654,7 +2647,7 @@ function spawnHarness(
       cols,
       rows,
       cwd,
-      env: { ...input.env, NEST_LAUNCH: commandLine },
+      env: withWindowsLaunch(input.env, commandLine),
       useConpty: true,
     });
   }

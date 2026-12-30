@@ -11,6 +11,7 @@ import { HarnessRegistry } from '../src/harness/registry.js';
 import { CommentsService } from '../src/services/comments.js';
 import type { GitService } from '../src/services/git.js';
 import { ProjectService } from '../src/services/projects.js';
+import { SettingsService } from '../src/services/settings.js';
 import {
   SessionService,
   isTerminalProtocolReply,
@@ -88,6 +89,7 @@ interface Fixture {
   root: string;
   db: Db;
   sessions: SessionService;
+  settings: SettingsService;
   comments: CommentsService;
   events: NestEvent[];
   ptys: FakePty[];
@@ -153,10 +155,12 @@ async function createFixture(options: { sessions?: SessionServiceOptions } = {})
     endpoint: hookServer.endpoint,
     token: hookServer.token,
   };
+  const settings = new SettingsService(db);
   sessions = new SessionService(db, tasks, harnesses, discovery, (event) => events.push(event), {
     snapshotIntervalMs: 0,
     pasteSubmitDelayMs: 0,
     getCopilotHookContext: () => hookContext,
+    getHarnessEnv: (harnessId) => settings.get().harnessEnv[harnessId] ?? '',
     ...options.sessions,
     spawnPty: (command, args, cwd, input) => {
       spawns.push({ command, args, cwd, env: input.env });
@@ -174,6 +178,7 @@ async function createFixture(options: { sessions?: SessionServiceOptions } = {})
     root,
     db,
     sessions,
+    settings,
     comments,
     events,
     ptys,
@@ -269,6 +274,31 @@ describe('copilot hook spawn wiring', () => {
       expect(spawn.env['NEST_HOOK_TOKEN']).toBeUndefined();
     }
   });
+
+  it('lets a settings line override the hook token while the rest is still filled', async () => {
+    const fixture = await createFixture();
+    fixture.settings.update({ harnessEnv: { copilot: 'NEST_HOOK_TOKEN=from-settings' } });
+    await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'copilot' });
+
+    const spawn = fixture.spawns[0]!;
+    expect(spawn.env['NEST_HOOK_TOKEN']).toBe('from-settings');
+    expect(spawn.env['COPILOT_HOOK_ALLOW_LOCALHOST']).toBe('1');
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'writes a lowercase hook token setting under one spelling on Windows',
+    async () => {
+      const fixture = await createFixture();
+      fixture.settings.update({ harnessEnv: { copilot: 'nest_hook_token=from-settings' } });
+      await fixture.sessions.start({ taskId: fixture.taskId, harnessId: 'copilot' });
+
+      const spawn = fixture.spawns[0]!;
+      expect(
+        Object.keys(spawn.env).filter((key) => key.toLowerCase() === 'nest_hook_token'),
+      ).toEqual(['nest_hook_token']);
+      expect(spawn.env['nest_hook_token']).toBe('from-settings');
+    },
+  );
 });
 
 describe('hook-driven session status', () => {

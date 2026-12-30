@@ -1,4 +1,5 @@
-import type { AppSettings, TerminalColorOverrides } from '@nest/shared';
+import { normalizeHarnessEnv } from '@nest/shared';
+import type { AppSettings, HarnessId, TerminalColorOverrides } from '@nest/shared';
 
 /**
  * The categories the redesigned settings window navigates. One id is one tab,
@@ -146,7 +147,7 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
     id: 'harnesses',
     label: 'Harnesses',
     description:
-      'Default new tab, built-in harness toggles, launch arguments and a custom command.',
+      'Default new tab, built-in harness toggles, launch arguments, environment and a custom command.',
     keywords: [
       'harness',
       'harnesses',
@@ -169,6 +170,10 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
       'launch arguments',
       'arguments',
       'args',
+      'environment',
+      'env',
+      'variables',
+      'ssl_cert_file',
       'custom command',
       'command',
       'new tab',
@@ -356,12 +361,20 @@ export function settingsFingerprint(settings: AppSettings): string {
       ([, value]) => typeof value === 'string' && value.trim().length > 0,
     ),
   );
+  // Blank lines, comments and unusable lines are dropped on save, so a cleared
+  // or junk-only env block fingerprints the same as an untouched one.
+  const harnessEnv = Object.fromEntries(
+    Object.entries(settings.harnessEnv)
+      .map(([id, text]) => [id, normalizeHarnessEnv(text ?? '')] as const)
+      .filter(([, text]) => text.length > 0),
+  );
   const { themeId, linkToUiTheme, colorOverrides, ...terminal } = settings.terminal;
   const normalizedOverrides = normalizeTerminalColorOverrides(colorOverrides);
   return JSON.stringify(
     sorted({
       ...settings,
       harnessArgs,
+      harnessEnv,
       uiThemeId: settings.uiThemeId ?? null,
       terminal: {
         ...terminal,
@@ -371,6 +384,22 @@ export function settingsFingerprint(settings: AppSettings): string {
       },
     }),
   );
+}
+
+/**
+ * The environment block to send on save: comments, blank lines and unusable
+ * lines are dropped, and a block left empty disappears entirely.
+ */
+export function harnessEnvPatch(
+  env: Partial<Record<HarnessId, string>>,
+): AppSettings['harnessEnv'] {
+  const patch: AppSettings['harnessEnv'] = {};
+  for (const [id, value] of Object.entries(env)) {
+    if (typeof value !== 'string') continue;
+    const normalized = normalizeHarnessEnv(value);
+    if (normalized.length > 0) patch[id as HarnessId] = normalized;
+  }
+  return patch;
 }
 
 /** True when the edited settings differ from what the dialog loaded. */

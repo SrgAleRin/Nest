@@ -65,6 +65,7 @@ import { TerminalSection } from './settings/TerminalSection';
 import { UpdatesSection } from './settings/UpdatesSection';
 import { WorkspaceSection } from './settings/WorkspaceSection';
 import {
+  harnessEnvPatch,
   isSettingsDirty,
   matchSettingsCategories,
   normalizeTerminalColorOverrides,
@@ -137,6 +138,7 @@ export const SettingsDialog = memo(function SettingsDialog({
   const [disabled, setDisabled] = useState<Set<string>>(new Set());
   const [customCommand, setCustomCommand] = useState('');
   const [harnessArgs, setHarnessArgs] = useState<Partial<Record<HarnessId, string>>>({});
+  const [harnessEnv, setHarnessEnv] = useState<Partial<Record<HarnessId, string>>>({});
   const [shellCommand, setShellCommand] = useState('');
   const [customShells, setCustomShells] = useState<CustomShell[]>([]);
   const [terminal, setTerminal] = useState<TerminalPreferences>({
@@ -232,6 +234,7 @@ export const SettingsDialog = memo(function SettingsDialog({
       disabledHarnesses: [...disabled] as HarnessId[],
       customCommand,
       harnessArgs,
+      harnessEnv,
       shellCommand,
       customShells,
       terminal,
@@ -254,6 +257,7 @@ export const SettingsDialog = memo(function SettingsDialog({
       disabled,
       customCommand,
       harnessArgs,
+      harnessEnv,
       shellCommand,
       customShells,
       terminal,
@@ -332,6 +336,7 @@ export const SettingsDialog = memo(function SettingsDialog({
       setDisabled(new Set(settings.disabledHarnesses));
       setCustomCommand(settings.customCommand);
       setHarnessArgs(settings.harnessArgs);
+      setHarnessEnv(settings.harnessEnv);
       setShellCommand(settings.shellCommand);
       setCustomShells(settings.customShells);
       setTerminal(settings.terminal);
@@ -466,6 +471,10 @@ export const SettingsDialog = memo(function SettingsDialog({
 
   const setArgs = (id: HarnessId, value: string): void => {
     setHarnessArgs((prev) => ({ ...prev, [id]: value }));
+  };
+
+  const setEnv = (id: HarnessId, value: string): void => {
+    setHarnessEnv((prev) => ({ ...prev, [id]: value }));
   };
 
   const setTerminalValue = <K extends keyof TerminalPreferences>(
@@ -653,6 +662,7 @@ export const SettingsDialog = memo(function SettingsDialog({
         disabledHarnesses: [...disabled] as HarnessId[],
         customCommand: customCommand.trim(),
         harnessArgs: args,
+        harnessEnv: harnessEnvPatch(harnessEnv),
         shellCommand: shellCommand.trim(),
         customShells: customShells.map((shell) => ({
           ...shell,
@@ -794,10 +804,12 @@ export const SettingsDialog = memo(function SettingsDialog({
             profiles={profiles ?? []}
             disabled={disabled}
             harnessArgs={harnessArgs}
+            harnessEnv={harnessEnv}
             customCommand={customCommand}
             newSessionDefault={newSessionDefault}
             onToggle={toggle}
             onArgsChange={setArgs}
+            onEnvChange={setEnv}
             onCustomCommandChange={setCustomCommand}
             onNewSessionDefaultChange={setNewSessionDefault}
           />

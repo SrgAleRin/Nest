@@ -2697,7 +2697,8 @@ code,
 
 .commit-message,
 .comment-composer textarea,
-.field input {
+.field input,
+.field textarea {
   padding: 6px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -2710,7 +2711,8 @@ code,
 
 .commit-message:focus,
 .comment-composer textarea:focus,
-.field input:focus {
+.field input:focus,
+.field textarea:focus {
   border-color: var(--blue);
 }
 
@@ -5348,7 +5350,8 @@ code,
   border-bottom: 0;
 }
 
-.harness-args {
+.harness-args,
+.harness-env {
   margin: 0 7px 7px 28px;
   padding: 5px 8px;
   border: 1px solid var(--border);
@@ -5359,8 +5362,21 @@ code,
   outline: none;
 }
 
-.harness-args:focus {
+.harness-env {
+  resize: vertical;
+}
+
+.harness-args:focus,
+.harness-env:focus {
   border-color: var(--blue);
+}
+
+.harness-env-warning {
+  color: var(--amber);
+}
+
+.harness-list .harness-env-warning {
+  margin: 0 7px 7px 28px;
 }
 
 .harness-list {

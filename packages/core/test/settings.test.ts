@@ -59,6 +59,27 @@ describe('settings service', () => {
     expect(
       settings.update({ harnessArgs: { claude: '  --model opus  ', codex: '   ' } }).harnessArgs,
     ).toEqual({ claude: '--model opus' });
+    expect(
+      settings.update({
+        harnessEnv: {
+          codex: '  SSL_CERT_FILE=  \n\n NO_PROXY=localhost  \n',
+          claude: '   \n  ',
+        },
+      }).harnessEnv,
+    ).toEqual({ codex: 'SSL_CERT_FILE=\nNO_PROXY=localhost' });
+    expect(
+      settings.update({
+        harnessEnv: {
+          codex: '  # Corporate CA\nSSL_CERT_FILE=/ca.pem\nNO_EQUALS\n  NO_PROXY = localhost  \n',
+        },
+      }).harnessEnv,
+    ).toEqual({ codex: 'SSL_CERT_FILE=/ca.pem\nNO_PROXY=localhost' });
+    expect(
+      settings.update({ harnessEnv: { codex: 'NO_PROXY=""\nSSL_CERT_FILE=' } }).harnessEnv,
+    ).toEqual({ codex: 'NO_PROXY=""\nSSL_CERT_FILE=' });
+    expect(settings.update({ harnessEnv: { claude: "X=''" } }).harnessEnv).toEqual({
+      claude: 'X=""',
+    });
     expect(settings.update({ shellCommand: '  pwsh  ' }).shellCommand).toBe('pwsh');
     expect(
       settings.update({
@@ -85,6 +106,7 @@ describe('settings service', () => {
       disabledHarnesses: ['fake'],
       customCommand: 'agent',
       harnessArgs: {},
+      harnessEnv: {},
       shellCommand: '',
       customShells: [],
       terminal: DEFAULT_SETTINGS.terminal,
@@ -118,6 +140,7 @@ describe('settings service', () => {
       disabledHarnesses: ['fake'],
       customCommand: 'agent',
       harnessArgs: {},
+      harnessEnv: {},
       shellCommand: '',
       customShells: [],
       terminal: DEFAULT_SETTINGS.terminal,
@@ -242,6 +265,22 @@ describe('settings service', () => {
     expect(second.statusPalette.colors).not.toBe(first.statusPalette.colors);
     // The defaults are isolated too, so a caller cannot corrupt them.
     expect(DEFAULT_SETTINGS.statusPalette).toEqual({ preset: 'accent', colors: {} });
+    db.close();
+  });
+
+  it('isolates the harness env map in a returned clone', () => {
+    const { db, settings } = openSettings('harness-env-clone.db');
+    settings.update({ harnessEnv: { claude: 'SSL_CERT_FILE=/ca.pem' } });
+
+    const first = settings.get();
+    first.harnessEnv.claude = 'TAMPERED=1';
+    first.harnessEnv.codex = 'NEST_ENV_TAMPER=1';
+
+    const second = settings.get();
+    expect(second.harnessEnv).toEqual({ claude: 'SSL_CERT_FILE=/ca.pem' });
+    expect(second.harnessEnv).not.toBe(first.harnessEnv);
+    // The defaults are isolated too, so a caller cannot corrupt them.
+    expect(DEFAULT_SETTINGS.harnessEnv).toEqual({});
     db.close();
   });
 

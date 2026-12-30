@@ -24,6 +24,7 @@ import {
   UI_FONT_SIZE_MIN,
 } from '@nest/shared';
 import type { Db } from '../db/database.js';
+import { normalizeHarnessEnv } from '../harness/env.js';
 
 const SETTINGS_KEY = 'app';
 
@@ -31,6 +32,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   disabledHarnesses: [],
   customCommand: '',
   harnessArgs: {},
+  harnessEnv: {},
   shellCommand: '',
   customShells: [],
   terminal: { ...DEFAULT_TERMINAL_PREFERENCES },
@@ -188,6 +190,7 @@ function cloneSettings(settings: AppSettings): AppSettings {
     ...settings,
     disabledHarnesses: [...settings.disabledHarnesses],
     harnessArgs: { ...settings.harnessArgs },
+    harnessEnv: { ...settings.harnessEnv },
     customShells: settings.customShells.map((shell) => ({ ...shell })),
     terminal: {
       ...settings.terminal,
@@ -207,6 +210,7 @@ function cloneDefaults(): AppSettings {
     ...DEFAULT_SETTINGS,
     disabledHarnesses: [],
     harnessArgs: {},
+    harnessEnv: {},
     customShells: [],
     terminal: { ...DEFAULT_SETTINGS.terminal },
     diffAppearance: { ...DEFAULT_SETTINGS.diffAppearance },
@@ -290,6 +294,11 @@ function normalize(settings: AppSettings): AppSettings {
       Object.entries(settings.harnessArgs)
         .map(([id, args]) => [id, (args ?? '').trim()] as const)
         .filter(([, args]) => args.length > 0),
+    ),
+    harnessEnv: Object.fromEntries(
+      Object.entries(settings.harnessEnv)
+        .map(([id, text]) => [id, normalizeHarnessEnv(text ?? '')] as const)
+        .filter(([, text]) => text.trim().length > 0),
     ),
     shellCommand: settings.shellCommand.trim(),
     customShells: normalizeCustomShells(settings.customShells),

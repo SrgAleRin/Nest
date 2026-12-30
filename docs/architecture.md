@@ -1448,10 +1448,10 @@ after a settings change. A missing profile is shown in settings as `not found` a
 launched, but the app does not crash. Conversation id discovery lives in `harness/discovery.ts`; for
 `dsh` it is not implemented yet.
 
-The custom command is set in settings (⚙ in the status bar), not as a separate list of profiles: one
-field is a name on PATH or a full path, the other is optional launch arguments. Resume is not supported;
-an empty field removes the profile from the registry. The `NEST_CUSTOM_COMMAND` env stays a dev fallback
-when settings are empty.
+The custom command is set in settings (⚙ in the status bar), not as a separate list of profiles: the
+Command field is a name on PATH or a full path, the Launch arguments and Environment fields are
+optional. Resume is not supported; an empty field removes the profile from the registry. The
+`NEST_CUSTOM_COMMAND` env stays a dev fallback when settings are empty.
 
 Settings are a single JSON string in the `settings` table (key `app`):
 
@@ -1460,6 +1460,7 @@ Settings are a single JSON string in the `settings` table (key `app`):
   disabledHarnesses: HarnessId[];
   customCommand: string;
   harnessArgs: Partial<Record<HarnessId, string>>;
+  harnessEnv: Partial<Record<HarnessId, string>>;
   shellCommand: string;
   customShells: { id: string; label: string; command: string; args: string }[];
   terminal: {
@@ -1486,6 +1487,34 @@ either a new worktree goes next to the repository (7.1).
 changes apply to already open tabs without restarting a session. `harnessArgs` holds extra CLI arguments
 for a specific profile (split into words with quote support, Windows paths preserved); they are added
 after the profile command and before the resume arguments. Empty argument strings are not saved.
+`harnessEnv` holds environment overrides per profile, one `KEY=value` per line. The grammar and parser
+live in `packages/shared/src/env.ts`; `harness/env.ts` re-exports them and its `applyHarnessEnv` applies
+the block to the PTY environment. Everything after the first `=` is the value verbatim (quotes are not
+stripped, `=` inside a value is kept) and is trimmed. `KEY=value` sets the variable, `KEY=` with nothing
+after the `=` removes it from that harness's process, and `KEY=""` or `KEY=''` — a value that is exactly
+`""` or `''` after trimming (so `KEY=""x` and `KEY="  "` stay verbatim) — sets it to an empty string.
+The stored form keeps the distinction: `KEY=` is stored as `KEY=`, `KEY=""` as `KEY=""`, `KEY=''` as
+`KEY=""`, and a whitespace-only value is the removal form `KEY=`. Only the usable assignments are
+stored: blank lines and `#` comments are dropped silently when settings are saved, and the field warns
+only about lines that are not a usable `KEY=value` while typing.
+Windows names match case-insensitively; the text is read when a session's terminal starts, so a change
+applies to the next session. The block is layered on the inherited environment, so the field can
+change or remove what the shell passed in. Where Nest's own values come in decides what `KEY=` cannot
+touch: `COLORTERM`, `PYTHONUTF8` and `PYTHONIOENCODING` are UTF-8 and colour defaults set before the
+settings lines, so the field can override or remove them. `TERM`, `NEST`, `NEST_TASK_ID`,
+`NEST_SESSION_ID`, `NEST_HARNESS` and `NEST_LAUNCH` on Windows are written after the settings lines and
+always win, so `KEY=` cannot remove them; for `pi`, `PI_PROGRAM_STATUS` is also written after them,
+only as a default, so the field can give it a value but cannot remove it. `ELECTRON_RUN_AS_NODE` is
+always removed. The Claude and Copilot hook blocks fill `NEST_HOOK_TOKEN` (and
+`COPILOT_HOOK_ALLOW_LOCALHOST` for Copilot) only when the variable is still unset, so an Environment
+line can override them and break the hook, not the launch. Every other variable, `PATH`, `NODE_OPTIONS`
+and `SSL_CERT_FILE` included, is the user's to set. The scope is the session PTY only:
+Nest's own background work, such as the `codex app-server` probe used for Codex usage history, keeps
+the inherited environment. The field does not change which profiles Nest considers installed: the
+`found` / `not found` badge and the PATH lookup still use the environment Nest itself was started
+with, so a `PATH=` line cannot make a missing harness launchable. Env values are not sandboxed: they
+can carry `PATH`, `NODE_OPTIONS` or `LD_PRELOAD`, which is the same trust level as the Custom command,
+not a security boundary.
 
 `newSessionDefault` decides what the `+` button in the tab panel does: `ask` opens the picker, a profile
 value launches it right away (the arrow next to it still opens the picker). `disabledHarnesses` hides

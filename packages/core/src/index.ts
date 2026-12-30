@@ -114,7 +114,10 @@ export function createCore(options: CoreOptions): Core {
   const git = new GitService(db, tasks, emit);
   const files = new FilesService(tasks);
   const discovery = new HarnessDiscovery();
-  const sessions = new SessionService(db, tasks, harnesses, discovery, emit, options.sessions);
+  const sessions = new SessionService(db, tasks, harnesses, discovery, emit, {
+    getHarnessEnv: (harnessId) => settings.get().harnessEnv[harnessId] ?? '',
+    ...options.sessions,
+  });
   sessions.recoverStale();
   if (options.autoResumeSessions !== false) sessions.resumePending();
   const comments = new CommentsService(db, tasks, sessions, git);
