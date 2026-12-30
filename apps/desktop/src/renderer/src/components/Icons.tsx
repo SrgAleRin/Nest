@@ -1,4 +1,9 @@
-import { isShellHarnessId, type BuiltinHarnessId, type HarnessId, type PluginPanelIcon } from '@nest/shared';
+import {
+  isShellHarnessId,
+  type BuiltinHarnessId,
+  type HarnessId,
+  type PluginPanelIcon,
+} from '@nest/shared';
 import { fileIconKind } from '../fileIcon';
 
 type IconProps = { size?: number; className?: string };
@@ -308,6 +313,16 @@ export function SourceControlIcon({ size = 14 }: IconProps) {
       <path d="M5 5v6" />
       <path d="M8.5 12.5h2A1.5 1.5 0 0 0 12 11V4.2" />
       <circle cx="12" cy="2.9" r="1.3" />
+    </svg>
+  );
+}
+
+export function DatabaseIcon({ size = 14 }: IconProps) {
+  return (
+    <svg {...svgProps(size)}>
+      <ellipse cx="8" cy="3.7" rx="5" ry="2" />
+      <path d="M3 3.7v8.6c0 1.1 2.24 2 5 2s5-.9 5-2V3.7" />
+      <path d="M3 8c0 1.1 2.24 2 5 2s5-.9 5-2" />
     </svg>
   );
 }

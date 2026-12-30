@@ -67,23 +67,6 @@
   color: var(--dim);
   font-size: 9px;
 }
-.db-kind {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  color: var(--bg);
-  font: 700 8px var(--mono);
-  background: var(--teal);
-}
-.db-kind-mysql {
-  background: var(--amber);
-}
-.db-kind-mssql {
-  background: var(--red);
-}
 .db-kbd {
   padding: 1px 4px;
   border-radius: 4px;
@@ -805,11 +788,6 @@
   line-height: 1;
   cursor: pointer;
 }
-.db-tree-conn {
-  color: var(--text);
-  font-weight: 500;
-}
-.db-tree-conn-name,
 .db-tree-db-name,
 .db-tree-tbl-name {
   flex: 1;
@@ -821,11 +799,6 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-}
-.db-tree-conn-name {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 .db-tree-name {
   overflow: hidden;
@@ -905,24 +878,6 @@
 }
 .db-tree-skel span:nth-child(3) {
   width: 45%;
-}
-.db-side-add {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 30px;
-  margin: 8px;
-  border: 1px dashed var(--border);
-  border-radius: 7px;
-  background: var(--surface-elevated);
-  color: var(--muted);
-  font: 11.5px var(--sans);
-  cursor: pointer;
-}
-.db-side-add:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
 }
 
 /* Describe column. */
@@ -1108,6 +1063,10 @@
 .db-empty-title {
   color: var(--muted);
   font-size: 13px;
+}
+.db-empty-sub {
+  color: var(--muted);
+  font-size: 12px;
 }
 .db-toast {
   position: absolute;
@@ -1361,6 +1320,9 @@
   flex: 0 1 auto;
 }
 
+.db-side-head .db-tree-refreshing {
+  margin-left: auto;
+}
 .db-tree-refreshing {
   flex: 0 0 auto;
   color: var(--blue);

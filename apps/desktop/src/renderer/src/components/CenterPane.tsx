@@ -17,6 +17,7 @@ import type {
   TerminalPreferences,
   ThemeTerminalPalette,
 } from '@nest/shared';
+import { EmptyState } from '@nest/ui';
 import { ConflictResolvePanel, useConflictDraftDirty } from './ConflictResolvePanel';
 import { ConfirmAction } from './ConfirmAction';
 import { AskAgentDialog } from './AskAgentDialog';
@@ -168,8 +169,14 @@ export interface CenterPaneProps {
   onOpenDiff?: () => void;
   /** `Git Graph` of the start screen. */
   onOpenGraph?: () => void;
-  /** Opens the Database tool tab. */
-  onOpenDatabase?: () => void;
+  /** Id of the active query tab, or null when no query tab is open. */
+  dbTabId?: string | null;
+  /** Opens a new query tab from the Database placeholder. */
+  onNewQuery?: () => void;
+  /** Opens the Database panel of the right column (the empty state of DbPanel). */
+  onOpenDatabasePanel?: () => void;
+  /** The `+` menu entry `Tools → Database`: shows the Database panel of the right column. */
+  onShowDatabase?: () => void;
   /** Everything the graph may ask for: scope, ref, commit, compare, browse, task. */
   graph: GraphActions;
   /** Ctrl+click on a `path:line` reference in a terminal. */
@@ -191,11 +198,14 @@ export function CenterPane(props: CenterPaneProps) {
   const conflictPath = conflictTarget?.path ?? null;
   const conflictDirty = useConflictDraftDirty(taskId ?? '', conflictPath ?? '');
   /**
-   * The Database tab of the selected task: a query keeps running in the main
-   * process while the user looks elsewhere, so the tab itself says whether a
-   * query is running or finished in the background.
+   * The active query tab: a query keeps running in the main process while the
+   * user looks elsewhere, so the Database tool tab itself says whether a query
+   * is running or finished in the background.
    */
-  const readDbTab = (): DbTabState => (taskId === null ? EMPTY_DB_TAB : dbTabs.getTab(taskId));
+  const readDbTab = (): DbTabState =>
+    props.dbTabId === null || props.dbTabId === undefined
+      ? EMPTY_DB_TAB
+      : dbTabs.getTab(props.dbTabId);
   const dbTab = useSyncExternalStore(dbTabs.subscribe, readDbTab, readDbTab);
   const databaseActivity: 'running' | 'unread' | null = dbTab.running
     ? 'running'
@@ -205,11 +215,12 @@ export function CenterPane(props: CenterPaneProps) {
   /**
    * Closing a tab that holds unsaved text asks first, and the confirmation
    * owns the answer until it is given: `conflict` for the merged file, `diff`
-   * for the in-place editor's drafts of the whole task, `database` for a query
-   * still running on the server.
+   * for the in-place editor's drafts of the whole task. Closing the center
+   * `Database` tab hides the surface only: its query tab stays alive in the
+   * right column.
    */
   const [discardDraft, setDiscardDraft] = useState<{
-    tab: 'conflict' | 'diff' | 'database';
+    tab: 'conflict' | 'diff';
     request: ConfirmRequest;
   } | null>(null);
   /**
@@ -403,28 +414,6 @@ export function CenterPane(props: CenterPaneProps) {
       });
       return;
     }
-    // Closing the Database tab tears down its server session: a running query is
-    // cancelled and the session closed, so a run in flight asks first.
-    if (tab === 'database') {
-      if (taskId !== null && dbTabs.getTab(taskId).running) {
-        setDiscardDraft({
-          tab: 'database',
-          request: {
-            title: 'Close Database and cancel the running query?',
-            body: [
-              'A query is still running in the Database tab.',
-              'Closing the tab cancels it and closes the server session.',
-            ],
-            acceptLabel: 'Close and cancel',
-            destructive: true,
-          },
-        });
-        return;
-      }
-      if (taskId !== null) dbTabs.closeTab(taskId);
-      onCloseTab('database');
-      return;
-    }
     onCloseTab(tab);
   };
 
@@ -435,8 +424,6 @@ export function CenterPane(props: CenterPaneProps) {
     if (pending === null) return;
     if (pending.tab === 'conflict') {
       if (taskId !== null && conflictPath !== null) conflictDrafts.forget(taskId, conflictPath);
-    } else if (pending.tab === 'database') {
-      if (taskId !== null) dbTabs.closeTab(taskId);
     } else if (taskId !== null) {
       diffDrafts.discardDirtyForTask(taskId);
     }
@@ -491,7 +478,7 @@ export function CenterPane(props: CenterPaneProps) {
               defaultId={props.newSessionDefault}
               onStart={props.onStart}
               onOpenSettings={props.onOpenSettings}
-              onOpenDatabase={props.onOpenDatabase}
+              onShowDatabase={props.onShowDatabase}
             />
           </div>
         </div>
@@ -727,13 +714,32 @@ export function CenterPane(props: CenterPaneProps) {
             data-testid="center-database-layer"
           >
             <Suspense fallback={<div className="db-chunk-loading">Loading database…</div>}>
-              <DbPanel
-                key={taskId}
-                client={props.client}
-                tabId={taskId}
-                visible={surface === 'database'}
-                onDescribeChange={props.onDbDescribeChange}
-              />
+              {props.dbTabId === null || props.dbTabId === undefined ? (
+                <EmptyState title="No open query">
+                  Open a query tab from the Database panel.
+                  {props.onNewQuery ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary empty-state-action"
+                      data-testid="db-no-query-new"
+                      onClick={props.onNewQuery}
+                    >
+                      New query
+                    </button>
+                  ) : null}
+                </EmptyState>
+              ) : (
+                <DbPanel
+                  key={props.dbTabId}
+                  client={props.client}
+                  tabId={props.dbTabId}
+                  visible={surface === 'database'}
+                  onDescribeChange={props.onDbDescribeChange}
+                  {...(props.onOpenDatabasePanel
+                    ? { onOpenDatabasePanel: props.onOpenDatabasePanel }
+                    : {})}
+                />
+              )}
             </Suspense>
           </div>
         ) : null}

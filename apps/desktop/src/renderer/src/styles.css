@@ -1716,6 +1716,19 @@ code,
   height: calc(38px * var(--density));
   border-bottom: 1px solid var(--border);
   background: var(--surface-sunken);
+  container-type: inline-size;
+}
+
+/* Four labelled sections do not fit a default 390px column: keep the icons,
+   the title attribute carries the text. */
+@container (max-width: 450px) {
+  .right-tab-label {
+    display: none;
+  }
+
+  .right-tab {
+    padding: 0 calc(9px * var(--density));
+  }
 }
 
 .right-tabs {
@@ -1772,6 +1785,27 @@ code,
   color: var(--muted);
   font: calc(10.5px * var(--text-scale)) var(--mono);
   text-align: center;
+}
+
+/* Database kind badges: drawn by the right column panel and the center sidebar. */
+.db-kind {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--bg);
+  font: 700 8px var(--mono);
+  background: var(--teal);
+}
+
+.db-kind-mysql {
+  background: var(--amber);
+}
+
+.db-kind-mssql {
+  background: var(--red);
 }
 
 .right-tab.selected {

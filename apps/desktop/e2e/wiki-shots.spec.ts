@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
 import { startFakeMysql } from './fakeMysql';
-import { electronArgs, pinWideWindow, runPaletteCommand } from './helpers';
+import { electronArgs, pinWideWindow } from './helpers';
 
 declare global {
   interface Window {
@@ -729,25 +729,39 @@ export function summary(items) {
     // one paged SELECT; the driver, the cursor and the grid are the real ones.
     const mysql = await startFakeMysql();
     try {
-      const saved = await page.evaluate(
-        (port) =>
-          window.nest!.invoke('db.connections.save', {
-            name: 'acme-shop',
-            kind: 'mysql',
-            host: '127.0.0.1',
-            port,
-            username: 'demo',
-            password: 'demo',
-            defaultDatabase: 'acme_shop',
-          }),
-        mysql.port,
-      );
-      expect(saved.ok).toBe(true);
+      // The connections live in the right column's Database section: open it
+      // from the rail when collapsed, then create the connection in the dialog
+      // so the panel refreshes itself.
+      const databaseTab = page.locator('#right-tab-database');
+      if (!(await databaseTab.isVisible())) {
+        await page.getByRole('button', { name: 'Expand right panel' }).click();
+      }
+      await databaseTab.click();
+      await expect(page.getByTestId('db-manage')).toBeVisible();
 
-      await runPaletteCommand(page, 'Open database');
+      await page.getByTestId('db-manage-add').click();
+      const connDialog = page.getByTestId('db-connection-dialog');
+      await expect(connDialog).toBeVisible();
+      await connDialog
+        .getByRole('group', { name: 'Database kind' })
+        .getByRole('button', { name: /MySQL/ })
+        .click();
+      await connDialog.getByLabel('Name', { exact: true }).fill('acme-shop');
+      await connDialog.getByLabel('Database', { exact: true }).fill('acme_shop');
+      await connDialog.getByLabel('Host', { exact: true }).fill('127.0.0.1');
+      await connDialog.getByLabel('Port', { exact: true }).fill(String(mysql.port));
+      await connDialog.getByLabel('User', { exact: true }).fill('demo');
+      await connDialog.getByLabel('Password', { exact: true }).fill('demo');
+      await connDialog.getByRole('button', { name: 'Save connection' }).click();
+      await expect(connDialog).toHaveCount(0);
+      await expect(
+        page.getByTestId('db-manage-connection').filter({ hasText: 'acme-shop' }),
+      ).toBeVisible({ timeout: 10_000 });
+
+      await page.getByTestId('db-new-query').click();
       await expect(page.getByTestId('db-panel')).toBeVisible({ timeout: 30_000 });
       const sidebar = page.getByTestId('db-sidebar');
-      const shop = sidebar
+      const shop = page
         .locator('.db-tree-db')
         .filter({ has: page.locator('.db-tree-name', { hasText: /^acme_shop$/ }) });
       await expect(shop.locator('.db-tree-db-name')).toBeVisible({ timeout: 30_000 });

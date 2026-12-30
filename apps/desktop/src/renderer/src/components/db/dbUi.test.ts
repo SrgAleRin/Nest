@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { DbConnection, DbDatabasesResult, DbStatementResult } from '@nest/shared';
+import type { DbConnection, DbStatementResult } from '@nest/shared';
 import { confirmDialogReady } from './DbConfirmDialog';
 import {
   connectionTestLabel,
@@ -7,9 +7,9 @@ import {
   passwordPayload,
   savedEndpointMatches,
 } from './DbConnectionDialog';
-import { pushRecentDatabase } from './DbPanel';
+import { pushRecentDatabase } from './connectionStorage';
 import { cellText, resultSummary, statementLabel } from './ResultGrid';
-import { databaseKey, filterConnections, parseDatabaseKey } from './SchemaSidebar';
+import { databaseKey, parseDatabaseKey } from './SchemaSidebar';
 import { errorPosition, isCopyShortcut } from './ErrorBlock';
 
 function statement(overrides: Partial<DbStatementResult> = {}): DbStatementResult {
@@ -46,17 +46,6 @@ function connection(overrides: Partial<DbConnection> = {}): DbConnection {
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
     ...overrides,
-  };
-}
-
-function databases(names: string[], defaultName: string | null = null): DbDatabasesResult {
-  return {
-    databases: names.map((name) => ({ name, isDefault: name === defaultName })),
-    serverVersion: '16.2',
-    fetchedAt: '2026-01-01T00:00:00.000Z',
-    fromCache: true,
-    refreshing: false,
-    error: null,
   };
 }
 
@@ -144,47 +133,6 @@ describe('pushRecentDatabase', () => {
     expect(pushRecentDatabase(['shop', 'reporting'], 'shop')).toEqual(['shop', 'reporting']);
     expect(pushRecentDatabase(['a', 'b', 'c', 'd', 'e'], 'f')).toEqual(['f', 'a', 'b', 'c', 'd']);
     expect(pushRecentDatabase(['a', 'b'], 'c', 3)).toEqual(['c', 'a', 'b']);
-  });
-});
-
-describe('filterConnections', () => {
-  const postgres = connection();
-  const mysql = connection({
-    id: 'c2',
-    name: 'local-mysql',
-    kind: 'mysql',
-    host: 'localhost',
-    port: 3306,
-    defaultDatabase: null,
-  });
-  const byConnection: Record<string, DbDatabasesResult | undefined> = {
-    c1: databases(['shop', 'shop_archive', 'analytics'], 'shop'),
-    c2: databases(['shop_local']),
-  };
-
-  it('keeps everything for an empty filter', () => {
-    const rows = filterConnections([postgres, mysql], byConnection, '   ');
-    expect(rows.map((row) => row.connection.id)).toEqual(['c1', 'c2']);
-    expect(rows[0]?.databases).toHaveLength(3);
-  });
-
-  it('matches a server by name or host and keeps all of its databases', () => {
-    const byName = filterConnections([postgres, mysql], byConnection, 'ACME');
-    expect(byName.map((row) => row.connection.id)).toEqual(['c1']);
-    expect(byName[0]?.databases).toHaveLength(3);
-    const byHost = filterConnections([postgres, mysql], byConnection, 'localhost');
-    expect(byHost.map((row) => row.connection.id)).toEqual(['c2']);
-  });
-
-  it('keeps a server when one of its databases matches and narrows the list to the matches', () => {
-    const rows = filterConnections([postgres, mysql], byConnection, 'shop');
-    expect(rows.map((row) => row.connection.id)).toEqual(['c1', 'c2']);
-    expect(rows[0]?.databases.map((database) => database.name)).toEqual(['shop', 'shop_archive']);
-    expect(rows[1]?.databases.map((database) => database.name)).toEqual(['shop_local']);
-  });
-
-  it('drops servers without a match', () => {
-    expect(filterConnections([postgres, mysql], byConnection, 'nowhere')).toEqual([]);
   });
 });
 

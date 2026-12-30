@@ -17,6 +17,8 @@ import {
   updateBranchDiff,
   type CenterTabsStore,
 } from './centerTabs';
+import { dbQueryTabs } from './dbQueryTabs';
+import { dbTabs } from './dbTabsStore';
 
 describe('center tabs', () => {
   describe('pure transitions', () => {
@@ -688,18 +690,6 @@ describe('center tabs', () => {
       expect(rightPanel.forgetTask).toHaveBeenCalledWith('task-a');
     });
 
-    it('tears down the background database session of the removed task', () => {
-      const center = createCenterTabsStore();
-      const git = { forgetTask: () => undefined };
-      const files = { clear: () => undefined };
-      const db = { forgetTask: vi.fn() };
-
-      forgetTaskViews({ git, center, files, db }, 'task-a');
-
-      expect(db.forgetTask).toHaveBeenCalledTimes(1);
-      expect(db.forgetTask).toHaveBeenCalledWith('task-a');
-    });
-
     it('works without a right panel target, so older callers keep their shape', () => {
       const center = createCenterTabsStore();
       const git = { forgetTask: () => undefined };
@@ -714,6 +704,22 @@ describe('center tabs', () => {
       const files = { clear: () => undefined };
 
       expect(() => forgetTaskViews({ git, center, files }, 'task-a')).not.toThrow();
+    });
+
+    it('leaves the global query tabs alone when a task is removed', () => {
+      const center = createCenterTabsStore();
+      const git = { forgetTask: () => undefined };
+      const files = { clear: () => undefined };
+      const tabId = dbQueryTabs.open();
+      dbTabs.patch(tabId, { connectionId: 'c1', database: 'shop' });
+      try {
+        forgetTaskViews({ git, center, files }, tabId);
+        expect(dbQueryTabs.getSnapshot().order).toContain(tabId);
+        expect(dbTabs.getTab(tabId).connectionId).toBe('c1');
+      } finally {
+        dbQueryTabs.close(tabId);
+        dbTabs.closeTab(tabId);
+      }
     });
   });
 });

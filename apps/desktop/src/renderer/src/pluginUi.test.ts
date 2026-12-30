@@ -145,9 +145,10 @@ describe('PluginPanelView sparkline', () => {
 });
 
 describe('rightSectionOf', () => {
-  it('keeps the three built-in sections', () => {
+  it('keeps the four built-in sections', () => {
     expect(rightSectionOf('files')).toBe('files');
     expect(rightSectionOf('source-control')).toBe('source-control');
+    expect(rightSectionOf('database')).toBe('database');
     expect(rightSectionOf('sessions')).toBe('sessions');
   });
 

@@ -26,10 +26,16 @@ summarised in sections 7–10 below.
   clipboard copy in **TSV**, **CSV** (RFC 4180) and **JSON**.
 - Structured error block with `Copy error` (formatted without credentials for pasting into an agent
   terminal or issue).
-- Schema sidebar (`server → databases → tables / views`), search filter, 20-database page cap with
-  narrowing prompt, `Create database` / `Drop database` (behind confirmation dialogs), and a
-  `Describe` column (columns, nullability, defaults, `PK`/`FK`/`UQ`/`AUTO` badges, indexes, foreign
-  keys and comments).
+- Schema sidebar of the active query tab's connection (`databases → tables / views`),
+  `Filter databases`, 20-database page cap with narrowing prompt, `Create database` / `Drop database`
+  (behind confirmation dialogs), and a `Describe` column (columns, nullability, defaults,
+  `PK`/`FK`/`UQ`/`AUTO` badges, indexes, foreign keys and comments).
+- **Connections and query tabs:** the right column has a `Database` section (order
+  `Files | Source Control | Database | Sessions`, icon-only tabs when the column is narrower than
+  the four labels) that lists the global saved connections and the open query tabs. Query tabs are
+  global to the window (`state/dbQueryTabs.ts` + `state/dbTabsStore.ts`), several may share one
+  `(connection, database)` pair, and each owns its server session; the list lives for the app run
+  only.
 - `Read-only` connection guard (client- and main-side keyword heuristic plus server-side read-only
   transactions on PostgreSQL and MySQL).
 - **Streaming results (P6.1–P6.2):** every driver reads only one page of rows at a time through a
@@ -48,8 +54,8 @@ summarised in sections 7–10 below.
 - Inline row/table editing and visual DDL designers.
 - Streaming export to files, SSH tunnels, SQLite as a target server, embedded `psql`/`mysql`/`sqlcmd`
   terminals, and database migrations.
-- Sharing one live transaction across multiple tabs or keeping database sessions alive across an
-  app restart.
+- Sharing one live transaction across two query tabs (each tab opens its own session) or keeping the
+  query-tab list and database sessions alive across an app restart.
 
 ## 2. Architecture and layers
 
@@ -58,7 +64,8 @@ Database support follows Nest's strict three-layer boundary (ADR-019 in
 
 ```
 Renderer
-  ├── state/dbTabsStore.ts    Startup entry chunk: per-task Database tab state,
+  ├── state/dbQueryTabs.ts    Startup entry chunk: order and active id of the global query tabs
+  ├── state/dbTabsStore.ts    Startup entry chunk: per-query-tab Database state,
   │                           background query promises, running/unread indicators;
   │                           no database UI, only state and RPC calls
   └── lazy chunk DbPanel-*.js
@@ -311,19 +318,22 @@ Main is the source of truth for open sessions:
 
 Renderer:
 
-- `state/dbTabsStore.ts` holds per-task state (`connectionId`, `database`, `sessionId`, `running`,
-  `queryId`, `startedAt`, `queryResult`, `resultIndex`, `loadingMore`, `fetchQueryId`, `unread`,
-  `viewed`, `status`, `selectedTable`). `DbPanel` is only a view of it: unmounting on a task switch
-  closes nothing and cancels nothing; the `db.query` / `db.cursor.fetch` promises live in the store,
-  so returning to the tab shows the real elapsed timer, the finished result or the error; a
-  restored running query starts its timer from `activeQueryStartedAt` in `db.sessions.list`.
-- `db.sessions.open` receives the plain task id as `tabId`; `setViewed` clears `unread` when the
-  Database surface is on screen.
-- The `Database` tool tab shows a pulsing dot while a query runs and an unread dot when a result
-  arrived in the background. `Close and cancel` confirmation appears when × (or Escape) closes the
-  tab while a query is running; closing an idle tab disconnects its session. `Disconnect` in the
-  tab menu, switching `server → database`, removing a connection or removing the task close the
-  session explicitly. A lock (`forgetTaskViews` → `dbTabs.forgetTask`) covers task removal.
+- `state/dbTabsStore.ts` holds the state of one query tab (`connectionId`, `database`, `sessionId`,
+  `running`, `queryId`, `startedAt`, `queryResult`, `resultIndex`, `loadingMore`, `fetchQueryId`,
+  `unread`, `viewed`, `status`, `selectedTable`), keyed by the id `state/dbQueryTabs.ts` hands out.
+  `DbPanel` is only a view of it: unmounting on a task switch closes nothing and cancels nothing; the
+  `db.query` / `db.cursor.fetch` promises live in the store, so returning to the tab shows the real
+  elapsed timer, the finished result or the error; a restored running query starts its timer from
+  `activeQueryStartedAt` in `db.sessions.list`.
+- `db.sessions.open` receives the query-tab id as `tabId`; `setViewed` clears `unread` when the
+  Database surface is on screen. After a renderer reload main still knows the sessions: the shell
+  adopts their tab ids with `dbQueryTabs.adopt` and syncs each one from `db.sessions.list`.
+- The `Database` tool tab shows a pulsing dot while the active query tab runs and an unread dot when
+  its result arrived in the background; the right column `Database` panel shows the same state per
+  row. Closing the centre tool tab only hides the surface. `×` on a query row cancels the query,
+  rolls back and closes the session; `Disconnect` in the `⋯` menu, switching the pair and removing a
+  connection close the session explicitly. Task removal no longer touches the query tabs
+  (`forgetTaskViews` has no `db` target).
 
 ## 9. SQL drafts (P6.4)
 

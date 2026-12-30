@@ -2,16 +2,18 @@
 
 The **Database** centre tool tab runs free-form SQL against PostgreSQL, MySQL/MariaDB and Microsoft SQL Server, shows the result page by page and browses the schema of a server.
 
-![The Database tab with a paged result and the schema sidebar](./images/20-database.png)
+![The Database tab with a paged result and the Database panel of the right column](./images/20-database.png)
 
-## Connect a server
+## Connections and query tabs
 
-The tab belongs to the task you are on. Open it from the `⌄` menu next to the `+` button of the terminal tab strip (`Tools` → `Database`) or from the command palette: `Ctrl+Shift+P`, then `Open database`. Once open it stays in the centre tab strip next to `Diff` and `Graph`, with the running and unread dot on its label. Press `Add connection` at the bottom of the sidebar. The dialog asks for the engine (PostgreSQL, MySQL or SQL Server) and the endpoint; a `Connection URL` field fills the rest of the form for you.
+Connections and open queries live in the `Database` section of the right column (`Files | Source Control | Database | Sessions`; when the column is narrow the four tabs show their icons only, with the name in the tooltip). The lists are the same in every workspace: connections are global to the app, not tied to a project or a task.
 
-- `Name`, `Database`, `Host`, `Port`, `User` and `Password`, then `Require SSL` and `Allow self-signed` (the second needs SSL on), and `Read-only session` for a connection that must never write.
-- `Test connection` checks the endpoint without saving anything; `Save connection` stores it, `Save changes` updates it. Leaving the password empty on an existing connection keeps the stored one.
-- Passwords are encrypted by the operating system (DPAPI on Windows) and never leave the machine or reach the renderer; saving a password fails when OS encryption is unavailable, and the dialog clears the field so the connection can still be saved without one.
-- Connections are global to the app, not tied to a project or a task. The Database tab itself is a centre tool tab, so each task has its own tab and its own session.
+- `Add connection` opens the dialog: the engine (PostgreSQL, MySQL or SQL Server) and the endpoint. `Name`, `Database`, `Host`, `Port`, `User` and `Password`, then `Require SSL` and `Allow self-signed` (the second needs SSL on), and `Read-only session` for a connection that must never write. A `Connection URL` field fills the rest of the form for you.
+- `Test connection` checks the endpoint without saving anything; `Save connection` stores it, `Save changes` updates it. Leaving the password empty on an existing connection keeps the stored one. Passwords are encrypted by the operating system (DPAPI on Windows) and never leave the machine or reach the renderer; saving a password fails when OS encryption is unavailable, and the dialog clears the field so the connection can still be saved without one.
+- The `⋯` menu of a connection row has `Edit…`, `Duplicate…` and `Remove`; removing asks for confirmation and deletes the saved password too.
+- `New query` opens a query tab and shows it in the centre `Database` tab; pick the server and the database in the toolbar pickers of the query (the first pick is the server you used last). The same command is in the command palette (`Ctrl+Shift+P`, then `New query`), and the `⌄` menu next to the `+` button of the terminal tab strip (`Tools` → `Database`) opens the right column section itself.
+- Query tabs are global, and several of them may point at the same server and database: each one has its own server session, so two consoles can hold two transactions. A row reads `server · database` (a second tab on the same pair gets ` 2`, a third ` 3`), carries a dot — pulsing while a query runs, red on an error, blue when a result arrived in the background — and `×`.
+- The centre `Database` tool tab belongs to the task you are on and shows the active query tab, with the running and unread dot on its own label. `×` on that tab only hides it: the query tab and its session live on in the right column, click its row to bring it back. `×` on a query row is the real close: a running query is cancelled, an open transaction may be rolled back and the server session is closed.
 
 Nothing is fetched at startup: the tab paints the last known database names from the local cache and refreshes them in the background.
 
@@ -35,9 +37,8 @@ The grid is virtualised and shows column types, `NULL`, the row number, a JSON p
 
 ## The schema sidebar and Describe
 
-The sidebar lists `server → databases → tables and views`, with `Filter servers and databases` at the top. Past 20 databases on one server it shows `N more · filter to narrow`.
+The sidebar is the schema tree of the active query tab's server: `databases → tables and views`, with `Filter databases` at the top. Past 20 databases it shows `N more · filter to narrow`.
 
-- Server menu: `Connect`, `Reconnect`, `Refresh databases`, `Edit…`, `Duplicate…`, `Remove`.
 - Database menu: `Create database…`, `Drop database…`, `Refresh`, `Copy name`, `Open in query`. Creating and dropping ask for confirmation and are disabled on a read-only connection.
 - Table menu: `Describe`, `Insert name`, `Refresh tables`.
 
@@ -49,9 +50,9 @@ The sidebar lists `server → databases → tables and views`, with `Filter serv
 
 A session and a running query survive leaving the tab. Switching to another task or to `Terminal`, `Diff` or `Graph` keeps the server session, the transaction and the query alive, and the Database tab shows a pulsing dot while a query runs and an unread dot when a result arrived in the background. Coming back shows the real elapsed timer, the finished result or the error.
 
-- `×` on the tab or `Esc` while a query is running asks `Close and cancel`; closing an idle tab disconnects its session.
+- `×` on a query row in the right column closes the query and its session; `×` on the centre `Database` tab or `Esc` only hides the surface, the query keeps running.
 - `Disconnect` in the `⋯` menu cancels the running query and closes the session while keeping the editor and the rows on screen; `Reconnect` does the same and refreshes the metadata.
-- Switching `server → database` closes the previous session, and an open transaction may be rolled back; the status line says so.
+- Switching the server or the database in the toolbar pickers closes the previous session, and an open transaction may be rolled back; the status line says so.
 - An idle session closes after 30 minutes, and an open cursor after 5 minutes without a `Load more`. There is no daemon: quitting Nest closes every session.
 - The SQL draft of every connection and database pair is saved as you type and encrypted by the OS in `nest.db`. A plain-text draft left by an older version is migrated once and the plain-text key is deleted. Without OS encryption drafts stay in memory for the run, and the panel shows a quiet warning.
 
@@ -61,7 +62,7 @@ The `Read-only` chip in the toolbar belongs to the selected server. A statement 
 
 ## Limits
 
-There is no inline row editor or DDL designer, no SSH tunnel or proxy, and SQLite is not a server you can connect to. Each session serves one result set at a time and holds at most one open cursor, a statement returns its first recordset only, client-side `DELIMITER` and `GO` batches are not supported, and saving more rows than the 50 000-row grid cap to a file is not available yet.
+There is no inline row editor or DDL designer, no SSH tunnel or proxy, and SQLite is not a server you can connect to. Each session serves one result set at a time and holds at most one open cursor, a statement returns its first recordset only, client-side `DELIMITER` and `GO` batches are not supported, and saving more rows than the 50 000-row grid cap to a file is not available yet. The list of query tabs lives for the run of the app: nothing is restored after a restart, the SQL text of each connection and database pair stays in the encrypted drafts.
 
 Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
 
@@ -71,16 +72,18 @@ Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
 
 Вкладка **Database** в центре выполняет произвольный SQL к PostgreSQL, MySQL/MariaDB и Microsoft SQL Server, показывает результат постранично и просматривает схему сервера.
 
-![Вкладка Database с постраничным результатом и боковой панелью схемы](./images/20-database.png)
+![Вкладка Database с постраничным результатом и панелью Database в правой колонке](./images/20-database.png)
 
-### Подключить сервер
+### Соединения и вкладки запросов
 
-Вкладка принадлежит задаче, в которой вы находитесь. Открыть её можно из меню `⌄` рядом с кнопкой `+` в полосе вкладок терминала (`Tools` → `Database`) или из палитры команд: `Ctrl+Shift+P`, затем `Open database`. Открытая вкладка остаётся в полосе инструментов центра рядом с `Diff` и `Graph`, а на её подписи появляются точка выполнения и точка непрочитанного. Кнопка `Add connection` внизу боковой панели открывает диалог: выберите движок (PostgreSQL, MySQL или SQL Server), а поле `Connection URL` заполнит остальные поля за вас.
+Соединения и открытые запросы живут в секции `Database` правой колонки (`Files | Source Control | Database | Sessions`; в узкой колонке четыре вкладки показывают только иконки, а название — в подсказке). Списки одинаковы в любом воркспейсе: соединения общие для приложения, а не привязаны к проекту или задаче.
 
-- `Name`, `Database`, `Host`, `Port`, `User` и `Password`, затем `Require SSL` и `Allow self-signed` (второй переключатель требует SSL), а также `Read-only session` для соединения, которому запись запрещена.
-- `Test connection` проверяет адрес, ничего не сохраняя; `Save connection` сохраняет соединение, `Save changes` изменяет его. Пустое поле пароля у существующего соединения оставляет сохранённый пароль.
-- Пароли шифрует операционная система (DPAPI в Windows), они не покидают машину и не попадают в рендерер; если шифрование ОС недоступно, сохранение пароля завершается ошибкой, а диалог очищает поле, чтобы соединение можно было сохранить без пароля.
-- Соединения общие для приложения, а не привязаны к проекту или задаче. Сама вкладка Database — инструмент центра, поэтому у каждой задачи своя вкладка и своя сессия.
+- `Add connection` открывает диалог: движок (PostgreSQL, MySQL или SQL Server) и адрес. `Name`, `Database`, `Host`, `Port`, `User` и `Password`, затем `Require SSL` и `Allow self-signed` (второй переключатель требует SSL), а также `Read-only session` для соединения, которому запись запрещена. Поле `Connection URL` заполнит остальные поля за вас.
+- `Test connection` проверяет адрес, ничего не сохраняя; `Save connection` сохраняет соединение, `Save changes` изменяет его. Пустое поле пароля у существующего соединения оставляет сохранённый пароль. Пароли шифрует операционная система (DPAPI в Windows), они не покидают машину и не попадают в рендерер; если шифрование ОС недоступно, сохранение пароля завершается ошибкой, а диалог очищает поле, чтобы соединение можно было сохранить без пароля.
+- В меню `⋯` строки соединения — `Edit…`, `Duplicate…` и `Remove`; удаление спрашивает подтверждение и удаляет сохранённый пароль.
+- `New query` открывает вкладку запроса и показывает её в центральной вкладке `Database`; сервер и базу выберите в пикерах тулбара запроса (первым подставляется сервер, которым пользовались последним). Та же команда есть в палитре (`Ctrl+Shift+P`, затем `New query`), а меню `⌄` рядом с кнопкой `+` в полосе вкладок терминала (`Tools` → `Database`) открывает саму секцию правой колонки.
+- Вкладки запросов общие для приложения, и несколько из них могут смотреть на один сервер и одну базу: у каждой своя серверная сессия, так что две консоли могут держать две транзакции. Строка показывает `сервер · база` (вторая вкладка на ту же пару получает ` 2`, третья — ` 3`), точку — пульсирует, пока запрос идёт, красная при ошибке, синяя, если результат пришёл в фоне, — и `×`.
+- Центральная вкладка `Database` принадлежит задаче, в которой вы находитесь, и показывает активную вкладку запроса, а на её подписи появляются точка выполнения и точка непрочитанного. `×` на ней только прячет поверхность: вкладка запроса и её сессия остаются в правой колонке, клик по строке возвращает её в центр. `×` на строке запроса — настоящее закрытие: идущий запрос отменяется, открытая транзакция может откатиться, серверная сессия закрывается.
 
 При старте ничего не запрашивается: вкладка рисует последние известные имена баз из локального кэша и обновляет их в фоне.
 
@@ -104,9 +107,8 @@ Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
 
 ### Боковая панель схемы и Describe
 
-Панель показывает `сервер → базы → таблицы и представления`, сверху — фильтр `Filter servers and databases`. Если у сервера больше 20 баз, появляется строка `N more · filter to narrow`.
+Панель — это дерево схемы сервера активной вкладки запроса: `базы → таблицы и представления`, сверху фильтр `Filter databases`. Если баз больше 20, появляется строка `N more · filter to narrow`.
 
-- Меню сервера: `Connect`, `Reconnect`, `Refresh databases`, `Edit…`, `Duplicate…`, `Remove`.
 - Меню базы: `Create database…`, `Drop database…`, `Refresh`, `Copy name`, `Open in query`. Создание и удаление спрашивают подтверждение и недоступны на read-only соединении.
 - Меню таблицы: `Describe`, `Insert name`, `Refresh tables`.
 
@@ -118,9 +120,9 @@ Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
 
 Сессия и выполняющийся запрос переживают уход с вкладки. Переключение на другую задачу или на `Terminal`, `Diff`, `Graph` сохраняет сессию, транзакцию и запрос, а вкладка Database показывает пульсирующую точку, пока запрос идёт, и точку непрочитанного, когда результат пришёл в фоне. При возврате видны реальный таймер, готовый результат или ошибка.
 
-- `×` на вкладке или `Esc` во время запроса спрашивает `Close and cancel`; закрытие простаивающей вкладки закрывает её сессию.
+- `×` на строке запроса в правой колонке закрывает запрос и его сессию; `×` на центральной вкладке `Database` или `Esc` только прячет поверхность, запрос продолжает идти.
 - `Disconnect` в меню `⋯` отменяет идущий запрос и закрывает сессию, оставляя редактор и строки на экране; `Reconnect` делает то же и обновляет метаданные.
-- Переключение `сервер → база` закрывает предыдущую сессию, и открытая транзакция может откатиться — строка состояния об этом сообщает.
+- Переключение сервера или базы в пикерах тулбара закрывает предыдущую сессию, и открытая транзакция может откатиться — строка состояния об этом сообщает.
 - Простаивающая сессия закрывается через 30 минут, открытый курсор — через 5 минут без `Load more`. Демона нет: выход из Nest закрывает все сессии.
 - SQL-черновик каждой пары соединение-база сохраняется по мере ввода и шифруется ОС в `nest.db`. Черновик в открытом виде от старой версии переносится один раз, а ключ в открытом виде удаляется. Без шифрования ОС черновики живут в памяти до конца запуска, и панель показывает тихое предупреждение.
 
@@ -130,6 +132,6 @@ Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
 
 ### Ограничения
 
-Нет встроенного редактора строк и конструктора DDL, нет SSH-туннелей и прокси, SQLite нельзя подключить как сервер. Сессия обслуживает один набор результатов и держит не больше одного открытого курсора, оператор возвращает только первый recordset, клиентские `DELIMITER` и `GO` не поддерживаются, а сохранение в файл больше 50 000 строк таблицы пока недоступно.
+Нет встроенного редактора строк и конструктора DDL, нет SSH-туннелей и прокси, SQLite нельзя подключить как сервер. Сессия обслуживает один набор результатов и держит не больше одного открытого курсора, оператор возвращает только первый recordset, клиентские `DELIMITER` и `GO` не поддерживаются, а сохранение в файл больше 50 000 строк таблицы пока недоступно. Список вкладок запросов живёт до конца запуска приложения: после рестарта ничего не восстанавливается, а SQL-текст каждой пары соединение-база остаётся в зашифрованных черновиках.
 
 Дальше: [Command palette и клавиатура](./Command-palette-and-keyboard.md).

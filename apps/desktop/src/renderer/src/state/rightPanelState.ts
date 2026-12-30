@@ -7,7 +7,8 @@ import type { BranchSortMode, BranchViewMode } from '../branchesTree';
  * value on mount: switching task and back restores what the reader had open
  * without prop drilling and without writing anything to disk.
  */
-export type BuiltInRightTab = 'files' | 'source-control' | 'sessions' | 'compare' | 'branches';
+export type BuiltInRightTab =
+  'files' | 'source-control' | 'database' | 'sessions' | 'compare' | 'branches';
 export type PluginRightTab = `plugin:${string}`;
 export type RightTab = BuiltInRightTab | PluginRightTab;
 

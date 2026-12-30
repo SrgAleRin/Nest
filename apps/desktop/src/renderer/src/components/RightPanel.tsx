@@ -39,7 +39,17 @@ const HarnessHistory = lazy(() =>
 const PluginPanelView = lazy(() =>
   import('./PluginPanelView').then((module) => ({ default: module.PluginPanelView })),
 );
-import { ChevronIcon, FolderIcon, PluginIcon, SourceControlIcon, TerminalIcon } from './Icons';
+const DbDatabasePanel = lazy(() =>
+  import('./db/DbDatabasePanel').then((module) => ({ default: module.DbDatabasePanel })),
+);
+import {
+  ChevronIcon,
+  DatabaseIcon,
+  FolderIcon,
+  PluginIcon,
+  SourceControlIcon,
+  TerminalIcon,
+} from './Icons';
 import type {
   CompareDiffTarget,
   CenterSurface,
@@ -61,7 +71,9 @@ import { activateTablistKey } from '../tablist';
 // Tab types moved to the per-task state store; re-exported so existing imports keep working.
 export type { BuiltInRightTab, PluginRightTab, RightTab } from '../state/rightPanelState';
 
-export type RightSectionId = 'files' | 'source-control' | 'sessions';
+const noop = (): void => {};
+
+export type RightSectionId = 'files' | 'source-control' | 'database' | 'sessions';
 
 export interface RightSection {
   id: RightSectionId;
@@ -70,7 +82,7 @@ export interface RightSection {
   title: string;
 }
 
-/** The three top-level sections. `Compare` is a view of `Source Control`. */
+/** The four top-level sections. `Compare` is a view of `Source Control`. */
 export const RIGHT_SECTIONS: readonly RightSection[] = [
   { id: 'files', label: 'Files', title: 'Files of this workspace (read-only preview)' },
   {
@@ -78,6 +90,7 @@ export const RIGHT_SECTIONS: readonly RightSection[] = [
     label: 'Source Control',
     title: 'Changes, staging, commits and the remote actions of this workspace',
   },
+  { id: 'database', label: 'Database', title: 'Saved connections and open queries' },
   {
     id: 'sessions',
     label: 'Sessions',
@@ -91,6 +104,7 @@ export function rightSectionOf(tab: RightTab): RightSectionId | PluginRightTab {
   // panel is on screen without a second lookup table.
   if (tab.startsWith('plugin:')) return tab as PluginRightTab;
   if (tab === 'files') return 'files';
+  if (tab === 'database') return 'database';
   if (tab === 'sessions') return 'sessions';
   return 'source-control';
 }
@@ -209,6 +223,12 @@ export interface RightPanelProps {
   onRunPluginCommand?: (extensionId: string, command: string, args?: PluginCommandArgs) => void;
   /** Reports that a plugin panel came on screen or left it. */
   onPluginPanelVisibility?: (extensionId: string, panelId: string, visible: boolean) => void;
+  /** Opens a new empty query tab and shows it in the center Database surface. */
+  onNewQuery?: () => void;
+  /** Shows one query tab in the center Database surface. */
+  onOpenQuery?: (tabId: string) => void;
+  /** Closes one query tab: its server session goes with it. */
+  onCloseQuery?: (tabId: string) => void;
 }
 
 export function RightPanel(props: RightPanelProps) {
@@ -363,13 +383,15 @@ export function RightPanel(props: RightPanelProps) {
                 // inside it.
                 tabIndex={selected ? 0 : -1}
                 aria-label={`${item.label}${count > 0 ? `, ${count}` : ''}`}
-                title={item.title}
+                title={`${item.label} — ${item.title}`}
                 className={`right-tab ${selected ? 'selected' : ''}`}
                 onClick={() => setTab(item.id)}
               >
                 <span className="right-tab-icon" aria-hidden="true">
                   {item.id === 'files' ? (
                     <FolderIcon size={12} />
+                  ) : item.id === 'database' ? (
+                    <DatabaseIcon size={12} />
                   ) : item.id === 'sessions' ? (
                     <TerminalIcon size={12} />
                   ) : (
@@ -476,6 +498,18 @@ export function RightPanel(props: RightPanelProps) {
               activeFile={props.activeFile ?? null}
               onOpenFile={props.onOpenFile}
               onNotify={props.onNotify}
+            />
+          </Suspense>
+        ) : null}
+
+        {section === 'database' ? (
+          <Suspense fallback={null}>
+            <DbDatabasePanel
+              client={props.client}
+              hasTask={props.task !== null}
+              onNewQuery={props.onNewQuery ?? noop}
+              onOpenQuery={props.onOpenQuery ?? noop}
+              onCloseQuery={props.onCloseQuery ?? noop}
             />
           </Suspense>
         ) : null}

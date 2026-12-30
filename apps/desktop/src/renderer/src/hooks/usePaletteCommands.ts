@@ -70,8 +70,8 @@ export interface PaletteCommandDeps {
   /** `Branch diff`: the whole branch against its base, in the center. */
   openBranchDiff: () => void;
   openGraph: (focus?: GraphFocus) => void;
-  /** Opens the `Database` tab: SQL editor, results and the schema sidebar. */
-  openDatabase: () => void;
+  /** Opens a new query tab in the Database surface of the center. */
+  newQuery: () => void;
   inspectBranch: () => void;
   /** Opens the local usage statistics dialog; omitted until the dialog is mounted. */
   openUsageStats?: () => void;
@@ -124,7 +124,7 @@ export function usePaletteCommands({
   openWholeDiff,
   openBranchDiff,
   openGraph,
-  openDatabase,
+  newQuery,
   inspectBranch,
   openUsageStats,
   pluginCommands,
@@ -282,12 +282,12 @@ export function usePaletteCommands({
         run: () => openGraph({ scope: 'head' }),
       });
       paletteCommands.push({
-        id: 'db:open',
-        title: 'Open database',
+        id: 'db:new',
+        title: 'New query',
         detail: selectedTask.title,
-        keywords: 'sql query postgres mysql mssql connection table',
+        keywords: 'sql database postgres mysql mssql connection table query editor',
         kind: 'action',
-        run: openDatabase,
+        run: newQuery,
       });
     }
     if (selectedProject) {
@@ -351,7 +351,8 @@ export function usePaletteCommands({
         id: `panel:${section.id}`,
         title: `Show ${section.label} panel`,
         detail: 'right column',
-        keywords: 'tab switch right column changes files sessions git',
+        keywords:
+          'tab switch right column changes files sessions git database sql query connections',
         kind: 'action',
         run: () => {
           rightLayout.openPanel();
@@ -532,11 +533,11 @@ export function usePaletteCommands({
     currentBranch,
     inspectBranch,
     leftLayout,
+    newQuery,
     notify,
     onRunPluginCommand,
     openBranchDiff,
     openGraph,
-    openDatabase,
     openNewTask,
     openWholeDiff,
     pluginCommands,

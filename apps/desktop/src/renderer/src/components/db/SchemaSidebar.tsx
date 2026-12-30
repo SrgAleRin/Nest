@@ -14,12 +14,14 @@ import { clampMenuPosition } from './dbLayout';
 export const DATABASE_PAGE_SIZE = 20;
 
 export interface SchemaSidebarProps {
-  connections: DbConnection[];
-  activeConnectionId: string | null;
+  /** The connection of the active query tab, or null when none is picked yet. */
+  connection: DbConnection | null;
+  /** Databases of that connection as the panel last read them (unsorted). */
+  databases: readonly DbDatabase[];
+  /** The cached databases result of that connection: error, refreshing, or undefined while loading. */
+  databasesResult: DbDatabasesResult | undefined;
   activeDatabase: string | null;
-  databasesByConnection: Record<string, DbDatabasesResult | undefined>;
   tablesByKey: Record<string, DbTablesResult | undefined>;
-  expandedConnections: Record<string, boolean>;
   expandedDatabases: Record<string, boolean>;
   selectedTable: {
     connectionId: string;
@@ -29,22 +31,15 @@ export interface SchemaSidebarProps {
   } | null;
   filter: string;
   onFilterChange: (value: string) => void;
-  onToggleConnection: (id: string) => void;
   onToggleDatabase: (key: string) => void;
-  onSelectConnection: (id: string) => void;
   onSelectDatabase: (connectionId: string, database: string) => void;
   onSelectTable: (connectionId: string, database: string, table: DbTable) => void;
   onRefreshDatabases: (connectionId: string) => void;
   onRefreshTables: (connectionId: string, database: string) => void;
   onCreateDatabase: (connectionId: string) => void;
   onDropDatabase: (connectionId: string, database: string) => void;
-  onAddConnection: () => void;
-  onEditConnection: (connection: DbConnection) => void;
-  onRemoveConnection: (connection: DbConnection) => void;
   onCopyName: (name: string) => void;
   onOpenInQuery: (connectionId: string, database: string, table?: DbTable) => void;
-  onReconnectConnection?: (connectionId: string) => void;
-  onDuplicateConnection?: (connection: DbConnection) => void;
   /** True when the connection forbids statements that change data. */
   isConnectionReadOnly?: (connectionId: string) => boolean;
 }
@@ -70,55 +65,17 @@ export function tablesCacheKey(connectionId: string, database: string): string {
   return `tables:${connectionId}:${database}`;
 }
 
-/** Status of one server row: no metadata yet, loaded, or the last fetch failed. */
-export function connectionStatus(
-  result: DbDatabasesResult | undefined,
-): 'idle' | 'connected' | 'error' {
-  if (result === undefined) return 'idle';
-  if (result.error !== null) return 'error';
-  return 'connected';
-}
-
 export function kindBadge(kind: DbKind): string {
   if (kind === 'postgres') return 'PG';
   if (kind === 'mysql') return 'MY';
   return 'MS';
 }
 
-export interface ConnectionTreeRow {
-  connection: DbConnection;
-  databases: DbDatabase[];
-}
-
-/**
- * Narrows the tree with one query: a connection survives when its name or host
- * matches (with all its databases) or when one of its databases matches (with
- * only the matches).
- */
-export function filterConnections(
-  connections: DbConnection[],
-  databasesByConnection: Record<string, DbDatabasesResult | undefined>,
-  filter: string,
-): ConnectionTreeRow[] {
-  const query = filter.trim().toLowerCase();
-  const rows: ConnectionTreeRow[] = [];
-  for (const connection of connections) {
-    const all = databasesByConnection[connection.id]?.databases ?? [];
-    if (query === '') {
-      rows.push({ connection, databases: all });
-      continue;
-    }
-    const connectionMatches =
-      connection.name.toLowerCase().includes(query) ||
-      connection.host.toLowerCase().includes(query);
-    if (connectionMatches) {
-      rows.push({ connection, databases: all });
-      continue;
-    }
-    const matching = all.filter((database) => database.name.toLowerCase().includes(query));
-    if (matching.length > 0) rows.push({ connection, databases: matching });
-  }
-  return rows;
+/** Narrows the databases of one connection by name; an empty filter keeps all, in order. */
+export function filterDatabases(databases: readonly DbDatabase[], filter: string): DbDatabase[] {
+  const needle = filter.trim().toLowerCase();
+  if (needle === '') return [...databases];
+  return databases.filter((database) => database.name.toLowerCase().includes(needle));
 }
 
 /**
@@ -162,38 +119,31 @@ interface MenuState {
 }
 
 /**
- * The schema tree: servers, their databases and (once expanded) the tables and
- * views of a database. Fully controlled — the panel above owns expansion,
- * selection, the metadata cache and every action the context menu starts.
+ * The schema tree of the active query tab's connection: its databases and (once
+ * expanded) the tables and views of a database. Fully controlled — the panel
+ * above owns expansion, selection, the metadata cache and every action the
+ * context menu starts.
  */
 export function SchemaSidebar(props: SchemaSidebarProps): ReactElement {
   const {
-    connections,
-    activeConnectionId,
+    connection,
+    databases,
+    databasesResult,
     activeDatabase,
-    databasesByConnection,
     tablesByKey,
-    expandedConnections,
     expandedDatabases,
     selectedTable,
     filter,
     onFilterChange,
-    onToggleConnection,
     onToggleDatabase,
-    onSelectConnection,
     onSelectDatabase,
     onSelectTable,
     onRefreshDatabases,
     onRefreshTables,
     onCreateDatabase,
     onDropDatabase,
-    onAddConnection,
-    onEditConnection,
-    onRemoveConnection,
     onCopyName,
     onOpenInQuery,
-    onReconnectConnection,
-    onDuplicateConnection,
     isConnectionReadOnly,
   } = props;
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -249,23 +199,6 @@ export function SchemaSidebar(props: SchemaSidebarProps): ReactElement {
     setMenu({ x: position.x, y: position.y, items });
   }
 
-  function connectionMenu(connection: DbConnection): ContextMenuItem[] {
-    return [
-      { label: 'Connect', onSelect: () => onSelectConnection(connection.id) },
-      {
-        label: 'Reconnect',
-        onSelect: () => onReconnectConnection?.(connection.id),
-      },
-      { label: 'Refresh databases', onSelect: () => onRefreshDatabases(connection.id) },
-      { label: 'Edit…', onSelect: () => onEditConnection(connection) },
-      {
-        label: 'Duplicate…',
-        onSelect: () => onDuplicateConnection?.(connection),
-      },
-      { label: 'Remove', onSelect: () => onRemoveConnection(connection), danger: true },
-    ];
-  }
-
   function databaseMenu(connection: DbConnection, database: DbDatabase): ContextMenuItem[] {
     const readOnly = isConnectionReadOnly?.(connection.id) === true;
     const readOnlyGuard = readOnly ? { disabled: true, title: 'Read-only connection' } : {};
@@ -311,189 +244,155 @@ export function SchemaSidebar(props: SchemaSidebarProps): ReactElement {
     ];
   }
 
-  const rows = filterConnections(connections, databasesByConnection, filter);
+  const ordered = orderDatabases(filterDatabases(databases, filter));
+  const visible = ordered.slice(0, DATABASE_PAGE_SIZE);
+  const remaining = ordered.length - visible.length;
 
   return (
     <aside className="db-side" data-testid="db-sidebar">
-      <div className="db-side-head">Databases</div>
+      <div className="db-side-head">
+        Databases
+        {databasesResult?.refreshing === true ? (
+          <span
+            className="db-tree-refreshing"
+            data-testid="db-tree-refreshing"
+            title="Refreshing in the background"
+          >
+            refreshing
+          </span>
+        ) : null}
+      </div>
       <input
         className="db-side-filter"
         type="search"
-        placeholder="Filter servers and databases"
-        aria-label="Filter servers and databases"
+        placeholder="Filter databases"
+        aria-label="Filter databases"
         ref={filterRef}
         value={filter}
         onChange={(event) => onFilterChange(event.target.value)}
       />
       <div className="db-tree">
-        {rows.map(({ connection, databases }) => {
-          const result = databasesByConnection[connection.id];
-          const expanded = expandedConnections[connection.id] === true;
-          const ordered = orderDatabases(databases);
-          const visible = ordered.slice(0, DATABASE_PAGE_SIZE);
-          const remaining = ordered.length - visible.length;
-          return (
-            <div className="db-tree-group" key={connection.id}>
-              <div
-                className={`db-tree-row db-tree-conn${connection.id === activeConnectionId ? ' db-tree-row-active' : ''}`}
-                onContextMenu={(event) => openMenu(event, connectionMenu(connection))}
-              >
-                <button
-                  type="button"
-                  className="db-tree-twisty"
-                  aria-label={expanded ? 'Collapse server' : 'Expand server'}
-                  aria-expanded={expanded}
-                  onClick={() => onToggleConnection(connection.id)}
-                >
-                  {expanded ? '▾' : '▸'}
-                </button>
-                <button
-                  type="button"
-                  className="db-tree-conn-name"
-                  onClick={() => onSelectConnection(connection.id)}
-                >
-                  <span className={`db-kind db-kind-${connection.kind}`}>
-                    {kindBadge(connection.kind)}
-                  </span>
-                  <span className="db-tree-name">{connection.name}</span>
-                </button>
-                <span className="db-tree-count">
-                  {result === undefined ? '' : `${result.databases.length} db`}
-                </span>
-                <span className="db-tree-count" data-status={connectionStatus(result)}>
-                  {connectionStatus(result)}
-                </span>
-                {result?.refreshing === true ? (
-                  <span
-                    className="db-tree-refreshing"
-                    data-testid="db-tree-refreshing"
-                    title="Refreshing in the background"
-                  >
-                    refreshing
-                  </span>
-                ) : null}
+        {connection === null ? (
+          <div className="db-tree-empty">No connection</div>
+        ) : (
+          <>
+            {databasesResult?.error ? (
+              <div className="db-tree-err">{databasesResult.error}</div>
+            ) : null}
+            {databasesResult === undefined ? (
+              <div className="db-tree-skel" aria-hidden="true">
+                <span />
+                <span />
+                <span />
               </div>
-              {result?.error ? <div className="db-tree-err">{result.error}</div> : null}
-              {expanded && result === undefined ? (
-                <div className="db-tree-skel" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </div>
-              ) : null}
-              {expanded && result !== undefined ? (
-                <>
-                  {visible.map((database) => {
-                    const key = databaseKey(connection.id, database.name);
-                    const dbExpanded = expandedDatabases[key] === true;
-                    const selected =
-                      connection.id === activeConnectionId && database.name === activeDatabase;
-                    const tablesResult = tablesByKey[key];
-                    const tables = tablesResult?.tables ?? [];
-                    const groups: { label: string; items: DbTable[] }[] = [
-                      { label: 'Tables', items: tables.filter((table) => table.kind === 'table') },
-                      { label: 'Views', items: tables.filter((table) => table.kind === 'view') },
-                    ];
-                    return (
-                      <div className="db-tree-dbgroup" key={key}>
-                        <div
-                          className={`db-tree-row db-tree-db${selected ? ' db-tree-row-active' : ''}`}
-                          onContextMenu={(event) =>
-                            openMenu(event, databaseMenu(connection, database))
-                          }
+            ) : (
+              <>
+                {visible.map((database) => {
+                  const key = databaseKey(connection.id, database.name);
+                  const dbExpanded = expandedDatabases[key] === true;
+                  const selected = database.name === activeDatabase;
+                  const tablesResult = tablesByKey[key];
+                  const tables = tablesResult?.tables ?? [];
+                  const groups: { label: string; items: DbTable[] }[] = [
+                    { label: 'Tables', items: tables.filter((table) => table.kind === 'table') },
+                    { label: 'Views', items: tables.filter((table) => table.kind === 'view') },
+                  ];
+                  return (
+                    <div className="db-tree-dbgroup" key={key}>
+                      <div
+                        className={`db-tree-row db-tree-db${selected ? ' db-tree-row-active' : ''}`}
+                        onContextMenu={(event) =>
+                          openMenu(event, databaseMenu(connection, database))
+                        }
+                      >
+                        <button
+                          type="button"
+                          className="db-tree-twisty"
+                          aria-label={dbExpanded ? 'Collapse database' : 'Expand database'}
+                          aria-expanded={dbExpanded}
+                          onClick={() => onToggleDatabase(key)}
                         >
-                          <button
-                            type="button"
-                            className="db-tree-twisty"
-                            aria-label={dbExpanded ? 'Collapse database' : 'Expand database'}
-                            aria-expanded={dbExpanded}
-                            onClick={() => onToggleDatabase(key)}
-                          >
-                            {dbExpanded ? '▾' : '▸'}
-                          </button>
-                          <button
-                            type="button"
-                            className="db-tree-db-name"
-                            onClick={() => onSelectDatabase(connection.id, database.name)}
-                          >
-                            <span className="db-tree-name">{database.name}</span>
-                            {database.isDefault ? (
-                              <span className="db-tree-default">default</span>
-                            ) : null}
-                          </button>
-                        </div>
-                        {dbExpanded && tablesResult === undefined ? (
-                          <div className="db-tree-loading">Loading tables…</div>
-                        ) : null}
-                        {dbExpanded && tablesResult !== undefined ? (
-                          <>
-                            {tablesResult.error ? (
-                              <div className="db-tree-err">{tablesResult.error}</div>
-                            ) : null}
-                            {groups.map((group) =>
-                              group.items.length === 0 ? null : (
-                                <div className="db-tree-section" key={group.label}>
-                                  <div className="db-tree-row db-tree-sec">
-                                    <span className="db-tree-sec-name">{group.label}</span>
-                                    <span className="db-tree-count">{group.items.length}</span>
-                                  </div>
-                                  {group.items.map((table) => {
-                                    const active =
-                                      selectedTable !== null &&
-                                      selectedTable.connectionId === connection.id &&
-                                      selectedTable.database === database.name &&
-                                      selectedTable.name === table.name &&
-                                      (selectedTable.schema ?? null) === (table.schema ?? null);
-                                    return (
-                                      <div
-                                        key={`${table.schema ?? ''}.${table.name}`}
-                                        className={`db-tree-row db-tree-tbl${active ? ' db-tree-row-active' : ''}`}
-                                        onContextMenu={(event) =>
-                                          openMenu(event, tableMenu(connection, database, table))
+                          {dbExpanded ? '▾' : '▸'}
+                        </button>
+                        <button
+                          type="button"
+                          className="db-tree-db-name"
+                          onClick={() => onSelectDatabase(connection.id, database.name)}
+                        >
+                          <span className="db-tree-name">{database.name}</span>
+                          {database.isDefault ? (
+                            <span className="db-tree-default">default</span>
+                          ) : null}
+                        </button>
+                      </div>
+                      {dbExpanded && tablesResult === undefined ? (
+                        <div className="db-tree-loading">Loading tables…</div>
+                      ) : null}
+                      {dbExpanded && tablesResult !== undefined ? (
+                        <>
+                          {tablesResult.error ? (
+                            <div className="db-tree-err">{tablesResult.error}</div>
+                          ) : null}
+                          {groups.map((group) =>
+                            group.items.length === 0 ? null : (
+                              <div className="db-tree-section" key={group.label}>
+                                <div className="db-tree-row db-tree-sec">
+                                  <span className="db-tree-sec-name">{group.label}</span>
+                                  <span className="db-tree-count">{group.items.length}</span>
+                                </div>
+                                {group.items.map((table) => {
+                                  const active =
+                                    selectedTable !== null &&
+                                    selectedTable.connectionId === connection.id &&
+                                    selectedTable.database === database.name &&
+                                    selectedTable.name === table.name &&
+                                    (selectedTable.schema ?? null) === (table.schema ?? null);
+                                  return (
+                                    <div
+                                      key={`${table.schema ?? ''}.${table.name}`}
+                                      className={`db-tree-row db-tree-tbl${active ? ' db-tree-row-active' : ''}`}
+                                      onContextMenu={(event) =>
+                                        openMenu(event, tableMenu(connection, database, table))
+                                      }
+                                    >
+                                      <span
+                                        className={`db-tree-ticon${table.kind === 'view' ? ' db-tree-ticon-view' : ''}`}
+                                        aria-hidden="true"
+                                      >
+                                        {table.kind === 'view' ? '◇' : '▦'}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        className="db-tree-tbl-name"
+                                        onClick={() =>
+                                          onSelectTable(connection.id, database.name, table)
                                         }
                                       >
-                                        <span
-                                          className={`db-tree-ticon${table.kind === 'view' ? ' db-tree-ticon-view' : ''}`}
-                                          aria-hidden="true"
-                                        >
-                                          {table.kind === 'view' ? '◇' : '▦'}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          className="db-tree-tbl-name"
-                                          onClick={() =>
-                                            onSelectTable(connection.id, database.name, table)
-                                          }
-                                        >
-                                          {table.name}
-                                        </button>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              ),
-                            )}
-                            {tables.length === 0 ? (
-                              <div className="db-tree-empty">No tables</div>
-                            ) : null}
-                          </>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                  {remaining > 0 ? (
-                    <div className="db-tree-more">{remaining} more · filter to narrow</div>
-                  ) : null}
-                  {ordered.length === 0 ? <div className="db-tree-empty">No databases</div> : null}
-                </>
-              ) : null}
-            </div>
-          );
-        })}
+                                        {table.name}
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ),
+                          )}
+                          {tables.length === 0 ? (
+                            <div className="db-tree-empty">No tables</div>
+                          ) : null}
+                        </>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {remaining > 0 ? (
+                  <div className="db-tree-more">{remaining} more · filter to narrow</div>
+                ) : null}
+                {ordered.length === 0 ? <div className="db-tree-empty">No databases</div> : null}
+              </>
+            )}
+          </>
+        )}
       </div>
-      <button type="button" className="db-side-add" onClick={onAddConnection}>
-        Add connection
-      </button>
       {menu !== null ? (
         <div
           className="db-menu db-context-menu"

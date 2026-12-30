@@ -487,22 +487,45 @@ describe('start screen', () => {
 
   it('marks the Database tab while its background query is running or unread', () => {
     const center = { ...EMPTY_CENTER_STATE, active: 'database' as const, databaseOpen: true };
-    dbTabs.patch('task-a', { running: true, queryId: 'q-live' });
+    const tabId = 'q-1';
+    dbTabs.patch(tabId, { running: true, queryId: 'q-live' });
     try {
-      const running = render(center, task);
+      const running = render(center, task, { dbTabId: tabId });
       expect(running).toContain('data-testid="tool-tab-database-activity"');
       expect(running).toContain('tool-tab-activity-running');
       expect(running).toContain('data-testid="center-database-layer"');
 
-      dbTabs.patch('task-a', { running: false, queryId: null, unread: true });
-      const unread = render(center, task);
+      dbTabs.patch(tabId, { running: false, queryId: null, unread: true });
+      const unread = render(center, task, { dbTabId: tabId });
       expect(unread).toContain('tool-tab-activity-unread');
 
-      dbTabs.patch('task-a', { unread: false });
-      expect(render(center, task)).not.toContain('tool-tab-database-activity');
+      dbTabs.patch(tabId, { unread: false });
+      expect(render(center, task, { dbTabId: tabId })).not.toContain('tool-tab-database-activity');
     } finally {
-      dbTabs.forgetTask('task-a');
+      dbTabs.closeTab(tabId);
     }
+  });
+
+  it('offers a new query from the Database layer while no query tab is open', () => {
+    const center = { ...EMPTY_CENTER_STATE, active: 'database' as const, databaseOpen: true };
+    const html = render(center, task, { dbTabId: null, onNewQuery: () => undefined });
+
+    expect(html).toContain('data-testid="center-database-layer"');
+    expect(html).toContain('No open query');
+    expect(html).toContain('data-testid="db-no-query-new"');
+    // No query tab means no panel to mount, and no button without a handler.
+    expect(html).not.toContain('db-chunk-loading');
+    expect(render(center, task, { dbTabId: null })).not.toContain('db-no-query-new');
+  });
+
+  it('mounts the DbPanel of the active query tab in the Database layer', () => {
+    const center = { ...EMPTY_CENTER_STATE, active: 'database' as const, databaseOpen: true };
+    const html = render(center, task, { dbTabId: 'q-1', onNewQuery: () => undefined });
+
+    expect(html).toContain('data-testid="center-database-layer"');
+    // The panel is its own lazy chunk: on the server it renders its fallback.
+    expect(html).toContain('Loading database');
+    expect(html).not.toContain('data-testid="db-no-query-new"');
   });
 
   it('keeps the empty-harness hint', () => {

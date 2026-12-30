@@ -678,7 +678,7 @@ describe('dbTabsStore', () => {
     await next;
   });
 
-  it('closeTab and forgetTask cancel, close the session and drop the tab', async () => {
+  it('closeTab cancels, closes the session and drops the tab', async () => {
     const pending = deferred<DbQueryResult>();
     const { store, invoke } = attached({ 'db.query': () => pending.promise });
 
@@ -703,23 +703,6 @@ describe('dbTabsStore', () => {
     await run;
     // The settled promise must not resurrect the closed tab.
     expect(store.getSnapshot()).not.toHaveProperty(TAB);
-  });
-
-  it('forgetTask tears a task down like closeTab', async () => {
-    const { store, invoke } = attached({ 'db.query': (params) => queryResult(params.queryId) });
-    await store.startQuery(TAB, {
-      connectionId: 'c1',
-      database: 'db1',
-      sql: 'select 1',
-      maxRows: 500,
-    });
-
-    store.forgetTask(TAB);
-
-    expect(calls(invoke, 'db.sessions.close')).toEqual([
-      ['db.sessions.close', { sessionId: 'session-1' }],
-    ]);
-    expect(store.getTab(TAB)).toBe(EMPTY_DB_TAB);
   });
 
   it('disconnect closes the session but keeps the result', async () => {
@@ -1125,6 +1108,34 @@ describe('dbTabsStore', () => {
     expect(store.getTab('missing')).toBe(EMPTY_DB_TAB);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(store.getTab(TAB).status).toBe('hello');
+  });
+
+  it('adoptSession seeds the session and closes it when the tab goes before the sync lands', async () => {
+    const list = deferred<DbSessionSummary[]>();
+    const { client, invoke } = fakeClient({
+      'db.sessions.list': () => list.promise,
+      'db.sessions.lastResult': () => null,
+    });
+    const store = createDbTabsStore();
+    store.attach(client);
+
+    store.adoptSession(summary({ sessionId: 'session-9' }));
+    // The pair is seeded synchronously, before the session list answers.
+    const seeded = store.getTab(TAB);
+    expect(seeded.sessionId).toBe('session-9');
+    expect(seeded.sessionKey).toBe('c1|db1');
+    expect(seeded.connectionId).toBe('c1');
+    expect(seeded.database).toBe('db1');
+
+    store.closeTab(TAB);
+    expect(calls(invoke, 'db.sessions.close')).toEqual([
+      ['db.sessions.close', { sessionId: 'session-9' }],
+    ]);
+
+    list.resolve([summary({ sessionId: 'session-9', hasUnreadResult: true })]);
+    await flush();
+    // The late answer must not resurrect the closed tab.
+    expect(store.getSnapshot()).not.toHaveProperty(TAB);
   });
 
   it('does nothing without an attached client', async () => {

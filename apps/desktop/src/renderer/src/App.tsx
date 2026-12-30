@@ -44,6 +44,7 @@ import {
   type HistoryDiffTarget,
 } from './state/centerTabs';
 import { conflictDrafts } from './state/conflictDrafts';
+import { dbQueryTabs } from './state/dbQueryTabs';
 import { dbTabs } from './state/dbTabsStore';
 import { diffCache } from './state/diffCache';
 import { diffDrafts } from './state/diffDrafts';
@@ -287,6 +288,14 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   const centerState = useSyncExternalStore(centerTabs.subscribe, () =>
     centerTabs.getTask(selectedTaskId),
   );
+  // The open query tabs are global: the center `Database` surface shows the
+  // active one, whichever task is selected.
+  const queryTabs = useSyncExternalStore(
+    dbQueryTabs.subscribe,
+    dbQueryTabs.getSnapshot,
+    dbQueryTabs.getSnapshot,
+  );
+  const dbTabId = queryTabs.activeId;
   // Sessions that currently receive a prompt: their tab shows a spinner and
   // their terminal pauses keystrokes until the paste settles.
   const sendingSessionIds = useSendingSessionIds();
@@ -617,12 +626,42 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     [centerTabs, selectedTaskId, showCenterTool],
   );
 
-  /** The Database tool tab: SQL editor, results and the schema sidebar. */
-  const openDatabase = useCallback(() => {
+  /** Shows the `Database` section of the right column: connections and open query tabs. */
+  const showDatabasePanel = useCallback(() => {
+    rightLayout.openPanel();
+    setRightTab('database');
+  }, [rightLayout, setRightTab]);
+
+  /** Opens a new empty query tab and shows it in the center Database surface. */
+  const newQuery = useCallback(() => {
     if (!selectedTaskId) return;
+    dbQueryTabs.open();
     centerTabs.openDatabase(selectedTaskId);
     showCenterTool();
   }, [centerTabs, selectedTaskId, showCenterTool]);
+
+  /** Brings one query tab to the center Database surface of the current task. */
+  const openQueryTab = useCallback(
+    (tabId: string) => {
+      if (!selectedTaskId) return;
+      dbQueryTabs.setActive(tabId);
+      centerTabs.openDatabase(selectedTaskId);
+      showCenterTool();
+    },
+    [centerTabs, selectedTaskId, showCenterTool],
+  );
+
+  /** `×` on a query tab: main cancels the query, rolls back and closes the session. */
+  const closeQueryTab = useCallback(
+    (tabId: string) => {
+      const next = dbQueryTabs.close(tabId);
+      dbTabs.closeTab(tabId);
+      // Only the selected task loses its centre tab; the other tasks keep their
+      // `Database` tool tab, which then shows the `No open query` placeholder.
+      if (next === null && selectedTaskId) centerTabs.closeCenterTab(selectedTaskId, 'database');
+    },
+    [centerTabs, selectedTaskId],
+  );
 
   /** A read-only comparison of two revisions, in the center patch. */
   const openCompareDiff = useCallback(
@@ -832,7 +871,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     openWholeDiff,
     openBranchDiff,
     openGraph,
-    openDatabase,
+    newQuery,
     inspectBranch,
     pluginCommands,
     onRunPluginCommand: (extensionId, command) => void runPluginCommand(extensionId, command),
@@ -842,6 +881,17 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   // through this client even while the panel is unmounted.
   useEffect(() => {
     dbTabs.attach(client);
+    // main keeps the server sessions across a renderer reload: the query tabs
+    // it still knows come back, with whatever ran in them.
+    client
+      .invoke('db.sessions.list', {})
+      .then((sessions) => {
+        for (const summary of sessions) {
+          dbQueryTabs.adopt(summary.tabId);
+          dbTabs.adoptSession(summary);
+        }
+      })
+      .catch(() => undefined);
     return () => dbTabs.attach(null);
   }, [client]);
 
@@ -960,7 +1010,6 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
                 diffCache,
                 rightPanel: rightPanelActions,
                 conflicts: conflictDrafts,
-                db: dbTabs,
               },
               taskId,
             );
@@ -1352,7 +1401,10 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           refreshKey={gitVersion}
           center={centerState}
           graphPickerNonce={graphPickerNonce}
-          onOpenDatabase={openDatabase}
+          dbTabId={dbTabId}
+          onNewQuery={newQuery}
+          onOpenDatabasePanel={showDatabasePanel}
+          onShowDatabase={showDatabasePanel}
           onDbDescribeChange={onDbDescribeChange}
           onSelectSession={selectSessionTab}
           onStart={(harnessId) => void startSession(harnessId)}
@@ -1413,6 +1465,9 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           onOpenFile={openFilePreview}
           activeFile={centerState.active === 'file' ? centerState.fileTarget : null}
           onOpenConflict={openConflict}
+          onNewQuery={newQuery}
+          onOpenQuery={openQueryTab}
+          onCloseQuery={closeQueryTab}
           newSessionDefault={settings?.newSessionDefault ?? 'ask'}
           onSelectSession={selectSessionTab}
           onStartSession={(harnessId) => void startSession(harnessId)}

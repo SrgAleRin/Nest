@@ -478,133 +478,158 @@ describe('DbConnectionDialog markup', () => {
 });
 
 describe('SchemaSidebar markup', () => {
-  function renderSidebar(
-    expanded: boolean,
-    databasesByConnection: Record<string, DbDatabasesResult | undefined> = {},
-  ): string {
+  const connectionRow: DbConnection = { ...connection, id: 'c1', name: 'acme-web-dev' };
+  const shopDatabasesResult: DbDatabasesResult = {
+    databases: [
+      { name: 'shop', isDefault: true },
+      { name: 'analytics', isDefault: false },
+    ],
+    serverVersion: '16.2',
+    fetchedAt: '2026-01-01T00:00:00.000Z',
+    fromCache: false,
+    refreshing: false,
+    error: null,
+  };
+  const ordersTables = {
+    tables: [
+      { schema: 'public', name: 'orders', kind: 'table' as const },
+      { schema: 'public', name: 'revenue', kind: 'view' as const },
+    ],
+    fetchedAt: '2026-01-01T00:00:00.000Z',
+    fromCache: false,
+    refreshing: false,
+    error: null,
+  };
+
+  interface RenderSidebarOptions {
+    connection?: DbConnection | null;
+    databasesResult?: DbDatabasesResult | undefined;
+    expandedDatabases?: Record<string, boolean>;
+    tablesByKey?: Record<string, typeof ordersTables | undefined>;
+    selectedTable?: {
+      connectionId: string;
+      database: string;
+      schema: string | null;
+      name: string;
+    } | null;
+    filter?: string;
+  }
+
+  function renderSidebar(options: RenderSidebarOptions = {}): string {
+    const connectionValue = options.connection === undefined ? connectionRow : options.connection;
+    const databasesResult =
+      'databasesResult' in options ? options.databasesResult : shopDatabasesResult;
     return renderToStaticMarkup(
       <SchemaSidebar
-        connections={[connection]}
-        activeConnectionId="c1"
+        connection={connectionValue}
+        databases={databasesResult?.databases ?? []}
+        databasesResult={databasesResult}
         activeDatabase="shop"
-        databasesByConnection={databasesByConnection}
-        tablesByKey={{}}
-        expandedConnections={{ c1: expanded }}
-        expandedDatabases={{}}
-        selectedTable={null}
-        filter=""
+        tablesByKey={options.tablesByKey ?? {}}
+        expandedDatabases={options.expandedDatabases ?? {}}
+        selectedTable={options.selectedTable ?? null}
+        filter={options.filter ?? ''}
         onFilterChange={() => undefined}
-        onToggleConnection={() => undefined}
         onToggleDatabase={() => undefined}
-        onSelectConnection={() => undefined}
         onSelectDatabase={() => undefined}
         onSelectTable={() => undefined}
         onRefreshDatabases={() => undefined}
         onRefreshTables={() => undefined}
         onCreateDatabase={() => undefined}
         onDropDatabase={() => undefined}
-        onAddConnection={() => undefined}
-        onEditConnection={() => undefined}
-        onRemoveConnection={() => undefined}
         onCopyName={() => undefined}
         onOpenInQuery={() => undefined}
       />,
     );
   }
 
-  it('shows the filter input, the server row and Add connection', () => {
-    const html = renderSidebar(false);
-    expect(html).toContain('placeholder="Filter servers and databases"');
-    expect(html).toContain('acme-web-dev');
-    expect(html).toContain('Add connection');
+  it('shows the filter input, the database rows and the default badge', () => {
+    const html = renderSidebar();
+    expect(html).toContain('placeholder="Filter databases"');
+    expect(html).toContain('aria-label="Filter databases"');
+    expect(html).toContain('shop');
+    expect(html).toContain('analytics');
+    expect(html).toContain('db-tree-default');
+    expect(html).not.toContain('Add connection');
+    expect(html).not.toContain('db-tree-conn');
+    expect(html).not.toContain('acme-web-dev');
     expect(html).not.toContain('db-tree-skel');
   });
 
-  it('shows skeleton lines while an expanded server has no cached databases yet', () => {
-    const html = renderSidebar(true);
-    expect(html).toContain('db-tree-skel');
+  it('shows only the databases matching the filter', () => {
+    const html = renderSidebar({
+      databasesResult: {
+        ...shopDatabasesResult,
+        databases: [
+          { name: 'shop', isDefault: true },
+          { name: 'warehouse', isDefault: false },
+        ],
+      },
+      filter: 'shop',
+    });
+    expect(html).toContain('shop');
+    expect(html).not.toContain('warehouse');
   });
 
-  it('shows the refreshing indicator next to a server that is reloading', () => {
-    const html = renderSidebar(true, {
-      c1: {
-        databases: [{ name: 'shop', isDefault: true }],
-        serverVersion: '16.2',
-        fetchedAt: '2026-01-01T00:00:00.000Z',
-        fromCache: true,
-        refreshing: true,
-        error: null,
-      },
+  it('says No connection when the query tab has no connection yet', () => {
+    const html = renderSidebar({ connection: null, databasesResult: undefined });
+    expect(html).toContain('No connection');
+    expect(html).not.toContain('db-tree-skel');
+  });
+
+  it('shows skeleton lines while the connection has no cached databases yet', () => {
+    const html = renderSidebar({ databasesResult: undefined });
+    expect(html).toContain('db-tree-skel');
+    expect(html).not.toContain('db-tree-dbgroup');
+  });
+
+  it('shows the refreshing indicator in the head when the connection is reloading', () => {
+    const html = renderSidebar({
+      databasesResult: { ...shopDatabasesResult, fromCache: true, refreshing: true },
     });
     expect(html).toContain('db-tree-refreshing');
+    expect(html).toContain('title="Refreshing in the background"');
+    expect(html).toMatch(/db-side-head[^]*db-tree-refreshing[^]*db-tree-dbgroup/);
     expect(html).toContain('shop');
   });
 
-  it('highlights selectedTable only under its matching connectionId', () => {
-    const databases: DbDatabasesResult = {
-      databases: [{ name: 'shop', isDefault: true }],
-      serverVersion: '16.2',
-      fetchedAt: '2026-01-01T00:00:00.000Z',
-      fromCache: false,
-      refreshing: false,
-      error: null,
-    };
-    const tables = {
-      tables: [{ schema: null, name: 'orders', kind: 'table' as const }],
-      fetchedAt: '2026-01-01T00:00:00.000Z',
-      fromCache: false,
-      refreshing: false,
-      error: null,
-    };
-    const render = (selectedConnectionId: string): string =>
-      renderToStaticMarkup(
-        <SchemaSidebar
-          connections={[
-            { ...connection, id: 'c1', name: 'alpha-server' },
-            { ...connection, id: 'c2', name: 'beta-server' },
-          ]}
-          activeConnectionId="c2"
-          activeDatabase="shop"
-          databasesByConnection={{ c1: databases, c2: databases }}
-          tablesByKey={{ 'c1:shop': tables, 'c2:shop': tables }}
-          expandedConnections={{ c1: true, c2: true }}
-          expandedDatabases={{ 'c1:shop': true, 'c2:shop': true }}
-          selectedTable={{
-            connectionId: selectedConnectionId,
-            database: 'shop',
-            schema: null,
-            name: 'orders',
-          }}
-          filter=""
-          onFilterChange={() => undefined}
-          onToggleConnection={() => undefined}
-          onToggleDatabase={() => undefined}
-          onSelectConnection={() => undefined}
-          onSelectDatabase={() => undefined}
-          onSelectTable={() => undefined}
-          onRefreshDatabases={() => undefined}
-          onRefreshTables={() => undefined}
-          onCreateDatabase={() => undefined}
-          onDropDatabase={() => undefined}
-          onAddConnection={() => undefined}
-          onEditConnection={() => undefined}
-          onRemoveConnection={() => undefined}
-          onCopyName={() => undefined}
-          onOpenInQuery={() => undefined}
-        />,
-      );
-    const groupOf = (html: string, name: string, next: string): string =>
-      html.slice(html.indexOf(name), html.indexOf(next));
-    const first = render('c2');
-    const alphaFirst = groupOf(first, 'alpha-server', 'beta-server');
-    const betaFirst = first.slice(first.indexOf('beta-server'));
-    expect(alphaFirst).not.toContain('db-tree-row-active db-tree-tbl');
-    expect(alphaFirst).not.toMatch(/db-tree-tbl[^"]*db-tree-row-active/);
-    expect(betaFirst).toMatch(/db-tree-tbl[^"]*db-tree-row-active/);
-    const second = render('c1');
-    const alphaSecond = groupOf(second, 'alpha-server', 'beta-server');
-    const betaSecond = second.slice(second.indexOf('beta-server'));
-    expect(alphaSecond).toMatch(/db-tree-tbl[^"]*db-tree-row-active/);
-    expect(betaSecond).not.toMatch(/db-tree-tbl[^"]*db-tree-row-active/);
+  it('shows the error line above the cached database rows', () => {
+    const html = renderSidebar({
+      databasesResult: { ...shopDatabasesResult, error: 'connection refused' },
+    });
+    expect(html).toContain('connection refused');
+    expect(html).toContain('db-tree-dbgroup');
+    expect(html.indexOf('connection refused')).toBeLessThan(html.indexOf('db-tree-dbgroup'));
+  });
+
+  it('highlights selectedTable only when connectionId, database, name and schema all match', () => {
+    const expandedDatabases = { 'c1:shop': true };
+    const tablesByKey = { 'c1:shop': ordersTables };
+    const matching = renderSidebar({
+      expandedDatabases,
+      tablesByKey,
+      selectedTable: { connectionId: 'c1', database: 'shop', schema: 'public', name: 'orders' },
+    });
+    expect(matching).toContain('orders');
+    expect(matching).toContain('revenue');
+    expect(matching).toMatch(/db-tree-tbl[^"]*db-tree-row-active[^"]*"[^]*orders/);
+    expect(matching).toMatch(/db-tree-sec-name">Tables<[^]*db-tree-sec-name">Views</);
+
+    const cases = [
+      { connectionId: 'c2', database: 'shop', schema: 'public', name: 'orders' },
+      { connectionId: 'c1', database: 'analytics', schema: 'public', name: 'orders' },
+      { connectionId: 'c1', database: 'shop', schema: 'public', name: 'customers' },
+      { connectionId: 'c1', database: 'shop', schema: 'sales', name: 'orders' },
+    ];
+    for (const selectedTable of cases) {
+      const html = renderSidebar({ expandedDatabases, tablesByKey, selectedTable });
+      expect(html).not.toMatch(/db-tree-tbl[^"]*db-tree-row-active/);
+    }
+    const exact = renderSidebar({
+      expandedDatabases,
+      tablesByKey,
+      selectedTable: { connectionId: 'c1', database: 'shop', schema: 'public', name: 'orders' },
+    });
+    expect(exact).toMatch(/db-tree-tbl[^"]*db-tree-row-active/);
   });
 });

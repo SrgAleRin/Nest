@@ -10,7 +10,7 @@ Every task, session and command is reachable from the keyboard. The palette is `
 
 - **tasks** and their **sessions** by name — jumping to one opens the workspace and focuses that terminal;
 - **agents** — `Start Claude Code`, `Start Codex` and the other installed profiles, plus stop and resume of the current session;
-- **panels and tools** — `Show Files panel`, `Show Source Control panel`, `Show Sessions panel`, `Show diff in the center`, `Show branch diff`, `Show Git graph (all branches)`, `Show Branches panel`, `Show Compare panel`, `Inspect branch…`, `Open database`;
+- **panels and tools** — `Show Files panel`, `Show Source Control panel`, `Show Sessions panel`, `Show diff in the center`, `Show branch diff`, `Show Git graph (all branches)`, `Show Branches panel`, `Show Compare panel`, `Inspect branch…`, `Show Database panel`, `New query`;
 - **workspace commands** — `New task`, `Add project`, `Rescan worktrees`, `Refresh git status`, `Reveal workspace in Explorer`, `Pin workspace`, `Set workspace status: …`, `Rename workspace`, `Re-run task setup`, `Archive workspace`, `Send all open review comments`;
 - **app commands** — `Settings`, `Toggle left sidebar`, `Collapse/Expand right panel`, `Show archived workspaces`, `Install Nest <version> and restart` when an update is ready;
 - **plugin commands** — whatever an installed plugin registers through the host API, for example `System Monitor: Refresh now`.
@@ -85,7 +85,7 @@ Next: [Settings](./Settings.md).
 
 - **задачам** и их **сессиям** по имени — переход открывает воркспейс и ставит фокус в терминал;
 - **агентам** — `Start Claude Code`, `Start Codex` и другие установленные профили, а также остановка и resume текущей сессии;
-- **панелям и инструментам** — `Show Files panel`, `Show Source Control panel`, `Show Sessions panel`, `Show diff in the center`, `Show branch diff`, `Show Git graph (all branches)`, `Show Branches panel`, `Show Compare panel`, `Inspect branch…`, `Open database`;
+- **панелям и инструментам** — `Show Files panel`, `Show Source Control panel`, `Show Sessions panel`, `Show diff in the center`, `Show branch diff`, `Show Git graph (all branches)`, `Show Branches panel`, `Show Compare panel`, `Inspect branch…`, `Show Database panel`, `New query`;
 - **командам воркспейса** — `New task`, `Add project`, `Rescan worktrees`, `Refresh git status`, `Reveal workspace in Explorer`, `Pin workspace`, `Set workspace status: …`, `Rename workspace`, `Re-run task setup`, `Archive workspace`, `Send all open review comments`;
 - **командам приложения** — `Settings`, `Toggle left sidebar`, `Collapse/Expand right panel`, `Show archived workspaces`, `Install Nest <version> and restart`, когда обновление готово;
 - **командам плагинов** — всё, что зарегистрировал установленный плагин через API хоста, например `System Monitor: Refresh now`.

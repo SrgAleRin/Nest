@@ -459,7 +459,7 @@ export function NewTabControl({
   defaultId,
   onStart,
   onOpenSettings,
-  onOpenDatabase,
+  onShowDatabase,
 }: {
   harnesses: HarnessProfile[];
   busy: boolean;
@@ -467,7 +467,7 @@ export function NewTabControl({
   defaultId: string;
   onStart: (harnessId: string) => void;
   onOpenSettings: () => void;
-  onOpenDatabase?: () => void;
+  onShowDatabase?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -564,22 +564,22 @@ export function NewTabControl({
           ) : (
             <div className="new-tab-empty">No agent profiles are available.</div>
           )}
-          {onOpenDatabase !== undefined ? (
+          {onShowDatabase !== undefined ? (
             <>
               <div className="new-tab-heading">Tools</div>
               <button
                 type="button"
                 role="menuitem"
                 className="new-tab-item"
-                title="Run SQL and browse the schema of a server"
+                title="Connections and open queries"
                 onClick={() => {
                   setOpen(false);
-                  onOpenDatabase();
+                  onShowDatabase();
                 }}
               >
                 <span className="new-tab-item-text">
                   <strong>Database</strong>
-                  <em>Run SQL and browse the schema of a server</em>
+                  <em>Connections and open queries</em>
                 </span>
               </button>
             </>

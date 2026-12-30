@@ -2,14 +2,17 @@ import type { DbQueryResult, DbSessionSummary, NestClient, NestEvent } from '@ne
 import { errorCode, errorMessage } from '../utils';
 
 /**
- * Per-task state of the Database tab, kept outside React for the whole window
- * run. The main process owns the server sessions; this store is the renderer's
- * view of them: which session belongs to which task, whether a query is still
- * running in the background, the last result and what the panel shows.
+ * State of a query tab, kept outside React for the whole window run and keyed by
+ * the global query-tab id that `state/dbQueryTabs.ts` hands out (it owns the
+ * list of tabs and the active id). The main process owns the server sessions;
+ * this store is the renderer's view of them: which session belongs to which
+ * query tab, whether a query is still running in the background, the last
+ * result and what the panel shows.
  *
  * The panel unmounts on every task switch or tool switch, so nothing about a
  * running query may live in component state: the query promise below patches
- * this store, the panel only reads it.
+ * this store, the panel only reads it, and a tab's state therefore survives
+ * task and tool switches.
  */
 
 /** Hard cap on rows loaded into one grid; re-exported by `ResultGrid` for its callers. */
@@ -170,6 +173,12 @@ export interface DbTabsStore {
   patch(tabId: string, patch: Partial<DbTabState>): void;
   setViewed(tabId: string, viewed: boolean): void;
   syncTab(tabId: string): Promise<void>;
+  /**
+   * A session main still knows after a renderer reload: seed its tab with the
+   * session right away, so closing the row before the full sync still closes
+   * the session, then read what it holds.
+   */
+  adoptSession(summary: DbSessionSummary): void;
   selectPair(tabId: string, connectionId: string | null, database: string | null): void;
   clearPair(tabId: string): void;
   startQuery(
@@ -181,8 +190,6 @@ export interface DbTabsStore {
   disconnect(tabId: string): void;
   /** × on the Database tab / explicit teardown: cancel the query, close sessions, drop state. */
   closeTab(tabId: string): void;
-  /** Task removed: same as closeTab but keeps nothing. */
-  forgetTask(tabId: string): void;
   /** Never throws: handles the background lifecycle events of the main process. */
   handleEvent(event: NestEvent): void;
 }
@@ -197,6 +204,11 @@ export function createDbTabsStore(): DbTabsStore {
    * entry here, so its `db:query:done` has to be recovered instead of ignored.
    */
   const driving = new Set<string>();
+  /**
+   * Tab ids that were closed. An id is never reused (the registry generates
+   * UUIDs), so this set grows for the window run and needs no cleanup.
+   */
+  const dropped = new Set<string>();
 
   function emit(): void {
     for (const listener of listeners) listener();
@@ -303,8 +315,9 @@ export function createDbTabsStore(): DbTabsStore {
     return opened.sessionId;
   }
 
-  /** Drops the tab entry and everything it holds; shared by closeTab and forgetTask. */
+  /** Drops the tab entry and everything it holds: the close of one query tab. */
   function dropTab(tabId: string): void {
+    dropped.add(tabId);
     const tab = getTab(tabId);
     abandonQuery(tabId, tab);
     if (tab.sessionId !== null) closeSession(tab.sessionId);
@@ -483,12 +496,30 @@ export function createDbTabsStore(): DbTabsStore {
     }
   }
 
+  /**
+   * A session main still knows after a renderer reload: seed its tab with the
+   * session right away, so closing the row before the full sync still closes
+   * the session, then read what it holds.
+   */
+  function adoptSession(summary: DbSessionSummary): void {
+    patch(summary.tabId, {
+      sessionId: summary.sessionId,
+      sessionKey: `${summary.connectionId}|${summary.database}`,
+      connectionId: summary.connectionId,
+      database: summary.database,
+    });
+    void syncTab(summary.tabId);
+  }
+
   async function syncTab(tabId: string): Promise<void> {
     const active = client;
     if (active === null) return;
+    // The tab was closed while this sync was pending or before it started.
+    if (dropped.has(tabId)) return;
     const pairAtStart = pairKey(getTab(tabId).connectionId, getTab(tabId).database);
     try {
       const summaries = await active.invoke('db.sessions.list', { tabId });
+      if (dropped.has(tabId)) return;
       const list = summaries.filter((summary) => summary.tabId === tabId);
       if (list.length === 0) return;
       const tab = getTab(tabId);
@@ -534,7 +565,7 @@ export function createDbTabsStore(): DbTabsStore {
         const result = await active.invoke('db.sessions.lastResult', {
           sessionId: summary.sessionId,
         });
-        if (result === null || !exists(tabId)) return;
+        if (result === null || !exists(tabId) || dropped.has(tabId)) return;
         const after = getTab(tabId);
         // The pair changed while the last result was in flight: the answer is stale.
         if (pairKey(after.connectionId, after.database) !== key) return;
@@ -668,6 +699,7 @@ export function createDbTabsStore(): DbTabsStore {
       patch(tabId, viewed ? { viewed: true, unread: false } : { viewed: false });
     },
     syncTab,
+    adoptSession,
     selectPair(tabId, connectionId, database) {
       const tab = getTab(tabId);
       if (tab.connectionId === connectionId && tab.database === database) return;
@@ -754,7 +786,6 @@ export function createDbTabsStore(): DbTabsStore {
       patch(tabId, next);
     },
     closeTab: dropTab,
-    forgetTask: dropTab,
     handleEvent(event) {
       try {
         if (event.type === 'db:session') handleSessionEvent(event);

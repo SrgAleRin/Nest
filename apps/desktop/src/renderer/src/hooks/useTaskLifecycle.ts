@@ -18,7 +18,6 @@ import { arePathsEqual } from '../sidebarPaths';
 import type { CenterTabsStore } from '../state/centerTabs';
 import { forgetTaskViews } from '../state/centerTabs';
 import { conflictDrafts } from '../state/conflictDrafts';
-import { dbTabs } from '../state/dbTabsStore';
 import { diffCache } from '../state/diffCache';
 import { diffDrafts } from '../state/diffDrafts';
 import { filesViewActions } from '../state/filesView';
@@ -498,7 +497,6 @@ export function useTaskLifecycle({
             diffCache,
             rightPanel: rightPanelActions,
             conflicts: conflictDrafts,
-            db: dbTabs,
           },
           task.id,
         );
@@ -808,7 +806,6 @@ export function useTaskLifecycle({
             diffCache,
             rightPanel: rightPanelActions,
             conflicts: conflictDrafts,
-            db: dbTabs,
           },
           task.id,
         );
@@ -1035,7 +1032,6 @@ export function useTaskLifecycle({
               diffCache,
               rightPanel: rightPanelActions,
               conflicts: conflictDrafts,
-              db: dbTabs,
             },
             task.id,
           );
@@ -1098,7 +1094,6 @@ export function useTaskLifecycle({
               diffCache,
               rightPanel: rightPanelActions,
               conflicts: conflictDrafts,
-              db: dbTabs,
             },
             task.id,
           );

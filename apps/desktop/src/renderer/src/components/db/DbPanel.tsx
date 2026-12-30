@@ -18,7 +18,7 @@ import type {
   DbTablesResult,
   NestClient,
 } from '@nest/shared';
-import { dbDrafts, DRAFT_PREFIX } from '../../state/dbDrafts';
+import { dbDrafts } from '../../state/dbDrafts';
 import { dbMetaCache } from '../../state/dbMetaCache';
 import { dbTabs } from '../../state/dbTabsStore';
 import type { DbTabState, DbTabTable } from '../../state/dbTabsStore';
@@ -26,11 +26,20 @@ import { errorMessage } from '../../utils';
 import { copyResultText, copySummary } from './copy';
 import type { CopyFormat } from './copy';
 import { DbConfirmDialog } from './DbConfirmDialog';
-import { DbConnectionDialog } from './DbConnectionDialog';
 import { ErrorBlock } from './ErrorBlock';
 import { PAGE_SIZE_OPTIONS, ResultGrid, statementLabel } from './ResultGrid';
 import type { PageSize } from './ResultGrid';
-import { connectionEndpointChanged } from './connectionChange';
+import {
+  CONNECTIONS_CHANGED_EVENT,
+  LAST_CONNECTION_KEY,
+  LAST_DATABASE_PREFIX,
+  pushRecentDatabase,
+  readRecentDatabases,
+  readStorage,
+  removeStorage,
+  writeRecentDatabases,
+  writeStorage,
+} from './connectionStorage';
 import {
   SchemaSidebar,
   databaseKey,
@@ -49,13 +58,8 @@ import { qualifyTableName, resolveErrorTarget, statementOffset } from './runTarg
 import { buildSqlNamespace, tableDescriptionCacheKey } from './schemaNamespace';
 import './db.css';
 
-const LAST_CONNECTION_KEY = 'nest.db.lastConnection';
 const EDITOR_HEIGHT_KEY = 'nest.db.editorHeight';
-const LAST_DATABASE_PREFIX = 'nest.db.lastDatabase.';
-const RECENT_PREFIX = 'nest.db.recent.';
 const PAGE_SIZE_KEY = 'nest.db.pageSize';
-const RECENT_LIMIT = 5;
-const CONNECTIONS_CHANGED_EVENT = 'nest:db-connections-changed';
 const TOAST_MS = 2500;
 const READ_ONLY_MUTATION_STATUS = 'Read-only connection: statement changes data';
 const ELAPSED_TICK_MS = 100;
@@ -69,100 +73,16 @@ export interface DbPanelProps {
   onDescribeChange?: (open: boolean) => void;
   /** The Database surface is on screen; a query finishing while hidden stays unread. Defaults to true. */
   visible?: boolean;
+  /** Opens the `Database` section of the right column, where connections are added. */
+  onOpenDatabasePanel?: () => void;
 }
 
 type PickerKind = 'connection' | 'database' | null;
 
 type DialogState =
-  | { kind: 'connection'; connection: DbConnection | null; duplicateFrom?: DbConnection | null }
   | { kind: 'create-database'; connectionId: string }
   | { kind: 'drop-database'; connectionId: string; database: string }
-  | { kind: 'remove-connection'; connection: DbConnection }
   | null;
-
-function storage(): Storage | null {
-  try {
-    return typeof window === 'undefined' ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
-function readStorage(key: string): string | null {
-  try {
-    return storage()?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStorage(key: string, value: string): void {
-  try {
-    storage()?.setItem(key, value);
-  } catch {
-    // A full or disabled store must not break the panel.
-  }
-}
-
-function removeStorage(key: string): void {
-  try {
-    storage()?.removeItem(key);
-  } catch {
-    // Same as above: a broken store never breaks the panel.
-  }
-}
-
-/** The next recent list: newest first, no duplicates, capped at `limit`. */
-export function pushRecentDatabase(
-  current: readonly string[],
-  name: string,
-  limit = RECENT_LIMIT,
-): string[] {
-  return [name, ...current.filter((item) => item !== name)].slice(0, limit);
-}
-
-function readRecentDatabases(connectionId: string): string[] {
-  const raw = readStorage(`${RECENT_PREFIX}${connectionId}`);
-  if (raw === null) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item): item is string => typeof item === 'string').slice(0, RECENT_LIMIT);
-  } catch {
-    return [];
-  }
-}
-
-function writeRecentDatabases(connectionId: string, names: readonly string[]): void {
-  writeStorage(`${RECENT_PREFIX}${connectionId}`, JSON.stringify(names));
-}
-
-/**
- * Drops every localStorage entry that belonged to a removed connection: its
- * legacy drafts, its recent and last database and the remembered last
- * connection when that was this one. Keys are collected before removing because
- * deleting while index-walking a Storage skips entries. The drafts of the
- * connection in the shared store are dropped too.
- */
-export function clearConnectionStorage(connectionId: string): void {
-  dbDrafts.clearConnection(connectionId);
-  const store = storage();
-  if (store === null) return;
-  const draftPrefix = `${DRAFT_PREFIX}${connectionId}.`;
-  const draftKeys: string[] = [];
-  try {
-    for (let index = 0; index < store.length; index += 1) {
-      const key = store.key(index);
-      if (key !== null && key.startsWith(draftPrefix)) draftKeys.push(key);
-    }
-  } catch {
-    return;
-  }
-  for (const key of draftKeys) removeStorage(key);
-  removeStorage(`${RECENT_PREFIX}${connectionId}`);
-  removeStorage(`${LAST_DATABASE_PREFIX}${connectionId}`);
-  if (readStorage(LAST_CONNECTION_KEY) === connectionId) removeStorage(LAST_CONNECTION_KEY);
-}
 
 function emptyDatabases(): DbDatabasesResult {
   return {
@@ -418,13 +338,13 @@ export function DbPanel({
   client,
   tabId,
   onDescribeChange,
+  onOpenDatabasePanel,
   visible = true,
 }: DbPanelProps): ReactElement {
   const [connections, setConnections] = useState<DbConnection[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeConnectionId, setActiveConnectionId] = useState<string | null>(null);
   const [activeDatabase, setActiveDatabase] = useState<string | null>(null);
-  const [expandedConnections, setExpandedConnections] = useState<Record<string, boolean>>({});
   const [expandedDatabases, setExpandedDatabases] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState('');
   const [describe, setDescribe] = useState<DbTableDescription | null>(null);
@@ -494,12 +414,15 @@ export function DbPanel({
   const connectionList = connections ?? [];
   const activeConnection =
     connectionList.find((candidate) => candidate.id === activeConnectionId) ?? null;
+  const activeDatabasesResult =
+    activeConnection === null
+      ? undefined
+      : dbMetaCache.peek<DbDatabasesResult>(databasesCacheKey(activeConnection.id))?.value;
+  const activeDatabases = activeDatabasesResult?.databases ?? [];
 
-  const databasesByConnection: Record<string, DbDatabasesResult | undefined> = {};
   const tablesByKey: Record<string, DbTablesResult | undefined> = {};
   for (const connection of connectionList) {
     const databases = dbMetaCache.peek<DbDatabasesResult>(databasesCacheKey(connection.id))?.value;
-    if (databases !== undefined) databasesByConnection[connection.id] = databases;
     for (const database of databases?.databases ?? []) {
       const tables = dbMetaCache.peek<DbTablesResult>(
         tablesCacheKey(connection.id, database.name),
@@ -671,12 +594,6 @@ export function DbPanel({
     writeStorage(`${LAST_DATABASE_PREFIX}${connectionId}`, database);
     rememberDatabase(connectionId, database);
     ensureDatabases(connectionId);
-  }
-
-  function toggleConnection(connectionId: string): void {
-    const next = expandedConnections[connectionId] !== true;
-    setExpandedConnections({ ...expandedConnections, [connectionId]: next });
-    if (next) ensureDatabases(connectionId);
   }
 
   function toggleDatabase(key: string): void {
@@ -886,97 +803,6 @@ export function DbPanel({
     setStatus('Disconnected');
   }
 
-  function handleReconnectConnection(connectionId: string): void {
-    // The tab holds at most one session, so only its own connection needs it closed.
-    if (connectionId === activeConnectionId) dbTabs.disconnect(tabId);
-    ensureDatabases(connectionId, true);
-    if (connectionId === activeConnectionId && activeDatabase !== null) {
-      ensureTables(connectionId, activeDatabase, true);
-    }
-    setStatus('Reconnected');
-  }
-
-  function handleConnectionSaved(saved: DbConnection, secretChanged = false): void {
-    const existed = (connections ?? []).some((candidate) => candidate.id === saved.id);
-    setConnections((current) => {
-      const list = current ?? [];
-      const index = list.findIndex((candidate) => candidate.id === saved.id);
-      if (index === -1) return [...list, saved];
-      const next = list.slice();
-      next[index] = saved;
-      return next;
-    });
-    window.dispatchEvent(new Event(CONNECTIONS_CHANGED_EVENT));
-    setDialog(null);
-    const database = pickDatabaseFor(saved);
-    dbTabs.selectPair(tabId, saved.id, database);
-    setActiveConnectionId(saved.id);
-    writeStorage(LAST_CONNECTION_KEY, saved.id);
-    setActiveDatabase(database);
-    if (database !== null) writeStorage(`${LAST_DATABASE_PREFIX}${saved.id}`, database);
-    if (existed) {
-      // A saved password may have changed: sessions reopen lazily on the next Run.
-      const current = dbTabs.getTab(tabId);
-      if (current.sessionKey !== null && current.sessionKey.startsWith(`${saved.id}|`)) {
-        dbTabs.disconnect(tabId);
-      }
-      const previous = (connections ?? []).find((candidate) => candidate.id === saved.id) ?? null;
-      // Only a moved endpoint, dialect or changed secret invalidates the cached tree; a rename keeps it.
-      if (
-        previous === null ||
-        connectionEndpointChanged(previous, saved) ||
-        secretChanged ||
-        previous.hasSecret !== saved.hasSecret
-      ) {
-        dbMetaCache.deletePrefix(`tables:${saved.id}:`);
-        dbMetaCache.deletePrefix(databasesCacheKey(saved.id));
-        dbMetaCache.deletePrefix(`describe:${saved.id}:`);
-        ensureDatabases(saved.id, true);
-      } else {
-        const cached = dbMetaCache.peek<DbDatabasesResult>(databasesCacheKey(saved.id));
-        if (cached !== null) {
-          dbMetaCache.set(
-            databasesCacheKey(saved.id),
-            {
-              ...cached.value,
-              databases: cached.value.databases.map((database) => ({
-                ...database,
-                isDefault: database.name === saved.defaultDatabase,
-              })),
-            },
-            cached.fetchedAt,
-          );
-        }
-      }
-    } else {
-      ensureDatabases(saved.id);
-    }
-  }
-
-  async function handleRemoveConnection(connection: DbConnection): Promise<void> {
-    await client.invoke('db.connections.remove', { id: connection.id });
-    clearConnectionStorage(connection.id);
-    dbMetaCache.deletePrefix(databasesCacheKey(connection.id));
-    dbMetaCache.deletePrefix(`tables:${connection.id}:`);
-    dbMetaCache.deletePrefix(`describe:${connection.id}:`);
-    setConnections((current) =>
-      (current ?? []).filter((candidate) => candidate.id !== connection.id),
-    );
-    window.dispatchEvent(new Event(CONNECTIONS_CHANGED_EVENT));
-    if (activeConnectionId === connection.id) {
-      // The store closes the session and drops the result, the table and the status.
-      dbTabs.clearPair(tabId);
-      setActiveConnectionId(null);
-      setActiveDatabase(null);
-    } else {
-      const current = dbTabs.getTab(tabId);
-      if (current.sessionKey !== null && current.sessionKey.startsWith(`${connection.id}|`)) {
-        dbTabs.disconnect(tabId);
-      }
-    }
-    setMetaVersion((version) => version + 1);
-  }
-
   // The panel is on screen only while its surface is active: a query that
   // settles while the user reads another tab marks the tab unread instead of
   // flashing a result nobody looked at.
@@ -1025,12 +851,17 @@ export function DbPanel({
         .then((list) => {
           setConnections(list);
           const activeId = activeConnectionIdRef.current;
-          if (activeId !== null && !list.some((candidate) => candidate.id === activeId)) {
+          if (activeId === null) return;
+          if (!list.some((candidate) => candidate.id === activeId)) {
             // Another tab removed the connection this panel was showing.
             dbTabs.clearPair(tabId);
             setActiveConnectionId(null);
             setActiveDatabase(null);
+            return;
           }
+          // An edit of the endpoint or the secret dropped the cached tree:
+          // refill it instead of leaving the sidebar on the skeleton.
+          ensureDatabases(activeId);
         })
         .catch(() => {
           // Keep the current list when the refresh fails.
@@ -1079,7 +910,6 @@ export function DbPanel({
     const remembered = readStorage(LAST_CONNECTION_KEY);
     const initial = connections.find((candidate) => candidate.id === remembered) ?? connections[0];
     if (initial === undefined) return;
-    setExpandedConnections({ [initial.id]: true });
     selectConnection(initial.id);
   }, [connections, activeConnectionId, metaVersion, synced, restoredConnectionId]);
 
@@ -1587,43 +1417,6 @@ export function DbPanel({
 
   function renderDialog(): ReactElement | null {
     if (dialog === null) return null;
-    if (dialog.kind === 'connection') {
-      return (
-        <DbConnectionDialog
-          client={client}
-          connection={dialog.connection}
-          duplicateFrom={dialog.duplicateFrom ?? null}
-          onSaved={handleConnectionSaved}
-          onClose={() => setDialog(null)}
-        />
-      );
-    }
-    if (dialog.kind === 'remove-connection') {
-      const connection = dialog.connection;
-      return (
-        <DbConfirmDialog
-          title="Remove connection"
-          danger
-          confirmLabel="Remove connection"
-          message={
-            <>
-              This removes <b>{connection.name}</b> on <b>{connection.host}</b> and deletes its
-              saved password.
-            </>
-          }
-          onClose={() => setDialog(null)}
-          onConfirm={async () => {
-            try {
-              await handleRemoveConnection(connection);
-            } catch (error) {
-              setStatus(errorMessage(error));
-              throw error;
-            }
-            setDialog(null);
-          }}
-        />
-      );
-    }
     const connection =
       connectionList.find((candidate) => candidate.id === dialog.connectionId) ?? null;
     if (connection === null) return null;
@@ -1877,31 +1670,34 @@ export function DbPanel({
       {noConnections ? (
         <div className="db-empty" data-testid="db-empty">
           <div className="db-empty-title">No database connections yet</div>
+          <div className="db-empty-sub">
+            Connections live in the Database panel of the right column.
+          </div>
           {loadError !== null ? <div className="db-tree-err">{loadError}</div> : null}
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={() => setDialog({ kind: 'connection', connection: null })}
-          >
-            Add connection
-          </button>
+          {onOpenDatabasePanel ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              data-testid="db-open-panel"
+              onClick={onOpenDatabasePanel}
+            >
+              Open Database panel
+            </button>
+          ) : null}
         </div>
       ) : (
         <div className="db-body">
           <SchemaSidebar
-            connections={connectionList}
-            activeConnectionId={activeConnectionId}
+            connection={activeConnection}
+            databases={activeDatabases}
+            databasesResult={activeDatabasesResult}
             activeDatabase={activeDatabase}
-            databasesByConnection={databasesByConnection}
             tablesByKey={tablesByKey}
-            expandedConnections={expandedConnections}
             expandedDatabases={expandedDatabases}
             selectedTable={selectedTable}
             filter={filter}
             onFilterChange={setFilter}
-            onToggleConnection={toggleConnection}
             onToggleDatabase={toggleDatabase}
-            onSelectConnection={selectConnection}
             onSelectDatabase={selectDatabase}
             onSelectTable={selectTable}
             onRefreshDatabases={(connectionId) => ensureDatabases(connectionId, true)}
@@ -1912,17 +1708,8 @@ export function DbPanel({
             onDropDatabase={(connectionId, database) =>
               setDialog({ kind: 'drop-database', connectionId, database })
             }
-            onAddConnection={() => setDialog({ kind: 'connection', connection: null })}
-            onEditConnection={(connection) => setDialog({ kind: 'connection', connection })}
-            onRemoveConnection={(connection) =>
-              setDialog({ kind: 'remove-connection', connection })
-            }
             onCopyName={(name) => void copyToClipboard(name, `Copied ${name}`)}
             onOpenInQuery={openInQuery}
-            onReconnectConnection={handleReconnectConnection}
-            onDuplicateConnection={(connection) =>
-              setDialog({ kind: 'connection', connection: null, duplicateFrom: connection })
-            }
             isConnectionReadOnly={(id) =>
               connectionList.find((candidate) => candidate.id === id)?.readOnly === true
             }

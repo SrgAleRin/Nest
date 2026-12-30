@@ -14,6 +14,11 @@ export function tableDescriptionCacheKey(
   return `describe:${connectionId}:${database}:${JSON.stringify([schema, table])}`;
 }
 
+/** Cache-key prefix of every Describe entry of one connection. */
+export function describePrefix(connectionId: string): string {
+  return `describe:${connectionId}:`;
+}
+
 /**
  * Turns the cached table list into the completion namespace the SQL language
  * reads: flat tables live at the root, schema-qualified ones under their schema.
