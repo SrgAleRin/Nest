@@ -350,15 +350,24 @@ export function TerminalColorsControl({
     const node = popoverRef.current;
     const width = node?.getBoundingClientRect().width;
     const height = node?.getBoundingClientRect().height;
-    setPlacement(
-      placeSchemePopover(
-        { left: anchor.left, right: anchor.right, top: anchor.top, bottom: anchor.bottom },
-        {
-          width: width ?? Math.min(POPOVER_WIDTH, window.innerWidth - POPOVER_MARGIN * 2),
-          height: height ?? POPOVER_MAX_HEIGHT,
-        },
-        { width: window.innerWidth, height: window.innerHeight },
-      ),
+    const next = placeSchemePopover(
+      { left: anchor.left, right: anchor.right, top: anchor.top, bottom: anchor.bottom },
+      {
+        width: width ?? Math.min(POPOVER_WIDTH, window.innerWidth - POPOVER_MARGIN * 2),
+        height: height ?? POPOVER_MAX_HEIGHT,
+      },
+      { width: window.innerWidth, height: window.innerHeight },
+    );
+    // Scrolling the list inside the popover, or the pane while the trigger stays
+    // put, must not re-render the whole scheme list: only a moved trigger does.
+    setPlacement((current) =>
+      current &&
+      current.left === next.left &&
+      current.top === next.top &&
+      current.maxHeight === next.maxHeight &&
+      current.side === next.side
+        ? current
+        : next,
     );
   }, []);
 
@@ -373,12 +382,22 @@ export function TerminalColorsControl({
   }, [open, updatePlacement]);
 
   // A scrolling settings pane moves the trigger: keep the portal attached to it.
+  // The follow-up is coalesced into one animation frame: scroll events can fire
+  // several times per frame, and each one would otherwise measure the DOM.
   useEffect(() => {
     if (!open) return;
-    const onMove = (): void => updatePlacement();
+    let frame = 0;
+    const onMove = (): void => {
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        updatePlacement();
+      });
+    };
     window.addEventListener('resize', onMove);
     document.addEventListener('scroll', onMove, true);
     return () => {
+      if (frame !== 0) cancelAnimationFrame(frame);
       window.removeEventListener('resize', onMove);
       document.removeEventListener('scroll', onMove, true);
     };

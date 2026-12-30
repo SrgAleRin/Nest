@@ -328,6 +328,7 @@ export function createMockClient(): NestClient {
     disabledHarnesses: [],
     customCommand: '',
     harnessArgs: {},
+    harnessEnv: {},
     shellCommand: '',
     customShells: [],
     terminal: { ...DEFAULT_TERMINAL_PREFERENCES },
@@ -1519,6 +1520,10 @@ export function createMockClient(): NestClient {
             params.harnessArgs === undefined
               ? settings.harnessArgs
               : (params.harnessArgs as AppSettings['harnessArgs']),
+          harnessEnv:
+            params.harnessEnv === undefined
+              ? settings.harnessEnv
+              : (params.harnessEnv as AppSettings['harnessEnv']),
           shellCommand:
             typeof params.shellCommand === 'string'
               ? params.shellCommand.trim()

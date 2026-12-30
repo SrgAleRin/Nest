@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -64,6 +65,7 @@ import { TerminalSection } from './settings/TerminalSection';
 import { UpdatesSection } from './settings/UpdatesSection';
 import { WorkspaceSection } from './settings/WorkspaceSection';
 import {
+  harnessEnvPatch,
   isSettingsDirty,
   matchSettingsCategories,
   normalizeTerminalColorOverrides,
@@ -119,7 +121,12 @@ function SettingsCategoryIcon({ id }: { id: SettingsCategoryId }) {
   }
 }
 
-export function SettingsDialog({
+/**
+ * Memoized: the shell re-renders on every git status tick and session status
+ * change, and the settings tree is large. The shell passes stable callbacks, so
+ * only the dialog's own state re-renders it.
+ */
+export const SettingsDialog = memo(function SettingsDialog({
   client,
   onClose,
   onSaved,
@@ -131,6 +138,7 @@ export function SettingsDialog({
   const [disabled, setDisabled] = useState<Set<string>>(new Set());
   const [customCommand, setCustomCommand] = useState('');
   const [harnessArgs, setHarnessArgs] = useState<Partial<Record<HarnessId, string>>>({});
+  const [harnessEnv, setHarnessEnv] = useState<Partial<Record<HarnessId, string>>>({});
   const [shellCommand, setShellCommand] = useState('');
   const [customShells, setCustomShells] = useState<CustomShell[]>([]);
   const [terminal, setTerminal] = useState<TerminalPreferences>({
@@ -226,6 +234,7 @@ export function SettingsDialog({
       disabledHarnesses: [...disabled] as HarnessId[],
       customCommand,
       harnessArgs,
+      harnessEnv,
       shellCommand,
       customShells,
       terminal,
@@ -248,6 +257,7 @@ export function SettingsDialog({
       disabled,
       customCommand,
       harnessArgs,
+      harnessEnv,
       shellCommand,
       customShells,
       terminal,
@@ -267,7 +277,10 @@ export function SettingsDialog({
       logging,
     ],
   );
-  const dirty = isSettingsDirty(loadedSettings, currentSettings);
+  const dirty = useMemo(
+    () => isSettingsDirty(loadedSettings, currentSettings),
+    [loadedSettings, currentSettings],
+  );
 
   useEffect(() => {
     aliveRef.current = true;
@@ -323,6 +336,7 @@ export function SettingsDialog({
       setDisabled(new Set(settings.disabledHarnesses));
       setCustomCommand(settings.customCommand);
       setHarnessArgs(settings.harnessArgs);
+      setHarnessEnv(settings.harnessEnv);
       setShellCommand(settings.shellCommand);
       setCustomShells(settings.customShells);
       setTerminal(settings.terminal);
@@ -368,21 +382,23 @@ export function SettingsDialog({
 
   // D1/D2/D3/D9: every appearance control previews on the real window, so the
   // user judges the density, theme and accent on the layout they will keep.
+  // The write is coalesced into one animation frame: a slider drag fires an
+  // input event per pixel, and each `applyAppearance` invalidates the computed
+  // style of the whole document.
   useEffect(() => {
     if (!previewRef.current) return;
-    applyAppearance(
-      {
-        uiTheme,
-        uiThemeId,
-        uiDensity,
-        uiFontSize,
-        uiFontFamily,
-        uiAccent,
-        diffAppearance,
-        statusPalette,
-      },
-      activeThemes,
-    );
+    const appearance = {
+      uiTheme,
+      uiThemeId,
+      uiDensity,
+      uiFontSize,
+      uiFontFamily,
+      uiAccent,
+      diffAppearance,
+      statusPalette,
+    };
+    const frame = requestAnimationFrame(() => applyAppearance(appearance, activeThemes));
+    return () => cancelAnimationFrame(frame);
   }, [
     uiTheme,
     uiThemeId,
@@ -455,6 +471,10 @@ export function SettingsDialog({
 
   const setArgs = (id: HarnessId, value: string): void => {
     setHarnessArgs((prev) => ({ ...prev, [id]: value }));
+  };
+
+  const setEnv = (id: HarnessId, value: string): void => {
+    setHarnessEnv((prev) => ({ ...prev, [id]: value }));
   };
 
   const setTerminalValue = <K extends keyof TerminalPreferences>(
@@ -642,6 +662,7 @@ export function SettingsDialog({
         disabledHarnesses: [...disabled] as HarnessId[],
         customCommand: customCommand.trim(),
         harnessArgs: args,
+        harnessEnv: harnessEnvPatch(harnessEnv),
         shellCommand: shellCommand.trim(),
         customShells: customShells.map((shell) => ({
           ...shell,
@@ -783,10 +804,12 @@ export function SettingsDialog({
             profiles={profiles ?? []}
             disabled={disabled}
             harnessArgs={harnessArgs}
+            harnessEnv={harnessEnv}
             customCommand={customCommand}
             newSessionDefault={newSessionDefault}
             onToggle={toggle}
             onArgsChange={setArgs}
+            onEnvChange={setEnv}
             onCustomCommandChange={setCustomCommand}
             onNewSessionDefaultChange={setNewSessionDefault}
           />
@@ -1014,4 +1037,4 @@ export function SettingsDialog({
       </div>
     </div>
   );
-}
+});

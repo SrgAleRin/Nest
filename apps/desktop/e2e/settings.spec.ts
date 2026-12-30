@@ -172,6 +172,7 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
     await expect(fakeRow.locator('input')).toBeChecked();
     await fakeRow.locator('input').uncheck();
     await page.getByLabel('Fake harness launch arguments').fill('--demo');
+    await page.getByLabel('Fake harness environment').fill('NEST_E2E_ENV=1');
     await customCommandField.locator('input').fill('node');
 
     // Terminal: the font size follows the field.
@@ -228,6 +229,7 @@ test('saves harness settings and keeps a disabled harness resumable', async () =
       disabledHarnesses: ['fake'],
       customCommand: 'node',
       harnessArgs: { fake: '--demo' },
+      harnessEnv: { fake: 'NEST_E2E_ENV=1' },
       shellCommand: '',
       customShells: [],
       terminal: { ...DEFAULT_TERMINAL_PREFERENCES, fontSize: 15 },

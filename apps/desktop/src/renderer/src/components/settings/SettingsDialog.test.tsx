@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReactNode } from 'react';
 import {
@@ -45,6 +45,7 @@ import {
 import { UpdatesSection, updateTitle } from './UpdatesSection';
 import { WorkspaceSection } from './WorkspaceSection';
 import {
+  harnessEnvPatch,
   isSettingsDirty,
   matchSettingsCategories,
   settingsCategoryMeta,
@@ -63,6 +64,7 @@ function settings(overrides: Partial<AppSettings> = {}): AppSettings {
     disabledHarnesses: [],
     customCommand: '',
     harnessArgs: {},
+    harnessEnv: {},
     shellCommand: '',
     customShells: [],
     terminal: { ...DEFAULT_TERMINAL_PREFERENCES },
@@ -152,6 +154,24 @@ const updateStatus: UpdateStatus = {
 /** The static markup of one section, exactly what the pane would paint. */
 function html(node: ReactNode): string {
   return renderToStaticMarkup(node);
+}
+
+interface ElementLike {
+  props: Record<string, unknown>;
+  type: unknown;
+}
+
+/** Every element of a hook-free component's tree, for reaching its handlers. */
+function elements(node: unknown, found: ElementLike[] = []): ElementLike[] {
+  if (node === null || typeof node !== 'object') return found;
+  if (Array.isArray(node)) {
+    for (const child of node) elements(child, found);
+    return found;
+  }
+  const element = node as ElementLike;
+  found.push(element);
+  elements(element.props.children, found);
+  return found;
 }
 
 const noop = (): void => undefined;
@@ -262,6 +282,30 @@ describe('isSettingsDirty', () => {
     expect(
       isSettingsDirty(settings(), settings({ harnessArgs: { fake: '   ', custom: '' } })),
     ).toBe(false);
+  });
+
+  it('ignores a junk-only environment block and sees a real assignment', () => {
+    const baseline = settings();
+    const junk = settings({ harnessEnv: { fake: '\n  # comment\nNO_EQUALS\n2BAD=x\n' } });
+    const real = settings({ harnessEnv: { fake: 'SSL_CERT_FILE=/tmp/ca.pem' } });
+
+    expect(isSettingsDirty(baseline, junk)).toBe(false);
+    expect(settingsFingerprint(junk)).toBe(settingsFingerprint(baseline));
+    expect(isSettingsDirty(baseline, real)).toBe(true);
+    // Clearing a loaded real assignment is a dirty edit, not a return to clean.
+    expect(isSettingsDirty(real, baseline)).toBe(true);
+    // A cleared or junk-only block against a clean baseline stays clean.
+    expect(isSettingsDirty(junk, baseline)).toBe(false);
+    expect(settingsFingerprint(junk)).toBe(settingsFingerprint(baseline));
+    expect(isSettingsDirty(real, junk)).toBe(true);
+  });
+
+  it('treats removing a variable and emptying it as different edits', () => {
+    const remove = settings({ harnessEnv: { fake: 'SSL_CERT_FILE=' } });
+    const empty = settings({ harnessEnv: { fake: 'SSL_CERT_FILE=""' } });
+
+    expect(settingsFingerprint(remove)).not.toBe(settingsFingerprint(empty));
+    expect(isSettingsDirty(remove, empty)).toBe(true);
   });
 
   it('treats an absent theme id the same as a cleared one', () => {
@@ -383,6 +427,25 @@ describe('isSettingsDirty', () => {
     const left = settings({ harnessArgs: { fake: '--a', custom: '--b' } });
     const right = settings({ harnessArgs: { custom: '--b', fake: '--a' } });
     expect(settingsFingerprint(left)).toBe(settingsFingerprint(right));
+  });
+});
+
+describe('harnessEnvPatch', () => {
+  it('normalizes each block and drops the ones that store nothing', () => {
+    expect(
+      harnessEnvPatch({
+        fake: '  SSL_CERT_FILE=/ca.pem  ',
+        claude: '   ',
+        codex: '# only a comment\nNO_EQUALS',
+      }),
+    ).toEqual({ fake: 'SSL_CERT_FILE=/ca.pem' });
+  });
+
+  it('keeps the empty-value form through the save patch', () => {
+    expect(harnessEnvPatch({ fake: 'NO_PROXY=""\nSSL_CERT_FILE=' })).toEqual({
+      fake: 'NO_PROXY=""\nSSL_CERT_FILE=',
+    });
+    expect(harnessEnvPatch({ fake: "X=''" })).toEqual({ fake: 'X=""' });
   });
 });
 
@@ -894,10 +957,12 @@ describe('HarnessesSection', () => {
     profiles: [profile(), profile({ id: 'claude', label: 'Claude', command: 'claude' })],
     disabled: new Set<string>(),
     harnessArgs: {},
+    harnessEnv: {},
     customCommand: '',
     newSessionDefault: 'ask' as const,
     onToggle: noop,
     onArgsChange: noop,
+    onEnvChange: noop,
     onCustomCommandChange: noop,
     onNewSessionDefaultChange: noop,
   };
@@ -914,6 +979,8 @@ describe('HarnessesSection', () => {
     expect(markup).toContain('Custom command');
     expect(markup).toContain('Launch arguments');
     expect(markup).toContain('Fake harness launch arguments');
+    expect(markup).toContain('Environment');
+    expect(markup).toContain('Fake harness environment');
   });
 
   it('marks disabled and missing harnesses', () => {
@@ -926,6 +993,57 @@ describe('HarnessesSection', () => {
     );
     expect(markup).toContain('not found');
     expect(markup).toContain('Fake harness (disabled)');
+  });
+
+  it('warns about environment lines that will be dropped on save', () => {
+    const markup = html(<HarnessesSection {...common} harnessEnv={{ fake: 'NO_EQUALS' }} />);
+    expect(markup).toContain('harness-env-warning');
+    expect(markup).toContain('Dropped on save');
+    expect(markup).toContain('NO_EQUALS');
+    expect(markup).toContain('KEY=value per line; KEY= removes it, KEY=&quot;&quot; sets it empty');
+
+    const valid = html(<HarnessesSection {...common} harnessEnv={{ fake: 'SSL_CERT_FILE=' }} />);
+    expect(valid).not.toContain('Dropped on save');
+    expect(valid).not.toContain('harness-env-warning');
+
+    const empty = html(<HarnessesSection {...common} harnessEnv={{ fake: 'NO_PROXY=""' }} />);
+    expect(empty).not.toContain('Dropped on save');
+    expect(empty).not.toContain('harness-env-warning');
+  });
+
+  it('wires the environment warning to its textarea with ARIA attributes', () => {
+    const markup = html(<HarnessesSection {...common} harnessEnv={{ fake: 'NO_EQUALS' }} />);
+    expect(markup).toContain('aria-describedby="harness-env-warning-fake"');
+    expect(markup).toContain('aria-invalid="true"');
+    expect(markup).toContain('id="harness-env-warning-fake"');
+
+    const valid = html(<HarnessesSection {...common} harnessEnv={{ fake: 'SSL_CERT_FILE=' }} />);
+    expect(valid).not.toContain('aria-describedby');
+    expect(valid).not.toContain('aria-invalid');
+  });
+
+  it('keeps the custom command warning outside the label so it does not join the name', () => {
+    const markup = html(<HarnessesSection {...common} harnessEnv={{ custom: 'NO_EQUALS' }} />);
+    expect(markup).toContain('aria-describedby="harness-env-warning-custom"');
+    expect(markup).toContain('id="harness-env-warning-custom"');
+    const label = markup.slice(
+      markup.indexOf('<label class="field"><span>Environment</span>'),
+      markup.indexOf('</label>', markup.indexOf('<label class="field"><span>Environment</span>')),
+    );
+    expect(label).not.toContain('Dropped on save');
+  });
+
+  it('reports typed environment text for the profile', () => {
+    const onEnvChange = vi.fn();
+    const tree = HarnessesSection({ ...common, onEnvChange });
+    const textarea = elements(tree).find(
+      (element) => element.props['aria-label'] === 'Fake harness environment',
+    );
+    expect(textarea).toBeDefined();
+    (textarea?.props['onChange'] as (event: { target: { value: string } }) => void)({
+      target: { value: 'SSL_CERT_FILE=/tmp/ca.pem' },
+    });
+    expect(onEnvChange).toHaveBeenCalledWith('fake', 'SSL_CERT_FILE=/tmp/ca.pem');
   });
 });
 

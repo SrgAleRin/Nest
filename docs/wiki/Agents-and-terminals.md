@@ -88,6 +88,7 @@ Nest looks up each profile's command on `PATH`.
 
 - Check that `where claude` (or your agent) finds it, then reopen **Settings**.
 - For a non-standard install, set **Custom command** and its arguments in **Settings → Harnesses**.
+- If the agent starts but fails on a certificate, proxy or other inherited variable, clear it for that agent alone in **Settings → Harnesses → Environment** with a line like `SSL_CERT_FILE=`.
 - If no profile is available and none is enabled, the start screen says so and links to Settings; a disabled profile is hidden from the pickers but existing sessions still resume.
 
 Next: [Diff and comments](./Diff-and-comments.md).
@@ -184,6 +185,7 @@ Nest ищет команду каждого профиля в `PATH`.
 
 - Проверьте, что `where claude` (или ваш агент) что-то находит, и переоткройте **Settings**.
 - Для нестандартной установки задайте **Custom command** и его аргументы в **Settings → Harnesses**.
+- Если агент запускается, но падает из-за сертификата, прокси или другой унаследованной переменной, уберите её только для него в **Settings → Harnesses → Environment** строкой вида `SSL_CERT_FILE=`.
 - Если доступных профилей нет и ни один не включён, стартовый экран так и скажет и даст ссылку в настройки; выключенный профиль скрыт из списков, но его сохранённые сессии по-прежнему можно продолжить.
 
 Дальше: [Diff и комментарии](./Diff-and-comments.md).

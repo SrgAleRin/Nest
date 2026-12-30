@@ -8,7 +8,13 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { CommentView, NestClient, PluginCommandArgs, Session } from '@nest/shared';
+import type {
+  AppSettings,
+  CommentView,
+  NestClient,
+  PluginCommandArgs,
+  Session,
+} from '@nest/shared';
 import {
   DEFAULT_TERMINAL_PREFERENCES,
   isLiveSessionStatus,
@@ -1254,6 +1260,21 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     return () => window.removeEventListener('focus', onWindowFocus);
   }, []);
 
+  // The dialog is memoized: a fresh arrow per shell render would re-render the
+  // whole settings tree on every git status tick or session status change.
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const handleSettingsSaved = useCallback(
+    (nextSettings: AppSettings) => {
+      setSettings(nextSettings);
+      applyAppearance(nextSettings, activeExtensionThemes);
+      setSettingsOpen(false);
+      notify('info', 'Settings saved');
+      void refreshHarnesses();
+      void refreshExtensions();
+    },
+    [activeExtensionThemes, notify, refreshExtensions, refreshHarnesses, setSettings],
+  );
+
   if (loading) {
     return <BootSkeleton />;
   }
@@ -1535,15 +1556,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
             extensions={extensions}
             activeExtensionThemes={activeExtensionThemes}
             safeMode={pluginSafeMode}
-            onClose={() => setSettingsOpen(false)}
-            onSaved={(nextSettings) => {
-              setSettings(nextSettings);
-              applyAppearance(nextSettings, activeExtensionThemes);
-              setSettingsOpen(false);
-              notify('info', 'Settings saved');
-              void refreshHarnesses();
-              void refreshExtensions();
-            }}
+            onClose={closeSettings}
+            onSaved={handleSettingsSaved}
           />
         </Suspense>
       ) : null}
