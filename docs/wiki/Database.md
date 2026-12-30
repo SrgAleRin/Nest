@@ -2,6 +2,8 @@
 
 The **Database** centre tool tab runs free-form SQL against PostgreSQL, MySQL/MariaDB and Microsoft SQL Server, shows the result page by page and browses the schema of a server.
 
+![The Database tab with a paged result and the schema sidebar](./images/20-database.png)
+
 ## Connect a server
 
 Open the tab from the command palette with `Open database`, then press `Add connection` at the bottom of the sidebar. The dialog asks for the engine (PostgreSQL, MySQL or SQL Server) and the endpoint; a `Connection URL` field fills the rest of the form for you.
@@ -41,6 +43,8 @@ The sidebar lists `server → databases → tables and views`, with `Filter serv
 
 `Describe` opens the Describe column in place of the right panel: columns with their type, nullability, default and `PK` / `FK` / `UQ` / `AUTO` badges, indexes, foreign keys and comments. Closing it gives the right panel back.
 
+![The Describe column with columns, indexes and foreign keys](./images/21-database-describe.png)
+
 ## Background sessions and drafts
 
 A session and a running query survive leaving the tab. Switching to another task or to `Terminal`, `Diff` or `Graph` keeps the server session, the transaction and the query alive, and the Database tab shows a pulsing dot while a query runs and an unread dot when a result arrived in the background. Coming back shows the real elapsed timer, the finished result or the error.
@@ -66,6 +70,8 @@ Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
 ## Русский
 
 Вкладка **Database** в центре выполняет произвольный SQL к PostgreSQL, MySQL/MariaDB и Microsoft SQL Server, показывает результат постранично и просматривает схему сервера.
+
+![Вкладка Database с постраничным результатом и боковой панелью схемы](./images/20-database.png)
 
 ### Подключить сервер
 
@@ -105,6 +111,8 @@ Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
 - Меню таблицы: `Describe`, `Insert name`, `Refresh tables`.
 
 `Describe` открывает колонку Describe вместо правой панели: колонки с типом, допустимостью `NULL`, значением по умолчанию и бейджами `PK` / `FK` / `UQ` / `AUTO`, индексы, внешние ключи и комментарии. Закрытие возвращает правую панель.
+
+![Колонка Describe с колонками, индексами и внешними ключами](./images/21-database-describe.png)
 
 ### Фоновые сессии и черновики
 

@@ -9,7 +9,11 @@ the home page for anyone who wants a whole wiki in Russian; it is not published 
 
 `images/` holds the screenshots. They are captured from the running app, not drawn: the Playwright spec
 [`apps/desktop/e2e/wiki-shots.spec.ts`](../../apps/desktop/e2e/wiki-shots.spec.ts) builds a demo
-repository and drives the real Electron build through the scenarios on the pages. To refresh them:
+repository and drives the real Electron build through the scenarios on the pages. The Database page
+is the one exception on the data side: the demo repository has no server behind it, so the spec points
+a demo connection at [`apps/desktop/e2e/fakeMysql.ts`](../../apps/desktop/e2e/fakeMysql.ts), a tiny
+in-process MySQL that answers the handshake, the sidebar lookups, `Describe` and one paged `SELECT`;
+the driver, the cursor and the grid in front of it are the real ones. To refresh them:
 
 ```powershell
 pnpm build

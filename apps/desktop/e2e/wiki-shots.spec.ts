@@ -3,7 +3,8 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { _electron as electron, type ElectronApplication } from 'playwright';
-import { electronArgs, pinWideWindow } from './helpers';
+import { startFakeMysql } from './fakeMysql';
+import { electronArgs, pinWideWindow, runPaletteCommand } from './helpers';
 
 declare global {
   interface Window {
@@ -722,6 +723,77 @@ export function summary(items) {
     await page.locator('.palette-search input').fill('task');
     await shot(page, '11-palette');
     await page.keyboard.press('Escape');
+
+    // 20 — the Database tab. The demo repository has no server behind it, so a
+    // tiny fake MySQL answers the handshake, the sidebar lookups, Describe and
+    // one paged SELECT; the driver, the cursor and the grid are the real ones.
+    const mysql = await startFakeMysql();
+    try {
+      const saved = await page.evaluate(
+        (port) =>
+          window.nest!.invoke('db.connections.save', {
+            name: 'acme-shop',
+            kind: 'mysql',
+            host: '127.0.0.1',
+            port,
+            username: 'demo',
+            password: 'demo',
+            defaultDatabase: 'acme_shop',
+          }),
+        mysql.port,
+      );
+      expect(saved.ok).toBe(true);
+
+      await runPaletteCommand(page, 'Open database');
+      await expect(page.getByTestId('db-panel')).toBeVisible({ timeout: 30_000 });
+      const sidebar = page.getByTestId('db-sidebar');
+      const shop = sidebar
+        .locator('.db-tree-db')
+        .filter({ has: page.locator('.db-tree-name', { hasText: /^acme_shop$/ }) });
+      await expect(shop.locator('.db-tree-db-name')).toBeVisible({ timeout: 30_000 });
+      await shop.locator('.db-tree-twisty').click();
+      await expect(sidebar.getByRole('button', { name: 'orders', exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+
+      const editor = page.locator('[data-testid="db-editor"] .cm-content');
+      await editor.click();
+      await page.keyboard.press('Control+A');
+      await page.keyboard.insertText(
+        [
+          'SELECT o.id, c.email, o.status, o.total_cents',
+          'FROM orders o',
+          'JOIN customers c ON c.id = o.customer_id',
+          "WHERE o.status = 'paid'",
+          'ORDER BY o.placed_at DESC',
+        ].join('\n'),
+      );
+      // The editor offers completions while typing; close the popup so it does not cover the grid.
+      await page.waitForTimeout(300);
+      if ((await page.locator('.cm-tooltip-autocomplete').count()) > 0) {
+        await page.keyboard.press('Escape');
+      }
+      await expect(page.getByTestId('db-panel')).toBeVisible();
+      await page.getByTestId('db-run').click();
+      await expect(page.getByTestId('db-load-more')).toBeVisible({ timeout: 30_000 });
+      // Describe folds the right panel; make sure this shot shows it open.
+      const foldToggle = page.getByRole('button', { name: 'Expand right panel' });
+      if ((await foldToggle.count()) > 0) {
+        await foldToggle.click();
+      }
+      await expect(sidebar.getByRole('button', { name: 'orders', exact: true })).toBeVisible();
+      await page.waitForTimeout(600);
+      await shot(page, '20-database');
+
+      // 21 — Describe: the right column shows the columns, indexes and keys.
+      await sidebar.getByRole('button', { name: 'orders', exact: true }).click();
+      await expect(page.locator('.db-desc-name')).toBeVisible({ timeout: 30_000 });
+      await expect(page.locator('.db-desc-colname').first()).toBeVisible({ timeout: 30_000 });
+      await page.waitForTimeout(600);
+      await shot(page, '21-database-describe');
+    } finally {
+      await mysql.close();
+    }
   } finally {
     await app.close().catch(() => undefined);
   }
