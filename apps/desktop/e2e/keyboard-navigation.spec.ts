@@ -99,6 +99,9 @@ test('walks the right panel tabs and the center tabs with the arrows', async () 
     await page.locator('#right-tab-source-control').focus();
     await expect(page.locator('.right-tabs [role="tab"][tabindex="0"]')).toHaveCount(1);
     await page.keyboard.press('ArrowRight');
+    await expect(page.locator('#right-tab-database')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#right-tab-database')).toBeFocused();
+    await page.keyboard.press('ArrowRight');
     await expect(page.locator('#right-tab-sessions')).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#right-tab-sessions')).toBeFocused();
     await page.keyboard.press('Home');
