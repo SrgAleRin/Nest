@@ -18,6 +18,7 @@ import {
   openWorkingDiff,
 } from '../state/centerTabs';
 import { EMPTY_GIT_MEMORY } from '../state/gitSnapshot';
+import { dbTabs } from '../state/dbTabsStore';
 
 /**
  * The layer composition is what this file checks: the terminals, the patch and
@@ -482,6 +483,26 @@ describe('start screen', () => {
     const bare = render(EMPTY_CENTER_STATE, task, { harnesses: [shellHarness] });
     expect(bare).not.toContain('Open Diff');
     expect(bare).not.toContain('Git Graph');
+  });
+
+  it('marks the Database tab while its background query is running or unread', () => {
+    const center = { ...EMPTY_CENTER_STATE, active: 'database' as const, databaseOpen: true };
+    dbTabs.patch('task-a', { running: true, queryId: 'q-live' });
+    try {
+      const running = render(center, task);
+      expect(running).toContain('data-testid="tool-tab-database-activity"');
+      expect(running).toContain('tool-tab-activity-running');
+      expect(running).toContain('data-testid="center-database-layer"');
+
+      dbTabs.patch('task-a', { running: false, queryId: null, unread: true });
+      const unread = render(center, task);
+      expect(unread).toContain('tool-tab-activity-unread');
+
+      dbTabs.patch('task-a', { unread: false });
+      expect(render(center, task)).not.toContain('tool-tab-database-activity');
+    } finally {
+      dbTabs.forgetTask('task-a');
+    }
   });
 
   it('keeps the empty-harness hint', () => {

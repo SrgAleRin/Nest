@@ -145,9 +145,46 @@ export const DbStatementResultSchema = z.object({
   affectedRows: z.number().int().nonnegative().nullable(),
   durationMs: z.number().nonnegative(),
   truncated: z.boolean(),
+  /** More rows exist on the server than the rows loaded into this statement. */
+  hasMore: z.boolean(),
+  /** Open server cursor for `db.cursor.fetch`, or null when closed or exhausted. */
+  cursorId: z.string().nullable(),
   error: DbStatementErrorSchema.nullable(),
 });
 export type DbStatementResult = z.infer<typeof DbStatementResultSchema>;
+
+export const DbCursorFetchResultSchema = z.object({
+  cursorId: z.string(),
+  rows: z.array(z.array(DbCellSchema)),
+  hasMore: z.boolean(),
+  /** Rows loaded through this cursor so far, the first page included. */
+  totalLoaded: z.number().int().nonnegative(),
+  durationMs: z.number().nonnegative(),
+});
+export type DbCursorFetchResult = z.infer<typeof DbCursorFetchResultSchema>;
+
+export const DbSessionStateSchema = z.enum(['idle', 'running', 'closed']);
+export type DbSessionState = z.infer<typeof DbSessionStateSchema>;
+
+export const DbSessionSummarySchema = z.object({
+  sessionId: z.string(),
+  tabId: z.string(),
+  connectionId: z.string(),
+  database: z.string(),
+  state: DbSessionStateSchema,
+  activeQueryId: z.string().nullable(),
+  /** ISO start time of the running query, or null when idle. */
+  activeQueryStartedAt: z.string().nullable(),
+  startedAt: z.string(),
+  lastActivityAt: z.string(),
+  /** The last finished result was not read through db.sessions.lastResult yet. */
+  hasUnreadResult: z.boolean(),
+  hasOpenCursor: z.boolean(),
+});
+export type DbSessionSummary = z.infer<typeof DbSessionSummarySchema>;
+
+export const DbDraftSchema = z.object({ sql: z.string().nullable() });
+export type DbDraft = z.infer<typeof DbDraftSchema>;
 
 export const DbQueryResultSchema = z.object({
   queryId: z.string(),

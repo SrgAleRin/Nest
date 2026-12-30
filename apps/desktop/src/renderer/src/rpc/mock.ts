@@ -30,6 +30,8 @@ import type {
   ConflictSnapshotRef,
   CommentAnchorMode,
   DbConnection,
+  DbQueryResult,
+  DbSessionSummary,
   DbTable,
   DiffDescriptor,
   DiffMode,
@@ -1430,6 +1432,9 @@ export function createMockClient(): NestClient {
     };
   }
 
+  // Reduced fidelity: db sessions live in memory only. `db.query` and
+  // `db.sessions.lastResult` never validate `sessionId`, cursors always answer
+  // an empty final page, and SQL drafts are never stored.
   let dbConnections: DbConnection[] = [
     {
       id: 'db-demo-postgres',
@@ -1447,12 +1452,33 @@ export function createMockClient(): NestClient {
       updatedAt: '2026-01-01T00:00:00.000Z',
     },
   ];
+  const dbSessions = new Map<string, DbSessionSummary>();
+  const dbLastResults = new Map<string, DbQueryResult>();
+  let dbSessionSeq = 0;
   let dbMockDatabases = ['shop', 'shop_staging', 'analytics'];
   const dbMockTables: DbTable[] = [
     { schema: 'public', name: 'orders', kind: 'table' },
     { schema: 'public', name: 'customers', kind: 'table' },
     { schema: 'public', name: 'v_active_orders', kind: 'view' },
   ];
+
+  // The mock never validates `sessionId`: an unknown session still gets a result,
+  // it just is not tracked anywhere.
+  function rememberDbResult(sessionId: string, result: DbQueryResult): DbQueryResult {
+    const summary = dbSessions.get(sessionId);
+    if (summary) {
+      dbSessions.set(sessionId, {
+        ...summary,
+        state: 'idle',
+        activeQueryId: null,
+        activeQueryStartedAt: null,
+        lastActivityAt: new Date().toISOString(),
+        hasUnreadResult: true,
+      });
+      dbLastResults.set(sessionId, result);
+    }
+    return result;
+  }
 
   async function handle(method: RpcMethod, params: Record<string, unknown>): Promise<unknown> {
     switch (method) {
@@ -3222,7 +3248,9 @@ ${comment?.body ?? ''}
           ssl: params.ssl === true,
           allowSelfSigned: params.allowSelfSigned === true,
           readOnly: params.readOnly === true,
-          hasSecret: params.password !== null && (params.password !== undefined || (existing?.hasSecret ?? false)),
+          hasSecret:
+            params.password !== null &&
+            (params.password !== undefined || (existing?.hasSecret ?? false)),
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
         };
@@ -3294,15 +3322,72 @@ ${comment?.body ?? ''}
           indexes: [{ name: 'orders_pkey', columns: ['id'], unique: true }],
           foreignKeys: [],
         };
-      case 'db.sessions.open':
-        return { sessionId: `mock-session-${String(params.tabId)}` };
+      case 'db.sessions.open': {
+        const tabId = String(params.tabId);
+        const connectionId = String(params.connectionId);
+        const database = String(params.database);
+        const existing = [...dbSessions.values()].find(
+          (session) =>
+            session.tabId === tabId &&
+            session.connectionId === connectionId &&
+            session.database === database,
+        );
+        if (existing) return { sessionId: existing.sessionId };
+        const now = new Date().toISOString();
+        const sessionId = `mock-session-${++dbSessionSeq}`;
+        dbSessions.set(sessionId, {
+          sessionId,
+          tabId,
+          connectionId,
+          database,
+          state: 'idle',
+          activeQueryId: null,
+          activeQueryStartedAt: null,
+          startedAt: now,
+          lastActivityAt: now,
+          hasUnreadResult: false,
+          hasOpenCursor: false,
+        });
+        return { sessionId };
+      }
       case 'db.sessions.close':
+        dbSessions.delete(String(params.sessionId));
+        dbLastResults.delete(String(params.sessionId));
+        return undefined;
+      case 'db.sessions.list': {
+        const tabId = params.tabId;
+        const sessions = [...dbSessions.values()];
+        if (typeof tabId !== 'string' || tabId.length === 0) return sessions;
+        return sessions.filter((session) => session.tabId === tabId);
+      }
+      case 'db.sessions.lastResult': {
+        const sessionId = String(params.sessionId);
+        const result = dbLastResults.get(sessionId);
+        if (!result) return null;
+        const summary = dbSessions.get(sessionId);
+        if (summary) summary.hasUnreadResult = false;
+        return result;
+      }
+      case 'db.drafts.get':
+        return { sql: null };
+      case 'db.drafts.save':
+        return undefined;
+      case 'db.cursor.fetch':
+        return {
+          cursorId: String(params.cursorId),
+          rows: [],
+          hasMore: false,
+          totalLoaded: 0,
+          durationMs: 1,
+        };
+      case 'db.cursor.close':
         return undefined;
       case 'db.query': {
         const sql = String(params.sql ?? '');
+        const sessionId = String(params.sessionId);
         const durationMs = 4;
         if (/^\s*(?:select|with|explain|show)\b/i.test(sql)) {
-          return {
+          const result: DbQueryResult = {
             queryId: String(params.queryId),
             totalMs: durationMs,
             results: [
@@ -3322,12 +3407,15 @@ ${comment?.body ?? ''}
                 affectedRows: null,
                 durationMs,
                 truncated: false,
+                hasMore: false,
+                cursorId: null,
                 error: null,
               },
             ],
           };
+          return rememberDbResult(sessionId, result);
         }
-        return {
+        const result: DbQueryResult = {
           queryId: String(params.queryId),
           totalMs: durationMs,
           results: [
@@ -3341,6 +3429,8 @@ ${comment?.body ?? ''}
               affectedRows: null,
               durationMs,
               truncated: false,
+              hasMore: false,
+              cursorId: null,
               error: {
                 message: 'Mock only answers SELECT statements.',
                 code: '42601',
@@ -3353,6 +3443,7 @@ ${comment?.body ?? ''}
             },
           ],
         };
+        return rememberDbResult(sessionId, result);
       }
       case 'db.cancel':
         return undefined;

@@ -1,7 +1,7 @@
 import { Types } from 'mysql2';
 import { describe, expect, it } from 'vitest';
 import { NestError } from '../errors.js';
-import { createDriver, sliceRows } from './drivers.js';
+import { createDriver } from './drivers.js';
 import { mapMssqlError, poolConfig, requestOverrides, testDatabase } from './mssql.js';
 import {
   connectionOptions,
@@ -274,20 +274,6 @@ describe('pgTypeName', () => {
 
   it('falls back to the raw OID', () => {
     expect(pgTypeName(999999)).toBe('oid:999999');
-  });
-});
-
-describe('sliceRows', () => {
-  it('cuts the rows and reports the truncation', () => {
-    expect(sliceRows([1, 2, 3], 2)).toEqual({ rows: [1, 2], truncated: true });
-  });
-
-  it('keeps every row when the limit is higher', () => {
-    expect(sliceRows([1], 5)).toEqual({ rows: [1], truncated: false });
-  });
-
-  it('treats a zero limit as an empty page', () => {
-    expect(sliceRows([1], 0)).toEqual({ rows: [], truncated: true });
   });
 });
 

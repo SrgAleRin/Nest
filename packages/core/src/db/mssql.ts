@@ -1,4 +1,4 @@
-import type { ConnectionPool, IResult, Request, config as MssqlConfig } from 'mssql';
+import type { ConnectionPool, Request, config as MssqlConfig } from 'mssql';
 import {
   DbDriverError,
   errorFieldNumber,
@@ -7,9 +7,8 @@ import {
   errorMessage,
 } from './errors.js';
 import { quoteIdentifier } from './identifier.js';
-import { sliceRows } from './rows.js';
-import { kindFromType, toDbCell } from './values.js';
-import type { DbCell } from './values.js';
+import { openMssqlCursor } from './mssqlCursor.js';
+import type { MssqlStreamCursor, MssqlStreamRequest } from './mssqlCursor.js';
 import type {
   DbColumnInfo,
   DbForeignKeyInfo,
@@ -18,8 +17,8 @@ import type {
   DbTableInfo,
   SqlAdmin,
   SqlConnectionConfig,
+  SqlCursor,
   SqlDriver,
-  SqlRunResult,
   SqlSession,
 } from './types.js';
 
@@ -101,16 +100,16 @@ const FOREIGN_KEYS_SQL = `SELECT fk.name AS constraint_name,
  WHERE fk.parent_object_id = OBJECT_ID(QUOTENAME(@schema) + '.' + QUOTENAME(@table))
  ORDER BY fk.name, fkc.constraint_column_id`;
 
-/** The column metadata the driver exposes, narrowed to the two fields read here. */
-type MssqlColumnMeta = { name?: string; type?: { name?: string } };
-
 /** `@types/mssql` declares `request()` without parameters; the runtime takes per-request overrides. */
 type RequestOverridesPool = ConnectionPool & {
   request(overrides?: { requestTimeout: number }): Request;
 };
 
-/** A request that can be switched to array rows, which keeps duplicate or unnamed columns. */
-type SessionRequest = Request & { arrayRowMode?: boolean };
+/** Bound on closing a cursor when the whole session goes away. */
+const SESSION_CURSOR_CLOSE_BOUND_MS = 250;
+/** The streaming request carries no request timeout; the cursor enforces one per step. */
+const STREAM_REQUEST_OVERRIDES = { requestTimeout: 0 };
+const CURSOR_CANCEL_DRAIN_TIMEOUT_MS = 500;
 
 /** The part of `mssql` this driver calls once the package is loaded. */
 type MssqlRuntime = {
@@ -311,34 +310,19 @@ export function groupForeignKeys(rows: Row[]): DbForeignKeyInfo[] {
   return [...byName.values()];
 }
 
-export function readResult(
-  result: IResult<Row>,
-  maxRows: number,
-  durationMs: number,
-): SqlRunResult {
-  const recordset = result.recordset;
-  const rawColumns = recordset?.columns as unknown as
-    MssqlColumnMeta[] | Record<string, MssqlColumnMeta> | undefined;
-  const columnList: MssqlColumnMeta[] = Array.isArray(rawColumns)
-    ? rawColumns
-    : Object.values(rawColumns ?? {});
-  const columns = columnList.map((column) => {
-    const dataType = column.type?.name ?? 'unknown';
-    return { name: column.name ?? '', dataType, kind: kindFromType(dataType) };
+/** Resolves when `cursor.close()` settles or after `boundMs`, whichever comes first. */
+function closeCursorWithin(cursor: MssqlStreamCursor, boundMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, boundMs);
+    timer.unref?.();
+    void cursor
+      .close()
+      .catch(() => undefined)
+      .then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
   });
-  const rawRows = (recordset ?? []) as Array<Row | unknown[]>;
-  const cells: DbCell[][] = rawRows.map((row) =>
-    Array.isArray(row) ? row.map(toDbCell) : Object.values(row).map(toDbCell),
-  );
-  const limited = sliceRows(cells, maxRows);
-  return {
-    columns,
-    rows: limited.rows,
-    rowCount: rawRows.length,
-    affectedRows: null,
-    truncated: limited.truncated,
-    durationMs,
-  };
 }
 
 export class MssqlDriver implements SqlDriver {
@@ -425,44 +409,84 @@ export class MssqlDriver implements SqlDriver {
   }
 
   async openSession(database: string): Promise<SqlSession> {
-    const pool = (await connectPool(this.config, database, true)) as RequestOverridesPool;
-    let current: Request | null = null;
+    let pool = (await connectPool(this.config, database, true)) as RequestOverridesPool;
+    let current: MssqlStreamRequest | null = null;
+    let inFlight = false;
+    let reopenNeeded = false;
+    let activeCursor: MssqlStreamCursor | null = null;
+
+    const reconnect = async (): Promise<void> => {
+      await pool.close().catch(() => undefined);
+      pool = (await connectPool(this.config, database, true)) as RequestOverridesPool;
+      reopenNeeded = false;
+    };
+
     return {
-      run: async (sql, options) => {
-        const request = pool.request(requestOverrides(options.timeoutMs)) as SessionRequest;
-        request.arrayRowMode = true;
+      runStatement: async (sql, options) => {
+        if (reopenNeeded) await reconnect();
+        const request = pool.request(STREAM_REQUEST_OVERRIDES) as unknown as MssqlStreamRequest;
         current = request;
+        inFlight = true;
         const startedAt = Date.now();
         try {
-          const result = await request.query(sql);
+          const start = await openMssqlCursor(request, sql, options.maxRows, options.timeoutMs, {
+            cancelDrainTimeoutMs: CURSOR_CANCEL_DRAIN_TIMEOUT_MS,
+            onStalledClose: () => {
+              reopenNeeded = true;
+            },
+          });
           const durationMs = Date.now() - startedAt;
-          const recordset = result.recordset;
-          const rawColumns = recordset?.columns;
-          const hasColumns = Array.isArray(rawColumns)
-            ? rawColumns.length > 0
-            : rawColumns !== undefined && Object.keys(rawColumns).length > 0;
-          if (recordset !== undefined && hasColumns) {
-            return readResult(result, options.maxRows, durationMs);
+          const stream = start.cursor;
+          const release = (): void => {
+            if (activeCursor === stream) activeCursor = null;
+            if (current === request) current = null;
+            inFlight = false;
+          };
+          if (stream === null) {
+            release();
+          } else {
+            activeCursor = stream;
           }
-          const [affected] = result.rowsAffected ?? [];
+          const cursor: SqlCursor | null =
+            stream === null
+              ? null
+              : {
+                  fetch: async (maxRows, timeoutMs) => {
+                    const page = await stream.fetch(maxRows, timeoutMs);
+                    if (!page.hasMore) release();
+                    return page;
+                  },
+                  close: async () => {
+                    try {
+                      await stream.close();
+                    } finally {
+                      release();
+                    }
+                  },
+                };
           return {
-            columns: null,
-            rows: null,
-            rowCount: null,
-            affectedRows: affected ?? null,
-            truncated: false,
+            columns: start.columns,
+            firstPage: start.firstPage,
+            affectedRows: start.affectedRows,
             durationMs,
+            cursor,
           };
         } catch (error) {
-          throw mapMssqlError(error);
-        } finally {
+          // A failed statement leaves nothing to cancel; a cursor cannot exist yet.
           if (current === request) current = null;
+          if (activeCursor === null) inFlight = false;
+          throw mapMssqlError(error);
         }
       },
       cancel: async () => {
-        current?.cancel();
+        if (inFlight && current !== null) current.cancel();
       },
       close: async () => {
+        const cursor = activeCursor;
+        activeCursor = null;
+        current = null;
+        inFlight = false;
+        if (cursor !== null) await closeCursorWithin(cursor, SESSION_CURSOR_CLOSE_BOUND_MS);
         await pool.close().catch(() => undefined);
       },
     };

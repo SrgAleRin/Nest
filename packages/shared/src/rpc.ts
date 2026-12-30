@@ -77,10 +77,13 @@ import {
 import {
   DbConnectionSaveSchema,
   DbConnectionSchema,
+  DbCursorFetchResultSchema,
   DbDatabaseSchema,
   DbDatabasesResultSchema,
+  DbDraftSchema,
   DbKindSchema,
   DbQueryResultSchema,
+  DbSessionSummarySchema,
   DbTableDescriptionSchema,
   DbTablesResultSchema,
 } from './databases.js';
@@ -1073,6 +1076,37 @@ export const rpcMethods = {
     result: DbQueryResultSchema,
   },
   'db.cancel': { params: z.object({ queryId: id }), result: z.void() },
+  'db.cursor.fetch': {
+    params: z.object({
+      cursorId: id,
+      maxRows: z.number().int().min(1).max(2000).optional(),
+      timeoutMs: z.number().int().min(100).max(600_000).optional(),
+      /** Registers the fetch so `db.cancel` can interrupt it while it is in flight. */
+      queryId: id.optional(),
+    }),
+    result: DbCursorFetchResultSchema,
+  },
+  'db.cursor.close': { params: z.object({ cursorId: id }), result: z.void() },
+  'db.sessions.list': {
+    params: z.object({ tabId: id.optional() }),
+    result: z.array(DbSessionSummarySchema),
+  },
+  'db.sessions.lastResult': {
+    params: z.object({ sessionId: id }),
+    result: DbQueryResultSchema.nullable(),
+  },
+  'db.drafts.get': {
+    params: z.object({ connectionId: id, database: z.string().min(1).max(128) }),
+    result: DbDraftSchema,
+  },
+  'db.drafts.save': {
+    params: z.object({
+      connectionId: id,
+      database: z.string().min(1).max(128),
+      sql: z.string().max(1_000_000),
+    }),
+    result: z.void(),
+  },
 
   'harness.list': {
     params: z.object({ includeDisabled: z.boolean().optional() }),
@@ -1256,7 +1290,30 @@ export type NestEvent =
   | { type: 'notification:activated'; sessionId?: string }
   | { type: 'updates:status'; status: UpdateStatus }
   | { type: 'extensions:changed' }
-  | { type: 'plugins:updated'; snapshot: PluginSlotSnapshot };
+  | { type: 'plugins:updated'; snapshot: PluginSlotSnapshot }
+  /**
+   * Lifecycle of one database session. Carries identity, state and the active
+   * query id only: never a password, SQL text or result rows.
+   */
+  | {
+      type: 'db:session';
+      sessionId: string;
+      tabId: string;
+      connectionId: string;
+      database: string;
+      state: 'idle' | 'running' | 'closed';
+      queryId?: string | null;
+      reason?: string;
+    }
+  /** A background or foreground query settled; the result is read via `db.sessions.lastResult`. */
+  | {
+      type: 'db:query:done';
+      sessionId: string;
+      tabId: string;
+      queryId: string;
+      status: 'ok' | 'error';
+      totalMs: number;
+    };
 
 export interface NestClient {
   invoke<M extends RpcMethod>(method: M, params: RpcParams<M>): Promise<RpcResult<M>>;

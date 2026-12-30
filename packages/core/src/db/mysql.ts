@@ -1,10 +1,9 @@
-import type { Connection, FieldPacket, RowDataPacket } from 'mysql2/promise';
+import type { Connection, RowDataPacket } from 'mysql2/promise';
 import type { ConnectionOptions, SslOptions } from 'mysql2/promise';
 import { DbDriverError, errorFieldText, errorFields, errorMessage } from './errors.js';
 import { quoteIdentifier } from './identifier.js';
-import { sliceRows } from './rows.js';
-import { kindFromType, toDbCell } from './values.js';
-import type { DbCell } from './values.js';
+import { openMysqlCursor } from './mysqlCursor.js';
+import type { MysqlCursorStart, MysqlRawConnection, MysqlStreamCursor } from './mysqlCursor.js';
 import type {
   DbColumnInfo,
   DbForeignKeyInfo,
@@ -13,12 +12,14 @@ import type {
   DbTableInfo,
   SqlAdmin,
   SqlConnectionConfig,
+  SqlCursor,
   SqlDriver,
-  SqlRunResult,
   SqlSession,
 } from './types.js';
 
 const CONNECT_TIMEOUT_MS = 5000;
+const CANCEL_DRAIN_TIMEOUT_MS = 500;
+const CLOSE_TIMEOUT_MS = 250;
 const SYSTEM_DATABASES = new Set(['information_schema', 'mysql', 'performance_schema', 'sys']);
 
 const VERSION_SQL = 'SELECT VERSION() AS v';
@@ -330,27 +331,65 @@ async function readServerVersion(connection: Connection): Promise<string | null>
   return value === null || value === undefined ? null : String(value);
 }
 
-function readResult(
-  result: unknown,
-  fields: FieldPacket[],
-  maxRows: number,
-  durationMs: number,
-): SqlRunResult {
-  const columns = fields.map((field) => {
-    const dataType = mysqlDisplayTypeName(field.columnType ?? field.type ?? 0);
-    return { name: field.name, dataType, kind: kindFromType(dataType) };
+function rawConnectionOf(connection: Connection): MysqlRawConnection {
+  return (connection as unknown as { connection: MysqlRawConnection }).connection;
+}
+
+/** The raw socket handles of a mysql2 connection that can tear a stalled socket down. */
+type MysqlSocketHandles = {
+  destroy?: () => void;
+  stream?: { destroy?: () => void };
+};
+
+/**
+ * Destroys the raw socket without letting a missing or throwing `destroy` escape. `destroy()` on
+ * mysql2's BaseConnection is only an alias for `close()`, which ends the writable side and leaves
+ * a paused readable socket open, so the stream is destroyed first when it is available.
+ */
+function destroyMysqlSocket(connection: { connection?: MysqlSocketHandles }): void {
+  const raw = connection.connection;
+  try {
+    if (typeof raw?.stream?.destroy === 'function') {
+      raw.stream.destroy();
+      return;
+    }
+  } catch {
+    // The socket is already gone; there is nothing left to release.
+    return;
+  }
+  try {
+    raw?.destroy?.();
+  } catch {
+    // The socket is already gone; there is nothing left to release.
+  }
+}
+
+/** Ends a MySQL connection without letting a mid-resultset socket block the caller. */
+export async function closeMysqlConnection(
+  connection: { end(): Promise<void>; connection?: MysqlSocketHandles },
+  stalled: boolean,
+): Promise<void> {
+  if (stalled) {
+    destroyMysqlSocket(connection);
+    return;
+  }
+  const state: { timer: ReturnType<typeof setTimeout> | null } = { timer: null };
+  const timedOut = new Promise<void>((resolve) => {
+    state.timer = setTimeout(resolve, CLOSE_TIMEOUT_MS);
   });
-  const rawRows = Array.isArray(result) ? (result as unknown[][]) : [];
-  const cells: DbCell[][] = rawRows.map((row) => (Array.isArray(row) ? row.map(toDbCell) : []));
-  const limited = sliceRows(cells, maxRows);
-  return {
-    columns,
-    rows: limited.rows,
-    rowCount: rawRows.length,
-    affectedRows: null,
-    truncated: limited.truncated,
-    durationMs,
-  };
+  const ended = (async (): Promise<void> => {
+    try {
+      await connection.end();
+    } catch {
+      // A failed end is ignored; the socket is destroyed below either way.
+    }
+  })();
+  try {
+    await Promise.race([ended, timedOut]);
+  } finally {
+    if (state.timer !== null) clearTimeout(state.timer);
+    destroyMysqlSocket(connection);
+  }
 }
 
 export class MysqlDriver implements SqlDriver {
@@ -453,55 +492,116 @@ export class MysqlDriver implements SqlDriver {
 
   async openSession(database: string): Promise<SqlSession> {
     await loadMysql();
-    const connection = await this.connect(database);
-    const threadId = connection.threadId;
+    let connection = await this.connect(database);
+    let raw = rawConnectionOf(connection);
+    let threadId = connection.threadId;
     let inFlight = false;
-    return {
-      run: async (sql, options) => {
+    let reopenNeeded = false;
+    let openCursor: MysqlStreamCursor | null = null;
+
+    const reopen = async (): Promise<void> => {
+      const previous = connection;
+      await closeMysqlConnection(previous, true);
+      connection = await this.connect(database);
+      raw = rawConnectionOf(connection);
+      threadId = connection.threadId;
+      reopenNeeded = false;
+    };
+
+    const session: SqlSession = {
+      runStatement: async (sql, options) => {
+        if (reopenNeeded) await reopen();
         const startedAt = Date.now();
         inFlight = true;
+        let start: MysqlCursorStart;
         try {
-          const [result, rawFields] = await connection.query({
-            sql,
-            timeout: options.timeoutMs,
-            rowsAsArray: true,
+          start = await openMysqlCursor(raw, sql, options.maxRows, options.timeoutMs, {
+            killQuery: () => this.killQuery(threadId),
+            cancelDrainTimeoutMs: CANCEL_DRAIN_TIMEOUT_MS,
+            onStalledClose: () => {
+              reopenNeeded = true;
+            },
           });
-          const durationMs = Date.now() - startedAt;
-          const fields = Array.isArray(rawFields) ? rawFields : [];
-          if (fields.length === 0) {
-            return {
-              columns: null,
-              rows: null,
-              rowCount: null,
-              affectedRows: affectedRowsOf(result),
-              truncated: false,
-              durationMs,
-            };
-          }
-          return readResult(result, fields, options.maxRows, durationMs);
         } catch (error) {
-          throw mapMysqlError(error);
-        } finally {
           inFlight = false;
+          throw mapMysqlError(error);
         }
+        const durationMs = Date.now() - startedAt;
+        if (start.cursor === null) {
+          inFlight = false;
+          return {
+            columns: start.columns,
+            firstPage: start.firstPage,
+            affectedRows: start.affectedRows,
+            durationMs,
+            cursor: null,
+          };
+        }
+        const streamCursor = start.cursor;
+        openCursor = streamCursor;
+        const cursor: SqlCursor = {
+          fetch: async (maxRows, timeoutMs) => {
+            try {
+              const page = await streamCursor.fetch(maxRows, timeoutMs);
+              if (!page.hasMore) {
+                if (openCursor === streamCursor) openCursor = null;
+                inFlight = false;
+              }
+              return page;
+            } catch (error) {
+              if (openCursor === streamCursor) openCursor = null;
+              inFlight = false;
+              throw mapMysqlError(error);
+            }
+          },
+          close: async () => {
+            try {
+              await streamCursor.close();
+            } catch {
+              // Closing the cursor is best effort.
+            } finally {
+              if (openCursor === streamCursor) openCursor = null;
+              inFlight = false;
+            }
+          },
+        };
+        return {
+          columns: start.columns,
+          firstPage: start.firstPage,
+          affectedRows: start.affectedRows,
+          durationMs,
+          cursor,
+        };
       },
       cancel: async () => {
         if (!inFlight || !Number.isInteger(threadId) || threadId <= 0) return;
-        let admin: Connection | null = null;
-        try {
-          const mysql = await loadMysql();
-          admin = await mysql.createConnection(connectionOptions(this.config));
-          await admin.query(`KILL QUERY ${Number(threadId)}`);
-        } catch (error) {
-          throw mapMysqlError(error);
-        } finally {
-          await admin?.end().catch(() => undefined);
-        }
+        await this.killQuery(threadId);
       },
       close: async () => {
-        await connection.end().catch(() => undefined);
+        const cursor = openCursor;
+        openCursor = null;
+        if (cursor !== null) {
+          await cursor.close().catch(() => undefined);
+        }
+        inFlight = false;
+        await closeMysqlConnection(connection, reopenNeeded);
       },
     };
+    return session;
+  }
+
+  private async killQuery(threadId: number): Promise<void> {
+    if (!Number.isInteger(threadId) || threadId <= 0) return;
+    let admin: Connection | null = null;
+    try {
+      const mysql = await loadMysql();
+      admin = await mysql.createConnection(connectionOptions(this.config));
+      await admin.query(`KILL QUERY ${Number(threadId)}`);
+    } catch (error) {
+      throw mapMysqlError(error);
+    } finally {
+      await admin?.end().catch(() => undefined);
+    }
   }
 
   close(): Promise<void> {

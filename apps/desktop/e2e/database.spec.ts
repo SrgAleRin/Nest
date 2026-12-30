@@ -131,6 +131,7 @@ test('saves a connection and reopens the tab without waiting for a server', asyn
   await page.getByRole('button', { name: 'Add connection' }).click();
   await expect(page.getByTestId('db-connection-dialog')).toBeVisible();
   await page.getByLabel('Name', { exact: true }).fill('Probe reopen');
+  await page.getByLabel('Database', { exact: true }).fill('postgres');
   await page.getByLabel('Host', { exact: true }).fill('127.0.0.1');
   await page.getByLabel('Port', { exact: true }).fill('1');
   await page.getByLabel('User', { exact: true }).fill('probe');
@@ -153,4 +154,55 @@ test('saves a connection and reopens the tab without waiting for a server', asyn
     description: `db tab reopened in ${reopenedMs} ms`,
   });
   expect(reopenedMs).toBeLessThan(3_000);
+});
+
+test('keeps the result and draft across a task switch and drops the result on tab close', async () => {
+  // The Database tab stays open with its last result when another task is
+  // selected and the panel unmounts; coming back shows it without running again.
+  if (!(await page.getByTestId('db-panel').isVisible())) {
+    await runPaletteCommand(page, 'Open database');
+    await expect(page.getByTestId('db-panel')).toBeVisible({ timeout: 15_000 });
+  }
+  const editor = page.locator('[data-testid="db-editor"] .cm-content');
+  await editor.click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.type('select 42');
+  await page.keyboard.press('Control+Enter');
+  await expect(page.getByTestId('db-error-block')).toBeVisible({ timeout: 25_000 });
+
+  const checkoutCard = page.locator('[data-testid="workspace-card"][data-task-kind="checkout"]');
+  await expect(checkoutCard).toBeVisible({ timeout: 10_000 });
+  const checkoutTaskId = await checkoutCard.getAttribute('data-task-id');
+  expect(checkoutTaskId).toBeTruthy();
+
+  // A second task through the dialog: it shows up in the sidebar without a reload,
+  // so the renderer store, not a fresh page, is what keeps the Database tab alive.
+  await page.getByRole('button', { name: 'New task', exact: true }).first().click();
+  const dialog = page.locator('.modal');
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('Title').fill('Background switch task');
+  await dialog.getByRole('button', { name: 'Create task' }).click();
+  const worktreeCard = page.locator('[data-testid="workspace-card"]', {
+    hasText: 'Background switch task',
+  });
+  await expect(worktreeCard).toBeVisible({ timeout: 60_000 });
+  await worktreeCard.click();
+  // The Database tab belongs to the checkout task, so the new task shows no panel.
+  await expect(page.getByTestId('db-panel')).toHaveCount(0);
+
+  await checkoutCard.click();
+  await expect(page.getByTestId('db-panel')).toBeVisible({ timeout: 10_000 });
+  // The result of the run that finished before the switch is still on screen.
+  await expect(page.getByTestId('db-error-block')).toBeVisible();
+  await expect.poll(async () => editor.textContent(), { timeout: 10_000 }).toContain('select 42');
+
+  // Closing the tab drops the stored result, while the draft text survives in the
+  // renderer store and comes back into the editor; encrypted persistence is covered
+  // by the unit tests.
+  await page.locator('[data-testid="center-database-tab"] .center-tool-tab-close').click();
+  await expect(page.getByTestId('db-panel')).toHaveCount(0);
+  await runPaletteCommand(page, 'Open database');
+  await expect(page.getByTestId('db-panel')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('db-error-block')).toHaveCount(0);
+  await expect.poll(async () => editor.textContent(), { timeout: 10_000 }).toContain('select 42');
 });

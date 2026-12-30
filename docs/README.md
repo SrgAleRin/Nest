@@ -10,6 +10,7 @@ split is [language-policy.md](language-policy.md).
 | [`../README.md`](../README.md)           | the product, install, first run, agents, shortcuts, settings, troubleshooting                          |
 | [`../README.ru.md`](../README.ru.md)     | the Russian translation of the README                                                                  |
 | [architecture.md](architecture.md)       | decisions (ADR), layers, RPC contract, PTY, git, persistence, security, testing, delivery              |
+| [databases.md](databases.md)             | Database tab: supported engines, architecture, RPC contract, dialect rules, security and limitations   |
 | [product.md](product.md)                 | positioning, data model, user scenarios, screens, functional and non-functional requirements, UX rules |
 | [roadmap.md](roadmap.md)                 | open work and current scope boundaries                                                                 |
 | [release.md](release.md)                 | build, CI release, installer verification, update feed, clean Windows checklist                        |
@@ -50,6 +51,7 @@ they stay in the language they were written in.
 | [ask-agent-rules-plan.md](ask-agent-rules-plan.md)                       | Ask Agent: make the base rules of the prompt editable per request instead of hand-editing the whole prompt                                                |
 | [status-palette-plan.md](status-palette-plan.md)                         | status and git-label palette: per-family hues, OKLCH and a contrast solver, accent-aware presets                                                          |
 | [databases-plan.md](databases-plan.md)                                   | database integration: free SQL queries with highlighting and formatting, connections, schema browser                                                      |
+| [databases-p6-plan.md](databases-p6-plan.md)                             | database integration P6 follow-up: streaming cursors (OOM protection), background sessions and optional encrypted SQL drafts                              |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.

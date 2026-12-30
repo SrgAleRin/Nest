@@ -9,6 +9,7 @@ import type { DbCell, DbColumnMeta, DbStatementResult } from '@nest/shared';
 import { copyCellText, formatJsonCell } from './copy';
 import type { CopyFormat } from './copy';
 import { clampMenuPosition } from './dbLayout';
+import { MAX_GRID_ROWS } from '../../state/dbTabsStore';
 
 const ROW_HEIGHT = 26;
 const ROW_NUMBER_WIDTH = 44;
@@ -17,11 +18,26 @@ const MIN_COLUMN_WIDTH = 104;
 const MAX_COLUMN_WIDTH = 340;
 const COPY_FORMATS: readonly CopyFormat[] = ['tsv', 'csv', 'json'];
 
+/** Hard cap on rows loaded into one grid; owned by the store and re-exported here. */
+export { MAX_GRID_ROWS };
+/** Page sizes offered by the toolbar select and its Load buttons. */
+export const PAGE_SIZE_OPTIONS = [500, 1000, 2000] as const;
+export type PageSize = (typeof PAGE_SIZE_OPTIONS)[number];
+
 export interface ResultGridProps {
   result: DbStatementResult;
   onCopy: (format: CopyFormat, rows?: DbCell[][]) => void;
   /** Copies the plain text of one cell; without it a cell copy does nothing. */
   onCopyCellText?: (text: string) => void;
+  /** Fetches the next page; absent disables the Load more controls. */
+  onLoadMore?: (maxRows: number) => void;
+  /** True while a db.cursor.fetch is in flight. */
+  loadingMore?: boolean;
+  /** Page size chosen in the toolbar; the primary Load button requests it (default 500). */
+  pageSize?: PageSize;
+  /** Identity of this result across pages; a new value resets the selection. Defaults to the
+   * statement index, SQL and duration. */
+  resultKey?: string;
 }
 
 interface CellRef {
@@ -45,11 +61,16 @@ export function resultSummary(result: DbStatementResult): string {
   const ms = `${Math.round(result.durationMs)} ms`;
   if (result.columns === null) return `${result.affectedRows ?? 0} affected · ${ms}`;
   const rows = result.rows?.length ?? result.rowCount ?? 0;
-  return `${rows} rows · ${ms}`;
+  return result.hasMore ? `${rows} rows loaded · ${ms}` : `${rows} rows · ${ms}`;
 }
 
 export function gridColumns(result: DbStatementResult): DbColumnMeta[] {
   return result.columns ?? [];
+}
+
+/** Identity of one result for the grid's selection reset. */
+export function resultResetKey(result: DbStatementResult, resultKey?: string): string {
+  return resultKey ?? `${result.index}|${result.sql}|${result.durationMs}`;
 }
 
 /** Column width guessed from the header text; long values still truncate with an ellipsis. */
@@ -100,9 +121,23 @@ export function ResultGridHeader({ columns }: { columns: DbColumnMeta[] }): Reac
  * rows, row selection (click, Ctrl/Cmd-click, Shift-click) and clipboard copies
  * of the selection or of the whole result in TSV, CSV or JSON.
  */
-export function ResultGrid({ result, onCopy, onCopyCellText }: ResultGridProps): ReactElement {
+export function ResultGrid({
+  result,
+  onCopy,
+  onCopyCellText,
+  onLoadMore,
+  loadingMore = false,
+  pageSize,
+  resultKey,
+}: ResultGridProps): ReactElement {
+  const resetKey = resultResetKey(result, resultKey);
   const columns = gridColumns(result);
   const rows = useMemo(() => result.rows ?? [], [result]);
+  const pageable =
+    result.status === 'ok' && result.columns !== null && result.hasMore && result.cursorId !== null;
+  const atCap = rows.length >= MAX_GRID_ROWS;
+  const primaryPageSize = pageSize ?? 500;
+  const showTrunc = !pageable && result.cursorId === null && (result.truncated || result.hasMore);
   const summary = resultSummary(result);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const copyWrapRef = useRef<HTMLDivElement | null>(null);
@@ -115,13 +150,14 @@ export function ResultGrid({ result, onCopy, onCopyCellText }: ResultGridProps):
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
 
   // Another result is another set of rows: the old selection means nothing there.
+  // Appending a page keeps the identity, so a loaded selection survives Load more.
   useEffect(() => {
     setSelected(new Set<number>());
     setSelectedCell(null);
     setJsonView(null);
     setMenuAt(null);
     anchorRef.current = null;
-  }, [result]);
+  }, [resetKey]);
 
   useEffect(() => {
     if (!copyOpen) return;
@@ -298,7 +334,49 @@ export function ResultGrid({ result, onCopy, onCopyCellText }: ResultGridProps):
           </div>
         ) : null}
       </div>
-      {result.truncated ? (
+      {pageable ? (
+        <div className="db-grid-more">
+          <span className="db-grid-more-legend">Loaded {rows.length} rows (more available)</span>
+          {onLoadMore !== undefined ? (
+            <>
+              <button
+                type="button"
+                className="db-btn db-btn-mini"
+                data-testid="db-load-more"
+                disabled={loadingMore || atCap}
+                onClick={() => onLoadMore(primaryPageSize)}
+              >
+                Load +{primaryPageSize}
+              </button>
+              {primaryPageSize !== 2000 ? (
+                <button
+                  type="button"
+                  className="db-btn db-btn-mini"
+                  data-testid="db-load-more-2000"
+                  disabled={loadingMore || atCap}
+                  onClick={() => onLoadMore(2000)}
+                >
+                  Load +2000
+                </button>
+              ) : null}
+            </>
+          ) : null}
+          <button
+            type="button"
+            className="db-btn db-btn-mini"
+            data-testid="db-copy-loaded"
+            onClick={() => onCopy('tsv')}
+          >
+            Copy loaded
+          </button>
+          {atCap ? (
+            <span className="db-load-cap" data-testid="db-load-cap">
+              Row cap reached ({MAX_GRID_ROWS} rows). Add LIMIT or WHERE to narrow the query.
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {showTrunc ? (
         <div className="db-grid-trunc">
           <button type="button" className="db-grid-trunc-btn" onClick={() => onCopy('tsv')}>
             first {rows.length}

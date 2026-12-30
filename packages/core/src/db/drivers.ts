@@ -19,6 +19,3 @@ export function createDriver(config: SqlConnectionConfig): SqlDriver {
     }
   }
 }
-
-/** The first `maxRows` rows, and whether the input had more. A negative or fractional limit is 0. */
-export { sliceRows } from './rows.js';

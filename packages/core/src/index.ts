@@ -203,7 +203,7 @@ export type {
   DbConnectionInput,
   DbConnectionRecord,
 } from './services/databases.js';
-export { createDriver, sliceRows } from './db/drivers.js';
+export { createDriver } from './db/drivers.js';
 export { DbDriverError } from './db/errors.js';
 export { splitStatements, statementAt } from './db/sql.js';
 export { assertIdentifier, quoteIdentifier } from './db/identifier.js';
@@ -217,10 +217,12 @@ export type {
   SqlAdmin,
   SqlColumnMeta,
   SqlConnectionConfig,
+  SqlCursor,
+  SqlCursorPage,
   SqlDriver,
   SqlRunOptions,
-  SqlRunResult,
   SqlSession,
+  SqlStatementHandle,
 } from './db/types.js';
 export type { SqlStatementRange } from './db/sql.js';
 export type { SqlDialect } from './db/dialect.js';

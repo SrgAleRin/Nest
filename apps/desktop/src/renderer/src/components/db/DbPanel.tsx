@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   CSSProperties,
   PointerEvent as ReactPointerEvent,
@@ -12,21 +12,24 @@ import type {
   DbConnection,
   DbDatabase,
   DbDatabasesResult,
-  DbQueryResult,
   DbStatementResult,
   DbTable,
   DbTableDescription,
   DbTablesResult,
   NestClient,
 } from '@nest/shared';
+import { dbDrafts, DRAFT_PREFIX } from '../../state/dbDrafts';
 import { dbMetaCache } from '../../state/dbMetaCache';
-import { errorCode, errorMessage } from '../../utils';
+import { dbTabs } from '../../state/dbTabsStore';
+import type { DbTabState, DbTabTable } from '../../state/dbTabsStore';
+import { errorMessage } from '../../utils';
 import { copyResultText, copySummary } from './copy';
 import type { CopyFormat } from './copy';
 import { DbConfirmDialog } from './DbConfirmDialog';
 import { DbConnectionDialog } from './DbConnectionDialog';
 import { ErrorBlock } from './ErrorBlock';
-import { ResultGrid, statementLabel } from './ResultGrid';
+import { PAGE_SIZE_OPTIONS, ResultGrid, statementLabel } from './ResultGrid';
+import type { PageSize } from './ResultGrid';
 import { connectionEndpointChanged } from './connectionChange';
 import {
   SchemaSidebar,
@@ -50,10 +53,9 @@ const LAST_CONNECTION_KEY = 'nest.db.lastConnection';
 const EDITOR_HEIGHT_KEY = 'nest.db.editorHeight';
 const LAST_DATABASE_PREFIX = 'nest.db.lastDatabase.';
 const RECENT_PREFIX = 'nest.db.recent.';
-const DRAFT_PREFIX = 'nest.db.draft.';
+const PAGE_SIZE_KEY = 'nest.db.pageSize';
 const RECENT_LIMIT = 5;
 const CONNECTIONS_CHANGED_EVENT = 'nest:db-connections-changed';
-const DRAFT_DELAY_MS = 300;
 const TOAST_MS = 2500;
 const READ_ONLY_MUTATION_STATUS = 'Read-only connection: statement changes data';
 const ELAPSED_TICK_MS = 100;
@@ -65,6 +67,8 @@ export interface DbPanelProps {
   tabId: string;
   /** Called when the Describe column opens or closes; the shell folds the right panel while it is open. */
   onDescribeChange?: (open: boolean) => void;
+  /** The Database surface is on screen; a query finishing while hidden stays unread. Defaults to true. */
+  visible?: boolean;
 }
 
 type PickerKind = 'connection' | 'database' | null;
@@ -75,13 +79,6 @@ type DialogState =
   | { kind: 'drop-database'; connectionId: string; database: string }
   | { kind: 'remove-connection'; connection: DbConnection }
   | null;
-
-interface SelectedTable {
-  connectionId: string;
-  database: string;
-  schema: string | null;
-  name: string;
-}
 
 function storage(): Storage | null {
   try {
@@ -115,14 +112,6 @@ function removeStorage(key: string): void {
   }
 }
 
-function readDraft(connectionId: string, database: string): string {
-  return readStorage(`${DRAFT_PREFIX}${connectionId}.${database}`) ?? '';
-}
-
-function writeDraft(connectionId: string, database: string, value: string): void {
-  writeStorage(`${DRAFT_PREFIX}${connectionId}.${database}`, value);
-}
-
 /** The next recent list: newest first, no duplicates, capped at `limit`. */
 export function pushRecentDatabase(
   current: readonly string[],
@@ -150,11 +139,13 @@ function writeRecentDatabases(connectionId: string, names: readonly string[]): v
 
 /**
  * Drops every localStorage entry that belonged to a removed connection: its
- * drafts, its recent and last database and the remembered last connection when
- * that was this one. Keys are collected before removing because deleting while
- * index-walking a Storage skips entries.
+ * legacy drafts, its recent and last database and the remembered last
+ * connection when that was this one. Keys are collected before removing because
+ * deleting while index-walking a Storage skips entries. The drafts of the
+ * connection in the shared store are dropped too.
  */
 export function clearConnectionStorage(connectionId: string): void {
+  dbDrafts.clearConnection(connectionId);
   const store = storage();
   if (store === null) return;
   const draftPrefix = `${DRAFT_PREFIX}${connectionId}.`;
@@ -219,34 +210,9 @@ function connectionMatches(connection: DbConnection, query: string): boolean {
   );
 }
 
-function failureResult(queryId: string, sql: string, error: unknown): DbQueryResult {
-  const code = errorCode(error);
-  return {
-    queryId,
-    results: [
-      {
-        index: 0,
-        sql,
-        status: 'error',
-        columns: null,
-        rows: null,
-        rowCount: null,
-        affectedRows: null,
-        durationMs: 0,
-        truncated: false,
-        error: {
-          message: errorMessage(error),
-          code: code === '' ? null : code,
-          position: null,
-          line: null,
-          column: null,
-          detail: null,
-          hint: null,
-        },
-      },
-    ],
-    totalMs: 0,
-  };
+function parsePageSize(raw: string | null): PageSize {
+  const value = Number(raw);
+  return (PAGE_SIZE_OPTIONS as readonly number[]).includes(value) ? (value as PageSize) : 500;
 }
 
 interface PickerPopoverProps {
@@ -309,7 +275,7 @@ function PickerPopover({
 }
 
 interface DescribePanelProps {
-  table: SelectedTable;
+  table: DbTabTable;
   description: DbTableDescription | null;
   loading: boolean;
   error: string | null;
@@ -448,7 +414,12 @@ export function DescribePanel({
  * painted from the shared `dbMetaCache` and refreshed in the background; the
  * query session is opened lazily on the first `Run` of a database.
  */
-export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): ReactElement {
+export function DbPanel({
+  client,
+  tabId,
+  onDescribeChange,
+  visible = true,
+}: DbPanelProps): ReactElement {
   const [connections, setConnections] = useState<DbConnection[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeConnectionId, setActiveConnectionId] = useState<string | null>(null);
@@ -456,22 +427,20 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
   const [expandedConnections, setExpandedConnections] = useState<Record<string, boolean>>({});
   const [expandedDatabases, setExpandedDatabases] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState('');
-  const [selectedTable, setSelectedTable] = useState<SelectedTable | null>(null);
   const [describe, setDescribe] = useState<DbTableDescription | null>(null);
   const [describeError, setDescribeError] = useState<string | null>(null);
   const [describeLoading, setDescribeLoading] = useState(false);
   const [text, setText] = useState('');
-  const [running, setRunning] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const [queryResult, setQueryResult] = useState<DbQueryResult | null>(null);
-  const [resultIndex, setResultIndex] = useState(0);
+  const [pageSize, setPageSize] = useState<PageSize>(() =>
+    parsePageSize(readStorage(PAGE_SIZE_KEY)),
+  );
   const [errorTarget, setErrorTarget] = useState<{
     line: number;
     column: number;
     nonce: number;
     focus: boolean;
   } | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [metaVersion, setMetaVersion] = useState(0);
   const [picker, setPicker] = useState<PickerKind>(null);
@@ -480,26 +449,47 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
   const [editorHeight, setEditorHeight] = useState(() =>
     parseEditorHeight(readStorage(EDITOR_HEIGHT_KEY)),
   );
+  /** False until the session list of main was read once; the first pick waits for it. */
+  const [synced, setSynced] = useState(false);
+
+  // The query lifecycle, the result and the Describe selection outlive this
+  // component: they live in the window-scoped store.
+  const readTab = (): DbTabState => dbTabs.getTab(tabId);
+  const tab = useSyncExternalStore(dbTabs.subscribe, readTab, readTab);
+  const running = tab.running;
+  const queryResult = tab.queryResult;
+  const resultIndex = tab.resultIndex;
+  const loadingMore = tab.loadingMore;
+  const status = tab.status;
+  const selectedTable = tab.selectedTable;
+  const setStatus = (message: string | null): void => {
+    dbTabs.patch(tabId, { status: message });
+  };
+  const setSelectedTable = (table: DbTabTable | null): void => {
+    dbTabs.patch(tabId, { selectedTable: table });
+  };
+  // The draft store raises the memory-only warning asynchronously, after a debounced save fails.
+  const readDraftWarning = (): string | null =>
+    activeConnectionId !== null && activeDatabase !== null
+      ? dbDrafts.warning(activeConnectionId, activeDatabase)
+      : null;
+  const draftWarning = useSyncExternalStore(dbDrafts.subscribe, readDraftWarning, readDraftWarning);
 
   const editorRef = useRef<SqlEditorHandle | null>(null);
   const textRef = useRef(text);
   const pairRef = useRef<{ connectionId: string; database: string } | null>(null);
-  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const metaRequests = useRef(new Set<string>());
   const metaRefresh = useRef(new Set<string>());
-  const sessionFor = useRef(new Map<string, string>());
-  const runningRef = useRef(false);
-  const inQueryRef = useRef(false);
-  const queryIdRef = useRef<string | null>(null);
   const activeConnectionIdRef = useRef<string | null>(activeConnectionId);
   activeConnectionIdRef.current = activeConnectionId;
   const nonceRef = useRef(0);
   const overflowRef = useRef<HTMLDivElement | null>(null);
-  const selectedTableRef = useRef<SelectedTable | null>(null);
   const pendingInsertRef = useRef<string | null>(null);
   const editorHeightRef = useRef(editorHeight);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  /** `queryId:index` of the error already marked in the editor, so it marks once per result. */
+  const markedErrorRef = useRef<{ key: string; ready: boolean } | null>(null);
 
   const connectionList = connections ?? [];
   const activeConnection =
@@ -657,7 +647,8 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     const connection = connectionList.find((candidate) => candidate.id === connectionId);
     if (connection === undefined) return;
     const database = pickDatabaseFor(connection);
-    closeSessionsOnPairChange(connectionId, database);
+    // The store cancels the running query and closes the old session for us.
+    dbTabs.selectPair(tabId, connectionId, database);
     setActiveConnectionId(connectionId);
     writeStorage(LAST_CONNECTION_KEY, connectionId);
     setActiveDatabase(database);
@@ -673,7 +664,7 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
   }
 
   function selectDatabase(connectionId: string, database: string): void {
-    closeSessionsOnPairChange(connectionId, database);
+    dbTabs.selectPair(tabId, connectionId, database);
     setActiveConnectionId(connectionId);
     setActiveDatabase(database);
     writeStorage(LAST_CONNECTION_KEY, connectionId);
@@ -697,34 +688,32 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
   }
 
   function selectTable(connectionId: string, database: string, table: DbTable): void {
-    closeSessionsOnPairChange(connectionId, database);
+    dbTabs.selectPair(tabId, connectionId, database);
     setActiveConnectionId(connectionId);
     setActiveDatabase(database);
     writeStorage(LAST_CONNECTION_KEY, connectionId);
     writeStorage(`${LAST_DATABASE_PREFIX}${connectionId}`, database);
     rememberDatabase(connectionId, database);
-    setSelectedTable({ connectionId, database, schema: table.schema, name: table.name });
-  }
-
-  /** Drops a pending draft write; a programmatic text change supersedes the typing timer. */
-  function clearDraftTimer(): void {
-    if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
-    draftTimerRef.current = null;
+    // The Describe column survives a remount with the store holding the table.
+    dbTabs.patch(tabId, {
+      selectedTable: { connectionId, database, schema: table.schema, name: table.name },
+    });
   }
 
   function insertIntoEditor(fragment: string): void {
-    clearDraftTimer();
     const current = textRef.current;
     const separator = current === '' || /\s$/.test(current) ? '' : ' ';
     const next = `${current}${separator}${fragment}`;
     textRef.current = next;
     setText(next);
     const pair = pairRef.current;
-    if (pair !== null) writeDraft(pair.connectionId, pair.database, next);
+    if (pair !== null) {
+      dbDrafts.set(client, pair.connectionId, pair.database, next);
+    }
   }
 
   function openInQuery(connectionId: string, database: string, table?: DbTable): void {
-    closeSessionsOnPairChange(connectionId, database);
+    dbTabs.selectPair(tabId, connectionId, database);
     setActiveConnectionId(connectionId);
     setActiveDatabase(database);
     writeStorage(LAST_CONNECTION_KEY, connectionId);
@@ -745,78 +734,23 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     editorRef.current?.focus();
   }
 
-  async function ensureSession(connectionId: string, database: string): Promise<string> {
-    const key = `${connectionId}|${database}`;
-    const existing = sessionFor.current.get(key);
-    if (existing !== undefined) return existing;
-    const opened = await client.invoke('db.sessions.open', {
-      tabId: `${tabId}:${connectionId}:${database}`,
-      connectionId,
-      database,
-    });
-    for (const [otherKey, sessionId] of [...sessionFor.current]) {
-      if (otherKey === key) continue;
-      sessionFor.current.delete(otherKey);
-      void client.invoke('db.sessions.close', { sessionId }).catch(() => undefined);
-    }
-    sessionFor.current.set(key, opened.sessionId);
-    return opened.sessionId;
-  }
-
-  async function runQuery(rawSql: string): Promise<void> {
+  /**
+   * The query runs in the store, not here: switching task or tab unmounts this
+   * component while the server keeps working, and coming back must show the
+   * result of the run that was started before.
+   */
+  function runQuery(rawSql: string): void {
     const sql = rawSql.trim();
-    if (sql === '' || activeConnection === null || activeDatabase === null || runningRef.current) {
-      return;
-    }
+    if (sql === '' || activeConnection === null || activeDatabase === null || running) return;
     const connectionId = activeConnection.id;
     const database = activeDatabase;
-    const queryId = crypto.randomUUID();
-    queryIdRef.current = queryId;
-    runningRef.current = true;
-    inQueryRef.current = false;
-    setRunning(true);
-    setStatus(null);
-    try {
-      let sessionId = await ensureSession(connectionId, database);
-      // Cancelled or switched pairs while the session was opening: never fire the query.
-      if (queryIdRef.current !== queryId) return;
-      let result: DbQueryResult;
-      inQueryRef.current = true;
-      try {
-        result = await client.invoke('db.query', { sessionId, sql, queryId });
-      } catch (error) {
-        if (errorCode(error) !== 'db_session_not_found') throw error;
-        inQueryRef.current = false;
-        sessionFor.current.delete(`${connectionId}|${database}`);
-        sessionId = await ensureSession(connectionId, database);
-        if (queryIdRef.current !== queryId) return;
-        inQueryRef.current = true;
-        result = await client.invoke('db.query', { sessionId, sql, queryId });
-      }
-      if (queryIdRef.current !== queryId) return;
-      setQueryResult(result);
-      const failedIndex = result.results.findIndex((statement) => statement.status === 'error');
-      setResultIndex(failedIndex === -1 ? 0 : failedIndex);
-      const failed = result.results[failedIndex];
-      if (failed !== undefined && failed.error !== null && failed.error.line !== null) {
-        markError(failed);
-      } else {
-        setErrorTarget(null);
-      }
-      writeStorage(`${LAST_DATABASE_PREFIX}${connectionId}`, database);
-      rememberDatabase(connectionId, database);
-    } catch (error) {
-      if (queryIdRef.current !== queryId) return;
-      setQueryResult(failureResult(queryId, sql, error));
-      setResultIndex(0);
-    } finally {
-      if (queryIdRef.current === queryId) {
-        queryIdRef.current = null;
-        runningRef.current = false;
-        inQueryRef.current = false;
-        setRunning(false);
-      }
-    }
+    writeStorage(`${LAST_DATABASE_PREFIX}${connectionId}`, database);
+    rememberDatabase(connectionId, database);
+    void dbTabs.startQuery(tabId, { connectionId, database, sql, maxRows: pageSize });
+  }
+
+  function handleLoadMore(step: number): void {
+    void dbTabs.loadMore(tabId, step);
   }
 
   function handleRun(statement: string): void {
@@ -848,19 +782,7 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
   }
 
   function handleCancel(): void {
-    const queryId = queryIdRef.current;
-    if (queryId === null) return;
-    if (!inQueryRef.current) {
-      // The session is still opening: the run aborts on its own, so no db.cancel is needed.
-      queryIdRef.current = null;
-      runningRef.current = false;
-      setRunning(false);
-      setStatus('Query cancelled');
-      return;
-    }
-    void client.invoke('db.cancel', { queryId }).catch((error: unknown) => {
-      setStatus(`Could not cancel: ${errorMessage(error)}`);
-    });
+    dbTabs.cancelQuery(tabId);
   }
 
   function handleTextChange(value: string): void {
@@ -868,16 +790,11 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     setText(value);
     const pair = pairRef.current;
     if (pair === null) return;
-    if (draftTimerRef.current !== null) clearTimeout(draftTimerRef.current);
-    draftTimerRef.current = setTimeout(() => {
-      draftTimerRef.current = null;
-      writeDraft(pair.connectionId, pair.database, value);
-    }, DRAFT_DELAY_MS);
+    dbDrafts.set(client, pair.connectionId, pair.database, value);
   }
 
   async function handleFormat(): Promise<void> {
     if (activeConnection === null) return;
-    clearDraftTimer();
     const pair = pairRef.current;
     const current = textRef.current;
     const formatted = await formatSql(current, activeConnection.kind);
@@ -892,7 +809,9 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     }
     textRef.current = formatted;
     setText(formatted);
-    if (pair !== null) writeDraft(pair.connectionId, pair.database, formatted);
+    if (pair !== null) {
+      dbDrafts.set(client, pair.connectionId, pair.database, formatted);
+    }
   }
 
   function showToast(message: string): void {
@@ -953,53 +872,8 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     applyErrorTarget(statement, true);
   }
 
-  /** Closes every session whose key matches; returns how many were closed. */
-  function closeSessionsFor(predicate: (key: string) => boolean): number {
-    let closed = 0;
-    for (const [key, sessionId] of [...sessionFor.current]) {
-      if (!predicate(key)) continue;
-      sessionFor.current.delete(key);
-      closed += 1;
-      void client.invoke('db.sessions.close', { sessionId }).catch(() => undefined);
-    }
-    return closed;
-  }
-
-  /**
-   * A toolbar switch to another connection|database pair closes the sessions of
-   * the old one right away, so a later Run never inherits an open transaction.
-   */
-  function closeSessionsOnPairChange(connectionId: string, database: string | null): void {
-    const previous = pairRef.current;
-    if (
-      previous !== null &&
-      previous.connectionId === connectionId &&
-      previous.database === database
-    ) {
-      return;
-    }
-    if (runningRef.current) {
-      // The result of the abandoned run belongs to the old pair: drop it instead of
-      // painting it in the new one.
-      const activeQueryId = queryIdRef.current;
-      const wasInQuery = inQueryRef.current;
-      queryIdRef.current = null;
-      runningRef.current = false;
-      inQueryRef.current = false;
-      setRunning(false);
-      if (activeQueryId !== null && wasInQuery) {
-        void client.invoke('db.cancel', { queryId: activeQueryId }).catch(() => undefined);
-      }
-    }
-    const newKey = `${connectionId}|${database}`;
-    const closed = closeSessionsFor((key) => key !== newKey);
-    if (closed > 0) {
-      setStatus('Previous session closed; an open transaction may have been rolled back');
-    }
-  }
-
   function handleReconnect(): void {
-    closeSessionsFor(() => true);
+    dbTabs.disconnect(tabId);
     if (activeConnectionId !== null) {
       ensureDatabases(activeConnectionId, true);
       if (activeDatabase !== null) ensureTables(activeConnectionId, activeDatabase, true);
@@ -1007,8 +881,14 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     setStatus('Reconnected');
   }
 
+  function handleDisconnect(): void {
+    dbTabs.disconnect(tabId);
+    setStatus('Disconnected');
+  }
+
   function handleReconnectConnection(connectionId: string): void {
-    closeSessionsFor((key) => key.startsWith(`${connectionId}|`));
+    // The tab holds at most one session, so only its own connection needs it closed.
+    if (connectionId === activeConnectionId) dbTabs.disconnect(tabId);
     ensureDatabases(connectionId, true);
     if (connectionId === activeConnectionId && activeDatabase !== null) {
       ensureTables(connectionId, activeDatabase, true);
@@ -1029,14 +909,17 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     window.dispatchEvent(new Event(CONNECTIONS_CHANGED_EVENT));
     setDialog(null);
     const database = pickDatabaseFor(saved);
-    closeSessionsOnPairChange(saved.id, database);
+    dbTabs.selectPair(tabId, saved.id, database);
     setActiveConnectionId(saved.id);
     writeStorage(LAST_CONNECTION_KEY, saved.id);
     setActiveDatabase(database);
     if (database !== null) writeStorage(`${LAST_DATABASE_PREFIX}${saved.id}`, database);
     if (existed) {
       // A saved password may have changed: sessions reopen lazily on the next Run.
-      closeSessionsFor((key) => key.startsWith(`${saved.id}|`));
+      const current = dbTabs.getTab(tabId);
+      if (current.sessionKey !== null && current.sessionKey.startsWith(`${saved.id}|`)) {
+        dbTabs.disconnect(tabId);
+      }
       const previous = (connections ?? []).find((candidate) => candidate.id === saved.id) ?? null;
       // Only a moved endpoint, dialect or changed secret invalidates the cached tree; a rename keeps it.
       if (
@@ -1076,19 +959,44 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     dbMetaCache.deletePrefix(databasesCacheKey(connection.id));
     dbMetaCache.deletePrefix(`tables:${connection.id}:`);
     dbMetaCache.deletePrefix(`describe:${connection.id}:`);
-    closeSessionsFor((key) => key.startsWith(`${connection.id}|`));
     setConnections((current) =>
       (current ?? []).filter((candidate) => candidate.id !== connection.id),
     );
     window.dispatchEvent(new Event(CONNECTIONS_CHANGED_EVENT));
     if (activeConnectionId === connection.id) {
+      // The store closes the session and drops the result, the table and the status.
+      dbTabs.clearPair(tabId);
       setActiveConnectionId(null);
       setActiveDatabase(null);
-      setSelectedTable(null);
-      setQueryResult(null);
+    } else {
+      const current = dbTabs.getTab(tabId);
+      if (current.sessionKey !== null && current.sessionKey.startsWith(`${connection.id}|`)) {
+        dbTabs.disconnect(tabId);
+      }
     }
     setMetaVersion((version) => version + 1);
   }
+
+  // The panel is on screen only while its surface is active: a query that
+  // settles while the user reads another tab marks the tab unread instead of
+  // flashing a result nobody looked at.
+  useEffect(() => {
+    dbTabs.setViewed(tabId, visible);
+    return () => dbTabs.setViewed(tabId, false);
+  }, [tabId, visible]);
+
+  // The renderer is only a view of the sessions main keeps alive: on mount the
+  // store reads what is still open for this tab (a reload loses the promise).
+  useEffect(() => {
+    let alive = true;
+    setSynced(false);
+    void dbTabs.syncTab(tabId).finally(() => {
+      if (alive) setSynced(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [client, tabId]);
 
   // Connections are read once on mount; nothing else here touches the network.
   useEffect(() => {
@@ -1119,11 +1027,9 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
           const activeId = activeConnectionIdRef.current;
           if (activeId !== null && !list.some((candidate) => candidate.id === activeId)) {
             // Another tab removed the connection this panel was showing.
-            closeSessionsFor((key) => key.startsWith(`${activeId}|`));
+            dbTabs.clearPair(tabId);
             setActiveConnectionId(null);
             setActiveDatabase(null);
-            setSelectedTable(null);
-            setQueryResult(null);
           }
         })
         .catch(() => {
@@ -1143,15 +1049,39 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     [],
   );
 
-  // First connection: the last used one, else the first of the list.
+  /** The pair the store still shows and that this connection list can open. */
+  const restoredConnectionId =
+    tab.connectionId !== null &&
+    connectionList.some((candidate) => candidate.id === tab.connectionId)
+      ? tab.connectionId
+      : null;
+
+  // A session restored from main names the pair of a background query: adopt it
+  // before the first-connection pick, so a reload never closes what was running.
   useEffect(() => {
-    if (connections === null || connections.length === 0 || activeConnectionId !== null) return;
+    if (restoredConnectionId === null) return;
+    setActiveConnectionId((current) => current ?? restoredConnectionId);
+    setActiveDatabase((current) => current ?? tab.database);
+  }, [restoredConnectionId, tab.database]);
+
+  // First connection: the last used one, else the first of the list. Waits for
+  // the session list, so a restored session keeps the pair it was opened on.
+  useEffect(() => {
+    if (
+      !synced ||
+      connections === null ||
+      connections.length === 0 ||
+      activeConnectionId !== null ||
+      restoredConnectionId !== null
+    ) {
+      return;
+    }
     const remembered = readStorage(LAST_CONNECTION_KEY);
     const initial = connections.find((candidate) => candidate.id === remembered) ?? connections[0];
     if (initial === undefined) return;
     setExpandedConnections({ [initial.id]: true });
     selectConnection(initial.id);
-  }, [connections, activeConnectionId, metaVersion]);
+  }, [connections, activeConnectionId, metaVersion, synced, restoredConnectionId]);
 
   // The remembered database may arrive with the cached list: pick it then.
   useEffect(() => {
@@ -1166,23 +1096,44 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     textRef.current = text;
   }, [text]);
 
-  // While a query runs the status bar shows the elapsed time, ticked every 100 ms.
+  // While a query runs the status bar shows the elapsed time, ticked every 100 ms
+  // from the real start of the query, so a remount continues where it was.
   useEffect(() => {
-    if (!running) {
+    if (!running || tab.startedAt === null) {
       setElapsedMs(0);
       return;
     }
-    const startedAt = Date.now();
-    setElapsedMs(0);
+    const startedAt = tab.startedAt;
+    setElapsedMs(Math.max(0, Date.now() - startedAt));
     const timer = setInterval(() => {
-      setElapsedMs(Date.now() - startedAt);
+      setElapsedMs(Math.max(0, Date.now() - startedAt));
     }, ELAPSED_TICK_MS);
     return () => clearInterval(timer);
-  }, [running]);
+  }, [running, tab.startedAt]);
 
+  // The store marks a failed statement once: underline the failed token of the
+  // active result, once per query and statement.
   useEffect(() => {
-    selectedTableRef.current = selectedTable;
-  }, [selectedTable]);
+    if (queryResult === null) {
+      if (markedErrorRef.current !== null) {
+        markedErrorRef.current = null;
+        setErrorTarget(null);
+      }
+      return;
+    }
+    const statement = queryResult.results[resultIndex] ?? queryResult.results[0] ?? null;
+    const failure = statement?.status === 'error' ? statement.error : null;
+    if (statement === null || failure === null || failure.line === null) {
+      markedErrorRef.current = null;
+      setErrorTarget(null);
+      return;
+    }
+    const key = `${queryResult.queryId}:${resultIndex}`;
+    const marked = markedErrorRef.current;
+    if (marked !== null && marked.key === key && (marked.ready || text === '')) return;
+    markedErrorRef.current = { key, ready: text !== '' };
+    markError(statement);
+  }, [queryResult, resultIndex, text]);
 
   // `Describe` takes the right column's place: the shell folds Git/Diff while it is open.
   useEffect(() => {
@@ -1193,6 +1144,8 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
 
   // Another connection|database pair is another draft: stash the old text and
   // restore the new pair's, and drop the results that belonged to the old one.
+  // The draft of the new pair comes from main, so the editor is cleared first
+  // and a text the user typed while the read was in flight is never replaced.
   useEffect(() => {
     if (activeConnectionId === null || activeDatabase === null) {
       pairRef.current = null;
@@ -1204,35 +1157,52 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
       previous.connectionId !== activeConnectionId ||
       previous.database !== activeDatabase;
     if (previous !== null && changed) {
-      if (draftTimerRef.current !== null) {
-        clearTimeout(draftTimerRef.current);
-        draftTimerRef.current = null;
-      }
-      writeDraft(previous.connectionId, previous.database, textRef.current);
+      dbDrafts.set(client, previous.connectionId, previous.database, textRef.current);
+      void dbDrafts.flush(client, previous.connectionId, previous.database);
     }
     pairRef.current = { connectionId: activeConnectionId, database: activeDatabase };
     if (!changed) return;
     const pending = pendingInsertRef.current;
     pendingInsertRef.current = null;
-    const restored = readDraft(activeConnectionId, activeDatabase);
-    const separator = pending === null || restored === '' || /\s$/.test(restored) ? '' : ' ';
-    const nextText = pending === null ? restored : `${restored}${separator}${pending}`;
-    textRef.current = nextText;
-    setText(nextText);
-    if (pending !== null) {
-      writeDraft(activeConnectionId, activeDatabase, nextText);
-      editorRef.current?.focus();
-    }
-    setQueryResult(null);
-    setResultIndex(0);
+    // Nothing of the old pair stays in the editor while the draft loads.
+    const placeholder = pending ?? '';
+    textRef.current = placeholder;
+    setText(placeholder);
     setErrorTarget(null);
-    const table = selectedTableRef.current;
+    const table = dbTabs.getTab(tabId).selectedTable;
     if (
       table !== null &&
       (table.connectionId !== activeConnectionId || table.database !== activeDatabase)
     ) {
-      setSelectedTable(null);
+      dbTabs.patch(tabId, { selectedTable: null });
     }
+    let alive = true;
+    void dbDrafts.load(client, activeConnectionId, activeDatabase).then((loaded) => {
+      if (!alive) return;
+      const current = pairRef.current;
+      if (
+        current === null ||
+        current.connectionId !== activeConnectionId ||
+        current.database !== activeDatabase
+      ) {
+        return;
+      }
+      // The user typed for this pair while the read was in flight: keep it.
+      if (textRef.current !== placeholder) return;
+      const restored = loaded ?? '';
+      const separator = pending === null || restored === '' || /\s$/.test(restored) ? '' : ' ';
+      const nextText = pending === null ? restored : `${restored}${separator}${pending}`;
+      if (nextText === textRef.current) return;
+      textRef.current = nextText;
+      setText(nextText);
+      if (pending !== null) {
+        dbDrafts.set(client, activeConnectionId, activeDatabase, nextText);
+        editorRef.current?.focus();
+      }
+    });
+    return () => {
+      alive = false;
+    };
   }, [activeConnectionId, activeDatabase]);
 
   useEffect(() => {
@@ -1366,23 +1336,17 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
     };
   }, [overflowOpen]);
 
-  // Leaving the tab closes its sessions (StrictMode remount included: the map
-  // is cleared so the next mount opens fresh ones).
+  // Leaving the tab only drops what belongs to this component: the pending
+  // draft write of the editor, the toast and the resize listener. The server
+  // session, the running query and the result stay in the store, and main closes
+  // the session when the user closes the tab, switches pair, reconnects or the
+  // app exits.
   useEffect(
     () => () => {
-      if (draftTimerRef.current !== null) {
-        clearTimeout(draftTimerRef.current);
-        draftTimerRef.current = null;
-        const pair = pairRef.current;
-        if (pair !== null) writeDraft(pair.connectionId, pair.database, textRef.current);
-      }
+      void dbDrafts.flush(client);
       if (toastTimerRef.current !== null) clearTimeout(toastTimerRef.current);
       resizeCleanupRef.current?.();
       resizeCleanupRef.current = null;
-      for (const sessionId of sessionFor.current.values()) {
-        void client.invoke('db.sessions.close', { sessionId }).catch(() => undefined);
-      }
-      sessionFor.current.clear();
     },
     [client],
   );
@@ -1425,7 +1389,11 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
       return (
         <ResultGrid
           result={active}
+          resultKey={`${queryResult.queryId}:${resultIndex}`}
           onCopy={handleCopyResult}
+          loadingMore={loadingMore}
+          pageSize={pageSize}
+          onLoadMore={(maxRows) => void handleLoadMore(maxRows)}
           onCopyCellText={(value) =>
             void copyToClipboard(value, value === '' ? 'Copied empty value' : 'Copied 1 cell')
           }
@@ -1737,12 +1705,12 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
               connection.id,
               readRecentDatabases(connection.id).filter((name) => name !== database),
             );
-            closeSessionsFor((key) => key === `${connection.id}|${database}`);
             setDialog(null);
             if (activeConnectionId === connection.id && activeDatabase === database) {
+              // The dropped database cannot stay the pair of the tab: the store
+              // closes its session and drops the result and the Describe table.
+              dbTabs.selectPair(tabId, activeConnectionId, null);
               setActiveDatabase(null);
-              setQueryResult(null);
-              setSelectedTable(null);
             }
           } catch (error) {
             setStatus(errorMessage(error));
@@ -1804,7 +1772,7 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
           {renderDatabasePicker()}
         </span>
         <span className="db-toolbar-spacer" />
-        {running ? (
+        {running || loadingMore ? (
           <button
             type="button"
             className="btn btn-sm btn-secondary"
@@ -1825,6 +1793,23 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
             Run <kbd className="db-kbd">Ctrl+Enter</kbd>
           </button>
         )}
+        <select
+          className="db-page-size"
+          aria-label="Page size"
+          data-testid="db-page-size"
+          value={pageSize}
+          onChange={(event) => {
+            const next = parsePageSize(event.target.value);
+            setPageSize(next);
+            writeStorage(PAGE_SIZE_KEY, String(next));
+          }}
+        >
+          {PAGE_SIZE_OPTIONS.map((option) => (
+            <option key={option} value={option}>
+              {option} rows
+            </option>
+          ))}
+        </select>
         <button
           type="button"
           className="db-btn db-btn-ghost"
@@ -1856,11 +1841,12 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
                       running ||
                       readOnlyMutation,
                   ],
-                  ['Cancel', handleCancel, !running],
+                  ['Cancel', handleCancel, !(running || loadingMore)],
                   ['Copy as TSV', () => handleCopyResult('tsv'), noCopyableResult],
                   ['Copy as CSV', () => handleCopyResult('csv'), noCopyableResult],
                   ['Copy as JSON', () => handleCopyResult('json'), noCopyableResult],
                   ['Reconnect', handleReconnect, activeConnection === null],
+                  ['Disconnect', handleDisconnect, tab.sessionId === null],
                 ] as [string, () => void, boolean][]
               ).map(([label, action, disabled]) => (
                 <button
@@ -1956,6 +1942,11 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
               errorTarget={errorTarget}
               handleRef={editorRef}
             />
+            {draftWarning !== null ? (
+              <div className="db-draft-warning" data-testid="db-draft-warning">
+                {draftWarning}
+              </div>
+            ) : null}
             <div
               className="db-splitter"
               role="separator"
@@ -1974,7 +1965,7 @@ export function DbPanel({ client, tabId, onDescribeChange }: DbPanelProps): Reac
                       aria-selected={index === resultIndex}
                       className={`db-result-tab${index === resultIndex ? ' db-result-tab-on' : ''}${statement.status === 'error' ? ' db-result-tab-err' : ''}`}
                       onClick={() => {
-                        setResultIndex(index);
+                        dbTabs.patch(tabId, { resultIndex: index });
                         if (statement.status === 'error' && statement.error?.line != null) {
                           markError(statement);
                         }

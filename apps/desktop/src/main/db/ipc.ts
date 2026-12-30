@@ -20,6 +20,12 @@ export type DbRpcManager = Pick<
   | 'closeSession'
   | 'query'
   | 'cancel'
+  | 'fetchCursor'
+  | 'closeCursor'
+  | 'listSessions'
+  | 'lastResult'
+  | 'getDraft'
+  | 'saveDraft'
 >;
 
 export function createDbHandlers(options: { manager: DbRpcManager | null }): {
@@ -60,6 +66,16 @@ export function createDbHandlers(options: { manager: DbRpcManager | null }): {
     'db.query': async (params) => manager().query(params),
     'db.cancel': async (params) => {
       await manager().cancel(params.queryId);
+    },
+    'db.cursor.fetch': async (params) => manager().fetchCursor(params),
+    'db.cursor.close': async (params) => {
+      await manager().closeCursor(params.cursorId);
+    },
+    'db.sessions.list': async (params) => manager().listSessions(params),
+    'db.sessions.lastResult': async (params) => manager().lastResult(params.sessionId),
+    'db.drafts.get': async (params) => manager().getDraft(params),
+    'db.drafts.save': async (params) => {
+      await manager().saveDraft(params);
     },
   };
 }

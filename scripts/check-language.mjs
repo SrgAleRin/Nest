@@ -32,6 +32,7 @@ const ENGLISH_FILES = [
   'README.md',
   'docs/README.md',
   'docs/architecture.md',
+  'docs/databases.md',
   'docs/harness-compat.md',
   'docs/keyboard.md',
   'docs/language-policy.md',

@@ -473,6 +473,7 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
       databases: core.databases,
       secretBox: createSecretBox(),
       createDriver,
+      onEvent: broadcast,
     });
     markStartupPhase('core-created');
     applyLogging(core.settings.get().logging);

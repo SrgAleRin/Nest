@@ -5,6 +5,7 @@ import type {
   DbConnection,
   DbDatabasesResult,
   DbStatementError,
+  DbStatementResult,
   DbTableDescription,
   NestClient,
 } from '@nest/shared';
@@ -12,7 +13,7 @@ import { DbConfirmDialog } from './DbConfirmDialog';
 import { DbConnectionDialog } from './DbConnectionDialog';
 import { DescribePanel } from './DbPanel';
 import { ErrorBlock } from './ErrorBlock';
-import { ResultGrid, ResultGridHeader } from './ResultGrid';
+import { ResultGrid, ResultGridHeader, resultResetKey } from './ResultGrid';
 import { SchemaSidebar } from './SchemaSidebar';
 
 const noopClient: NestClient = {
@@ -166,6 +167,8 @@ describe('ResultGrid markup', () => {
     affectedRows: null,
     durationMs: 4,
     truncated: true,
+    hasMore: false,
+    cursorId: null,
     error: null,
   };
 
@@ -197,6 +200,117 @@ describe('ResultGrid markup', () => {
     );
     expect(exact).toContain('first 2 rows · Copy');
     expect(exact).not.toContain('of 2');
+  });
+
+  it('shows the paging banner with the page-size Load buttons and Copy loaded', () => {
+    const html = renderToStaticMarkup(
+      <ResultGrid
+        result={{ ...result, rowCount: null, hasMore: true, cursorId: 'c1' }}
+        onCopy={() => undefined}
+        onLoadMore={() => undefined}
+      />,
+    );
+    expect(html).toContain('Loaded 2 rows (more available)');
+    expect(html).toContain('Load +500');
+    expect(html).toContain('Load +2000');
+    expect(html).toContain('Copy loaded');
+    expect(html).toContain('data-testid="db-load-more"');
+    expect(html).toContain('data-testid="db-load-more-2000"');
+    expect(html).toContain('data-testid="db-copy-loaded"');
+    expect(html).toContain('2 rows loaded · 4 ms');
+    expect(html).not.toContain('db-grid-trunc');
+    expect(html).not.toContain('first 2 rows');
+  });
+
+  it('renders the 2000-page Load button once when the page size is already 2000', () => {
+    const html = renderToStaticMarkup(
+      <ResultGrid
+        result={{ ...result, rowCount: null, hasMore: true, cursorId: 'c1' }}
+        onCopy={() => undefined}
+        onLoadMore={() => undefined}
+        pageSize={2000}
+      />,
+    );
+    expect(html.match(/Load \+2000/g) ?? []).toHaveLength(1);
+    expect(html).not.toContain('data-testid="db-load-more-2000"');
+    expect(html).toContain('data-testid="db-load-more"');
+    expect(html).not.toContain('Load +500');
+  });
+
+  it('keeps Copy loaded but hides the Load buttons without a load handler', () => {
+    const html = renderToStaticMarkup(
+      <ResultGrid
+        result={{ ...result, rowCount: null, hasMore: true, cursorId: 'c1' }}
+        onCopy={() => undefined}
+      />,
+    );
+    expect(html).toContain('Copy loaded');
+    expect(html).not.toContain('Load +500');
+    expect(html).not.toContain('Load +2000');
+  });
+
+  it('disables the Load buttons and shows the cap hint at 50 000 rows', () => {
+    const rows = Array.from({ length: 50_000 }, (_value, index) => [index]);
+    const html = renderToStaticMarkup(
+      <ResultGrid
+        result={{ ...result, rows, rowCount: null, hasMore: true, cursorId: 'c1' }}
+        onCopy={() => undefined}
+        onLoadMore={() => undefined}
+      />,
+    );
+    const primary = html.match(/<button[^>]*data-testid="db-load-more"[^>]*>/)?.[0] ?? '';
+    const large = html.match(/<button[^>]*data-testid="db-load-more-2000"[^>]*>/)?.[0] ?? '';
+    expect(primary).toContain('disabled');
+    expect(large).toContain('disabled');
+    expect(html).toContain('data-testid="db-load-cap"');
+    expect(html).toContain('Row cap reached (50000 rows). Add LIMIT or WHERE to narrow the query.');
+  });
+
+  it('shows the truncated first N banner without Load buttons when no cursor can page', () => {
+    const html = renderToStaticMarkup(
+      <ResultGrid
+        result={{ ...result, rowCount: 50, hasMore: true, cursorId: null }}
+        onCopy={() => undefined}
+        onLoadMore={() => undefined}
+      />,
+    );
+    expect(html).toContain('first 2 of 50 rows · Copy');
+    expect(html).not.toContain('Loaded 2 rows (more available)');
+    expect(html).not.toContain('db-load-more');
+    expect(html).not.toContain('Copy loaded');
+  });
+});
+
+describe('resultResetKey', () => {
+  const solved: DbStatementResult = {
+    index: 0,
+    sql: 'select id from orders',
+    status: 'ok',
+    columns: [{ name: 'id', dataType: 'int8' }],
+    rows: [[1], [2]],
+    rowCount: 2,
+    affectedRows: null,
+    durationMs: 4,
+    truncated: false,
+    hasMore: false,
+    cursorId: null,
+    error: null,
+  };
+
+  it('gives a new run of the same SQL with another duration a different key', () => {
+    const rerun: DbStatementResult = { ...solved, durationMs: 9 };
+    expect(resultResetKey(rerun)).not.toBe(resultResetKey(solved));
+  });
+
+  it('keeps the key when a page appends more rows to the same statement', () => {
+    const appended: DbStatementResult = { ...solved, rows: [[1], [2], [3]], rowCount: 3 };
+    expect(resultResetKey(appended)).toBe(resultResetKey(solved));
+  });
+
+  it('prefers an explicit resultKey over the derived triple', () => {
+    expect(resultResetKey(solved, 'q1:0')).toBe('q1:0');
+    const rerun: DbStatementResult = { ...solved, durationMs: 9 };
+    expect(resultResetKey(rerun, 'q2:0')).toBe('q2:0');
   });
 });
 

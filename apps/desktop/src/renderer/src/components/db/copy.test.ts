@@ -21,6 +21,8 @@ function result(overrides: Partial<DbStatementResult> = {}): DbStatementResult {
     affectedRows: null,
     durationMs: 1,
     truncated: false,
+    hasMore: false,
+    cursorId: null,
     error: null,
     ...overrides,
   };
@@ -81,6 +83,42 @@ describe('resultToDelimited', () => {
     expect(resultToDelimited(value, 'tsv', subset)).toBe(
       'id\n2\n-- first 3 rows, result truncated',
     );
+  });
+
+  it('prepends a has-more notice to a whole-result TSV copy only', () => {
+    const value = result({ columns: columns('id'), rows: [[1], [2]], hasMore: true });
+    expect(resultToDelimited(value, 'tsv')).toBe(
+      '-- first 2 rows loaded, more rows available\nid\n1\n2',
+    );
+    expect(copyResultText(value, 'tsv')).toBe(
+      '-- first 2 rows loaded, more rows available\nid\n1\n2',
+    );
+    expect(resultToDelimited(value, 'csv')).toBe('id\r\n1\r\n2');
+    expect(resultToDelimited(value, 'tsv', [[2]])).toBe('id\n2');
+    expect(copyResultText(value, 'json')).toBe(resultToJson(value));
+    expect(JSON.parse(copyResultText(value, 'json'))).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(copyResultText(value, 'csv')).not.toContain('more rows available');
+  });
+
+  it('keeps only the leading notice for a paged result that also reports truncated', () => {
+    const value = result({
+      columns: columns('id'),
+      rows: [[1], [2]],
+      truncated: true,
+      hasMore: true,
+    });
+    expect(resultToDelimited(value, 'tsv')).toBe(
+      '-- first 2 rows loaded, more rows available\nid\n1\n2',
+    );
+    expect(resultToDelimited(value, 'tsv')).not.toContain('result truncated');
+    expect(resultToDelimited(value, 'csv')).toBe('id\r\n1\r\n2');
+    expect(resultToDelimited(value, 'tsv', [[2]])).toBe('id\n2');
+  });
+
+  it('has no has-more notice when the result is complete', () => {
+    const value = result({ columns: columns('id'), rows: [[1], [2]], hasMore: false });
+    expect(copyResultText(value, 'tsv')).toBe('id\n1\n2');
+    expect(copyResultText(value, 'tsv')).not.toContain('more rows available');
   });
 
   it('copies only subset rows and keeps the header', () => {

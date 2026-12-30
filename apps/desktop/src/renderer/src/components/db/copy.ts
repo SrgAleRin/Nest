@@ -56,9 +56,18 @@ export function resultToDelimited(
     ),
   ];
   const loaded = result.rows?.length ?? selected.length;
-  // TSV gets a trailing comment; CSV stays RFC 4180 and JSON stays valid JSON.
-  if (result.truncated && format === 'tsv') lines.push(`-- first ${loaded} rows, result truncated`);
-  return lines.join(newline);
+  // TSV gets a trailing comment for a cut-off batch statement; CSV stays RFC 4180 and JSON stays valid JSON.
+  // A paged result (hasMore) gets the leading notice below instead, never both.
+  if (result.truncated && !result.hasMore && format === 'tsv') {
+    lines.push(`-- first ${loaded} rows, result truncated`);
+  }
+  const body = lines.join(newline);
+  // A whole-result TSV copy of a paged result notes up front that more rows exist on the server.
+  if (format === 'tsv' && rows === undefined && result.hasMore) {
+    const notice = `-- first ${result.rows?.length ?? 0} rows loaded, more rows available`;
+    return `${notice}${newline}${body}`;
+  }
+  return body;
 }
 
 export function resultToJson(result: DbStatementResult, rows?: DbCell[][]): string {

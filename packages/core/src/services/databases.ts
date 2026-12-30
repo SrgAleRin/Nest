@@ -272,6 +272,27 @@ export class DatabaseService {
       .run(database ?? '', connectionId);
   }
 
+  /** The stored ciphertext of one (connection, database) draft, or null. */
+  getDraft(connectionId: string, database: string): string | null {
+    const row = this.db
+      .prepare('SELECT ciphertext FROM db_drafts WHERE connection_id = ? AND database = ?')
+      .get(connectionId, database) as unknown as { ciphertext: string } | undefined;
+    return row ? row.ciphertext : null;
+  }
+
+  /** Creates or replaces the ciphertext of one draft. */
+  saveDraft(connectionId: string, database: string, ciphertext: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO db_drafts (connection_id, database, ciphertext, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(connection_id, database) DO UPDATE SET
+           ciphertext = excluded.ciphertext,
+           updated_at = excluded.updated_at`,
+      )
+      .run(connectionId, database, ciphertext, nowIso());
+  }
+
   private hasConnection(id: string): boolean {
     return (
       this.db.prepare('SELECT 1 AS found FROM db_connections WHERE id = ?').get(id) !== undefined

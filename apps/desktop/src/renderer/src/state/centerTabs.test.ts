@@ -688,6 +688,18 @@ describe('center tabs', () => {
       expect(rightPanel.forgetTask).toHaveBeenCalledWith('task-a');
     });
 
+    it('tears down the background database session of the removed task', () => {
+      const center = createCenterTabsStore();
+      const git = { forgetTask: () => undefined };
+      const files = { clear: () => undefined };
+      const db = { forgetTask: vi.fn() };
+
+      forgetTaskViews({ git, center, files, db }, 'task-a');
+
+      expect(db.forgetTask).toHaveBeenCalledTimes(1);
+      expect(db.forgetTask).toHaveBeenCalledWith('task-a');
+    });
+
     it('works without a right panel target, so older callers keep their shape', () => {
       const center = createCenterTabsStore();
       const git = { forgetTask: () => undefined };

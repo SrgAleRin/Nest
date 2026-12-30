@@ -1,5 +1,5 @@
 import type { RowDataPacket } from 'mysql2/promise';
-import type { ConnectionPool, IResult } from 'mssql';
+import type { ConnectionPool } from 'mssql';
 import { describe, expect, it } from 'vitest';
 import {
   dropMssqlDatabase,
@@ -7,8 +7,8 @@ import {
   groupIndexes as groupMssqlIndexes,
   MSSQL_INDEXES_SQL,
   readColumn as readMssqlColumn,
-  readResult as readMssqlResult,
 } from './mssql.js';
+import { mssqlColumns, mssqlRowCells } from './mssqlCursor.js';
 import type { Row as MssqlRow } from './mssql.js';
 import {
   affectedRowsOf,
@@ -386,98 +386,44 @@ describe('mssql mapping', () => {
   });
 });
 
-/** A recordset shaped like mssql array-row mode, cast to the result type `readResult` takes. */
-function mssqlArrayResult(
-  columns: Array<{ name: string; type?: { name: string } }>,
-  rows: unknown[][],
-): IResult<MssqlRow> {
-  const recordset = Object.assign(rows, { columns });
-  return { recordset } as unknown as IResult<MssqlRow>;
-}
-
-describe('mssql readResult in arrayRowMode', () => {
+describe('mssql streaming helpers', () => {
   it('keeps duplicate column names in column order without merging', () => {
-    const result = readMssqlResult(
-      mssqlArrayResult(
-        [
-          { name: 'id', type: { name: 'int' } },
-          { name: 'id', type: { name: 'int' } },
-        ],
-        [
-          [1, 2],
-          [3, 4],
-        ],
-      ),
-      10,
-      5,
-    );
-    expect(result.columns?.map((column) => column.name)).toEqual(['id', 'id']);
-    expect(result.columns?.map((column) => column.dataType)).toEqual(['int', 'int']);
-    expect(result.rows).toEqual([
-      [1, 2],
-      [3, 4],
+    const columns = mssqlColumns([
+      { name: 'id', type: { name: 'int' } },
+      { name: 'id', type: { name: 'int' } },
     ]);
-    expect(result.rowCount).toBe(2);
+    expect(columns.map((column) => column.name)).toEqual(['id', 'id']);
+    expect(columns.map((column) => column.dataType)).toEqual(['int', 'int']);
+    expect(mssqlRowCells([1, 2])).toEqual([1, 2]);
+    expect(mssqlRowCells([3, 4])).toEqual([3, 4]);
   });
 
   it('keeps unnamed columns and their values', () => {
-    const result = readMssqlResult(
-      mssqlArrayResult(
-        [
-          { name: '', type: { name: 'int' } },
-          { name: '', type: { name: 'nvarchar' } },
-        ],
-        [[7, 'x']],
-      ),
-      10,
-      5,
-    );
-    expect(result.columns?.map((column) => column.name)).toEqual(['', '']);
-    expect(result.rows).toEqual([[7, 'x']]);
+    const columns = mssqlColumns([
+      { name: '', type: { name: 'int' } },
+      { name: '', type: { name: 'nvarchar' } },
+    ]);
+    expect(columns.map((column) => column.name)).toEqual(['', '']);
+    expect(columns.map((column) => column.dataType)).toEqual(['int', 'nvarchar']);
+    expect(mssqlRowCells([7, 'x'])).toEqual([7, 'x']);
   });
 
   it('keeps numeric column names in the exact order the server returned them', () => {
-    const result = readMssqlResult(
-      mssqlArrayResult(
-        [
-          { name: '2', type: { name: 'int' } },
-          { name: '1', type: { name: 'int' } },
-        ],
-        [[20, 10]],
-      ),
-      10,
-      5,
-    );
-    expect(result.columns?.map((column) => column.name)).toEqual(['2', '1']);
-    expect(result.rows).toEqual([[20, 10]]);
+    const columns = mssqlColumns([
+      { name: '2', type: { name: 'int' } },
+      { name: '1', type: { name: 'int' } },
+    ]);
+    expect(columns.map((column) => column.name)).toEqual(['2', '1']);
+    expect(mssqlRowCells([20, 10])).toEqual([20, 10]);
   });
 
-  it('slices to maxRows while reporting the total row count', () => {
-    const result = readMssqlResult(
-      mssqlArrayResult([{ name: 'id', type: { name: 'int' } }], [[1], [2], [3]]),
-      2,
-      5,
-    );
-    expect(result.rows).toEqual([[1], [2]]);
-    expect(result.rowCount).toBe(3);
-    expect(result.truncated).toBe(true);
-  });
-
-  it('still reads object rows when array mode is off', () => {
-    const result = readMssqlResult(
-      {
-        recordset: Object.assign([{ id: 1, name: 'a' }], {
-          columns: {
-            id: { name: 'id', type: { name: 'int' } },
-            name: { name: 'name', type: { name: 'nvarchar' } },
-          },
-        }),
-      } as unknown as IResult<MssqlRow>,
-      10,
-      5,
-    );
-    expect(result.columns?.map((column) => column.name)).toEqual(['id', 'name']);
-    expect(result.rows).toEqual([[1, 'a']]);
+  it('still reads object columns and object rows when array mode is off', () => {
+    const columns = mssqlColumns({
+      id: { name: 'id', type: { name: 'int' } },
+      name: { name: 'name', type: { name: 'nvarchar' } },
+    });
+    expect(columns.map((column) => column.name)).toEqual(['id', 'name']);
+    expect(mssqlRowCells({ id: 1, name: 'a' })).toEqual([1, 'a']);
   });
 });
 

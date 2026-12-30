@@ -1,4 +1,12 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type {
   CommentView,
   HarnessConversation,
@@ -27,6 +35,8 @@ import { CenterToolTabs, NewTabControl, SessionTabStrip } from './TerminalTabs';
 import { SearchIcon } from './Icons';
 import { useGitTaskMemory } from '../state/GitSnapshotProvider';
 import { conflictDrafts } from '../state/conflictDrafts';
+import { EMPTY_DB_TAB, dbTabs } from '../state/dbTabsStore';
+import type { DbTabState } from '../state/dbTabsStore';
 import { diffDrafts } from '../state/diffDrafts';
 import {
   formatQuickTerminalExcerpt,
@@ -181,12 +191,25 @@ export function CenterPane(props: CenterPaneProps) {
   const conflictPath = conflictTarget?.path ?? null;
   const conflictDirty = useConflictDraftDirty(taskId ?? '', conflictPath ?? '');
   /**
+   * The Database tab of the selected task: a query keeps running in the main
+   * process while the user looks elsewhere, so the tab itself says whether a
+   * query is running or finished in the background.
+   */
+  const readDbTab = (): DbTabState => (taskId === null ? EMPTY_DB_TAB : dbTabs.getTab(taskId));
+  const dbTab = useSyncExternalStore(dbTabs.subscribe, readDbTab, readDbTab);
+  const databaseActivity: 'running' | 'unread' | null = dbTab.running
+    ? 'running'
+    : dbTab.unread
+      ? 'unread'
+      : null;
+  /**
    * Closing a tab that holds unsaved text asks first, and the confirmation
    * owns the answer until it is given: `conflict` for the merged file, `diff`
-   * for the in-place editor's drafts of the whole task.
+   * for the in-place editor's drafts of the whole task, `database` for a query
+   * still running on the server.
    */
   const [discardDraft, setDiscardDraft] = useState<{
-    tab: 'conflict' | 'diff';
+    tab: 'conflict' | 'diff' | 'database';
     request: ConfirmRequest;
   } | null>(null);
   /**
@@ -380,6 +403,28 @@ export function CenterPane(props: CenterPaneProps) {
       });
       return;
     }
+    // Closing the Database tab tears down its server session: a running query is
+    // cancelled and the session closed, so a run in flight asks first.
+    if (tab === 'database') {
+      if (taskId !== null && dbTabs.getTab(taskId).running) {
+        setDiscardDraft({
+          tab: 'database',
+          request: {
+            title: 'Close Database and cancel the running query?',
+            body: [
+              'A query is still running in the Database tab.',
+              'Closing the tab cancels it and closes the server session.',
+            ],
+            acceptLabel: 'Close and cancel',
+            destructive: true,
+          },
+        });
+        return;
+      }
+      if (taskId !== null) dbTabs.closeTab(taskId);
+      onCloseTab('database');
+      return;
+    }
     onCloseTab(tab);
   };
 
@@ -390,6 +435,8 @@ export function CenterPane(props: CenterPaneProps) {
     if (pending === null) return;
     if (pending.tab === 'conflict') {
       if (taskId !== null && conflictPath !== null) conflictDrafts.forget(taskId, conflictPath);
+    } else if (pending.tab === 'database') {
+      if (taskId !== null) dbTabs.closeTab(taskId);
     } else if (taskId !== null) {
       diffDrafts.discardDirtyForTask(taskId);
     }
@@ -528,6 +575,7 @@ export function CenterPane(props: CenterPaneProps) {
             }}
             active={surface}
             conflictPath={conflictPath}
+            databaseActivity={databaseActivity}
             onSelect={props.onActivateSurface}
             onClose={closeTab}
           />
@@ -683,6 +731,7 @@ export function CenterPane(props: CenterPaneProps) {
                 key={taskId}
                 client={props.client}
                 tabId={taskId}
+                visible={surface === 'database'}
                 onDescribeChange={props.onDbDescribeChange}
               />
             </Suspense>

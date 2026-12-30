@@ -477,6 +477,8 @@ describe('DbQueryResultSchema', () => {
           affectedRows: null,
           durationMs: 4.2,
           truncated: false,
+          hasMore: false,
+          cursorId: null,
           error: null,
         },
         {
@@ -489,6 +491,8 @@ describe('DbQueryResultSchema', () => {
           affectedRows: null,
           durationMs: 0.3,
           truncated: false,
+          hasMore: false,
+          cursorId: null,
           error: {
             message: 'relation "missing_table" does not exist',
             code: '42P01',
@@ -516,5 +520,42 @@ describe('db.databases params', () => {
       connectionId: 'conn-1',
       refresh: true,
     });
+  });
+});
+
+describe('db.drafts.save params', () => {
+  const draft = { connectionId: 'conn-1', database: 'shop', sql: 'select 1' };
+
+  it('accepts a sql string at the length cap', () => {
+    const parsed = rpcMethods['db.drafts.save'].params.parse({
+      ...draft,
+      sql: 'a'.repeat(1_000_000),
+    });
+    expect(parsed.sql).toHaveLength(1_000_000);
+  });
+
+  it('rejects a sql string above the cap', () => {
+    expect(() =>
+      rpcMethods['db.drafts.save'].params.parse({ ...draft, sql: 'a'.repeat(1_000_001) }),
+    ).toThrow();
+  });
+});
+
+describe('db.cursor.fetch params', () => {
+  it('accepts cursorId alone with both optional fields absent', () => {
+    const parsed = rpcMethods['db.cursor.fetch'].params.parse({ cursorId: 'c1' });
+    expect(parsed).toEqual({ cursorId: 'c1' });
+  });
+
+  it('rejects maxRows outside the allowed range', () => {
+    const params = rpcMethods['db.cursor.fetch'].params;
+    expect(() => params.parse({ cursorId: 'c1', maxRows: 0 })).toThrow();
+    expect(() => params.parse({ cursorId: 'c1', maxRows: 2001 })).toThrow();
+  });
+
+  it('rejects a timeoutMs below the floor', () => {
+    expect(() =>
+      rpcMethods['db.cursor.fetch'].params.parse({ cursorId: 'c1', timeoutMs: 99 }),
+    ).toThrow();
   });
 });

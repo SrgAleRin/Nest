@@ -50,7 +50,7 @@ describe('DatabaseService', () => {
         name: string;
       }>
     ).map((row) => row.name);
-    expect(tables).toEqual(expect.arrayContaining(['db_connections', 'db_databases']));
+    expect(tables).toEqual(expect.arrayContaining(['db_connections', 'db_databases', 'db_drafts']));
 
     const applied = db.prepare('SELECT name FROM schema_migrations WHERE id = 29').get() as
       { name: string } | undefined;
@@ -323,6 +323,48 @@ describe('DatabaseService', () => {
     expect(service.list().map((row) => row.id)).toEqual([second.id]);
     expect(service.cachedDatabases(first.id)).toEqual([]);
     expect(countRows('db_databases')).toBe(1);
+  });
+
+  it('round-trips a draft ciphertext and replaces it on upsert', () => {
+    freezeAt('2026-01-01T10:00:00.000Z');
+    const saved = service.save(connectionInput());
+    expect(service.getDraft(saved.id, 'app')).toBeNull();
+
+    service.saveDraft(saved.id, 'app', 'cipher-1');
+    expect(service.getDraft(saved.id, 'app')).toBe('cipher-1');
+    expect(service.getDraft(saved.id, 'other')).toBeNull();
+    expect(service.getDraft('missing', 'app')).toBeNull();
+    expect(countRows('db_drafts')).toBe(1);
+
+    freezeAt('2026-01-01T10:05:00.000Z');
+    service.saveDraft(saved.id, 'app', 'cipher-2');
+    expect(service.getDraft(saved.id, 'app')).toBe('cipher-2');
+    expect(countRows('db_drafts')).toBe(1);
+    const row = db
+      .prepare('SELECT updated_at FROM db_drafts WHERE connection_id = ? AND database = ?')
+      .get(saved.id, 'app') as { updated_at: string };
+    expect(row.updated_at).toBe('2026-01-01T10:05:00.000Z');
+  });
+
+  it('rejects a draft for an unknown connection through the foreign key', () => {
+    expect(() => service.saveDraft('missing', 'app', 'cipher')).toThrow();
+    expect(countRows('db_drafts')).toBe(0);
+  });
+
+  it('removes a connection and cascades its drafts', () => {
+    const first = service.save(connectionInput({ name: 'first' }));
+    const second = service.save(connectionInput({ name: 'second' }));
+    service.saveDraft(first.id, 'app', 'cipher-a');
+    service.saveDraft(first.id, 'analytics', 'cipher-b');
+    service.saveDraft(second.id, 'app', 'cipher-c');
+    expect(countRows('db_drafts')).toBe(3);
+
+    service.remove(first.id);
+
+    expect(service.getDraft(first.id, 'app')).toBeNull();
+    expect(service.getDraft(first.id, 'analytics')).toBeNull();
+    expect(service.getDraft(second.id, 'app')).toBe('cipher-c');
+    expect(countRows('db_drafts')).toBe(1);
   });
 
   it('replaces the cached list inside one transaction', () => {

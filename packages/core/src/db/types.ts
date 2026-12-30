@@ -19,22 +19,41 @@ export interface SqlColumnMeta {
   kind?: DbCellKind;
 }
 
-export interface SqlRunResult {
-  columns: SqlColumnMeta[] | null;
-  rows: DbCell[][] | null;
-  rowCount: number | null;
-  affectedRows: number | null;
-  truncated: boolean;
-  durationMs: number;
-}
-
 export interface SqlRunOptions {
   maxRows: number;
   timeoutMs: number;
 }
 
+/** One page of rows read from a result set. */
+export interface SqlCursorPage {
+  rows: DbCell[][];
+  /** True while rows remain unread on the server. */
+  hasMore: boolean;
+  /** Total rows once the end of the result set is known, otherwise null. */
+  rowCount: number | null;
+  durationMs: number;
+}
+
+/** A server-side cursor left open after the first page of a result set. */
+export interface SqlCursor {
+  fetch(maxRows: number, timeoutMs: number): Promise<SqlCursorPage>;
+  close(): Promise<void>;
+}
+
+/** Result of running one statement: columns, first page and an optional open cursor. */
+export interface SqlStatementHandle {
+  /** Null for commands without a result set (INSERT/UPDATE/DDL). */
+  columns: SqlColumnMeta[] | null;
+  /** First page already fetched, or null when the statement has no result set. */
+  firstPage: SqlCursorPage | null;
+  affectedRows: number | null;
+  durationMs: number;
+  /** Present only when `firstPage?.hasMore === true`. */
+  cursor: SqlCursor | null;
+}
+
 export interface SqlSession {
-  run(sql: string, options: SqlRunOptions): Promise<SqlRunResult>;
+  runStatement(sql: string, options: SqlRunOptions): Promise<SqlStatementHandle>;
   cancel(): Promise<void>;
   close(): Promise<void>;
 }

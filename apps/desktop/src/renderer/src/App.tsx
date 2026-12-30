@@ -44,6 +44,7 @@ import {
   type HistoryDiffTarget,
 } from './state/centerTabs';
 import { conflictDrafts } from './state/conflictDrafts';
+import { dbTabs } from './state/dbTabsStore';
 import { diffCache } from './state/diffCache';
 import { diffDrafts } from './state/diffDrafts';
 import { filesViewActions } from './state/filesView';
@@ -837,9 +838,20 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     onRunPluginCommand: (extensionId, command) => void runPluginCommand(extensionId, command),
   });
 
+  // The Database tab's sessions live in the main process: the store reads them
+  // through this client even while the panel is unmounted.
+  useEffect(() => {
+    dbTabs.attach(client);
+    return () => dbTabs.attach(null);
+  }, [client]);
+
   useEffect(() => {
     return client.on((event) => {
       switch (event.type) {
+        case 'db:session':
+        case 'db:query:done':
+          dbTabs.handleEvent(event);
+          return;
         case 'session:data':
           eventSessionData(event);
           return;
@@ -948,6 +960,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
                 diffCache,
                 rightPanel: rightPanelActions,
                 conflicts: conflictDrafts,
+                db: dbTabs,
               },
               taskId,
             );

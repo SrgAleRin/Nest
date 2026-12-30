@@ -569,4 +569,17 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    id: 30,
+    name: 'db_drafts',
+    sql: `
+      CREATE TABLE db_drafts (
+        connection_id TEXT NOT NULL REFERENCES db_connections(id) ON DELETE CASCADE,
+        database      TEXT NOT NULL,
+        ciphertext    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL,
+        PRIMARY KEY (connection_id, database)
+      );
+    `,
+  },
 ];

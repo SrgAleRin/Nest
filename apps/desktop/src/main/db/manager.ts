@@ -12,23 +12,28 @@ import type {
   DbConnectionRecord,
   SqlAdmin,
   SqlConnectionConfig,
+  SqlCursor,
+  SqlCursorPage,
   SqlDriver,
   SqlRunOptions,
-  SqlRunResult,
   SqlSession,
+  SqlStatementHandle,
 } from '@nest/core';
 import { containsMutatingStatement } from '@nest/shared';
 import type {
   DbConnection,
+  DbCursorFetchResult,
   DbDatabase,
   DbDatabasesResult,
   DbKind,
   DbQueryResult,
+  DbSessionSummary,
   DbStatementError,
   DbStatementResult,
   DbTable,
   DbTableDescription,
   DbTablesResult,
+  NestEvent,
 } from '@nest/shared';
 import { MetadataCache } from './cache.js';
 import type { SecretBox } from './secrets.js';
@@ -43,6 +48,12 @@ export interface ConnectionManagerOptions {
   connectTimeoutMs?: number;
   cancelDrainTimeoutMs?: number;
   now?: () => number;
+  /** Called for session/query lifecycle events (background DB sessions, P6.3). */
+  onEvent?: (event: NestEvent) => void;
+  /** Idle timeout of an open cursor with no fetch, default 5 minutes. */
+  cursorIdleTimeoutMs?: number;
+  /** Idle timeout of an open session, default 30 minutes; `<= 0` disables it. */
+  sessionIdleTimeoutMs?: number;
 }
 
 export interface SaveConnectionInput {
@@ -80,11 +91,21 @@ interface DatabasesValue {
 interface SessionEntry {
   sessionId: string;
   key: string;
+  /** The plain tabId the caller passed to openSession. */
+  tabId: string;
   connectionId: string;
   database: string;
   session: SqlSession;
   /** Driver run still unwinding after a timed-out or cancelled statement. */
   pendingRun: Promise<void> | null;
+  createdAt: number;
+  lastActivityAt: number;
+  state: 'idle' | 'running';
+  currentQuery: { queryId: string; startedAt: number } | null;
+  lastResult: DbQueryResult | null;
+  hasUnreadResult: boolean;
+  activeCursorId: string | null;
+  idleTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface ActiveQuery {
@@ -96,8 +117,19 @@ interface ActiveQuery {
   abort: (() => void) | null;
 }
 
-type StatementOutcome =
-  | { kind: 'result'; result: SqlRunResult }
+/** An open server cursor kept alive between `db.cursor.fetch` calls. */
+interface CursorEntry {
+  cursorId: string;
+  sessionId: string;
+  cursor: SqlCursor;
+  /** Rows already delivered to the client including the first page. */
+  totalLoaded: number;
+  /** Idle timer handle. */
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+type DriverOutcome<T> =
+  | { kind: 'result'; value: T }
   | { kind: 'error'; error: unknown }
   | { kind: 'timeout' }
   | { kind: 'cancelled' };
@@ -106,7 +138,10 @@ const DEFAULT_METADATA_TIMEOUT_MS = 5000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 1000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_CANCEL_DRAIN_TIMEOUT_MS = 500;
+export const DEFAULT_CURSOR_IDLE_TIMEOUT_MS = 300_000;
+export const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 1_800_000;
 const DEFAULT_MAX_ROWS = 500;
+export const MAX_DRAFT_LENGTH = 1_000_000;
 const MIN_MAX_ROWS = 1;
 const MAX_MAX_ROWS = 2000;
 const DEFAULT_QUERY_TIMEOUT_MS = 30_000;
@@ -275,26 +310,29 @@ function statementErrorFrom(error: unknown, sql: string): DbStatementError {
 function okStatement(
   index: number,
   sql: string,
-  result: SqlRunResult,
+  handle: SqlStatementHandle,
   durationMs: number,
 ): DbStatementResult {
+  const hasMore = handle.cursor !== null || (handle.firstPage?.hasMore ?? false);
   return {
     index,
     sql,
     status: 'ok',
     columns:
-      result.columns === null
+      handle.columns === null
         ? null
-        : result.columns.map((column) => ({
+        : handle.columns.map((column) => ({
             name: column.name,
             dataType: column.dataType,
             ...(column.kind === undefined ? {} : { kind: column.kind }),
           })),
-    rows: result.rows,
-    rowCount: result.rowCount,
-    affectedRows: result.affectedRows,
+    rows: handle.firstPage?.rows ?? null,
+    rowCount: handle.firstPage?.rowCount ?? null,
+    affectedRows: handle.affectedRows,
     durationMs,
-    truncated: result.truncated,
+    truncated: hasMore,
+    hasMore,
+    cursorId: null,
     error: null,
   };
 }
@@ -315,8 +353,14 @@ function errorStatement(
     affectedRows: null,
     durationMs,
     truncated: false,
+    hasMore: false,
+    cursorId: null,
     error,
   };
+}
+
+function cursorNotFound(): NestError {
+  return new NestError('db_cursor_not_found', 'The result cursor is no longer open.');
 }
 
 function timeoutError(timeoutMs: number): DbStatementError {
@@ -358,6 +402,14 @@ export class ConnectionManager {
   private readonly connectTimeoutMs: number;
   private readonly cancelDrainTimeoutMs: number;
   private readonly now: () => number;
+  private readonly cursorIdleTimeoutMs: number;
+  private readonly sessionIdleTimeoutMs: number;
+  /** Kept for the background-session lifecycle events of P6.3. */
+  private readonly onEvent: ((event: NestEvent) => void) | null;
+  /** Open cursors by id: at most one per session. */
+  private readonly cursors = new Map<string, CursorEntry>();
+  /** Session id to the id of its open cursor, if any. */
+  private readonly cursorBySession = new Map<string, string>();
   private readonly drivers = new Map<string, SqlDriver>();
   private readonly sessions = new Map<string, SessionEntry>();
   private readonly sessionIds = new Map<string, string>();
@@ -380,6 +432,15 @@ export class ConnectionManager {
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.cancelDrainTimeoutMs = options.cancelDrainTimeoutMs ?? DEFAULT_CANCEL_DRAIN_TIMEOUT_MS;
     this.now = options.now ?? Date.now;
+    this.cursorIdleTimeoutMs = options.cursorIdleTimeoutMs ?? DEFAULT_CURSOR_IDLE_TIMEOUT_MS;
+    const idle = options.sessionIdleTimeoutMs;
+    this.sessionIdleTimeoutMs =
+      idle === undefined || !Number.isFinite(idle)
+        ? DEFAULT_SESSION_IDLE_TIMEOUT_MS
+        : idle <= 0
+          ? 0
+          : Math.max(1, Math.round(idle));
+    this.onEvent = options.onEvent ?? null;
   }
 
   listConnections(): DbConnection[] {
@@ -408,13 +469,19 @@ export class ConnectionManager {
       readOnly: input.readOnly,
     });
     if (existing !== null && driverConfigChanged(existing, record)) {
-      await this.closeSessionsMatching((entry) => entry.connectionId === record.id);
+      await this.closeSessionsMatching(
+        (entry) => entry.connectionId === record.id,
+        'config_changed',
+      );
       await this.closeDriver(record.id);
       this.store.replaceDatabases(record.id, [], new Date(this.now()).toISOString());
       this.invalidateConnectionCache(record.id);
     } else if (existing !== null && existing.readOnly !== record.readOnly) {
       // Existing sessions never got the server-side read-only statement, so they go.
-      await this.closeSessionsMatching((entry) => entry.connectionId === record.id);
+      await this.closeSessionsMatching(
+        (entry) => entry.connectionId === record.id,
+        'config_changed',
+      );
     }
     if (existing !== null && existing.defaultDatabase !== record.defaultDatabase) {
       this.updateCachedDefaultDatabase(record.id, record.defaultDatabase);
@@ -422,8 +489,40 @@ export class ConnectionManager {
     return toConnection(record);
   }
 
+  /** The stored SQL draft of one (connection, database), decrypted on demand. */
+  getDraft(input: { connectionId: string; database: string }): { sql: string | null } {
+    const ciphertext = this.store.getDraft(input.connectionId, input.database);
+    if (ciphertext === null) return { sql: null };
+    if (!this.secretBox.isAvailable()) {
+      throw new NestError(
+        'db_secret_unavailable',
+        'Reading encrypted SQL drafts needs OS encryption, which is unavailable on this machine.',
+      );
+    }
+    try {
+      return { sql: this.secretBox.decrypt(ciphertext) };
+    } catch (error) {
+      throw new NestError('db_secret_unavailable', messageOf(error));
+    }
+  }
+
+  /** Encrypts one SQL draft before it reaches SQLite; the plaintext is never stored or logged. */
+  async saveDraft(input: { connectionId: string; database: string; sql: string }): Promise<void> {
+    this.requireConnection(input.connectionId);
+    if (input.sql.length > MAX_DRAFT_LENGTH) {
+      throw new NestError('db_invalid_draft', 'The SQL draft is too large to store.');
+    }
+    if (!this.secretBox.isAvailable()) {
+      throw new NestError(
+        'db_secret_unavailable',
+        'Saving an encrypted SQL draft needs OS encryption, which is unavailable on this machine.',
+      );
+    }
+    this.store.saveDraft(input.connectionId, input.database, this.secretBox.encrypt(input.sql));
+  }
+
   async removeConnection(id: string): Promise<void> {
-    await this.closeSessionsMatching((entry) => entry.connectionId === id);
+    await this.closeSessionsMatching((entry) => entry.connectionId === id, 'connection_removed');
     await this.closeDriver(id);
     this.store.remove(id);
     this.invalidateConnectionCache(id);
@@ -546,6 +645,7 @@ export class ConnectionManager {
     try {
       await this.closeSessionsMatching(
         (entry) => entry.connectionId === connectionId && entry.database === trimmed,
+        'drop_database',
       );
       await this.withAdmin(record, (admin) => admin.dropDatabase(trimmed));
     } catch (error) {
@@ -657,7 +757,13 @@ export class ConnectionManager {
     }
     const pending = this.openingSessions.get(key);
     if (pending !== undefined) return { sessionId: await pending };
-    const opening = this.openNewSession(record, input.connectionId, input.database, key);
+    const opening = this.openNewSession(
+      record,
+      input.tabId,
+      input.connectionId,
+      input.database,
+      key,
+    );
     this.openingSessions.set(key, opening);
     const settle = (): void => {
       if (this.openingSessions.get(key) === opening) this.openingSessions.delete(key);
@@ -668,6 +774,7 @@ export class ConnectionManager {
 
   private async openNewSession(
     record: DbConnectionRecord,
+    tabId: string,
     connectionId: string,
     database: string,
     key: string,
@@ -710,7 +817,9 @@ export class ConnectionManager {
       if (statement !== null) {
         try {
           await this.runMetadata(
-            () => session.run(statement, { maxRows: 1, timeoutMs: this.metadataTimeoutMs }),
+            () =>
+              session.runStatement(statement, { maxRows: 1, timeoutMs: this.metadataTimeoutMs }),
+
             () => cancelQuietly(session),
             this.metadataTimeoutMs,
           );
@@ -724,25 +833,63 @@ export class ConnectionManager {
       }
     }
     const sessionId = randomUUID();
-    this.sessions.set(sessionId, {
+    const openedAt = this.now();
+    const entry: SessionEntry = {
       sessionId,
       key,
+      tabId,
       connectionId,
       database,
       session,
       pendingRun: null,
-    });
+      createdAt: openedAt,
+      lastActivityAt: openedAt,
+      state: 'idle',
+      currentQuery: null,
+      lastResult: null,
+      hasUnreadResult: false,
+      activeCursorId: null,
+      idleTimer: null,
+    };
+    this.sessions.set(sessionId, entry);
     this.sessionIds.set(key, sessionId);
+    this.touchSession(entry);
+    this.emitSession(entry, 'idle', null);
     return sessionId;
   }
 
   async closeSession(sessionId: string): Promise<void> {
     const entry = this.sessions.get(sessionId);
     if (entry === undefined) return;
-    this.sessions.delete(sessionId);
-    if (this.sessionIds.get(entry.key) === sessionId) this.sessionIds.delete(entry.key);
-    this.abortQueriesForSession(entry.session);
-    await closeQuietly(() => entry.session.close());
+    await this.closeSessionEntry(entry, 'user');
+  }
+
+  listSessions(input: { tabId?: string } = {}): DbSessionSummary[] {
+    return [...this.sessions.values()]
+      .filter((entry) => input.tabId === undefined || entry.tabId === input.tabId)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((entry) => ({
+        sessionId: entry.sessionId,
+        tabId: entry.tabId,
+        connectionId: entry.connectionId,
+        database: entry.database,
+        state: entry.state,
+        activeQueryId: entry.currentQuery?.queryId ?? null,
+        activeQueryStartedAt:
+          entry.currentQuery === null ? null : new Date(entry.currentQuery.startedAt).toISOString(),
+        startedAt: new Date(entry.createdAt).toISOString(),
+        lastActivityAt: new Date(entry.lastActivityAt).toISOString(),
+        hasUnreadResult: entry.hasUnreadResult,
+        hasOpenCursor: entry.activeCursorId !== null,
+      }));
+  }
+
+  lastResult(sessionId: string): DbQueryResult | null {
+    const entry = this.sessions.get(sessionId);
+    if (entry === undefined) return null;
+    entry.hasUnreadResult = false;
+    this.touchSession(entry);
+    return entry.lastResult;
   }
 
   async query(input: {
@@ -795,37 +942,53 @@ export class ConnectionManager {
       throw new NestError('db_session_not_found', 'The database session is not open.');
     }
     active.session = entry.session;
-    const record = this.requireConnection(entry.connectionId);
-    const ranges = splitStatements(input.sql, record.kind);
-    if (ranges.length === 0) {
-      throw new NestError('db_query_failed', 'The editor has no SQL to run.');
-    }
-    if (record.readOnly && containsMutatingStatement(input.sql, record.kind)) {
-      throw new NestError('db_read_only', 'This connection is read-only.');
-    }
-    const maxRows = clampInteger(input.maxRows, DEFAULT_MAX_ROWS, MIN_MAX_ROWS, MAX_MAX_ROWS);
-    const timeoutMs = clampInteger(
-      input.timeoutMs,
-      DEFAULT_QUERY_TIMEOUT_MS,
-      MIN_QUERY_TIMEOUT_MS,
-      MAX_QUERY_TIMEOUT_MS,
-    );
-    if (!active.cancelled && entry.pendingRun !== null) {
-      const drained = await this.drainPendingRun(entry);
-      if (!drained) {
-        await this.closeSession(entry.sessionId);
-        throw new NestError(
-          'db_session_not_found',
-          'The previous query is still unwinding; reopening the session.',
-        );
-      }
-      if (this.sessions.get(entry.sessionId) !== entry) {
-        throw new NestError('db_session_not_found', 'The database session is not open.');
-      }
-    }
-    const startedAt = this.now();
+    const requestStartedAt = this.now();
+    let startedAt: number | null = null;
+    let record: DbConnectionRecord | null = null;
     const results: DbStatementResult[] = [];
     try {
+      record = this.requireConnection(entry.connectionId);
+      const ranges = splitStatements(input.sql, record.kind);
+      if (ranges.length === 0) {
+        throw new NestError('db_query_failed', 'The editor has no SQL to run.');
+      }
+      if (record.readOnly && containsMutatingStatement(input.sql, record.kind)) {
+        throw new NestError('db_read_only', 'This connection is read-only.');
+      }
+      const maxRows = clampInteger(input.maxRows, DEFAULT_MAX_ROWS, MIN_MAX_ROWS, MAX_MAX_ROWS);
+      const timeoutMs = clampInteger(
+        input.timeoutMs,
+        DEFAULT_QUERY_TIMEOUT_MS,
+        MIN_QUERY_TIMEOUT_MS,
+        MAX_QUERY_TIMEOUT_MS,
+      );
+      if (!active.cancelled && entry.pendingRun !== null) {
+        const drained = await this.drainPendingRun(entry);
+        if (!drained) {
+          await this.closeSessionEntry(entry, 'session_wedged');
+          throw new NestError(
+            'db_session_not_found',
+            'The previous query is still unwinding; reopening the session.',
+          );
+        }
+        if (this.sessions.get(entry.sessionId) !== entry) {
+          throw new NestError('db_session_not_found', 'The database session is not open.');
+        }
+      }
+      // The session serves one result set at a time: a new query closes the cursor left open by
+      // the previous one before it touches the connection. Skipped without a cursor, so the
+      // first statement still starts in the same tick as the query call.
+      if (this.cursorBySession.has(entry.sessionId)) {
+        await this.closeSessionCursor(entry.sessionId);
+      }
+      const queryStartedAt = this.now();
+      startedAt = queryStartedAt;
+      entry.state = 'running';
+      entry.currentQuery = { queryId: input.queryId, startedAt: queryStartedAt };
+      entry.hasUnreadResult = false;
+      this.touchSession(entry);
+      this.emitSession(entry, 'running', input.queryId);
+      const lastIndex = ranges.length - 1;
       for (const [index, range] of ranges.entries()) {
         if (active.cancelled) {
           results.push(errorStatement(index, range.text, 0, cancelledError()));
@@ -838,7 +1001,23 @@ export class ConnectionManager {
         });
         const durationMs = Math.max(0, this.now() - statementStart);
         if (outcome.kind === 'result') {
-          results.push(okStatement(index, range.text, outcome.result, durationMs));
+          const statement = okStatement(index, range.text, outcome.value, durationMs);
+          const cursor = outcome.value.cursor;
+          if (cursor !== null) {
+            if (index === lastIndex && this.sessions.get(entry.sessionId) === entry) {
+              statement.cursorId = await this.registerCursor(
+                entry.sessionId,
+                cursor,
+                outcome.value.firstPage?.rows.length ?? 0,
+              );
+            } else {
+              // Earlier statements of a batch never keep their cursor, and a session that went
+              // away while the statement ran cannot hold one either.
+              statement.rowCount = null;
+              await this.closeCursorBounded(cursor);
+            }
+          }
+          results.push(statement);
           continue;
         }
         if (outcome.kind === 'timeout') {
@@ -859,14 +1038,59 @@ export class ConnectionManager {
         );
         break;
       }
-      return {
+      const result: DbQueryResult = {
         queryId: input.queryId,
         results,
-        totalMs: Math.max(0, this.now() - startedAt),
+        totalMs: Math.max(0, this.now() - queryStartedAt),
       };
+      const stillOpen = this.sessions.get(entry.sessionId) === entry;
+      if (stillOpen) {
+        entry.lastResult = result;
+        entry.hasUnreadResult = true;
+        entry.state = 'idle';
+        entry.currentQuery = null;
+        this.touchSession(entry);
+      }
+      const status = results.some((statement) => statement.status === 'error') ? 'error' : 'ok';
+      this.emit({
+        type: 'db:query:done',
+        sessionId: entry.sessionId,
+        tabId: entry.tabId,
+        queryId: input.queryId,
+        status,
+        totalMs: result.totalMs,
+      });
+      if (stillOpen && this.sessions.get(entry.sessionId) === entry) {
+        this.emitSession(entry, 'idle', null);
+      }
+      return result;
+    } catch (error) {
+      const stillOpen = this.sessions.get(entry.sessionId) === entry;
+      if (stillOpen) {
+        entry.state = 'idle';
+        entry.currentQuery = null;
+        this.touchSession(entry);
+      }
+      this.emit({
+        type: 'db:query:done',
+        sessionId: entry.sessionId,
+        tabId: entry.tabId,
+        queryId: input.queryId,
+        status: 'error',
+        totalMs: Math.max(0, this.now() - (startedAt ?? requestStartedAt)),
+      });
+      if (stillOpen) this.emitSession(entry, 'idle', null);
+      throw error;
     } finally {
       if (this.queries.get(input.queryId) === active) this.queries.delete(input.queryId);
-      logQuerySummary(record, entry.database, Math.max(0, this.now() - startedAt), results);
+      if (record !== null) {
+        logQuerySummary(
+          record,
+          entry.database,
+          Math.max(0, this.now() - (startedAt ?? requestStartedAt)),
+          results,
+        );
+      }
     }
   }
 
@@ -887,6 +1111,82 @@ export class ConnectionManager {
     }
   }
 
+  /**
+   * Reads the next page of an open cursor. The fetch runs on the session's own
+   * queue, so it never overlaps a `db.query` on the same session, and `cancel`
+   * reaches it through the `queries` map like any other query.
+   */
+  async fetchCursor(input: {
+    cursorId: string;
+    maxRows?: number;
+    timeoutMs?: number;
+    queryId?: string;
+  }): Promise<DbCursorFetchResult> {
+    const cursor = this.cursors.get(input.cursorId);
+    if (cursor === undefined) throw cursorNotFound();
+    const sessionId = cursor.sessionId;
+    const sessionEntry = this.sessions.get(sessionId);
+    if (sessionEntry === undefined) {
+      this.forgetCursor(input.cursorId);
+      throw cursorNotFound();
+    }
+    const queryId = input.queryId ?? randomUUID();
+    const active: ActiveQuery = {
+      queryId,
+      session: sessionEntry.session,
+      cancelled: false,
+      abort: null,
+    };
+    // Registered before the fetch waits its turn, so `cancel` reaches a queued fetch too.
+    this.queries.set(queryId, active);
+    const previous = this.queryTails.get(sessionId);
+    const run =
+      previous === undefined
+        ? this.runFetch(input, active)
+        : previous.then(() => this.runFetch(input, active));
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.queryTails.set(sessionId, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.queries.get(queryId) === active) this.queries.delete(queryId);
+      if (this.queryTails.get(sessionId) === tail) this.queryTails.delete(sessionId);
+    }
+  }
+
+  /** Closes an open cursor; a cursor that is already gone is not an error. */
+  async closeCursor(cursorId: string): Promise<void> {
+    const cursor = this.cursors.get(cursorId);
+    if (cursor === undefined) return;
+    const sessionId = cursor.sessionId;
+    const entry = this.sessions.get(sessionId);
+    if (entry === undefined) {
+      this.forgetCursor(cursorId);
+      await this.closeCursorBounded(cursor.cursor);
+      return;
+    }
+    const task = async (): Promise<void> => {
+      const removed = this.forgetCursor(cursorId);
+      if (removed === null) return;
+      await this.closeCursorBounded(removed.cursor);
+    };
+    const previous = this.queryTails.get(sessionId);
+    const run = previous === undefined ? task() : previous.then(task);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.queryTails.set(sessionId, tail);
+    try {
+      await run;
+    } finally {
+      if (this.queryTails.get(sessionId) === tail) this.queryTails.delete(sessionId);
+    }
+  }
+
   async closeAll(): Promise<void> {
     this.shutdownEpoch += 1;
     for (const active of [...this.queries.values()]) {
@@ -895,16 +1195,20 @@ export class ConnectionManager {
       if (active.session !== null) cancelQuietly(active.session);
     }
     const sessions = [...this.sessions.values()];
-    this.sessions.clear();
-    this.sessionIds.clear();
+    const sessionClosings = sessions.map((entry) => this.closeSessionEntry(entry, 'shutdown'));
+    const cursors = [...this.cursors.keys()].map((cursorId) => this.forgetCursor(cursorId));
     const drivers = [...this.drivers.values()];
+    this.sessionIds.clear();
     this.drivers.clear();
     this.queries.clear();
     this.queryTails.clear();
 
     // One timer bounds the whole shutdown: a stuck socket must not hang quit.
     const closing = Promise.all([
-      ...sessions.map((entry) => closeQuietly(() => entry.session.close())),
+      ...sessionClosings,
+      ...cursors.map((entry) =>
+        entry === null ? Promise.resolve() : closeQuietly(() => entry.cursor.close()),
+      ),
       ...drivers.map((driver) => closeQuietly(() => driver.close())),
     ]);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1005,14 +1309,85 @@ export class ConnectionManager {
     this.cache.invalidatePrefix(`describe:${connectionId}:`);
   }
 
-  private async closeSessionsMatching(match: (entry: SessionEntry) => boolean): Promise<void> {
+  private emit(event: NestEvent): void {
+    this.onEvent?.(event);
+  }
+
+  private emitSession(
+    entry: { sessionId: string; tabId: string; connectionId: string; database: string },
+    state: 'idle' | 'running' | 'closed',
+    queryId: string | null,
+    reason?: string,
+  ): void {
+    this.emit({
+      type: 'db:session',
+      sessionId: entry.sessionId,
+      tabId: entry.tabId,
+      connectionId: entry.connectionId,
+      database: entry.database,
+      state,
+      queryId,
+      ...(reason === undefined ? {} : { reason }),
+    });
+  }
+
+  private touchSession(entry: SessionEntry): void {
+    entry.lastActivityAt = this.now();
+    this.scheduleSessionIdle(entry.sessionId);
+  }
+
+  private scheduleSessionIdle(sessionId: string): void {
+    const entry = this.sessions.get(sessionId);
+    if (entry === undefined) return;
+    if (entry.idleTimer !== null) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    if (this.sessionIdleTimeoutMs <= 0) return;
+    const timer = setTimeout(() => this.onSessionIdle(sessionId), this.sessionIdleTimeoutMs);
+    timer.unref?.();
+    entry.idleTimer = timer;
+  }
+
+  private onSessionIdle(sessionId: string): void {
+    const entry = this.sessions.get(sessionId);
+    if (entry === undefined) return;
+    entry.idleTimer = null;
+    if (
+      entry.state === 'running' ||
+      entry.currentQuery !== null ||
+      entry.activeCursorId !== null ||
+      entry.pendingRun !== null
+    ) {
+      this.scheduleSessionIdle(sessionId);
+      return;
+    }
+    void this.closeSessionEntry(entry, 'idle').catch(() => undefined);
+  }
+
+  private async closeSessionEntry(entry: SessionEntry, reason: string): Promise<void> {
+    const sessionId = entry.sessionId;
+    if (this.sessions.get(sessionId) !== entry) return;
+    this.sessions.delete(sessionId);
+    if (this.sessionIds.get(entry.key) === sessionId) this.sessionIds.delete(entry.key);
+    if (entry.idleTimer !== null) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    this.abortQueriesForSession(entry.session);
+    this.emitSession(entry, 'closed', null, reason);
+    await closeQuietly(() => this.closeSessionCursor(sessionId));
+    await closeQuietly(() => entry.session.close());
+  }
+
+  private async closeSessionsMatching(
+    match: (entry: SessionEntry) => boolean,
+    reason: string,
+  ): Promise<void> {
     const closing: Promise<void>[] = [];
-    for (const [sessionId, entry] of [...this.sessions.entries()]) {
+    for (const entry of [...this.sessions.values()]) {
       if (!match(entry)) continue;
-      this.sessions.delete(sessionId);
-      if (this.sessionIds.get(entry.key) === sessionId) this.sessionIds.delete(entry.key);
-      this.abortQueriesForSession(entry.session);
-      closing.push(closeQuietly(() => entry.session.close()));
+      closing.push(this.closeSessionEntry(entry, reason));
     }
     await Promise.all(closing);
   }
@@ -1144,38 +1519,69 @@ export class ConnectionManager {
     entry: SessionEntry,
     sql: string,
     options: SqlRunOptions,
-  ): Promise<StatementOutcome> {
-    return new Promise<StatementOutcome>((resolve) => {
+  ): Promise<DriverOutcome<SqlStatementHandle>> {
+    return this.runDriverTask(
+      active,
+      entry,
+      options.timeoutMs,
+      () =>
+        entry.session.runStatement(sql, {
+          maxRows: options.maxRows,
+          timeoutMs: options.timeoutMs + DRIVER_TIMEOUT_GRACE_MS,
+        }),
+      // The statement arrived after the manager gave up on it: its cursor is nobody's yet.
+      (handle) => (handle.cursor === null ? undefined : this.closeCursorBounded(handle.cursor)),
+    );
+  }
+
+  /**
+   * Runs one driver step under the manager's own timeout and cancel switch. A
+   * step the manager gave up on but the driver is still unwinding stays on
+   * `entry.pendingRun`, so the next operation waits for it before touching the
+   * connection again.
+   */
+  private runDriverTask<T>(
+    active: ActiveQuery,
+    entry: SessionEntry,
+    timeoutMs: number,
+    task: () => Promise<T>,
+    discard?: (value: T) => void | Promise<void>,
+  ): Promise<DriverOutcome<T>> {
+    return new Promise<DriverOutcome<T>>((resolve) => {
       let settled = false;
+      /** Settled as timed out or cancelled, so a late driver value has no owner. */
+      let abandoned = false;
       let driverDone = false;
       let driverPromise: Promise<void> | null = null;
-      const settle = (outcome: StatementOutcome): void => {
+      const settle = (outcome: DriverOutcome<T>): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         active.abort = null;
-        if (
-          (outcome.kind === 'timeout' || outcome.kind === 'cancelled') &&
-          !driverDone &&
-          driverPromise !== null
-        ) {
-          entry.pendingRun = driverPromise;
+        if (outcome.kind === 'timeout' || outcome.kind === 'cancelled') {
+          abandoned = true;
+          if (!driverDone && driverPromise !== null) {
+            entry.pendingRun = driverPromise;
+          }
         }
         resolve(outcome);
       };
       const timer = setTimeout(() => {
         cancelQuietly(entry.session);
         settle({ kind: 'timeout' });
-      }, options.timeoutMs);
+      }, timeoutMs);
       active.abort = () => settle({ kind: 'cancelled' });
-      const runPromise = Promise.resolve().then(() =>
-        entry.session.run(sql, {
-          ...options,
-          timeoutMs: options.timeoutMs + DRIVER_TIMEOUT_GRACE_MS,
-        }),
-      );
+      const runPromise = Promise.resolve().then(task);
       driverPromise = runPromise.then(
-        () => {
+        async (value) => {
+          // The next operation waits for the discarded value to be released too.
+          if (abandoned) {
+            try {
+              await discard?.(value);
+            } catch {
+              // A handle that fails to release must not wedge the session queue.
+            }
+          }
           driverDone = true;
           if (entry.pendingRun === driverPromise) entry.pendingRun = null;
         },
@@ -1185,9 +1591,168 @@ export class ConnectionManager {
         },
       );
       runPromise.then(
-        (result) => settle({ kind: 'result', result }),
+        (value) => settle({ kind: 'result', value }),
         (error: unknown) => settle({ kind: 'error', error }),
       );
     });
+  }
+
+  private async runFetch(
+    input: { cursorId: string; maxRows?: number; timeoutMs?: number },
+    active: ActiveQuery,
+  ): Promise<DbCursorFetchResult> {
+    // The cursor can be closed while this fetch waits its turn on the session queue.
+    const cursor = this.cursors.get(input.cursorId);
+    if (cursor === undefined) throw cursorNotFound();
+    const entry = this.sessions.get(cursor.sessionId);
+    if (entry === undefined) {
+      this.forgetCursor(input.cursorId);
+      throw cursorNotFound();
+    }
+    active.session = entry.session;
+    const maxRows = clampInteger(input.maxRows, DEFAULT_MAX_ROWS, MIN_MAX_ROWS, MAX_MAX_ROWS);
+    const timeoutMs = clampInteger(
+      input.timeoutMs,
+      DEFAULT_QUERY_TIMEOUT_MS,
+      MIN_QUERY_TIMEOUT_MS,
+      MAX_QUERY_TIMEOUT_MS,
+    );
+    if (!active.cancelled && entry.pendingRun !== null) {
+      const drained = await this.drainPendingRun(entry);
+      if (!drained) {
+        await this.closeSessionEntry(entry, 'session_wedged');
+        throw cursorNotFound();
+      }
+      if (this.sessions.get(entry.sessionId) !== entry) {
+        this.forgetCursor(input.cursorId);
+        throw cursorNotFound();
+      }
+    }
+    if (active.cancelled) {
+      await this.dropCursor(input.cursorId);
+      throw new NestError('db_query_cancelled', 'Query cancelled.');
+    }
+    const startedAt = this.now();
+    const outcome = await this.runDriverTask(active, entry, timeoutMs, () =>
+      cursor.cursor.fetch(maxRows, timeoutMs + DRIVER_TIMEOUT_GRACE_MS),
+    );
+    const durationMs = Math.max(0, this.now() - startedAt);
+    if (outcome.kind === 'result') {
+      const page: SqlCursorPage = outcome.value;
+      if (this.cursors.get(input.cursorId) !== cursor) {
+        // The cursor was closed while the page was on its way: the result belongs to nobody.
+        // Whoever removed the entry already owns that close, so it is not closed a second time.
+        throw cursorNotFound();
+      }
+      cursor.totalLoaded += page.rows.length;
+      if (this.sessions.get(cursor.sessionId) === entry) this.touchSession(entry);
+      if (page.hasMore) {
+        this.resetCursorTimer(cursor);
+      } else {
+        // The result set is exhausted: the driver has already released it.
+        this.forgetCursor(input.cursorId);
+        await this.closeCursorBounded(cursor.cursor);
+      }
+      return {
+        cursorId: input.cursorId,
+        rows: page.rows,
+        hasMore: page.hasMore,
+        totalLoaded: cursor.totalLoaded,
+        durationMs,
+      };
+    }
+    // A timed-out, cancelled or failed fetch leaves the cursor unusable.
+    await this.dropCursor(input.cursorId);
+    if (outcome.kind === 'timeout') {
+      throw new NestError('db_query_timeout', `Query timed out after ${timeoutMs} ms.`);
+    }
+    if (outcome.kind === 'cancelled') {
+      throw new NestError('db_query_cancelled', 'Query cancelled.');
+    }
+    throw new NestError('db_query_failed', messageOf(outcome.error));
+  }
+
+  /**
+   * Registers an open cursor as the session's only one, closing any earlier cursor first.
+   * Returns null when the session went away before the cursor could be registered: the
+   * cursor is closed instead of being kept for a session that no longer exists.
+   */
+  private async registerCursor(
+    sessionId: string,
+    cursor: SqlCursor,
+    totalLoaded: number,
+  ): Promise<string | null> {
+    const entry = this.sessions.get(sessionId);
+    await this.closeSessionCursor(sessionId);
+    if (entry === undefined || this.sessions.get(sessionId) !== entry) {
+      await this.closeCursorBounded(cursor);
+      return null;
+    }
+    const cursorId = randomUUID();
+    const cursorEntry: CursorEntry = { cursorId, sessionId, cursor, totalLoaded, timer: null };
+    this.cursors.set(cursorId, cursorEntry);
+    this.cursorBySession.set(sessionId, cursorId);
+    entry.activeCursorId = cursorId;
+    this.touchSession(entry);
+    this.resetCursorTimer(cursorEntry);
+    return cursorId;
+  }
+
+  /**
+   * Removes the session's cursor from the registry before closing it, so a
+   * concurrent caller sees it gone and never closes the same cursor twice.
+   */
+  private async closeSessionCursor(sessionId: string): Promise<void> {
+    const cursorId = this.cursorBySession.get(sessionId);
+    if (cursorId === undefined) return;
+    const entry = this.forgetCursor(cursorId);
+    if (entry === null) return;
+    await this.closeCursorBounded(entry.cursor);
+  }
+
+  private async dropCursor(cursorId: string): Promise<void> {
+    const entry = this.forgetCursor(cursorId);
+    if (entry === null) return;
+    await this.closeCursorBounded(entry.cursor);
+  }
+
+  private forgetCursor(cursorId: string): CursorEntry | null {
+    const entry = this.cursors.get(cursorId);
+    if (entry === undefined) return null;
+    this.cursors.delete(cursorId);
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    entry.timer = null;
+    if (this.cursorBySession.get(entry.sessionId) === cursorId) {
+      this.cursorBySession.delete(entry.sessionId);
+    }
+    const sessionEntry = this.sessions.get(entry.sessionId);
+    if (sessionEntry !== undefined) {
+      sessionEntry.activeCursorId = this.cursorBySession.get(entry.sessionId) ?? null;
+      this.touchSession(sessionEntry);
+    }
+    return entry;
+  }
+
+  private resetCursorTimer(entry: CursorEntry): void {
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    const timer = setTimeout(() => {
+      if (this.cursors.get(entry.cursorId) !== entry) return;
+      void this.closeCursor(entry.cursorId).catch(() => undefined);
+    }, this.cursorIdleTimeoutMs);
+    timer.unref?.();
+    entry.timer = timer;
+  }
+
+  /** Closes a driver cursor, bounded by `closeTimeoutMs` and ignoring its errors. */
+  private async closeCursorBounded(cursor: SqlCursor): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.closeTimeoutMs);
+    });
+    try {
+      await Promise.race([closeQuietly(() => cursor.close()), timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 }

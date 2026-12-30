@@ -1,4 +1,4 @@
-import type { Client, Pool, PoolConfig, QueryArrayConfig, QueryArrayResult } from 'pg';
+import type { Client, Pool, PoolConfig, QueryArrayConfig } from 'pg';
 import {
   DbDriverError,
   errorFieldNumber,
@@ -7,7 +7,8 @@ import {
   errorMessage,
 } from './errors.js';
 import { quoteIdentifier } from './identifier.js';
-import { sliceRows } from './rows.js';
+import { openPgPortal, pgTypeName } from './pgCursor.js';
+import type { PgPortalCursor, PgTypeParsers } from './pgCursor.js';
 import { kindFromType, toDbCell } from './values.js';
 import type { DbCell } from './values.js';
 import type {
@@ -18,10 +19,14 @@ import type {
   DbTableInfo,
   SqlAdmin,
   SqlConnectionConfig,
+  SqlCursor,
+  SqlCursorPage,
   SqlDriver,
-  SqlRunResult,
   SqlSession,
+  SqlStatementHandle,
 } from './types.js';
+
+export { pgTypeName } from './pgCursor.js';
 
 const MAINTENANCE_DATABASE = 'postgres';
 const FALLBACK_DATABASE = 'template1';
@@ -114,29 +119,6 @@ export const FOREIGN_KEYS_SQL = `SELECT tc.constraint_name,
    AND tc.table_name = $2
  ORDER BY tc.constraint_name, kcu.ordinal_position`;
 
-const PG_TYPE_NAMES: Record<number, string> = {
-  16: 'bool',
-  17: 'bytea',
-  18: 'char',
-  19: 'name',
-  20: 'int8',
-  21: 'int2',
-  23: 'int4',
-  25: 'text',
-  114: 'json',
-  700: 'float4',
-  701: 'float8',
-  1042: 'bpchar',
-  1043: 'varchar',
-  1082: 'date',
-  1083: 'time',
-  1114: 'timestamp',
-  1184: 'timestamptz',
-  1700: 'numeric',
-  2950: 'uuid',
-  3802: 'jsonb',
-};
-
 type PgModule = typeof import('pg');
 type PgModuleWithDefault = PgModule & { default?: PgModule };
 
@@ -187,11 +169,6 @@ export type PgForeignKeyRow = {
   references_table: string;
   references_column: string;
 };
-
-/** The name of a PostgreSQL type OID, or `oid:<id>` when the static table does not know it. */
-export function pgTypeName(type: number): string {
-  return PG_TYPE_NAMES[type] ?? `oid:${type}`;
-}
 
 export function mapPgError(error: unknown): DbDriverError {
   if (error instanceof DbDriverError) return error;
@@ -345,29 +322,111 @@ async function runAdminStatement(pool: Pool, sql: string): Promise<void> {
   }
 }
 
-function readResult(result: QueryArrayResult, maxRows: number, durationMs: number): SqlRunResult {
-  const columns = result.fields.map((field) => {
-    const dataType = pgTypeName(field.dataTypeID);
-    return { name: field.name, dataType, kind: kindFromType(dataType) };
-  });
-  const cells: DbCell[][] = result.rows.map((row) => row.map((cell) => toDbCell(cell)));
-  const limited = sliceRows(cells, maxRows);
-  return {
-    columns,
-    rows: limited.rows,
-    rowCount: result.rowCount ?? cells.length,
-    affectedRows: null,
-    truncated: limited.truncated,
-    durationMs,
-  };
-}
-
 /** Per-statement query config: array rows plus the driver-side safety timeout. */
 export function statementQueryConfig(
   sql: string,
   timeoutMs: number,
 ): QueryArrayConfig & { query_timeout: number } {
   return { text: sql, rowMode: 'array', query_timeout: Math.max(1, Math.round(timeoutMs)) };
+}
+
+/** Statements that run prepared, so a portal can page their rows on the server. */
+const PORTAL_KEYWORDS = new Set([
+  'SELECT',
+  'WITH',
+  'VALUES',
+  'TABLE',
+  'SHOW',
+  'EXPLAIN',
+  'INSERT',
+  'UPDATE',
+  'DELETE',
+  'MERGE',
+  'CALL',
+  'FETCH',
+  'MOVE',
+  'EXECUTE',
+  'DESCRIBE',
+]);
+
+function isSpace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v';
+}
+
+/** The first word after whitespace, comments and opening parentheses, upper-cased. */
+function leadingKeyword(sql: string): string | null {
+  const length = sql.length;
+  let i = 0;
+  while (i < length) {
+    const ch = sql.charAt(i);
+    if (isSpace(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '-' && sql.charAt(i + 1) === '-') {
+      const newline = sql.indexOf('\n', i + 2);
+      if (newline === -1) return null;
+      i = newline + 1;
+      continue;
+    }
+    if (ch === '/' && sql.charAt(i + 1) === '*') {
+      // PostgreSQL block comments nest: `/*` opens, `*/` closes, only depth 0 ends it.
+      let depth = 1;
+      let j = i + 2;
+      while (j < length && depth > 0) {
+        const current = sql.charAt(j);
+        const next = sql.charAt(j + 1);
+        if (current === '/' && next === '*') {
+          depth += 1;
+          j += 2;
+          continue;
+        }
+        if (current === '*' && next === '/') {
+          depth -= 1;
+          j += 2;
+          continue;
+        }
+        j += 1;
+      }
+      if (depth > 0) return null;
+      i = j;
+      continue;
+    }
+    if (ch === '(') {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  const match = /^[A-Za-z]+/.exec(sql.slice(i));
+  const word = match?.[0];
+  return word === undefined ? null : word.toUpperCase();
+}
+
+/**
+ * Whether a statement should run through an extended-protocol portal. Anything else (SET,
+ * transaction control, DDL, VACUUM, COPY, LISTEN ...) stays on Simple Query, which avoids the
+ * whole family of "cannot run inside the extended query protocol" errors.
+ */
+export function usesPortal(sql: string): boolean {
+  const keyword = leadingKeyword(sql);
+  return keyword !== null && PORTAL_KEYWORDS.has(keyword);
+}
+
+/** Hard bound on closing a portal while tearing a session down. */
+const PORTAL_CLOSE_GUARD_MS = 500;
+
+/** Closes a cursor without letting a wedged server hold the session shutdown. */
+async function closePortalQuietly(portal: PgPortalCursor): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const guard = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, PORTAL_CLOSE_GUARD_MS);
+  });
+  try {
+    await Promise.race([portal.close().catch(() => undefined), guard]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export class PostgresDriver implements SqlDriver {
@@ -503,7 +562,7 @@ export class PostgresDriver implements SqlDriver {
       await client.end().catch(() => undefined);
       throw mapPgError(error);
     }
-    return this.session(client, pid, target);
+    return this.session(client, pid, target, pg.types);
   }
 
   close(): Promise<void> {
@@ -511,27 +570,103 @@ export class PostgresDriver implements SqlDriver {
     return Promise.resolve();
   }
 
-  private session(client: Client, pid: number | null, database: string): SqlSession {
+  private session(
+    client: Client,
+    pid: number | null,
+    database: string,
+    pgTypes: PgTypeParsers,
+  ): SqlSession {
     const config = this.config;
     let inFlight = false;
+    let openCursor: PgPortalCursor | null = null;
+    // A cursor keeps the session busy (and cancellable) until it reaches the end or is closed.
+    const releaseCursor = (): void => {
+      openCursor = null;
+      inFlight = false;
+    };
     return {
-      run: async (sql, options) => {
+      runStatement: async (sql, options): Promise<SqlStatementHandle> => {
         const startedAt = Date.now();
         inFlight = true;
+        if (usesPortal(sql)) {
+          try {
+            const started = await openPgPortal(
+              client,
+              sql,
+              pgTypes,
+              options.maxRows,
+              options.timeoutMs,
+            );
+            const durationMs = Date.now() - startedAt;
+            if (started.cursor === null) {
+              releaseCursor();
+              return {
+                columns: started.columns,
+                firstPage: started.firstPage,
+                affectedRows: started.affectedRows,
+                durationMs,
+                cursor: null,
+              };
+            }
+            const portal = started.cursor;
+            openCursor = portal;
+            const cursor: SqlCursor = {
+              fetch: async (maxRows, timeoutMs) => {
+                try {
+                  const page: SqlCursorPage = await portal.fetch(maxRows, timeoutMs);
+                  if (!page.hasMore) releaseCursor();
+                  return page;
+                } catch (error) {
+                  releaseCursor();
+                  throw mapPgError(error);
+                }
+              },
+              close: async () => {
+                try {
+                  await portal.close();
+                } catch (error) {
+                  throw mapPgError(error);
+                } finally {
+                  releaseCursor();
+                }
+              },
+            };
+            return {
+              columns: started.columns,
+              firstPage: started.firstPage,
+              affectedRows: started.affectedRows,
+              durationMs,
+              cursor,
+            };
+          } catch (error) {
+            releaseCursor();
+            throw mapPgError(error);
+          }
+        }
         try {
           const result = await client.query(statementQueryConfig(sql, options.timeoutMs));
           const durationMs = Date.now() - startedAt;
           if (result.fields.length === 0) {
             return {
               columns: null,
-              rows: null,
-              rowCount: null,
+              firstPage: null,
               affectedRows: result.rowCount ?? null,
-              truncated: false,
               durationMs,
+              cursor: null,
             };
           }
-          return readResult(result, options.maxRows, durationMs);
+          const columns = result.fields.map((field) => {
+            const dataType = pgTypeName(field.dataTypeID);
+            return { name: field.name, dataType, kind: kindFromType(dataType) };
+          });
+          const rows: DbCell[][] = result.rows.map((row) => row.map((cell) => toDbCell(cell)));
+          return {
+            columns,
+            firstPage: { rows, hasMore: false, rowCount: rows.length, durationMs },
+            affectedRows: null,
+            durationMs,
+            cursor: null,
+          };
         } catch (error) {
           throw mapPgError(error);
         } finally {
@@ -553,6 +688,9 @@ export class PostgresDriver implements SqlDriver {
         }
       },
       close: async () => {
+        const portal = openCursor;
+        releaseCursor();
+        if (portal !== null) await closePortalQuietly(portal);
         await client.end().catch(() => undefined);
       },
     };

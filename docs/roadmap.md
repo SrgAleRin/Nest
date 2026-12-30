@@ -12,6 +12,9 @@ current workflow and the [release notes](releases/) for shipped changes.
 - Evaluate sharing large dependency directories between worktrees without coupling task cleanup.
 - Consider showing live terminal tabs under workspace cards and a shortcut to create a task from
   a branch.
+- Database tab follow-ups ([databases.md](databases.md#10-known-limitations)): run the manual
+  live-server memory and MySQL close-before-EOF checks against local Docker PostgreSQL / MySQL /
+  MSSQL, and add streaming export to a file for result sets beyond the 50 000-row grid cap.
 
 ## Not committed
 

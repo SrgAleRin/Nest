@@ -321,12 +321,14 @@ describe('mock usage', () => {
     expect(UsageQuotaHistorySchema.safeParse(history).success).toBe(true);
     expect(history.recordingStartedAt).toBe('2026-11-17T08:00:00.000Z');
     expect(history.rows).toHaveLength(12);
-    expect(await client.invoke('usage.quotaHistory', { from: '2026-11-18', to: '2026-11-20' })).toEqual(
-      history,
-    );
+    expect(
+      await client.invoke('usage.quotaHistory', { from: '2026-11-18', to: '2026-11-20' }),
+    ).toEqual(history);
     expect(
       await client.invoke('usage.quotaHistory', { from: '2026-11-19', to: '2026-11-19' }),
-    ).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ day: '2026-11-19' })]) });
+    ).toMatchObject({
+      rows: expect.arrayContaining([expect.objectContaining({ day: '2026-11-19' })]),
+    });
   });
 });
 
@@ -389,5 +391,120 @@ describe('mock external worktrees', () => {
     expect(await client.invoke('tasks.syncWorktrees', { projectId: 'project-nest' })).toEqual({
       changed: false,
     });
+  });
+});
+
+/**
+ * The Database panel adopts whatever `db.sessions.list` reports, so the preview
+ * keeps the sessions it opened instead of inventing one per tab: an empty tab
+ * stays empty, an open session keeps its connection and database, and closing
+ * it removes it from the list.
+ */
+describe('mock database sessions', () => {
+  it('lists no session for a tab that never opened one', async () => {
+    const client = createMockClient();
+
+    expect(await client.invoke('db.sessions.list', { tabId: 'tab-empty' })).toEqual([]);
+  });
+
+  it('lists the opened session and reuses it for the same connection and database', async () => {
+    const client = createMockClient();
+
+    const opened = await client.invoke('db.sessions.open', {
+      tabId: 'tab-1',
+      connectionId: 'db-demo-postgres',
+      database: 'shop',
+    });
+    const listed = await client.invoke('db.sessions.list', { tabId: 'tab-1' });
+
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({
+      sessionId: opened.sessionId,
+      tabId: 'tab-1',
+      connectionId: 'db-demo-postgres',
+      database: 'shop',
+      state: 'idle',
+      activeQueryId: null,
+      activeQueryStartedAt: null,
+      hasUnreadResult: false,
+      hasOpenCursor: false,
+    });
+
+    const reopened = await client.invoke('db.sessions.open', {
+      tabId: 'tab-1',
+      connectionId: 'db-demo-postgres',
+      database: 'shop',
+    });
+    expect(reopened.sessionId).toBe(opened.sessionId);
+    expect(await client.invoke('db.sessions.list', { tabId: 'tab-1' })).toHaveLength(1);
+  });
+
+  it('drops the session when it is closed', async () => {
+    const client = createMockClient();
+    const opened = await client.invoke('db.sessions.open', {
+      tabId: 'tab-1',
+      connectionId: 'db-demo-postgres',
+      database: 'shop',
+    });
+
+    await client.invoke('db.sessions.close', { sessionId: opened.sessionId });
+
+    expect(await client.invoke('db.sessions.list', { tabId: 'tab-1' })).toEqual([]);
+  });
+
+  it('keeps another tab out of the list', async () => {
+    const client = createMockClient();
+    await client.invoke('db.sessions.open', {
+      tabId: 'tab-1',
+      connectionId: 'db-demo-postgres',
+      database: 'shop',
+    });
+
+    expect(await client.invoke('db.sessions.list', { tabId: 'tab-2' })).toEqual([]);
+  });
+
+  it('marks the session unread after a query until the last result is read', async () => {
+    const client = createMockClient();
+    const opened = await client.invoke('db.sessions.open', {
+      tabId: 'tab-1',
+      connectionId: 'db-demo-postgres',
+      database: 'shop',
+    });
+
+    await client.invoke('db.query', {
+      sessionId: opened.sessionId,
+      sql: 'select 1',
+      queryId: 'query-1',
+    });
+
+    const afterQuery = await client.invoke('db.sessions.list', { tabId: 'tab-1' });
+    expect(afterQuery[0]).toMatchObject({
+      sessionId: opened.sessionId,
+      state: 'idle',
+      activeQueryId: null,
+      activeQueryStartedAt: null,
+      hasUnreadResult: true,
+    });
+
+    const lastResult = await client.invoke('db.sessions.lastResult', {
+      sessionId: opened.sessionId,
+    });
+    expect(lastResult?.queryId).toBe('query-1');
+
+    const afterRead = await client.invoke('db.sessions.list', { tabId: 'tab-1' });
+    expect(afterRead[0]).toMatchObject({ hasUnreadResult: false });
+  });
+
+  it('answers no last result for a session that never ran a query', async () => {
+    const client = createMockClient();
+    const opened = await client.invoke('db.sessions.open', {
+      tabId: 'tab-1',
+      connectionId: 'db-demo-postgres',
+      database: 'shop',
+    });
+
+    expect(
+      await client.invoke('db.sessions.lastResult', { sessionId: opened.sessionId }),
+    ).toBeNull();
   });
 });

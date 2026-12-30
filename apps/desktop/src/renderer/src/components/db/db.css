@@ -341,6 +341,15 @@
 .db-editor-disabled {
   opacity: 0.75;
 }
+.db-draft-warning {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--surface-sunken);
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 1.4;
+}
 .db-splitter {
   flex: 0 0 5px;
   height: 5px;
@@ -442,6 +451,33 @@
   background: none;
   color: var(--blue);
   font: inherit;
+  cursor: pointer;
+}
+.db-grid-more {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--panel-2);
+  color: var(--dim);
+  font-size: 11px;
+}
+.db-grid-more-legend {
+  color: var(--dim);
+}
+.db-load-cap {
+  color: var(--amber);
+}
+.db-page-size {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: 500 12px var(--sans);
   cursor: pointer;
 }
 .db-grid-scroll {

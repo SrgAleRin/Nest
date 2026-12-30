@@ -316,6 +316,32 @@ describe('CenterToolTabs', () => {
     );
     expect(html).toBe('');
   });
+
+  it('marks the Database tab with a running or unread dot only while there is activity', () => {
+    const render = (databaseActivity?: 'running' | 'unread' | null): string =>
+      renderToStaticMarkup(
+        <CenterToolTabs
+          open={{ ...allClosed, database: true }}
+          active="terminal"
+          databaseActivity={databaseActivity}
+          onSelect={noop}
+          onClose={noop}
+        />,
+      );
+
+    const running = render('running');
+    expect(running).toContain('data-testid="tool-tab-database-activity"');
+    expect(running).toContain('tool-tab-activity tool-tab-activity-running');
+    expect(running).toContain('A database query is running');
+
+    const unread = render('unread');
+    expect(unread).toContain('data-testid="tool-tab-database-activity"');
+    expect(unread).toContain('tool-tab-activity tool-tab-activity-unread');
+    expect(unread).toContain('A database query finished in the background');
+
+    expect(render(null)).not.toContain('tool-tab-database-activity');
+    expect(render()).not.toContain('tool-tab-activity');
+  });
 });
 
 describe('NewTabControl', () => {

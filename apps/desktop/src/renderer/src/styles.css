@@ -6510,6 +6510,33 @@ code,
   color: var(--text);
 }
 
+/* The Database tab keeps working while the user looks elsewhere: a pulsing
+   accent dot for a running query, the terminal unread colour for a result that
+   finished in the background. */
+.center-tool-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tool-tab-activity {
+  flex: 0 0 auto;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.tool-tab-activity-running {
+  background: var(--status-running);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.tool-tab-activity-unread {
+  background: var(--blue);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent);
+}
+
 .center-tool-tab-close {
   display: grid;
   place-items: center;

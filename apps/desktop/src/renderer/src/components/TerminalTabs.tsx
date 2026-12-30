@@ -603,12 +603,20 @@ export function NewTabControl({
   );
 }
 
+/**
+ * What the Database tab is doing in the background while the user looks
+ * elsewhere: a query still running, or a result that finished unseen.
+ */
+export type DatabaseTabActivity = 'running' | 'unread';
+
 /** The tool tabs of the workbench: `Diff`, `Branch Diff`, `Graph`, `File` and the conflict editor. */
 export interface CenterToolTabsProps {
   open: Record<CenterTabId, boolean>;
   active: CenterSurface;
   /** The path the `Resolve Conflict` tab edits; labels that tab. */
   conflictPath?: string | null;
+  /** Indicator of the Database tab; nothing is shown while it is null. */
+  databaseActivity?: DatabaseTabActivity | null;
   onSelect: (tab: CenterTabId) => void;
   onClose: (tab: CenterTabId) => void;
 }
@@ -634,6 +642,7 @@ export function CenterToolTabs({
   open,
   active,
   conflictPath = null,
+  databaseActivity = null,
   onSelect,
   onClose,
 }: CenterToolTabsProps) {
@@ -686,6 +695,22 @@ export function CenterToolTabs({
             {tab.id === 'conflict' && conflictPath
               ? `Conflict: ${basename(conflictPath)}`
               : tab.label}
+            {tab.id === 'database' && databaseActivity !== null ? (
+              <span
+                className={`tool-tab-activity tool-tab-activity-${databaseActivity}`}
+                data-testid="tool-tab-database-activity"
+                title={
+                  databaseActivity === 'running'
+                    ? 'A database query is running'
+                    : 'A database query finished in the background'
+                }
+                aria-label={
+                  databaseActivity === 'running'
+                    ? 'Database query running'
+                    : 'Database result unread'
+                }
+              />
+            ) : null}
           </span>
           <button
             type="button"

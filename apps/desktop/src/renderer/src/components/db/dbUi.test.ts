@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { DbConnection, DbDatabasesResult, DbStatementResult } from '@nest/shared';
 import { confirmDialogReady } from './DbConfirmDialog';
-import { connectionTestLabel, parseConnectionUrl, passwordPayload, savedEndpointMatches } from './DbConnectionDialog';
+import {
+  connectionTestLabel,
+  parseConnectionUrl,
+  passwordPayload,
+  savedEndpointMatches,
+} from './DbConnectionDialog';
 import { pushRecentDatabase } from './DbPanel';
 import { cellText, resultSummary, statementLabel } from './ResultGrid';
 import { databaseKey, filterConnections, parseDatabaseKey } from './SchemaSidebar';
@@ -18,6 +23,8 @@ function statement(overrides: Partial<DbStatementResult> = {}): DbStatementResul
     affectedRows: null,
     durationMs: 1,
     truncated: false,
+    hasMore: false,
+    cursorId: null,
     error: null,
     ...overrides,
   };
@@ -62,6 +69,18 @@ describe('resultSummary', () => {
       durationMs: 12.4,
     });
     expect(resultSummary(value)).toBe('3 rows · 12 ms');
+  });
+
+  it('says rows loaded when more rows are available on the server', () => {
+    const value = statement({
+      columns: [{ name: 'id', dataType: 'int8' }],
+      rows: [[1], [2]],
+      rowCount: null,
+      hasMore: true,
+      cursorId: 'c1',
+      durationMs: 12.4,
+    });
+    expect(resultSummary(value)).toBe('2 rows loaded · 12 ms');
   });
 
   it('counts affected rows for a command result', () => {

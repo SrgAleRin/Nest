@@ -24,9 +24,11 @@ The SQLite database contains:
   read-only flags, and the password encrypted by the OS (Electron `safeStorage`, DPAPI on Windows),
   which never leaves the machine; the last known database names of each server are cached locally so
   the Database tab paints without network; the last SQL script of every connection and database pair
-  is kept as a plain-text draft in the renderer's localStorage under the same app profile, and never
-  leaves the machine, and the recently used database list of each connection is kept there too, under
-  the keys `nest.db.recent.<connectionId>`, and is never sent anywhere.
+  is stored in `db_drafts` encrypted by the same OS `safeStorage` ciphertext as the passwords (when
+  OS encryption is unavailable the draft is kept only in memory for the running session and never
+  written to disk in plain text), and never leaves the machine; the recently used database list of
+  each connection is kept in the renderer's localStorage under the same app profile under the keys
+  `nest.db.recent.<connectionId>` and is never sent anywhere.
 
 Nest does not create an account and does not upload this database anywhere.
 
