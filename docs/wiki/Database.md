@@ -6,7 +6,7 @@ The **Database** centre tool tab runs free-form SQL against PostgreSQL, MySQL/Ma
 
 ## Connect a server
 
-Open the tab from the command palette with `Open database`, then press `Add connection` at the bottom of the sidebar. The dialog asks for the engine (PostgreSQL, MySQL or SQL Server) and the endpoint; a `Connection URL` field fills the rest of the form for you.
+The tab belongs to the task you are on. Open it from the `⌄` menu next to the `+` button of the terminal tab strip (`Tools` → `Database`) or from the command palette: `Ctrl+Shift+P`, then `Open database`. Once open it stays in the centre tab strip next to `Diff` and `Graph`, with the running and unread dot on its label. Press `Add connection` at the bottom of the sidebar. The dialog asks for the engine (PostgreSQL, MySQL or SQL Server) and the endpoint; a `Connection URL` field fills the rest of the form for you.
 
 - `Name`, `Database`, `Host`, `Port`, `User` and `Password`, then `Require SSL` and `Allow self-signed` (the second needs SSL on), and `Read-only session` for a connection that must never write.
 - `Test connection` checks the endpoint without saving anything; `Save connection` stores it, `Save changes` updates it. Leaving the password empty on an existing connection keeps the stored one.
@@ -75,7 +75,7 @@ Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
 
 ### Подключить сервер
 
-Откройте вкладку из палитры команд: `Open database`. Кнопка `Add connection` внизу боковой панели открывает диалог: выберите движок (PostgreSQL, MySQL или SQL Server), а поле `Connection URL` заполнит остальные поля за вас.
+Вкладка принадлежит задаче, в которой вы находитесь. Открыть её можно из меню `⌄` рядом с кнопкой `+` в полосе вкладок терминала (`Tools` → `Database`) или из палитры команд: `Ctrl+Shift+P`, затем `Open database`. Открытая вкладка остаётся в полосе инструментов центра рядом с `Diff` и `Graph`, а на её подписи появляются точка выполнения и точка непрочитанного. Кнопка `Add connection` внизу боковой панели открывает диалог: выберите движок (PostgreSQL, MySQL или SQL Server), а поле `Connection URL` заполнит остальные поля за вас.
 
 - `Name`, `Database`, `Host`, `Port`, `User` и `Password`, затем `Require SSL` и `Allow self-signed` (второй переключатель требует SSL), а также `Read-only session` для соединения, которому запись запрещена.
 - `Test connection` проверяет адрес, ничего не сохраняя; `Save connection` сохраняет соединение, `Save changes` изменяет его. Пустое поле пароля у существующего соединения оставляет сохранённый пароль.
