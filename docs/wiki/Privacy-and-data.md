@@ -16,6 +16,8 @@ The SQLite database keeps:
 - tasks, branches, worktree paths and workflow stages;
 - session metadata and terminal scrollback;
 - review comments and application settings;
+- database connections — host, port, user, read-only flag and the password encrypted by the OS —
+  and the SQL draft of every connection and database pair, encrypted by the OS as well;
 - observed quota history samples — provider, window id and label, model scope when exposed, unit, used, remaining, limit, percent remaining, reset time and sampling time — kept for 100 days with no account name or credential.
 
 Panel preferences — collapsed folders in Files, panel widths, sidebar layout — live in local storage inside the same directory. Uninstalling Nest **does not** delete `%APPDATA%\Nest`: delete that folder by hand for a clean start.
@@ -62,6 +64,8 @@ Nest — локальное настольное приложение. Акка�
 - задачи, ветки, пути worktree и стадии;
 - метаданные сессий и скроллбек терминалов;
 - комментарии ревью и настройки приложения;
+- подключения к базам — хост, порт, пользователь, флаг read-only и пароль, зашифрованный ОС, —
+  а также SQL-черновик каждой пары соединение-база, тоже зашифрованный ОС;
 - сэмплы наблюдаемой истории квот — провайдер, id и подпись окна, модель, если провайдер её указал, единица, used, remaining, limit, percent remaining, время сброса и время сэмпла — хранятся 100 дней без имени аккаунта и учётных данных.
 
 Настройки панелей — свёрнутые папки в Files, ширины панелей, раскладка сайдбара — лежат в local storage того же каталога. Удаление Nest **не** удаляет `%APPDATA%\Nest`: для чистого старта удалите каталог руками.

@@ -10,7 +10,7 @@ Every task, session and command is reachable from the keyboard. The palette is `
 
 - **tasks** and their **sessions** by name — jumping to one opens the workspace and focuses that terminal;
 - **agents** — `Start Claude Code`, `Start Codex` and the other installed profiles, plus stop and resume of the current session;
-- **panels and tools** — `Show Files panel`, `Show Source Control panel`, `Show Sessions panel`, `Show diff in the center`, `Show branch diff`, `Show Git graph (all branches)`, `Show Branches panel`, `Show Compare panel`, `Inspect branch…`;
+- **panels and tools** — `Show Files panel`, `Show Source Control panel`, `Show Sessions panel`, `Show diff in the center`, `Show branch diff`, `Show Git graph (all branches)`, `Show Branches panel`, `Show Compare panel`, `Inspect branch…`, `Open database`;
 - **workspace commands** — `New task`, `Add project`, `Rescan worktrees`, `Refresh git status`, `Reveal workspace in Explorer`, `Pin workspace`, `Set workspace status: …`, `Rename workspace`, `Re-run task setup`, `Archive workspace`, `Send all open review comments`;
 - **app commands** — `Settings`, `Toggle left sidebar`, `Collapse/Expand right panel`, `Show archived workspaces`, `Install Nest <version> and restart` when an update is ready;
 - **plugin commands** — whatever an installed plugin registers through the host API, for example `System Monitor: Refresh now`.
@@ -62,6 +62,9 @@ Type a few letters: a prefix match ranks first, then a substring, then a fuzzy s
 | `Shift+Enter` / `Ctrl+Enter`    | Send the line encoding the harness expects                                   |
 | `Ctrl+S`                        | Save the edited patch in the diff editor                                     |
 | `Ctrl+Enter`                    | Add a comment, commit from the message box, save a note, send from Ask Agent |
+| `Ctrl+Enter`                    | Run the selected SQL, or the statement under the cursor in the Database tab  |
+| `Ctrl+Shift+Enter`              | Run the whole SQL script in the Database tab                                 |
+| `Shift+Alt+F`                   | Format the SQL script in the Database tab                                    |
 | `Esc`                           | Close a drawer, a search, a tool tab or a dialog                             |
 
 The complete list, including resize handles, menus and every dialog, is in [docs/keyboard.md](https://github.com/SrgAleRin/Nest/blob/main/docs/keyboard.md).
@@ -82,7 +85,7 @@ Next: [Settings](./Settings.md).
 
 - **задачам** и их **сессиям** по имени — переход открывает воркспейс и ставит фокус в терминал;
 - **агентам** — `Start Claude Code`, `Start Codex` и другие установленные профили, а также остановка и resume текущей сессии;
-- **панелям и инструментам** — `Show Files panel`, `Show Source Control panel`, `Show Sessions panel`, `Show diff in the center`, `Show branch diff`, `Show Git graph (all branches)`, `Show Branches panel`, `Show Compare panel`, `Inspect branch…`;
+- **панелям и инструментам** — `Show Files panel`, `Show Source Control panel`, `Show Sessions panel`, `Show diff in the center`, `Show branch diff`, `Show Git graph (all branches)`, `Show Branches panel`, `Show Compare panel`, `Inspect branch…`, `Open database`;
 - **командам воркспейса** — `New task`, `Add project`, `Rescan worktrees`, `Refresh git status`, `Reveal workspace in Explorer`, `Pin workspace`, `Set workspace status: …`, `Rename workspace`, `Re-run task setup`, `Archive workspace`, `Send all open review comments`;
 - **командам приложения** — `Settings`, `Toggle left sidebar`, `Collapse/Expand right panel`, `Show archived workspaces`, `Install Nest <version> and restart`, когда обновление готово;
 - **командам плагинов** — всё, что зарегистрировал установленный плагин через API хоста, например `System Monitor: Refresh now`.
@@ -134,6 +137,9 @@ Next: [Settings](./Settings.md).
 | `Shift+Enter` / `Ctrl+Enter`    | Отправить кодировку строки, которую ждёт harness                             |
 | `Ctrl+S`                        | Сохранить отредактированный патч в diff                                      |
 | `Ctrl+Enter`                    | Добавить комментарий, закоммитить, сохранить заметку, отправить из Ask Agent |
+| `Ctrl+Enter`                    | Выполнить выделенный SQL или оператор под курсором во вкладке Database       |
+| `Ctrl+Shift+Enter`              | Выполнить весь SQL-скрипт во вкладке Database                                |
+| `Shift+Alt+F`                   | Отформатировать SQL-скрипт во вкладке Database                               |
 | `Esc`                           | Закрыть шторку, поиск, инструмент или диалог                                 |
 
 Полный список вместе с ручками изменения размера, меню и всеми диалогами — в [docs/keyboard.md](https://github.com/SrgAleRin/Nest/blob/main/docs/keyboard.md).

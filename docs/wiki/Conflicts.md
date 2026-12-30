@@ -34,7 +34,7 @@ The **Ask Agent to Resolve Selection** button in the conflict panel sends the bl
 
 A delegated file is still yours to review: nothing is committed or staged for you.
 
-Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
+Next: [Database](./Database.md).
 
 ---
 
@@ -74,4 +74,4 @@ Next: [Command palette and keyboard](./Command-palette-and-keyboard.md).
 
 Отданный файл — всё равно ваш на проверку: никто не коммитит и не стейджит его за вас.
 
-Дальше: [Command palette и клавиатура](./Command-palette-and-keyboard.md).
+Дальше: [База данных](./Database.md).
