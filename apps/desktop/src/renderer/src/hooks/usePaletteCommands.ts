@@ -70,6 +70,8 @@ export interface PaletteCommandDeps {
   /** `Branch diff`: the whole branch against its base, in the center. */
   openBranchDiff: () => void;
   openGraph: (focus?: GraphFocus) => void;
+  /** Opens the `Database` tab: SQL editor, results and the schema sidebar. */
+  openDatabase: () => void;
   inspectBranch: () => void;
   /** Opens the local usage statistics dialog; omitted until the dialog is mounted. */
   openUsageStats?: () => void;
@@ -122,6 +124,7 @@ export function usePaletteCommands({
   openWholeDiff,
   openBranchDiff,
   openGraph,
+  openDatabase,
   inspectBranch,
   openUsageStats,
   pluginCommands,
@@ -277,6 +280,14 @@ export function usePaletteCommands({
         keywords: 'log commits past graph',
         kind: 'action',
         run: () => openGraph({ scope: 'head' }),
+      });
+      paletteCommands.push({
+        id: 'db:open',
+        title: 'Open database',
+        detail: selectedTask.title,
+        keywords: 'sql query postgres mysql mssql connection table',
+        kind: 'action',
+        run: openDatabase,
       });
     }
     if (selectedProject) {
@@ -525,6 +536,7 @@ export function usePaletteCommands({
     onRunPluginCommand,
     openBranchDiff,
     openGraph,
+    openDatabase,
     openNewTask,
     openWholeDiff,
     pluginCommands,

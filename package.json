@@ -21,6 +21,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check:language": "node scripts/check-language.mjs",
+    "check:chunks": "node scripts/check-chunks.mjs",
     "validate:extension": "tsx scripts/validate-extension.ts",
     "fake-harness": "node scripts/fake-harness.mjs",
     "db:reset": "pnpm --filter @nest/desktop db:reset",

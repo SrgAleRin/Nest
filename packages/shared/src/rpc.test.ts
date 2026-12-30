@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DbQueryResultSchema } from './databases.js';
 import { TaskPreviewSchema, rpcMethods } from './rpc.js';
 
 const projectId = '11111111-1111-4111-8111-111111111111';
@@ -367,5 +368,153 @@ describe('files.reveal params', () => {
   it('rejects a missing path and an empty path', () => {
     expect(() => rpcMethods['files.reveal'].params.parse({ taskId: 'task-1' })).toThrow();
     expect(() => rpcMethods['files.reveal'].params.parse({ taskId: 'task-1', path: '' })).toThrow();
+  });
+});
+
+describe('db.connections.save params', () => {
+  const connection = {
+    name: 'Local',
+    kind: 'postgres' as const,
+    host: 'localhost',
+    port: 5432,
+    username: 'postgres',
+  };
+
+  it('accepts a minimal payload with every optional field omitted', () => {
+    const parsed = rpcMethods['db.connections.save'].params.parse(connection);
+    expect(parsed).toEqual(connection);
+  });
+
+  it('rejects a port out of range', () => {
+    const params = rpcMethods['db.connections.save'].params;
+    expect(() => params.parse({ ...connection, port: 0 })).toThrow();
+    expect(() => params.parse({ ...connection, port: 70000 })).toThrow();
+  });
+
+  it('trims defaultDatabase and keeps an explicit null', () => {
+    const params = rpcMethods['db.connections.save'].params;
+    expect(params.parse({ ...connection, defaultDatabase: '  app  ' }).defaultDatabase).toBe('app');
+    expect(params.parse({ ...connection, defaultDatabase: null }).defaultDatabase).toBeNull();
+  });
+
+  it('normalizes an empty defaultDatabase to null and leaves an omitted one undefined', () => {
+    const params = rpcMethods['db.connections.save'].params;
+    expect(params.parse({ ...connection, defaultDatabase: '' }).defaultDatabase).toBeNull();
+    expect(params.parse({ ...connection, defaultDatabase: '   ' }).defaultDatabase).toBeNull();
+    expect(params.parse(connection).defaultDatabase).toBeUndefined();
+  });
+});
+
+describe('db.test params', () => {
+  const test = {
+    kind: 'postgres' as const,
+    host: 'localhost',
+    port: 5432,
+    username: 'postgres',
+  };
+
+  it('accepts a payload without an id', () => {
+    const parsed = rpcMethods['db.test'].params.parse({ ...test, password: 'secret' });
+    expect(parsed).toEqual({ ...test, password: 'secret' });
+  });
+
+  it('accepts a string id', () => {
+    const parsed = rpcMethods['db.test'].params.parse({ ...test, id: 'conn-1' });
+    expect(parsed).toEqual({ ...test, id: 'conn-1' });
+  });
+
+  it('rejects a non-string id', () => {
+    const params = rpcMethods['db.test'].params;
+    expect(() => params.parse({ ...test, id: 42 })).toThrow();
+    expect(() => params.parse({ ...test, id: null })).toThrow();
+  });
+});
+
+describe('db.query params', () => {
+  const query = {
+    sessionId: 'session-1',
+    sql: 'select 1',
+    queryId: 'query-1',
+  };
+
+  it('accepts an in-range maxRows', () => {
+    expect(rpcMethods['db.query'].params.parse({ ...query, maxRows: 500 }).maxRows).toBe(500);
+  });
+
+  it('rejects a maxRows above the cap', () => {
+    expect(() => rpcMethods['db.query'].params.parse({ ...query, maxRows: 5000 })).toThrow();
+  });
+
+  it('accepts empty sql so the main process can report it', () => {
+    const parsed = rpcMethods['db.query'].params.parse({
+      sessionId: 'session-1',
+      sql: '',
+      queryId: 'query-1',
+    });
+    expect(parsed.sql).toBe('');
+  });
+});
+
+describe('DbQueryResultSchema', () => {
+  it('parses one ok statement with rows and one error statement', () => {
+    const result = DbQueryResultSchema.parse({
+      queryId: 'query-1',
+      totalMs: 12.5,
+      results: [
+        {
+          index: 0,
+          sql: 'select id, name from users',
+          status: 'ok',
+          columns: [
+            { name: 'id', dataType: 'int4', kind: 'number' },
+            { name: 'name', dataType: 'text', kind: 'text' },
+          ],
+          rows: [
+            [1, 'Ada'],
+            [2, null],
+          ],
+          rowCount: 2,
+          affectedRows: null,
+          durationMs: 4.2,
+          truncated: false,
+          error: null,
+        },
+        {
+          index: 1,
+          sql: 'select * from missing_table',
+          status: 'error',
+          columns: null,
+          rows: null,
+          rowCount: null,
+          affectedRows: null,
+          durationMs: 0.3,
+          truncated: false,
+          error: {
+            message: 'relation "missing_table" does not exist',
+            code: '42P01',
+            position: 15,
+            line: 1,
+            column: 15,
+            detail: null,
+            hint: null,
+          },
+        },
+      ],
+    });
+    expect(result.results).toHaveLength(2);
+    expect(result.results[0]?.rows?.[1]?.[1]).toBeNull();
+    expect(result.results[0]?.rows?.[0]?.[0]).toBe(1);
+    expect(result.results[1]?.error?.code).toBe('42P01');
+  });
+});
+
+describe('db.databases params', () => {
+  it('parses with and without refresh', () => {
+    const params = rpcMethods['db.databases'].params;
+    expect(params.parse({ connectionId: 'conn-1' })).toEqual({ connectionId: 'conn-1' });
+    expect(params.parse({ connectionId: 'conn-1', refresh: true })).toEqual({
+      connectionId: 'conn-1',
+      refresh: true,
+    });
   });
 });

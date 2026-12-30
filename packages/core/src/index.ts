@@ -6,6 +6,7 @@ import { migrate, openDatabase, type Db } from './db/database.js';
 import { HarnessDiscovery } from './harness/discovery.js';
 import { HarnessRegistry } from './harness/registry.js';
 import { CommentsService } from './services/comments.js';
+import { DatabaseService } from './services/databases.js';
 import { ExtensionService } from './services/extensions.js';
 import { FilesService } from './services/files.js';
 import { GitService } from './services/git.js';
@@ -74,6 +75,7 @@ export interface Core {
   usage: UsageService;
   usageHistory: UsageHistoryService;
   usageQuotaHistory: UsageQuotaHistoryService;
+  databases: DatabaseService;
   harnesses: HarnessRegistry;
   close(): void;
   /** Stops every session gracefully, then closes the database. */
@@ -126,6 +128,7 @@ export function createCore(options: CoreOptions): Core {
     onEvent: emit,
   });
   const pluginStore = new PluginStoreService(db);
+  const databases = new DatabaseService(db);
   const usageHistory = new UsageHistoryService(db, {
     ...options.usage,
     homeDir: options.usage?.homeDir ?? os.homedir(),
@@ -172,6 +175,7 @@ export function createCore(options: CoreOptions): Core {
     usage,
     usageHistory,
     usageQuotaHistory,
+    databases,
     harnesses,
     close: () => {
       usage.close();
@@ -193,6 +197,34 @@ export function createCore(options: CoreOptions): Core {
 }
 
 export { NestError } from './errors.js';
+export { DatabaseService } from './services/databases.js';
+export type {
+  CachedDatabase,
+  DbConnectionInput,
+  DbConnectionRecord,
+} from './services/databases.js';
+export { createDriver, sliceRows } from './db/drivers.js';
+export { DbDriverError } from './db/errors.js';
+export { splitStatements, statementAt } from './db/sql.js';
+export { assertIdentifier, quoteIdentifier } from './db/identifier.js';
+export { toDbCell, kindFromType } from './db/values.js';
+export type {
+  DbColumnInfo,
+  DbForeignKeyInfo,
+  DbIndexInfo,
+  DbTableDescription,
+  DbTableInfo,
+  SqlAdmin,
+  SqlColumnMeta,
+  SqlConnectionConfig,
+  SqlDriver,
+  SqlRunOptions,
+  SqlRunResult,
+  SqlSession,
+} from './db/types.js';
+export type { SqlStatementRange } from './db/sql.js';
+export type { SqlDialect } from './db/dialect.js';
+export type { DbCell, DbCellKind } from './db/values.js';
 export type { Db } from './db/database.js';
 export { migrate, openDatabase } from './db/database.js';
 export { migrations } from './db/migrations.js';

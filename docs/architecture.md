@@ -24,6 +24,7 @@
 | ADR-016 | **Local token history is an index** (implemented)             | token usage of Codex, pi and Copilot sessions is parsed once per file into `usage_files` / `usage_daily` (file, local day, model, project) and kept for 100 days; the status bar and the statistics dialog read the index instead of re-reading session files, see the [plan](usage-statistics-plan.md)                                                                 |
 | ADR-017 | **A viewed `ready` turn settles to `idle`** (implemented)     | the renderer calls `sessions.acknowledgeReady` after the exact session has been viewed for 2 s in a focused, visible window; core changes only an exact live `ready` runtime to `idle`, emits `session:status` without `session:attention` and keeps `updated_at`; unseen `ready` has no timeout and `needs_input` is never acknowledged, see §8.2 and the [plan](ready-and-usage-statistics-plan.md) |
 | ADR-018 | **Quota history stores observed samples** (implemented)       | `usage_quota_samples` (migration 27) holds successful metered provider windows sampled every 5 minutes while Nest runs, including while hidden, and on forced refresh; samples are kept 100 days with no account or credential data, and only positive comparable deltas become observed spend per local day, never combining units, see §9.4 and the [plan](ready-and-usage-statistics-plan.md) |
+| ADR-019 | **Database support is a lazily loaded centre tool tab** (implemented) | pure-JS drivers (`pg`, `mysql2`, `mssql`) live in `packages/core/src/db/`, a `ConnectionManager` and `MetadataCache` in `apps/desktop/src/main/db/`, and there is one dedicated session per tab and database; metadata is served stale-while-revalidate from memory plus the `db_databases` cache in `nest.db`, secrets go through Electron `safeStorage`, the `db.*` RPC methods live in `packages/shared/src/rpc.ts`, and the renderer panel in `apps/desktop/src/renderer/src/components/db/` is loaded as its own chunk, see the [plan](databases-plan.md) |
 
 Tauri note: if an installer under 30 MB, a mobile client or a minimal runtime is needed later, we do a
 separate spike on Tauri 2 + `portable-pty` + `xterm`. It is not a one-button migration: the Node core
@@ -145,6 +146,7 @@ Plain Node, no Electron imports.
 | `usage`        | provider quotas for the status bar: Codex rate limits, reseller billing, Copilot quota, Claude quota; today's token totals come from the history index; every real snapshot feeds quota history |
 | `usageHistory` | local token history: incremental index of Codex, pi and Copilot session files in SQLite, 100-day retention, range queries grouped by day, source, model and project |
 | `usageQuotaHistory` | observed quota history: records successful metered provider windows into `usage_quota_samples`, samples in the background every 5 minutes and aggregates positive comparable deltas per local day |
+| `databases`    | database servers: pure-JS drivers in `src/db/*` (PostgreSQL, MySQL/MariaDB, SQL Server), connection storage, secrets, cached database names in `src/services/databases.ts` |
 | `harness`      | profile registry, installed detection, resume                                                                                                                       |
 | `hosts`        | `HostAdapter`; only `LocalHost` today                                                                                                                               |
 | `rpc`          | method registration, validation, errors                                                                                                                             |
@@ -157,6 +159,9 @@ keeps dependencies external, so `packages/core` stays plain Node code without na
 - `BrowserWindow` creation;
 - wiring of the core services;
 - the IPC router;
+- `db/`: `ConnectionManager` (one dedicated session per tab and database, read-only guard, cancel)
+  and `MetadataCache` (stale-while-revalidate metadata from memory and `db_databases`), secrets through
+  Electron `safeStorage`;
 - `WorkspaceWatcher`: `@parcel/watcher` on every workspace and on the project's common git directory,
   debounce and `git:changed`;
 - `PluginHost`: one hidden `BrowserWindow` and session partition per sandboxed plugin, message
@@ -176,7 +181,9 @@ keeps dependencies external, so `packages/core` stays plain Node code without na
 - layout and screens;
 - TanStack Query for `projects/tasks/sessions/git`;
 - Zustand for the selected task, tab and panel sizes;
-- xterm instances in a separate registry so they survive task switching.
+- xterm instances in a separate registry so they survive task switching;
+- `components/db/`: the lazily loaded **Database** tool tab — SQL editor with highlighting and
+  `Format`, result grid with TSV/CSV/JSON copy, structured error block and schema sidebar.
 
 ### `packages/ui`
 
@@ -188,7 +195,8 @@ keeps dependencies external, so `packages/core` stays plain Node code without na
 One typed channel. Every input is validated by zod, every error is structured.
 
 The sketch below fixes the shape of the contract; the current list of methods and schemas lives in
-`packages/shared/src/rpc.ts`.
+`packages/shared/src/rpc.ts`. The `db.*` methods (`db.connections.*`, `db.databases`, `db.tables`,
+`db.describeTable`, `db.sessions.*`, `db.query`, `db.cancel`) also live in `rpc.ts`.
 
 ```ts
 // packages/shared/src/rpc.ts
@@ -1775,6 +1783,33 @@ CREATE INDEX usage_quota_samples_day
 
 CREATE INDEX usage_quota_samples_window
   ON usage_quota_samples (provider, window_id, sampled_at);
+
+-- Configured database servers. The password lives in `secret`, encrypted by the OS
+-- (Electron safeStorage) and never written to logs, events or issue text.
+CREATE TABLE db_connections (
+  id               TEXT PRIMARY KEY,
+  name             TEXT NOT NULL,
+  kind             TEXT NOT NULL CHECK (kind IN ('postgres', 'mysql', 'mssql')),
+  host             TEXT NOT NULL,
+  port             INTEGER NOT NULL,
+  username         TEXT NOT NULL,
+  default_database TEXT,
+  ssl              INTEGER NOT NULL DEFAULT 0,
+  allow_self_signed INTEGER NOT NULL DEFAULT 0,
+  read_only        INTEGER NOT NULL DEFAULT 0,
+  secret           TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+
+-- Last known database names per server: painted before any network answer.
+CREATE TABLE db_databases (
+  connection_id TEXT NOT NULL REFERENCES db_connections(id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  is_default    INTEGER NOT NULL DEFAULT 0,
+  fetched_at    TEXT NOT NULL,
+  PRIMARY KEY (connection_id, name)
+);
 ```
 
 `slug = '@main'` is reserved for the main checkout; user tasks cannot use it. `workspace_path` is the
@@ -1788,7 +1823,8 @@ defaults.
 Migrations: `PRAGMA user_version`, SQL files in `packages/core/src/db/migrations`. A database copy is
 taken before a migration. Migration 27 (`usage_quota_history`) creates `usage_quota_samples` with the
 `usage_quota_samples_day` and `usage_quota_samples_window` indexes; the table keeps 100 days of
-observed quota samples.
+observed quota samples. Migration 29 (`db_connections`) creates `db_connections` (the configured
+servers, password encrypted) and `db_databases` (cached database names per server).
 
 ### 9.3 Recovery
 

@@ -17,6 +17,8 @@ import {
 import { NestError, log, logFileInfo, logFileSize, recordRpcCall, type Core } from '@nest/core';
 import { currentAppUrl } from './appUrl';
 import { decideExternalLink, isTrustedSenderFrame } from './boundaries';
+import { createDbHandlers } from './db/ipc';
+import type { ConnectionManager } from './db/manager';
 import type { NotificationInput } from './notifications';
 import type { PluginRuntimeManager } from './pluginHost';
 import type { UpdateService } from './updates';
@@ -42,6 +44,8 @@ export interface IpcContext {
   setBadge?: (count: number) => void;
   /** Sandboxed plugin runtime; absent in tests and when plugins are off. */
   plugins?: PluginRuntimeManager;
+  /** Database servers, sessions and metadata; absent in tests and unit contexts. */
+  db?: ConnectionManager | null;
 }
 
 /** The installed sandbox plugin `id`, or a refusal. */
@@ -57,8 +61,10 @@ function sandboxExtension(core: Core, id: string): ExtensionRecord {
 export function registerIpc(context: IpcContext): void {
   const { core } = context;
   const tasksChanged = (): void => context.onTasksChanged?.();
+  const dbHandlers = createDbHandlers({ manager: context.db ?? null });
 
   const handlers: RpcHandlers = {
+    ...dbHandlers,
     'app.info': () => context.info(),
 
     'app.openExternal': async ({ url }) => {

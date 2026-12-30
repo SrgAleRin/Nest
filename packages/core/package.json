@@ -15,10 +15,15 @@
   },
   "dependencies": {
     "@nest/shared": "workspace:*",
-    "node-pty": "1.1.0"
+    "mssql": "^12.8.9",
+    "mysql2": "^3.27.0",
+    "node-pty": "1.1.0",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@types/mssql": "^12.3.2",
     "@types/node": "^24.10.0",
+    "@types/pg": "^8.23.1",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12"
   }

@@ -1,5 +1,6 @@
 export * from './comments.js';
 export * from './conflicts.js';
+export * from './databases.js';
 export * from './extensions.js';
 export * from './plugins.js';
 export * from './themes.js';
@@ -7,6 +8,7 @@ export * from './schemas.js';
 export * from './files.js';
 export * from './git.js';
 export * from './rpc.js';
+export * from './sql.js';
 export * from './update.js';
 export * from './util.js';
 export * from './terminalStream.js';

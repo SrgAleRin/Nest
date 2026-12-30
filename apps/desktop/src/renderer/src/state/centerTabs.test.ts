@@ -402,6 +402,7 @@ describe('center tabs', () => {
         historyTarget: null,
         diffReturnToGraph: false,
         graphOpen: true,
+        databaseOpen: false,
         graphScope: 'branches',
         graphRef: null,
         selectedCommitHash: null,

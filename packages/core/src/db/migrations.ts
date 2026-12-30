@@ -539,4 +539,34 @@ export const migrations: Migration[] = [
     name: 'branch_comment_anchor',
     sql: `ALTER TABLE review_comments ADD COLUMN anchor_head TEXT;`,
   },
+  {
+    id: 29,
+    name: 'db_connections',
+    sql: `
+      CREATE TABLE db_connections (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('postgres', 'mysql', 'mssql')),
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        default_database TEXT,
+        ssl INTEGER NOT NULL DEFAULT 0,
+        allow_self_signed INTEGER NOT NULL DEFAULT 0,
+        read_only INTEGER NOT NULL DEFAULT 0,
+        secret TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      -- Last known database names per server: painted before any network answer.
+      CREATE TABLE db_databases (
+        connection_id TEXT NOT NULL REFERENCES db_connections(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        fetched_at TEXT NOT NULL,
+        PRIMARY KEY (connection_id, name)
+      );
+    `,
+  },
 ];

@@ -23,6 +23,24 @@ The built-in `catppuccin-mocha` and `catppuccin-latte` themes are adapted from:
 - **stablyai/orca-plugins**, `catppuccin-theme` — Copyright (c) 2026 Lovecast Inc.
   MIT License. Source: <https://github.com/stablyai/orca-plugins>
 
+## Database libraries
+
+Nest talks to database servers through these runtime packages, all distributed
+under the MIT License:
+
+- **pg** — Copyright (c) 2010 - 2021 Brian Carlson. MIT License.
+  Source: <https://github.com/brianc/node-postgres>
+- **mysql2** — Copyright (c) 2016 Andrey Sidorov (sidorares@yandex.ru) and
+  contributors. MIT License. Source: <https://github.com/sidorares/node-mysql2>
+- **mssql** — Copyright (c) 2013-2018 Patrik Simek and contributors. MIT License.
+  Source: <https://github.com/tediousjs/node-mssql>
+- **tedious** — Copyright (c) 2010-2026 Mike D Pilsbury. MIT License.
+  Source: <https://github.com/tediousjs/tedious>
+- **sql-formatter** — Copyright (c) 2016-2020 ZeroTurnaround LLC,
+  Copyright (c) 2020-2021 George Leslie-Waksman and other contributors,
+  Copyright (c) 2021-Present inferrinizzard and other contributors. MIT License.
+  Source: <https://github.com/sql-formatter-org/sql-formatter>
+
 ## MIT License
 
 The following license text applies to each of the projects named above.

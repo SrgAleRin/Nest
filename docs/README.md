@@ -49,6 +49,7 @@ they stay in the language they were written in.
 | [diff-slow-plan.md](diff-slow-plan.md)                                   | diagnosis and fix plan for a slow Diff tab in a huge repository: cancelled reloads, git queue priority, per-file spawn count, Resources disk rates        |
 | [ask-agent-rules-plan.md](ask-agent-rules-plan.md)                       | Ask Agent: make the base rules of the prompt editable per request instead of hand-editing the whole prompt                                                |
 | [status-palette-plan.md](status-palette-plan.md)                         | status and git-label palette: per-family hues, OKLCH and a contrast solver, accent-aware presets                                                          |
+| [databases-plan.md](databases-plan.md)                                   | database integration: free SQL queries with highlighting and formatting, connections, schema browser                                                      |
 
 `docs/mockups/` holds HTML mockups and screenshots; the HTML sources are internal and may contain
 Russian.

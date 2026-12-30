@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   CommentView,
   HarnessConversation,
@@ -19,6 +19,9 @@ import { BranchDiffPanel } from './BranchDiffPanel';
 import { DiffPanel } from './DiffPanel';
 import { FilePreviewPanel } from './FilePreviewPanel';
 import { GitGraphPanel, type GraphActions } from './GitGraphPanel';
+
+/** The Database tab is its own chunk: the editor, sql-formatter and the panel load on first open. */
+const DbPanel = lazy(async () => ({ default: (await import('./db/DbPanel')).DbPanel }));
 import { TerminalPane } from './TerminalPane';
 import { CenterToolTabs, NewTabControl, SessionTabStrip } from './TerminalTabs';
 import { SearchIcon } from './Icons';
@@ -134,6 +137,8 @@ export interface CenterPaneProps {
   onBackToGraph?: () => void;
   /** File-to-file navigation inside a historical commit diff. */
   onOpenHistoryDiff?: (target: HistoryDiffTarget) => void;
+  /** Folds the right column while the Database tab's Describe panel is open. */
+  onDbDescribeChange?: (open: boolean) => void;
   /**
    * Stores what the `Branch Diff` tab compares: its base, commit and selected
    * file. Optional, so the layer still renders on its own.
@@ -153,6 +158,8 @@ export interface CenterPaneProps {
   onOpenDiff?: () => void;
   /** `Git Graph` of the start screen. */
   onOpenGraph?: () => void;
+  /** Opens the Database tool tab. */
+  onOpenDatabase?: () => void;
   /** Everything the graph may ask for: scope, ref, commit, compare, browse, task. */
   graph: GraphActions;
   /** Ctrl+click on a `path:line` reference in a terminal. */
@@ -437,6 +444,7 @@ export function CenterPane(props: CenterPaneProps) {
               defaultId={props.newSessionDefault}
               onStart={props.onStart}
               onOpenSettings={props.onOpenSettings}
+              onOpenDatabase={props.onOpenDatabase}
             />
           </div>
         </div>
@@ -514,6 +522,7 @@ export function CenterPane(props: CenterPaneProps) {
               diff: center.diffOpen,
               'branch-diff': center.branchDiffOpen,
               graph: center.graphOpen,
+              database: center.databaseOpen,
               file: fileTarget !== null,
               conflict: conflictTarget !== null,
             }}
@@ -661,6 +670,22 @@ export function CenterPane(props: CenterPaneProps) {
               onGitChanged={props.onGitChanged}
               actions={props.graph}
             />
+          </div>
+        ) : null}
+
+        {center.databaseOpen && taskId !== null ? (
+          <div
+            className={centerLayerClass(surface, 'database')}
+            data-testid="center-database-layer"
+          >
+            <Suspense fallback={<div className="db-chunk-loading">Loading database…</div>}>
+              <DbPanel
+                key={taskId}
+                client={props.client}
+                tabId={taskId}
+                onDescribeChange={props.onDbDescribeChange}
+              />
+            </Suspense>
           </div>
         ) : null}
 

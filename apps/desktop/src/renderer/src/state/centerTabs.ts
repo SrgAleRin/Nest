@@ -20,7 +20,7 @@ import {
 export type CenterSurface = 'terminal' | CenterTabId;
 
 /** A tool tab of the center, which the user can close. */
-export type CenterTabId = 'diff' | 'branch-diff' | 'graph' | 'file' | 'conflict';
+export type CenterTabId = 'diff' | 'branch-diff' | 'graph' | 'file' | 'conflict' | 'database';
 
 /** What the graph reads, mirroring the `scope` of `git.log`. */
 export type GraphScope = 'all' | 'branches' | 'head' | 'ref';
@@ -99,6 +99,8 @@ export interface TaskCenterState {
    */
   diffReturnToGraph: boolean;
   graphOpen: boolean;
+  /** The `Database` tool tab: SQL editor, results and the schema sidebar. */
+  databaseOpen: boolean;
   graphScope: GraphScope;
   /** Branch or tag the graph is filtered by; set only with `graphScope === 'ref'`. */
   graphRef: string | null;
@@ -123,6 +125,7 @@ export const EMPTY_CENTER_STATE: TaskCenterState = {
   historyTarget: null,
   diffReturnToGraph: false,
   graphOpen: false,
+  databaseOpen: false,
   graphScope: 'head',
   graphRef: null,
   selectedCommitHash: null,
@@ -265,6 +268,12 @@ export function withGraphSelection(
   };
 }
 
+/** Opens the `Database` tab, or brings an already open one back to the center. */
+export function openDatabase(state: TaskCenterState): TaskCenterState {
+  if (state.databaseOpen && state.active === 'database') return state;
+  return { ...state, active: 'database', databaseOpen: true };
+}
+
 /** Opens or replaces the task's file preview. */
 export function openFilePreview(
   state: TaskCenterState,
@@ -370,6 +379,14 @@ export function closeCenterTab(state: TaskCenterState, tab: CenterTabId): TaskCe
       branchDiffOpen: false,
     };
   }
+  if (tab === 'database') {
+    if (!state.databaseOpen) return state;
+    return {
+      ...state,
+      active: state.active === 'database' ? 'terminal' : state.active,
+      databaseOpen: false,
+    };
+  }
   if (!state.graphOpen) return state;
   return {
     ...state,
@@ -397,6 +414,7 @@ export function activateCenterSurface(
   if (surface === 'graph' && !state.graphOpen) return state;
   if (surface === 'file' && !state.fileTarget) return state;
   if (surface === 'conflict' && !state.conflictTarget) return state;
+  if (surface === 'database' && !state.databaseOpen) return state;
   return { ...state, active: surface };
 }
 
@@ -473,6 +491,7 @@ function sameCenterState(left: TaskCenterState, right: TaskCenterState): boolean
     sameHistoryTarget(left.historyTarget, right.historyTarget) &&
     left.diffReturnToGraph === right.diffReturnToGraph &&
     left.graphOpen === right.graphOpen &&
+    left.databaseOpen === right.databaseOpen &&
     left.graphScope === right.graphScope &&
     left.graphRef === right.graphRef &&
     left.selectedCommitHash === right.selectedCommitHash &&
@@ -558,6 +577,8 @@ export interface CenterTabsStore {
   /** `Back to graph`: activates the graph tab when it is still open. */
   backToGraph(taskId: string): void;
   openGraph(taskId: string, focus?: GraphFocus): void;
+  /** Opens the `Database` tool tab for one task. */
+  openDatabase(taskId: string): void;
   /** Replaces the whole graph selection: click, range, keyboard and prune land here. */
   setCommitSelection(taskId: string, selection: GraphSelection): void;
   /** Drops the selection without closing the graph tab (`Escape`). */
@@ -626,6 +647,9 @@ export function createCenterTabsStore(): CenterTabsStore {
     },
     openGraph(taskId, focus) {
       apply(taskId, (current) => openGraph(current, focus));
+    },
+    openDatabase(taskId) {
+      apply(taskId, openDatabase);
     },
     setCommitSelection(taskId, selection) {
       apply(taskId, (current) => withGraphSelection(current, selection));

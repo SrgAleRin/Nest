@@ -5,6 +5,7 @@ import {
   closeLogging,
   configureLogging,
   createCore,
+  createDriver,
   log,
   markStartupPhase,
   resolveWorktreesRoot,
@@ -24,6 +25,8 @@ import {
 } from '@nest/shared';
 import { currentAppUrl } from './appUrl';
 import { decideExternalLink, decideNavigation, isAppUrl } from './boundaries';
+import { ConnectionManager } from './db/manager';
+import { createSecretBox } from './db/secrets';
 import { registerIpc } from './ipc';
 import { setAppBadge, showNotification } from './notifications';
 import { PluginRuntimeManager } from './pluginHost';
@@ -68,6 +71,7 @@ const bundledExtensionsRoot = app.isPackaged
 
 let mainWindow: BrowserWindow | null = null;
 let core: Core | null = null;
+let connectionManager: ConnectionManager | null = null;
 let hookServer: HookServer | null = null;
 let watcher: WorkspaceWatcher | null = null;
 let updates: UpdateService | null = null;
@@ -181,10 +185,13 @@ function releaseResources(trace: ShutdownTrace = () => {}): Promise<void> {
   const hooksClosed = hookServer?.close().catch(() => {}) ?? Promise.resolve();
   hookServer = null;
   const loggingClosed = closeLogging().catch(() => {});
+  const manager = connectionManager;
+  connectionManager = null;
+  const dbClosed = manager?.closeAll().catch(() => {}) ?? Promise.resolve();
   const coreClosed =
     core?.shutdown({ onPhase: (phase) => trace(`core:${phase}`) }) ?? Promise.resolve();
   core = null;
-  return Promise.all([watchesClosed, hooksClosed, loggingClosed, coreClosed]).then(() => {
+  return Promise.all([watchesClosed, hooksClosed, loggingClosed, dbClosed, coreClosed]).then(() => {
     trace('released');
   });
 }
@@ -462,6 +469,11 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
         }
       },
     });
+    connectionManager = new ConnectionManager({
+      databases: core.databases,
+      secretBox: createSecretBox(),
+      createDriver,
+    });
     markStartupPhase('core-created');
     applyLogging(core.settings.get().logging);
 
@@ -530,6 +542,7 @@ if (!allowMultipleInstances && !app.requestSingleInstanceLock()) {
         setAppBadge(count);
       },
       plugins: pluginRuntime,
+      db: connectionManager,
     });
     createWindow();
     markStartupPhase('window-created');

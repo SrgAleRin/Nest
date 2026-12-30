@@ -283,6 +283,7 @@ describe('CenterToolTabs', () => {
     diff: false,
     'branch-diff': false,
     graph: false,
+    database: false,
     file: false,
     conflict: false,
   };

@@ -1,0 +1,865 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Nest — Database tab mockups</title>
+<style>
+  :root{
+    --bg:#080a0e; --panel:#0d1117; --panel-2:#10151d; --border:#232c38; --border-soft:#171d26;
+    --text:#e7ecf6; --muted:#9aa5b8; --dim:#7c879c;
+    --blue:#7aa2f7; --green:#9ece6a; --purple:#bb9af7; --amber:#e0af68; --red:#f7768e; --teal:#73cfc3;
+    --surface-input:#0b0e13; --surface-elevated:#0e141d; --surface-hover:#121823; --surface-sunken:#090c11;
+    --accent-btn-bg:#2b4a7a; --accent-btn-bg-hover:#33568f; --accent-btn-border:#3d63a0; --accent-btn-text:#eaf1ff;
+    --mono:'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace;
+    --sans:'Segoe UI','Inter',system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:#06080b;color:var(--text);font-family:var(--sans);font-size:13px;-webkit-font-smoothing:antialiased}
+  .preview-bar{height:44px;display:flex;align-items:center;gap:12px;padding:0 16px;background:#0a0d12;border-bottom:1px solid #1b222c;font-size:12px;color:#8b95a7}
+  .preview-bar b{color:#cfd6e4;font-weight:600}
+  .preview-bar button{height:26px;padding:0 10px;border:1px solid #232a35;border-radius:6px;background:#10141b;color:#9aa5b8;font:500 11.5px var(--sans);cursor:pointer}
+  .preview-bar button.active{background:#232b38;color:#fff}
+  .stage{padding:16px;display:flex;justify-content:center}
+  body.clean .preview-bar{display:none}
+  body.clean .stage{padding:0}
+
+  .app{width:1440px;height:900px;display:flex;flex-direction:column;position:relative;background:var(--bg);
+       border:1px solid #242c38;border-radius:12px;overflow:hidden;box-shadow:0 30px 90px rgba(0,0,0,.6)}
+  body.clean .app{border-radius:0;border:0;box-shadow:none}
+
+  /* titlebar */
+  .titlebar{height:46px;flex:0 0 46px;display:flex;align-items:center;gap:14px;padding:0 12px 0 14px;
+            background:linear-gradient(180deg,#0c1017,#0a0d13);border-bottom:1px solid var(--border)}
+  .brand{display:flex;align-items:center;gap:9px;min-width:186px}
+  .logo{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;font-weight:700;font-size:13px;
+        color:#eaf1ff;background:linear-gradient(160deg,#3b5f9e,#27406e);border:1px solid #3d63a0}
+  .brand-name{font-weight:600;font-size:13.5px;letter-spacing:.2px}
+  .brand-ver{font:500 10px var(--mono);color:var(--dim);border:1px solid var(--border);border-radius:4px;padding:1px 5px}
+  .search{flex:1;max-width:640px;height:30px;display:flex;align-items:center;gap:8px;padding:0 10px;
+          background:var(--surface-input);border:1px solid var(--border-soft);border-radius:8px;color:var(--dim);font-size:12px}
+  .search kbd{margin-left:auto;font:500 10px var(--mono);color:var(--dim);border:1px solid var(--border);border-radius:4px;padding:1px 5px}
+  .title-actions{margin-left:auto;display:flex;align-items:center;gap:10px}
+  .run-pill{display:flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;
+            background:rgba(158,206,106,.1);border:1px solid rgba(158,206,106,.32);color:var(--green);font-size:11.5px;font-weight:500}
+  .dot{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
+  .icon-btn{width:28px;height:28px;display:grid;place-items:center;border:1px solid transparent;border-radius:6px;
+            background:transparent;color:var(--muted)}
+  .avatar{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:600;
+          background:#1c2330;border:1px solid var(--border);color:#cfd6e4}
+
+  /* shell */
+  .shell{flex:1;min-height:0;display:flex}
+  .left{width:270px;flex:0 0 270px;border-right:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+  .right{width:430px;flex:0 0 430px;border-left:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+  .center{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0;background:var(--bg)}
+
+  .panel-head{height:34px;flex:0 0 34px;display:flex;align-items:center;gap:6px;padding:0 12px;color:var(--dim);
+              font:600 10.5px var(--sans);letter-spacing:.08em;text-transform:uppercase}
+  .panel-head .sp{margin-left:auto;display:flex;gap:2px}
+  .group{padding:6px 12px 2px;color:var(--dim);font:600 10.5px var(--sans);letter-spacing:.08em;text-transform:uppercase;display:flex;gap:6px;align-items:center}
+  .count{font:500 10px var(--mono);color:var(--dim);background:var(--surface-elevated);border-radius:999px;padding:0 5px}
+  .sess{display:flex;gap:9px;padding:6px 12px;align-items:flex-start}
+  .sess .name{font-size:12.5px;font-weight:500;color:var(--text)}
+  .sess .sub{font-size:11px;color:var(--dim);margin-top:1px}
+  .sess .time{margin-left:auto;font:10.5px var(--mono);color:var(--dim)}
+  .sess .flag{margin-left:auto;font-size:10.5px;color:var(--amber)}
+  .proj{display:flex;align-items:center;gap:7px;padding:7px 12px;color:var(--text);font-size:12.5px;font-weight:500}
+  .proj .n{margin-left:auto;font:10.5px var(--mono);color:var(--dim)}
+  .task{display:flex;align-items:center;gap:8px;padding:6px 12px 6px 24px;color:var(--muted);font-size:12.5px}
+  .task.sel{background:linear-gradient(90deg,rgba(122,162,247,.14),rgba(122,162,247,.03));color:var(--text)}
+  .task .t{margin-left:auto;font:10.5px var(--mono);color:var(--dim)}
+  .badge-main{font:600 9px var(--sans);text-transform:uppercase;letter-spacing:.05em;color:var(--amber);border:1px solid rgba(224,175,104,.4);border-radius:4px;padding:1px 4px}
+  .left-foot{margin-top:auto;padding:10px 12px;border-top:1px solid var(--border-soft);display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+  .left-foot .kbd-hint{margin-left:auto;font:10px var(--mono);color:var(--dim)}
+
+  /* center head + tabs */
+  .center-head{height:44px;flex:0 0 44px;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--border-soft)}
+  .crumb{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted)}
+  .crumb b{color:var(--text);font-weight:600}
+  .pill{display:flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--border);
+        background:var(--surface-elevated);color:var(--muted);font:11.5px var(--sans)}
+  .pill.branch{color:var(--blue);border-color:rgba(122,162,247,.3);background:rgba(122,162,247,.08)}
+  .new-session{margin-left:auto;height:28px;padding:0 11px;display:flex;align-items:center;gap:6px;border:1px solid var(--border);
+               border-radius:7px;background:var(--surface-elevated);color:var(--text);font:500 12px var(--sans)}
+  .tabstrip{height:36px;flex:0 0 36px;display:flex;align-items:stretch;gap:2px;padding:0 8px;border-bottom:1px solid var(--border);background:var(--panel)}
+  .tab{display:flex;align-items:center;gap:7px;padding:0 10px;margin:4px 0;border-radius:7px;border:1px solid transparent;color:var(--muted);font-size:12px}
+  .tab .x{color:var(--dim);font-size:11px}
+  .tab .hdot{width:6px;height:6px;border-radius:50%;background:var(--amber)}
+  .tool-tabs{margin-left:auto;display:flex;align-items:center;gap:4px;padding-left:8px;border-left:1px solid var(--border-soft)}
+  .tool-tab{display:flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid transparent;border-radius:6px;color:var(--muted);font-size:11.5px}
+  .tool-tab .cnt{font:500 10px var(--mono);color:var(--dim)}
+  .tool-tab.selected{background:var(--bg);border-color:var(--border);box-shadow:inset 0 -2px 0 var(--blue);color:var(--text)}
+  .tool-tab .x{color:var(--dim);font-size:11px}
+
+  /* db tab */
+  .db-layer{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+  .db-toolbar{position:relative;height:40px;flex:0 0 40px;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid var(--border-soft);background:var(--panel)}
+  .select-btn{height:28px;display:flex;align-items:center;gap:7px;padding:0 8px;border:1px solid var(--border);border-radius:7px;
+              background:var(--surface-input);color:var(--text);font:500 12px var(--sans);white-space:nowrap}
+  .select-btn .sub{color:var(--dim);font-weight:400;font-size:11px}
+  .select-btn .chev{color:var(--dim);font-size:9px}
+  .kind-dot{width:14px;height:14px;border-radius:4px;display:grid;place-items:center;font:700 8px var(--mono);color:#08111a;background:var(--teal)}
+  .kind-dot.my{background:var(--amber)}
+  .kind-dot.ms{background:var(--red)}
+  .spacer{flex:1}
+  .btn{height:28px;display:flex;align-items:center;gap:7px;padding:0 10px;border:1px solid var(--border);border-radius:7px;
+       background:var(--surface-elevated);color:var(--text);font:500 12px var(--sans);white-space:nowrap}
+  .btn.primary{background:var(--accent-btn-bg);border-color:var(--accent-btn-border);color:var(--accent-btn-text)}
+  .btn.ghost{background:transparent;color:var(--muted)}
+  .btn.icon{width:28px;padding:0;justify-content:center;background:transparent;color:var(--muted)}
+  .btn kbd{font:500 10px var(--mono);color:rgba(234,241,255,.72);background:rgba(0,0,0,.22);border-radius:4px;padding:1px 4px}
+  .btn.ghost kbd{color:var(--dim);background:var(--surface-input);border:1px solid var(--border-soft)}
+  .chip{height:24px;display:inline-flex;align-items:center;gap:5px;padding:0 8px;border-radius:999px;font-size:11px;border:1px solid var(--border);white-space:nowrap;flex:0 0 auto}
+  .chip.off{color:var(--dim);background:var(--surface-elevated)}
+  .chip.on{color:var(--amber);border-color:rgba(224,175,104,.42);background:rgba(224,175,104,.1)}
+  .chip.err{color:var(--red);border-color:rgba(247,118,142,.42);background:rgba(247,118,142,.1)}
+  .chip.ok{color:var(--green);border-color:rgba(158,206,106,.4);background:rgba(158,206,106,.1)}
+
+  .db-body{flex:1;min-height:0;display:flex}
+  .db-side{width:216px;flex:0 0 216px;border-right:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;min-height:0;position:relative}
+  .db-main{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+  .db-describe{width:360px;flex:0 0 360px;border-left:1px solid var(--border);background:var(--panel);overflow:hidden;display:flex;flex-direction:column}
+
+  /* editor */
+  .editor{height:168px;flex:0 0 168px;overflow:hidden;background:var(--bg);font:12.5px/20px var(--mono);padding:8px 0;position:relative}
+  .editor.tall{height:150px;flex-basis:150px}
+  .eline{display:flex;height:20px}
+  .eline .ln{width:42px;flex:0 0 42px;text-align:right;padding-right:12px;color:#3f4a5c;user-select:none}
+  .eline .code{flex:1;white-space:pre;color:var(--text)}
+  .eline.active{background:rgba(122,162,247,.06)}
+  .eline.active .ln{color:#6f7d93}
+  .sel{background:rgba(122,162,247,.22);border-radius:2px}
+  .tok-kw{color:var(--purple)}
+  .tok-fn{color:var(--blue)}
+  .tok-str{color:var(--green)}
+  .tok-num{color:var(--amber)}
+  .tok-com{color:#5d6676;font-style:italic}
+  .tok-p{color:var(--muted)}
+  .caret{display:inline-block;width:1.5px;height:15px;background:#e7ecf6;vertical-align:-3px;margin-left:-1px}
+  .squiggle{border-bottom:2px wavy var(--red);background:rgba(247,118,142,.16);color:#ffc2cc;border-radius:2px}
+  .splitter{height:5px;flex:0 0 5px;background:var(--surface-sunken);border-top:1px solid var(--border-soft);border-bottom:1px solid var(--border-soft)}
+
+  /* results */
+  .res-head{height:32px;flex:0 0 32px;display:flex;align-items:center;gap:10px;padding:0 10px;border-bottom:1px solid var(--border-soft);background:var(--panel)}
+  .res-title{font-size:12px;font-weight:600;color:var(--text)}
+  .res-meta{font:11px var(--mono);color:var(--muted)}
+  .res-meta .sep{color:var(--dim);margin:0 5px}
+  .mini{height:24px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface-elevated);color:var(--muted);font:500 11px var(--sans);display:inline-flex;align-items:center;gap:5px}
+  .grid{flex:1;min-height:0;overflow:hidden;background:var(--bg)}
+  .grow{display:flex;font-size:12px}
+  .ghead{height:30px;display:flex;align-items:stretch;border-bottom:1px solid var(--border);background:var(--panel-2);color:var(--muted)}
+  .gcell{padding:0 9px;display:flex;flex-direction:column;justify-content:center;border-right:1px solid var(--border-soft);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .ghead .gcell{justify-content:center;height:30px}
+  .ghead .cname{font:600 11px var(--sans);color:var(--text)}
+  .ghead .ctype{font:9.5px var(--mono);color:var(--dim);margin-top:1px}
+  .rownum{color:#3f4a5c;font:10.5px var(--mono);text-align:right;padding-right:8px}
+  .rrow{height:26px;align-items:center;border-bottom:1px solid rgba(23,29,38,.7);color:var(--text)}
+  .rrow.sel{background:rgba(122,162,247,.1);box-shadow:inset 2px 0 0 var(--blue)}
+  .rrow .num{text-align:right;color:var(--amber)}
+  .rrow .null{color:var(--dim);font-style:italic}
+  .rrow .json{color:var(--teal)}
+  .rrow .em{color:var(--muted)}
+  .db-status{height:24px;flex:0 0 24px;display:flex;align-items:center;gap:10px;padding:0 10px;border-top:1px solid var(--border-soft);
+             background:var(--panel);color:var(--dim);font:10.5px var(--mono)}
+  .db-status .dot-ok{width:6px;height:6px;border-radius:50%;background:var(--green)}
+  .gscroll{height:8px;flex:0 0 8px;background:var(--surface-sunken);border-top:1px solid var(--border-soft);padding:0 0 0 132px}
+  .gscroll span{display:block;height:4px;margin-top:1px;width:62%;border-radius:99px;background:#2a3444}
+
+  /* error state */
+  .err-pane{flex:1;min-height:0;overflow:hidden;padding:14px 16px;background:var(--bg)}
+  .err-block{border:1px solid rgba(247,118,142,.35);border-radius:10px;background:rgba(247,118,142,.06);overflow:hidden}
+  .err-head{display:flex;align-items:center;gap:9px;padding:10px 12px;border-bottom:1px solid rgba(247,118,142,.22)}
+  .err-head .ic{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;background:rgba(247,118,142,.18);color:var(--red);font-weight:700;font-size:12px}
+  .err-head .t{font-weight:600;font-size:12.5px;color:#ffd7dd}
+  .err-head .code{font:600 10.5px var(--mono);color:var(--red);border:1px solid rgba(247,118,142,.4);border-radius:4px;padding:1px 5px}
+  .err-head .ms{margin-left:auto;font:10.5px var(--mono);color:var(--dim)}
+  .err-msg{padding:12px;font:13px/1.5 var(--mono);color:#ffd7dd}
+  .err-rows{padding:0 12px 12px;display:grid;grid-template-columns:92px 1fr;gap:6px 12px;font-size:12px}
+  .err-rows .k{color:var(--dim);text-transform:uppercase;font:600 9.5px var(--sans);letter-spacing:.06em;padding-top:2px}
+  .err-rows .v{color:var(--muted);font-family:var(--mono);font-size:11.5px;line-height:1.55}
+  .err-rows .v.hint{color:var(--amber)}
+  .err-sql{margin:0 12px 12px;padding:9px 10px;border-radius:8px;background:var(--surface-sunken);border:1px solid var(--border-soft);
+           font:11.5px/1.55 var(--mono);color:var(--muted);white-space:pre-wrap}
+  .err-foot{display:flex;align-items:center;gap:8px;padding:10px 12px;border-top:1px solid rgba(247,118,142,.22);background:rgba(247,118,142,.04)}
+  .err-foot .ctx{font:10.5px var(--mono);color:var(--dim)}
+  .btn.danger-ghost{background:transparent;border-color:rgba(247,118,142,.4);color:#ffc2cc}
+  .db-status .st-err{color:var(--red)}
+
+  /* toast */
+  .toast{position:absolute;left:50%;bottom:56px;transform:translateX(-50%);height:34px;display:flex;align-items:center;gap:9px;
+         padding:0 14px;border-radius:9px;background:#141b26;border:1px solid #2b3546;color:#dfe6f3;font-size:12px;
+         box-shadow:0 12px 30px rgba(0,0,0,.5)}
+  .toast .ok{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;background:rgba(158,206,106,.18);color:var(--green);font-size:10px}
+
+  /* schema sidebar */
+  .side-head{height:32px;flex:0 0 32px;display:flex;align-items:center;gap:6px;padding:0 10px;border-bottom:1px solid var(--border-soft);color:var(--dim);
+             font:600 10px var(--sans);letter-spacing:.07em;text-transform:uppercase}
+  .side-search{height:30px;flex:0 0 30px;display:flex;align-items:center;gap:7px;margin:8px 8px 4px;padding:0 8px;border-radius:7px;
+               background:var(--surface-input);border:1px solid var(--border-soft);color:var(--dim);font-size:11.5px}
+  .side-search .kbd{margin-left:auto;font:10px var(--mono);color:var(--dim)}
+  .trow.more{padding-left:22px;color:var(--dim);font:italic 10.5px var(--sans)}
+  .trow.more .lnk{color:var(--blue);font-style:normal;margin-left:4px}
+  .cadd{position:absolute;left:8px;right:8px;bottom:8px;height:30px;display:flex;align-items:center;justify-content:center;gap:7px;
+        border:1px dashed var(--border);border-radius:7px;color:var(--muted);font-size:11.5px;background:var(--surface-elevated)}
+  .combo{position:absolute;top:42px;left:214px;width:334px;z-index:8;border-radius:10px;background:#141b26;border:1px solid #2b3546;
+         box-shadow:0 18px 44px rgba(0,0,0,.6);padding:6px;font-size:12px}
+  .combo-input{display:flex;align-items:center;gap:7px;height:30px;padding:0 8px;border-radius:7px;background:var(--surface-input);
+               border:1px solid rgba(122,162,247,.5);color:var(--text);font:12px var(--mono)}
+  .combo-input .esc{margin-left:auto;font:10px var(--mono);color:var(--dim);border:1px solid var(--border);border-radius:4px;padding:0 4px}
+  .cgroup{display:flex;align-items:center;gap:6px;padding:9px 8px 4px;color:var(--dim);font:600 9.5px var(--sans);letter-spacing:.07em;text-transform:uppercase}
+  .cgroup .cn{font:500 9.5px var(--mono);color:var(--dim);background:var(--surface-elevated);border-radius:999px;padding:0 5px}
+  .citem{display:flex;align-items:center;gap:8px;height:28px;padding:0 9px;border-radius:6px;color:var(--muted);font:11.5px var(--mono)}
+  .citem .nm{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .citem .cmeta{margin-left:auto;font:10px var(--mono);color:var(--dim)}
+  .citem .star{color:var(--amber);font-size:10px}
+  .citem.sel{background:rgba(122,162,247,.14);box-shadow:inset 2px 0 0 var(--blue)}
+  .combo-foot{display:flex;align-items:center;gap:8px;margin-top:5px;padding:7px 8px 3px;border-top:1px solid var(--border-soft);
+              color:var(--dim);font-size:10.5px}
+  .combo-foot .lnk{color:var(--blue)}
+  .tree{padding:6px 4px;overflow:hidden}
+  .trow{display:flex;align-items:center;gap:6px;height:26px;padding:0 8px;border-radius:6px;color:var(--muted);font-size:12px;white-space:nowrap}
+  .trow .nm{overflow:hidden;text-overflow:ellipsis}
+  .trow .r{margin-left:auto;font:10px var(--mono);color:var(--dim)}
+  .trow.conn{color:var(--text);font-weight:500}
+  .trow.db{padding-left:18px}
+  .trow.db.sel{background:rgba(122,162,247,.12);color:var(--text);box-shadow:inset 2px 0 0 var(--blue)}
+  .trow.sec{padding-left:30px;color:var(--dim);font-size:11px}
+  .trow.tbl{padding-left:42px}
+  .trow.tbl.act{color:var(--text);background:rgba(122,162,247,.07)}
+  .tw{color:var(--dim);font-size:9px;width:9px;flex:0 0 9px}
+  .ticon{width:12px;height:12px;flex:0 0 12px;display:grid;place-items:center;font:600 9px var(--mono);color:var(--blue)}
+  .menu{position:absolute;left:190px;top:56px;width:196px;padding:5px;border-radius:9px;background:#141b26;border:1px solid #2b3546;
+        box-shadow:0 16px 40px rgba(0,0,0,.55);font-size:12px;color:var(--text);z-index:5}
+  .mi{display:flex;align-items:center;gap:8px;height:28px;padding:0 9px;border-radius:6px;color:var(--muted)}
+  .mi .k{margin-left:auto;font:10px var(--mono);color:var(--dim)}
+  .mi.danger{color:#ffb3bf}
+  .msep{height:1px;margin:4px 6px;background:var(--border-soft)}
+
+  /* describe */
+  .desc-head{padding:12px 14px 10px;border-bottom:1px solid var(--border-soft)}
+  .desc-title{display:flex;align-items:center;gap:8px;font:600 13px var(--mono);color:var(--text)}
+  .desc-title .t{font:600 9.5px var(--sans);color:var(--green);border:1px solid rgba(158,206,106,.4);border-radius:4px;padding:1px 5px;letter-spacing:.05em;text-transform:uppercase}
+  .desc-title .acts{margin-left:auto;display:flex;gap:6px}
+  .desc-meta{margin-top:6px;font-size:11.5px;color:var(--dim)}
+  .desc-comment{margin-top:8px;padding:8px 9px;border-left:2px solid var(--border);color:var(--muted);font-size:11.5px;line-height:1.5}
+  .desc-sec{padding:10px 14px 4px;color:var(--dim);font:600 9.5px var(--sans);letter-spacing:.07em;text-transform:uppercase}
+  .dcol{display:grid;grid-template-columns:18px 1.1fr 1fr 26px;gap:6px;align-items:center;height:24px;padding:0 14px;font:11px var(--mono);color:var(--text);white-space:nowrap}
+  .dcol.dhead{height:18px;color:var(--dim);font:600 9px var(--sans);letter-spacing:.06em;text-transform:uppercase}
+  .dcol .dt{color:var(--muted);font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dcol .nl{color:var(--dim);font-size:10px;text-align:center}
+  .dcol .key{font:600 8.5px var(--sans);color:var(--amber)}
+  .dcol.pk .key{color:var(--amber)}
+  .dcol.fk .key{color:var(--teal)}
+  .ddefault{padding:0 14px 7px 38px;font:10px var(--mono);color:var(--dim)}
+  .dlist{padding:2px 14px 8px;display:flex;flex-direction:column;gap:5px}
+  .ditem{font:11px var(--mono);color:var(--muted)}
+  .ditem b{color:var(--text);font-weight:500}
+  .ditem .tag{font:600 8.5px var(--sans);color:var(--blue);margin-left:6px;letter-spacing:.04em}
+  .dempty{padding:0 14px 10px;font-size:11px;color:var(--dim)}
+
+  /* right panel (context) */
+  .rtabs{height:34px;flex:0 0 34px;display:flex;align-items:center;gap:4px;padding:0 8px;border-bottom:1px solid var(--border);background:var(--panel)}
+  .rtab{display:flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:6px;color:var(--muted);font-size:11.5px}
+  .rtab .cnt{font:500 10px var(--mono);color:var(--dim)}
+  .rtab.selected{background:var(--surface-elevated);border:1px solid var(--border);color:var(--text);box-shadow:inset 0 -2px 0 var(--blue)}
+  .rbranch{height:32px;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid var(--border-soft);color:var(--muted);font:11px var(--mono)}
+  .rbranch .stat{margin-left:auto;color:var(--green)}
+  .rfile{display:flex;align-items:center;gap:8px;height:28px;padding:0 12px;border-bottom:1px solid rgba(23,29,38,.7);color:var(--muted);font:11.5px var(--mono)}
+  .rfile .m{width:14px;color:var(--amber);font-weight:600}
+  .rfile .m.a{color:var(--green)}
+  .rfile .stat{margin-left:auto;color:var(--dim);font-size:10.5px}
+  .rdiff{flex:1;min-height:0;overflow:hidden;padding:10px 0;font:11px/18px var(--mono);background:var(--surface-sunken)}
+  .rdiff .h{display:flex;padding:0 10px;color:var(--dim);background:rgba(122,162,247,.06);height:18px;white-space:pre}
+  .rdiff .ln{display:flex;height:18px;white-space:pre;padding:0 10px;color:var(--muted)}
+  .rdiff .ln .n{width:26px;flex:0 0 26px;color:#3f4a5c;text-align:right;padding-right:8px}
+  .rdiff .ln.add{background:rgba(158,206,106,.08);color:#bfe3a1}
+  .rdiff .ln.del{background:rgba(247,118,142,.08);color:#f2a7b4}
+  .rfoot{height:38px;flex:0 0 38px;display:flex;align-items:center;gap:8px;padding:0 10px;border-top:1px solid var(--border);background:var(--panel)}
+
+  /* statusbar */
+  .statusbar{height:26px;flex:0 0 26px;display:flex;align-items:center;gap:14px;padding:0 12px;border-top:1px solid var(--border);
+             background:var(--panel);color:var(--dim);font:10.5px var(--mono)}
+  .statusbar .grn{color:var(--green)}
+  .statusbar .r{margin-left:auto;display:flex;gap:14px}
+
+  /* modal */
+  .scrim{position:absolute;inset:0;background:rgba(3,5,9,.62);display:grid;place-items:center;z-index:20}
+  .dialog{width:560px;border-radius:12px;background:var(--panel);border:1px solid var(--border);box-shadow:0 30px 80px rgba(0,0,0,.6);overflow:hidden}
+  .dialog.sm{width:452px}
+  .dlg-head{display:flex;align-items:center;gap:9px;padding:13px 16px;border-bottom:1px solid var(--border-soft)}
+  .dlg-head .t{font-weight:600;font-size:13.5px}
+  .dlg-head .x{margin-left:auto;color:var(--dim);font-size:13px}
+  .dlg-body{padding:14px 16px 6px;display:flex;flex-direction:column;gap:12px}
+  .seg{display:flex;gap:3px;padding:3px;border-radius:8px;background:var(--surface-sunken);border:1px solid var(--border-soft)}
+  .seg button{flex:1;height:28px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--muted);font:500 12px var(--sans);display:flex;align-items:center;justify-content:center;gap:7px}
+  .seg button.on{background:#232b38;border-color:var(--border);color:var(--text)}
+  .frow{display:flex;gap:10px}
+  .f{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+  .f label{font-size:11px;color:var(--muted)}
+  .f .inp{height:30px;display:flex;align-items:center;gap:7px;padding:0 9px;border-radius:7px;background:var(--surface-input);
+          border:1px solid var(--border);color:var(--text);font:12px var(--sans)}
+  .f .inp.mono{font-family:var(--mono);font-size:11.5px}
+  .f .hint{font-size:10.5px;color:var(--dim)}
+  .f .inp .ph{color:var(--dim)}
+  .f .inp .lnk{margin-left:auto;color:var(--blue);font-size:11px;font-family:var(--sans)}
+  .lock{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--dim)}
+  .checks{display:flex;flex-wrap:wrap;gap:8px 18px}
+  .check{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted)}
+  .box{width:14px;height:14px;border-radius:4px;border:1px solid var(--border);background:var(--surface-input);display:grid;place-items:center;color:#08111a;font-size:10px;font-weight:700}
+  .box.on{background:var(--blue);border-color:var(--blue)}
+  .test-box{border-radius:9px;padding:10px 11px;font-size:12px;border:1px solid var(--border)}
+  .test-box.err{border-color:rgba(247,118,142,.4);background:rgba(247,118,142,.07)}
+  .test-box .line1{display:flex;align-items:center;gap:8px;font-weight:600;color:#ffd7dd}
+  .test-box .code{font:600 10px var(--mono);color:var(--red);border:1px solid rgba(247,118,142,.4);border-radius:4px;padding:1px 5px}
+  .test-box .line2{margin-top:5px;font:11.5px/1.5 var(--mono);color:var(--muted)}
+  .dlg-foot{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--border-soft);background:var(--panel-2)}
+  .dlg-foot .sp{flex:1}
+  .btn.danger{background:#6a2432;border-color:#8f3243;color:#ffe3e8}
+  .warn-line{display:flex;gap:10px;align-items:flex-start;padding:11px 12px;border-radius:9px;border:1px solid rgba(247,118,142,.35);
+             background:rgba(247,118,142,.07);font-size:12px;line-height:1.55;color:#ffd7dd}
+</style>
+</head>
+<body>
+<div class="preview-bar">
+  <b>Nest — Database</b>
+  <button data-s="1">Query + results</button>
+  <button data-s="2">Error + Copy error</button>
+  <button data-s="3">Schema + Describe</button>
+  <button data-s="4">New connection</button>
+  <button data-s="5">Drop database</button>
+  <button data-s="6">Database picker</button>
+  <span style="margin-left:auto;font-family:var(--mono);font-size:10.5px">1440 × 900 · tokens from styles.css</span>
+</div>
+<div class="stage"><div class="app" id="app"></div></div>
+<script>
+const ICONS = {
+  search: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>',
+  bell: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 7a4 4 0 1 1 8 0c0 3 1.2 4 1.6 4.4H2.4C2.8 11 4 10 4 7Z"/><path d="M6.4 13.2a1.8 1.8 0 0 0 3.2 0"/></svg>',
+  gear: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.8M8 12.6v1.8M1.6 8h1.8M12.6 8h1.8M3.5 3.5l1.3 1.3M11.2 11.2l1.3 1.3M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3"/></svg>',
+  play: '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><path d="M3 1.8v8.4L10 6 3 1.8Z"/></svg>',
+  db: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><ellipse cx="8" cy="3.6" rx="5" ry="2.1"/><path d="M3 3.6v8.8c0 1.16 2.24 2.1 5 2.1s5-.94 5-2.1V3.6"/><path d="M3 8c0 1.16 2.24 2.1 5 2.1s5-.94 5-2.1"/></svg>',
+  copy: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V3.6A1.1 1.1 0 0 0 9.4 2.5H3.6A1.1 1.1 0 0 0 2.5 3.6v5.8a1.1 1.1 0 0 0 1.1 1.1h1.9"/></svg>',
+  indent: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 3.5h12M6.5 8h7.5M2 12.5h12M2 6.2l2.6 1.8L2 9.8"/></svg>',
+  chev: '<svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 3.5 5 6.5 8 3.5"/></svg>',
+  lock: '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.2" y="7" width="9.6" height="6.6" rx="1.6"/><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7"/></svg>',
+  plus: '<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 2v8M2 6h8"/></svg>',
+};
+
+const SQL_KW = new Set(('SELECT FROM JOIN ON WHERE AND OR ORDER BY DESC ASC LIMIT OFFSET GROUP HAVING LEFT RIGHT INNER OUTER CREATE DROP DATABASE TABLE INSERT INTO VALUES UPDATE SET DELETE AS NOT NULL IS IN EXISTS CASE WHEN THEN ELSE END UNION ALL DISTINCT DEFAULT PRIMARY KEY REFERENCES').split(' '));
+const SQL_FN = new Set(('now count sum avg min max coalesce lower upper jsonb_pretty nextval').split(' '));
+
+function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function highlight(sql){
+  const re = /(--.*$)|('(?:[^']|'')*')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|([(),.;*<>=+\-|])|(.)/g;
+  let out = '', m;
+  while ((m = re.exec(sql))) {
+    if (m[1]) out += `<span class="tok-com">${esc(m[1])}</span>`;
+    else if (m[2]) out += `<span class="tok-str">${esc(m[2])}</span>`;
+    else if (m[3]) out += `<span class="tok-num">${esc(m[3])}</span>`;
+    else if (m[4]) {
+      const up = m[4].toUpperCase();
+      if (SQL_KW.has(up)) out += `<span class="tok-kw">${esc(m[4])}</span>`;
+      else if (SQL_FN.has(m[4].toLowerCase())) out += `<span class="tok-fn">${esc(m[4])}</span>`;
+      else out += esc(m[4]);
+    }
+    else if (m[5]) out += m[5];
+    else if (m[6]) out += `<span class="tok-p">${esc(m[6])}</span>`;
+    else out += esc(m[7] || '');
+  }
+  return out;
+}
+
+function editor(lines, opts = {}) {
+  const active = opts.active ?? -1;
+  const marks = opts.squiggle ?? null;
+  return `<div class="editor${opts.tall ? ' tall' : ''}">` + lines.map((l, i) => {
+    let code = highlight(l);
+    if (marks && i + 1 === marks.line) {
+      const word = marks.word;
+      code = code.replace(word, `<span class="squiggle">${word}</span>`) +
+        (opts.caret ? `<span class="caret"></span>` : '');
+    }
+    return `<div class="eline${i + 1 === active ? ' active' : ''}"><span class="ln">${i + 1}</span><span class="code">${code}</span></div>`;
+  }).join('') + `</div>`;
+}
+
+const titlebar = () => `<header class="titlebar">
+  <div class="brand"><div class="logo">n</div><div class="brand-name">Nest</div><div class="brand-ver">0.44</div></div>
+  <div class="search">${ICONS.search} Search projects, tasks, sessions… <kbd>Ctrl K</kbd></div>
+  <div class="title-actions">
+    <div class="run-pill"><i class="dot"></i> 3 running</div>
+    <button class="icon-btn">${ICONS.bell}</button>
+    <button class="icon-btn">${ICONS.gear}</button>
+    <div class="avatar">S</div>
+  </div>
+</header>`;
+
+const leftPanel = () => `<aside class="left">
+  <div class="panel-head">Workspace <span class="sp">${ICONS.plus}</span></div>
+  <div class="group">Running <span class="count">3</span></div>
+  <div class="sess"><div class="name">Claude · checkout-redesign</div><div class="time">12m</div></div>
+  <div class="sess"><div><div class="name">Codex · auth-token-refresh</div><div class="sub">acme/api · needs input</div></div></div>
+  <div class="sess"><div><div class="name">DeepSeek · architecture-notes</div><div class="sub">nest/docs · idle</div></div><div class="time">2m</div></div>
+  <div class="group" style="margin-top:6px">Projects</div>
+  <div class="proj">acme/web <span class="n">3</span></div>
+  <div class="task"><span class="nm">main checkout</span><span class="badge-main">main</span></div>
+  <div class="task sel">checkout-redesign <span class="t">2</span></div>
+  <div class="sess" style="padding-left:40px"><div class="name">Claude <span class="dot" style="width:6px;height:6px;color:var(--green)"></span></div><div class="time">12m</div></div>
+  <div class="sess" style="padding-left:40px"><div class="name">Codex <span class="dot" style="width:6px;height:6px;color:var(--blue)"></span></div><div class="time">3m</div></div>
+  <div class="task">search-filters <span class="t">1</span></div>
+  <div class="task">empty-state <span class="t">0</span></div>
+  <div class="proj">acme/api <span class="n">2</span></div>
+  <div class="task">auth-token-refresh <span class="t">1</span></div>
+  <div class="task">rate-limit-headers <span class="t">0</span></div>
+  <div class="proj">nest/docs <span class="n">1</span></div>
+  <div class="left-foot">${ICONS.plus} New task <span class="kbd-hint">Ctrl N</span></div>
+</aside>`;
+
+const centerHead = () => `<div class="center-head">
+  <div class="crumb">acme / web / <b>checkout-redesign</b></div>
+  <div class="pill branch">nest/checkout-redesign</div>
+  <div class="pill"><i class="dot" style="color:var(--green)"></i> Claude running · 12m</div>
+  <button class="new-session">${ICONS.plus} New session</button>
+  <button class="icon-btn">⋯</button>
+</div>`;
+
+const tabstrip = (dbSel = true) => `<div class="tabstrip">
+  <div class="tab" style="background:var(--surface-elevated);border-color:var(--border);color:var(--text)"><i class="dot" style="color:var(--green)"></i> Claude <span class="x">×</span></div>
+  <div class="tab"><i class="hdot"></i> Codex <span class="x">×</span></div>
+  <div class="tab" style="color:var(--dim)">${ICONS.plus}</div>
+  <div class="tool-tabs">
+    <div class="tool-tab">Diff <span class="cnt">6</span></div>
+    <div class="tool-tab">Graph</div>
+    <div class="tool-tab${dbSel ? ' selected' : ''}">${ICONS.db} Database <span class="x">×</span></div>
+  </div>
+</div>`;
+
+const rightPanel = () => `<aside class="right">
+  <div class="rtabs">
+    <div class="rtab">Git</div>
+    <div class="rtab selected">Diff <span class="cnt">6</span></div>
+    <div class="rtab">Sessions <span class="cnt">2</span></div>
+  </div>
+  <div class="rbranch">nest/checkout-redesign → origin/main <span class="stat">+62 −10</span></div>
+  <div class="rfile"><span class="m">M</span> src/checkout/total.ts <span class="stat">+6 −4</span></div>
+  <div class="rfile"><span class="m">M</span> src/checkout/total.test.ts <span class="stat">+18 −0</span></div>
+  <div class="rfile"><span class="m">M</span> src/checkout/CartSummary.tsx <span class="stat">+9 −3</span></div>
+  <div class="rfile"><span class="m a">A</span> src/checkout/money.ts <span class="stat">+24 −0</span></div>
+  <div class="rfile"><span class="m">M</span> src/api/checkout.ts <span class="stat">+4 −2</span></div>
+  <div class="rfile"><span class="m">M</span> package.json <span class="stat">+1 −1</span></div>
+  <div class="rdiff">
+    <div class="h">@@ −14,10 +14,12 @@ import { roundMoney } from './money'</div>
+    <div class="ln"><span class="n">16</span>export function roundTotal(items: CartItem[]): number {</div>
+    <div class="ln"><span class="n">17</span>-  return items.reduce((sum, item) =&gt; {</div>
+    <div class="ln"><span class="n">18</span>-    const unit = roundMoney(item.price)</div>
+    <div class="ln"><span class="n">19</span>-    return sum + unit * item.quantity</div>
+    <div class="ln"><span class="n">20</span>-  }, 0)</div>
+    <div class="ln add"><span class="n">17</span>+  const total = items.reduce((sum, item) =&gt; {</div>
+    <div class="ln add"><span class="n">18</span>+    return sum + item.price * item.quantity</div>
+    <div class="ln add"><span class="n">19</span>+  }, 0)</div>
+    <div class="ln"><span class="n">20</span> }</div>
+    <div class="ln add"><span class="n">21</span>+ return roundMoney(total)</div>
+  </div>
+  <div class="rfoot"><span style="font:11px var(--mono);color:var(--dim)">6 files · +62 −10</span>
+    <button class="btn" style="margin-left:auto;height:26px">Stage all</button>
+    <button class="btn primary" style="height:26px">Commit</button></div>
+</aside>`;
+
+const statusbar = (extra = '') => `<footer class="statusbar">
+  <span class="grn">nest/checkout-redesign</span>
+  <span>worktrees/acme-web/checkout-redesign</span>
+  <span>UTF-8</span>
+  <span class="grn">● Claude</span>
+  <span class="r">${extra}<span>Ctrl+&#96; terminal</span></span>
+</footer>`;
+
+// ---------- screen 1: query + results ----------
+const QUERY = [
+  "SELECT o.id, o.status, o.total_amount, o.created_at, c.email, o.metadata",
+  "FROM orders o",
+  "JOIN customers c ON c.id = o.customer_id",
+  "WHERE o.created_at >= now() - interval '7 days'",
+  "  AND o.status <> 'cancelled'",
+  "ORDER BY o.created_at DESC",
+  "LIMIT 25;",
+];
+
+const ROWS = [
+  [10482, 'paid', '249.90', '2026-06-18 09:41:12+02', 'anna.berg@example.com', '{"source":"web","coupon":"SPRING10"}'],
+  [10481, 'paid', '89.00', '2026-06-18 09:12:44+02', 'marc.dubois@example.com', '{"source":"web"}'],
+  [10480, 'shipped', '1 240.00', '2026-06-18 08:55:03+02', 'li.wei@example.com', '{"source":"ios","v":2}'],
+  [10479, 'pending', '34.50', '2026-06-18 08:48:20+02', 'olga.petrova@example.com', '{"source":"web"}'],
+  [10478, 'paid', '512.20', '2026-06-18 08:31:57+02', 'tom.hart@example.com', null],
+  [10477, 'refunded', '76.00', '2026-06-18 08:02:11+02', 'sara.alan@example.com', '{"source":"android"}'],
+  [10476, 'paid', '318.75', '2026-06-17 23:47:36+02', 'dan.olsen@example.com', '{"source":"web","gift":true}'],
+  [10475, 'shipped', '65.40', '2026-06-17 22:58:09+02', 'yuki.tanaka@example.com', '{"source":"web"}'],
+  [10474, 'paid', '1 004.10', '2026-06-17 22:14:52+02', 'noah.klein@example.com', null],
+  [10473, 'cancelled', '19.99', '2026-06-17 21:40:18+02', 'eva.novak@example.com', '{"source":"web"}'],
+  [10472, 'paid', '423.00', '2026-06-17 21:05:27+02', 'paul.meyer@example.com', '{"source":"web","coupon":"WELCOME"}'],
+  [10471, 'shipped', '158.90', '2026-06-17 20:39:44+02', 'ines.silva@example.com', '{"source":"ios"}'],
+  [10470, 'paid', '77.70', '2026-06-17 20:11:02+02', 'karl.jensen@example.com', null],
+  [10469, 'pending', '46.20', '2026-06-17 19:52:33+02', 'lea.martin@example.com', '{"source":"web"}'],
+  [10468, 'paid', '890.00', '2026-06-17 19:20:09+02', 'omar.haddad@example.com', '{"source":"web"}'],
+  [10467, 'paid', '61.30', '2026-06-17 18:44:51+02', 'zoe.baker@example.com', '{"source":"android"}'],
+  [10466, 'shipped', '275.15', '2026-06-17 18:02:47+02', 'hugo.rossi@example.com', '{"source":"web"}'],
+];
+
+const COLS = [
+  ['#', '', 36], ['id', 'int8', 62], ['status', 'text', 88], ['total_amount', 'numeric', 108],
+  ['created_at', 'timestamptz', 152], ['email', 'text', 178], ['metadata', 'jsonb', 108],
+];
+
+function resultGrid() {
+  const head = `<div class="grow ghead">` + COLS.map(([n, t, w]) =>
+    n === '#' ? `<div class="gcell" style="width:${w}px;flex:0 0 ${w}px"></div>`
+      : `<div class="gcell" style="width:${w}px;flex:0 0 ${w}px"><span class="cname">${n}</span><span class="ctype">${t}</span></div>`).join('') + `</div>`;
+  const rows = ROWS.map((r, i) => `<div class="grow rrow${i === 2 ? ' sel' : ''}">` +
+    `<div class="gcell rownum" style="width:36px;flex:0 0 36px">${i + 1}</div>` +
+    `<div class="gcell num" style="width:62px;flex:0 0 62px">${r[0]}</div>` +
+    `<div class="gcell" style="width:88px;flex:0 0 88px">${r[1]}</div>` +
+    `<div class="gcell num" style="width:108px;flex:0 0 108px;text-align:right">${r[2]}</div>` +
+    `<div class="gcell em" style="width:152px;flex:0 0 152px">${r[3]}</div>` +
+    `<div class="gcell em" style="width:178px;flex:0 0 178px">${r[4]}</div>` +
+    (r[5] === null
+      ? `<div class="gcell null" style="width:108px;flex:0 0 108px">NULL</div>`
+      : `<div class="gcell json" style="width:108px;flex:0 0 108px">${esc(r[5])}</div>`) +
+    `</div>`).join('');
+  return head + rows;
+}
+
+function screen1() {
+  return titlebar() + `<div class="shell">` + leftPanel() +
+  `<main class="center">` + centerHead() + tabstrip(true) + `
+    <div class="db-layer">
+      <div class="db-toolbar">
+        <button class="select-btn"><span class="kind-dot">PG</span> acme-web-dev <span class="sub">PostgreSQL 16</span> <span class="chev">▾</span></button>
+        <button class="select-btn">${ICONS.db} shop <span class="chev">▾</span></button>
+        <span class="spacer"></span>
+        <button class="btn primary">${ICONS.play} Run <kbd>Ctrl↵</kbd></button>
+        <button class="btn ghost">${ICONS.indent} Format</button>
+        <button class="btn icon">⋯</button>
+        <span class="chip off">${ICONS.lock} Read-only</span>
+      </div>
+      <div class="db-body">
+        <div class="db-main">
+          ${editor(QUERY)}
+          <div class="splitter"></div>
+          <div class="res-head">
+            <span class="res-title">Result</span>
+            <span class="res-meta">25 rows <span class="sep">·</span> 18 ms</span>
+            <span class="res-meta" style="color:var(--dim)">statement 1 of 1</span>
+            <span class="spacer"></span>
+            <button class="mini">${ICONS.copy} Copy ▾</button>
+          </div>
+          <div class="grid">${resultGrid()}</div>
+          <div class="gscroll"><span></span></div>
+          <div class="db-status">
+            <span class="dot-ok"></span><span>shop</span><span>·</span><span>public</span><span>·</span><span>connected</span>
+            <span class="spacer"></span><span>READ COMMITTED</span>
+          </div>
+        </div>
+      </div>
+    </div>` + `</main>` + rightPanel() + `</div>` + statusbar() +
+  `<div class="toast"><span class="ok">✓</span> Copied 25 rows × 7 columns as TSV</div>`;
+}
+
+// ---------- screen 2: error + copy error ----------
+const BAD_QUERY = [
+  "SELECT o.id, o.status, o.total_amount, o.created_at",
+  "FROM orders o",
+  "JOIN customers c ON c.id = o.custmer_id",
+  "WHERE o.created_at >= now() - interval '7 days'",
+  "  AND o.status <> 'cancelled'",
+  "ORDER BY o.created_at DESC",
+  "LIMIT 25;",
+];
+
+function screen2() {
+  return titlebar() + `<div class="shell">` + leftPanel() +
+  `<main class="center">` + centerHead() + tabstrip(true) + `
+    <div class="db-layer">
+      <div class="db-toolbar">
+        <button class="select-btn"><span class="kind-dot">PG</span> acme-web-dev <span class="sub">PostgreSQL 16</span> <span class="chev">▾</span></button>
+        <button class="select-btn">${ICONS.db} shop <span class="chev">▾</span></button>
+        <span class="spacer"></span>
+        <button class="btn primary">${ICONS.play} Run <kbd>Ctrl↵</kbd></button>
+        <button class="btn ghost">${ICONS.indent} Format</button>
+        <button class="btn icon">⋯</button>
+        <span class="chip off">${ICONS.lock} Read-only</span>
+      </div>
+      <div class="db-body">
+        <div class="db-main">
+          ${editor(BAD_QUERY, { active: 3, squiggle: { line: 3, word: 'custmer_id' }, caret: true })}
+          <div class="splitter"></div>
+          <div class="err-pane">
+            <div class="err-block">
+              <div class="err-head">
+                <span class="ic">!</span><span class="t">Query failed</span><span class="code">42703</span>
+                <span class="ms">9 ms · statement 1 of 1</span>
+              </div>
+              <div class="err-msg">column o.custmer_id does not exist</div>
+              <div class="err-rows">
+                <span class="k">Position</span><span class="v">3:27 · near “o.custmer_id”</span>
+                <span class="k">Detail</span><span class="v">Perhaps you meant to reference the column “o.customer_id”.</span>
+                <span class="k">Hint</span><span class="v hint">Check the JOIN condition of “customers”.</span>
+              </div>
+              <pre class="err-sql">SELECT o.id, o.status, o.total_amount, o.created_at
+FROM orders o
+JOIN customers c ON c.id = o.custmer_id
+WHERE o.created_at &gt;= now() - interval '7 days'
+ORDER BY o.created_at DESC
+LIMIT 25;</pre>
+              <div class="err-foot">
+                <button class="btn danger-ghost">${ICONS.copy} Copy error</button>
+                <button class="btn ghost">Jump to position</button>
+                <span class="ctx">acme-web-dev · shop</span>
+              </div>
+            </div>
+          </div>
+          <div class="db-status">
+            <span class="st-err">●</span><span>shop</span><span>·</span><span>public</span><span>·</span>
+            <span class="st-err">last query failed</span><span class="spacer"></span><span>Ctrl+C copies the error</span>
+          </div>
+        </div>
+      </div>
+    </div>` + `</main>` + rightPanel() + `</div>` + statusbar();
+}
+
+// ---------- screen 3: schema sidebar + describe ----------
+function screen3() {
+  const side = `<div class="db-side">
+    <div class="side-head">Databases</div>
+    <div class="side-search">${ICONS.search}<span>Filter servers and databases</span><span class="kbd">Ctrl+F</span></div>
+    <div class="tree">
+      <div class="trow conn"><span class="tw">▾</span><span class="kind-dot">PG</span><span class="nm">acme-web-dev</span><span class="r">24 db</span></div>
+      <div class="trow db"><span class="tw">▸</span><span class="nm">analytics</span></div>
+      <div class="trow db"><span class="tw">▸</span><span class="nm">reporting</span></div>
+      <div class="trow db"><span class="tw">▸</span><span class="nm">shop_archive</span></div>
+      <div class="trow db sel"><span class="tw">▾</span><span class="nm">shop</span><span class="r">8</span></div>
+      <div class="trow sec"><span class="tw">▾</span><span class="nm">Tables</span><span class="r">6</span></div>
+      <div class="trow tbl act"><span class="ticon">▦</span><span class="nm">orders</span></div>
+      <div class="trow tbl"><span class="ticon">▦</span><span class="nm">order_items</span></div>
+      <div class="trow tbl"><span class="ticon">▦</span><span class="nm">customers</span></div>
+      <div class="trow tbl"><span class="ticon">▦</span><span class="nm">products</span></div>
+      <div class="trow tbl"><span class="ticon">▦</span><span class="nm">payments</span></div>
+      <div class="trow tbl"><span class="ticon">▦</span><span class="nm">refunds</span></div>
+      <div class="trow sec"><span class="tw">▾</span><span class="nm">Views</span><span class="r">2</span></div>
+      <div class="trow tbl"><span class="ticon" style="color:var(--purple)">◇</span><span class="nm">v_active_orders</span></div>
+      <div class="trow tbl"><span class="ticon" style="color:var(--purple)">◇</span><span class="nm">v_monthly_revenue</span></div>
+      <div class="trow more">19 more <span class="lnk">· filter to narrow</span></div>
+      <div class="trow conn"><span class="tw">▸</span><span class="kind-dot my">MY</span><span class="nm">local-mysql</span><span class="r">6 db</span></div>
+      <div class="trow conn"><span class="tw">▸</span><span class="kind-dot ms">MS</span><span class="nm">corp-mssql</span><span class="r">3 db</span></div>
+      <div class="trow conn"><span class="tw">▸</span><span class="kind-dot" style="background:#c3cbd9">PG</span><span class="nm">staging-pg</span><span class="r">12 db</span></div>
+    </div>
+    <div class="cadd">${ICONS.plus} Add connection</div>
+  </div>`;
+
+  const desc = `<div class="db-describe">
+    <div class="desc-head">
+      <div class="desc-title">public.orders <span class="t">table</span>
+        <span class="acts"><button class="mini">Insert</button><button class="mini">⋯</button></span></div>
+      <div class="desc-meta">6 columns · 3 indexes · 2 foreign keys</div>
+      <div class="desc-comment">Customer orders placed through the storefront. One row per checkout, totals in EUR.</div>
+    </div>
+    <div class="desc-sec">Columns</div>
+    <div class="dcol dhead"><span></span><span>name</span><span>type</span><span class="nl">null</span></div>
+    <div class="dcol pk"><span class="key">PK</span><span>id</span><span class="dt">bigint</span><span class="nl">no</span></div>
+    <div class="ddefault">nextval('orders_id_seq')</div>
+    <div class="dcol fk"><span class="key">FK</span><span>customer_id</span><span class="dt">bigint</span><span class="nl">no</span></div>
+    <div class="ddefault">→ customers.id · on delete restrict</div>
+    <div class="dcol"><span></span><span>status</span><span class="dt">order_status</span><span class="nl">no</span></div>
+    <div class="ddefault">'new'</div>
+    <div class="dcol"><span></span><span>total_amount</span><span class="dt">numeric(12,2)</span><span class="nl">no</span></div>
+    <div class="dcol"><span></span><span>created_at</span><span class="dt">timestamptz</span><span class="nl">no</span></div>
+    <div class="ddefault">now()</div>
+    <div class="dcol"><span></span><span>metadata</span><span class="dt">jsonb</span><span class="nl">yes</span></div>
+    <div class="ddefault">'{}'::jsonb</div>
+    <div class="desc-sec">Indexes</div>
+    <div class="dlist">
+      <div class="ditem"><b>orders_pkey</b> (id)<span class="tag">UNIQUE</span></div>
+      <div class="ditem"><b>orders_customer_id_idx</b> (customer_id)</div>
+      <div class="ditem"><b>orders_created_at_idx</b> (created_at DESC)</div>
+    </div>
+    <div class="desc-sec">Foreign keys</div>
+    <div class="dlist">
+      <div class="ditem"><b>customer_id</b> → customers(id) · restrict</div>
+      <div class="ditem"><b>payment_id</b> → payments(id) · nullable</div>
+    </div>
+  </div>`;
+
+  const center = `<main class="center">` + centerHead() + tabstrip(true) + `
+    <div class="db-layer">
+      <div class="db-toolbar">
+        <button class="select-btn"><span class="kind-dot">PG</span> acme-web-dev <span class="sub">PostgreSQL 16</span> <span class="chev">▾</span></button>
+        <button class="select-btn">${ICONS.db} shop <span class="chev">▾</span></button>
+        <span class="spacer"></span>
+        <button class="btn primary">${ICONS.play} Run <kbd>Ctrl↵</kbd></button>
+        <button class="btn ghost">${ICONS.indent} Format</button>
+        <button class="btn icon">⋯</button>
+        <span class="chip off">${ICONS.lock} Read-only</span>
+      </div>
+      <div class="db-body">
+        ${side}
+        <div class="db-main">
+          ${editor(["SELECT o.id, o.status, o.total_amount", "FROM orders o", "ORDER BY o.created_at DESC", "LIMIT 25;"], { tall: true })}
+          <div class="splitter"></div>
+          <div class="res-head">
+            <span class="res-title">Result</span>
+            <span class="res-meta">4 rows <span class="sep">·</span> 5 ms</span>
+            <span class="spacer"></span>
+            <button class="mini">${ICONS.copy} Copy ▾</button>
+          </div>
+          <div class="grid">
+            <div class="grow ghead">
+              <div class="gcell" style="width:36px;flex:0 0 36px"></div>
+              <div class="gcell" style="width:300px;flex:0 0 300px"><span class="cname">id</span><span class="ctype">bigint</span></div>
+              <div class="gcell" style="width:120px;flex:0 0 120px"><span class="cname">status</span><span class="ctype">order_status</span></div>
+              <div class="gcell" style="width:220px;flex:0 0 220px"><span class="cname">total_amount</span><span class="ctype">numeric(12,2)</span></div>
+            </div>
+            <div class="grow rrow"><div class="gcell rownum" style="width:36px;flex:0 0 36px">1</div><div class="gcell num" style="width:300px;flex:0 0 300px;text-align:left">10482</div><div class="gcell" style="width:120px;flex:0 0 120px">paid</div><div class="gcell em" style="width:220px;flex:0 0 220px">249.90</div></div>
+            <div class="grow rrow"><div class="gcell rownum" style="width:36px;flex:0 0 36px">2</div><div class="gcell num" style="width:300px;flex:0 0 300px;text-align:left">10481</div><div class="gcell" style="width:120px;flex:0 0 120px">paid</div><div class="gcell em" style="width:220px;flex:0 0 220px">89.00</div></div>
+            <div class="grow rrow"><div class="gcell rownum" style="width:36px;flex:0 0 36px">3</div><div class="gcell num" style="width:300px;flex:0 0 300px;text-align:left">10480</div><div class="gcell" style="width:120px;flex:0 0 120px">shipped</div><div class="gcell em" style="width:220px;flex:0 0 220px">1 240.00</div></div>
+            <div class="grow rrow"><div class="gcell rownum" style="width:36px;flex:0 0 36px">4</div><div class="gcell num" style="width:300px;flex:0 0 300px;text-align:left">10479</div><div class="gcell" style="width:120px;flex:0 0 120px">pending</div><div class="gcell em" style="width:220px;flex:0 0 220px">34.50</div></div>
+          </div>
+          <div class="db-status">
+            <span class="dot-ok"></span><span>shop</span><span>·</span><span>public</span><span>·</span><span>connected</span>
+            <span class="spacer"></span><span>Describe · public.orders</span>
+          </div>
+        </div>
+        ${desc}
+      </div>
+    </div>
+  </main>`;
+
+  return titlebar() + `<div class="shell">` + leftPanel() + center + `</div>` + statusbar();
+}
+
+// ---------- screen 4: new connection dialog ----------
+function screen4() {
+  return titlebar() + `<div class="shell">` + leftPanel() +
+  `<main class="center">` + centerHead() + tabstrip(true) + `
+    <div class="db-layer">
+      <div class="db-toolbar">
+        <button class="select-btn"><span class="kind-dot">PG</span> acme-web-dev <span class="sub">PostgreSQL 16</span> <span class="chev">▾</span></button>
+        <button class="select-btn">${ICONS.db} shop <span class="chev">▾</span></button>
+        <span class="spacer"></span>
+        <button class="btn primary">${ICONS.play} Run <kbd>Ctrl↵</kbd></button>
+        <button class="btn ghost">${ICONS.indent} Format</button>
+        <span class="chip off">${ICONS.lock} Read-only</span>
+      </div>
+      <div class="db-body"><div class="db-main">${editor(QUERY)}<div class="splitter"></div><div class="res-head"><span class="res-title">Result</span></div><div class="grid"></div></div></div>
+    </div>
+  </main>` + rightPanel() + `</div>` + statusbar() + `
+  <div class="scrim">
+    <div class="dialog">
+      <div class="dlg-head"><span class="t">New connection</span><span class="x">×</span></div>
+      <div class="dlg-body">
+        <div class="seg">
+          <button class="on"><span class="kind-dot">PG</span> PostgreSQL</button>
+          <button><span class="kind-dot my">MY</span> MySQL / MariaDB</button>
+          <button><span class="kind-dot ms">MS</span> MSSQL</button>
+        </div>
+        <div class="f">
+          <label>Connection URL <span style="color:var(--dim)">— paste to fill the fields</span></label>
+          <div class="inp mono"><span class="ph">postgres://user:password@host:5432/database</span><span class="lnk">Fill</span></div>
+        </div>
+        <div class="frow">
+          <div class="f" style="flex:1.4"><label>Name</label><div class="inp">acme-web-dev</div></div>
+          <div class="f"><label>Database</label><div class="inp mono">shop</div></div>
+        </div>
+        <div class="frow">
+          <div class="f" style="flex:1.4"><label>Host</label><div class="inp mono">10.0.0.5</div></div>
+          <div class="f" style="flex:0 0 104px"><label>Port</label><div class="inp mono">5432</div></div>
+          <div class="f"><label>User</label><div class="inp mono">nest_ro</div></div>
+        </div>
+        <div class="f">
+          <label>Password</label>
+          <div class="inp mono">••••••••••••<span class="lock" style="margin-left:auto">${ICONS.lock} Encrypted with Windows DPAPI</span></div>
+          <div class="hint">Never written to logs or events. Leave empty to keep the saved password.</div>
+        </div>
+        <div class="checks">
+          <label class="check"><span class="box on">✓</span> Require SSL</label>
+          <label class="check"><span class="box"></span> Allow self-signed certificate</label>
+          <label class="check"><span class="box"></span> Read-only session</label>
+        </div>
+        <div class="test-box err">
+          <div class="line1"><span>✕</span> Connection failed <span class="code">ECONNREFUSED</span></div>
+          <div class="line2">10.0.0.5:5432 — no answer. Is the server running and accepting TCP connections on that port?</div>
+        </div>
+      </div>
+      <div class="dlg-foot">
+        <button class="btn ghost">Test connection</button>
+        <span class="sp"></span>
+        <button class="btn ghost">Cancel</button>
+        <button class="btn primary">Save connection</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ---------- screen 5: drop database confirm ----------
+function screen5() {
+  const base = screen3().replace('<div class="menu">', '<div class="menu" style="display:none">');
+  return base + `
+  <div class="scrim">
+    <div class="dialog sm">
+      <div class="dlg-head"><span class="t">Drop database</span><span class="x">×</span></div>
+      <div class="dlg-body">
+        <div class="warn-line"><span style="color:var(--red);font-weight:700">!</span>
+          <div>This permanently deletes <b>shop</b> and all of its data on <b>acme-web-dev</b> (PostgreSQL 16.2).
+          This cannot be undone. 1 open session will be closed.</div></div>
+        <div class="f">
+          <label>Type <b style="color:var(--text)">shop</b> to confirm</label>
+          <div class="inp mono">shop<span class="caret" style="background:var(--blue)"></span></div>
+        </div>
+        <div class="hint" style="padding-bottom:6px">Backups are your responsibility: Nest does not export or archive the database.</div>
+      </div>
+      <div class="dlg-foot">
+        <span class="sp"></span>
+        <button class="btn ghost">Cancel</button>
+        <button class="btn danger">Drop database</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+
+// ---------- screen 6: database picker for a server with many databases ----------
+function screen6() {
+  const base = screen1();
+  const combo = `<div class="combo">
+    <div class="combo-input">${ICONS.search}<span>sh</span><span class="caret" style="background:var(--blue)"></span><span class="esc">Esc</span></div>
+    <div class="cgroup">Matches in acme-web-dev <span class="cn">24 databases</span></div>
+    <div class="citem sel"><span class="star">★</span><span class="nm">shop</span><span class="cmeta">8 tables · recent</span></div>
+    <div class="citem"><span class="star">★</span><span class="nm">shop_staging</span><span class="cmeta">4 tables · recent</span></div>
+    <div class="citem"><span class="nm">shop_archive</span><span class="cmeta">12 tables</span></div>
+    <div class="citem"><span class="nm">shipping</span><span class="cmeta">3 tables</span></div>
+    <div class="citem"><span class="nm">shop_old_2024</span><span class="cmeta">12 tables</span></div>
+    <div class="cgroup">Other servers</div>
+    <div class="citem"><span class="kind-dot my" style="width:12px;height:12px;font-size:7px">MY</span><span class="nm">shop_local</span><span class="cmeta">local-mysql</span></div>
+    <div class="combo-foot">${ICONS.plus}<span class="lnk">Create database…</span>
+      <span style="margin-left:auto">Enter switch · query text stays</span></div>
+  </div>`;
+  return base
+    .replace(' shop <span class="chev">▾</span></button>',
+      ' sh<span class="caret" style="background:var(--blue);height:13px"></span><span class="chev">▾</span></button>')
+    .replace('<div class="db-body">', combo + '<div class="db-body">');
+}
+
+const screens = { 1: screen1, 2: screen2, 3: screen3, 4: screen4, 5: screen5, 6: screen6 };
+const params = new URLSearchParams(location.search);
+const app = document.getElementById('app');
+let current = params.get('s') || '0';
+
+function render(n) {
+  if (n === '0') { app.innerHTML = screen1(); return; }
+  app.innerHTML = screens[n]();
+  document.querySelectorAll('.preview-bar button').forEach((b) => b.classList.toggle('active', b.dataset.s === String(n)));
+}
+
+document.querySelectorAll('.preview-bar button').forEach((b) => b.addEventListener('click', () => render(b.dataset.s)));
+if (params.get('clean') === '1') document.body.classList.add('clean');
+render(current === '0' ? '1' : current);
+</script>
+</body>
+</html>

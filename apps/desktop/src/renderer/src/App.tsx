@@ -155,6 +155,25 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
   const [usageStatsOpen, setUsageStatsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const rightLayout = useRightPanelLayout();
+  // `Describe` in the Database tab needs the right column's width: fold Git/Diff while
+  // it is open and give the column back when it closes. The callback is stable so the
+  // panel's mount/unmount effect never re-fires on an unrelated layout change.
+  const rightLayoutRef = useRef(rightLayout);
+  rightLayoutRef.current = rightLayout;
+  const describeFoldedRef = useRef(false);
+  const onDbDescribeChange = useCallback((open: boolean) => {
+    const layout = rightLayoutRef.current;
+    if (layout.narrow) return;
+    if (open) {
+      if (layout.collapsed) return;
+      describeFoldedRef.current = true;
+      layout.setCollapsed(true);
+      return;
+    }
+    if (!describeFoldedRef.current) return;
+    describeFoldedRef.current = false;
+    layout.setCollapsed(false);
+  }, []);
   // The left column is a preference, not project data: width, collapsed rail and
   // the narrow-window drawer all live in this layout hook.
   const leftLayout = useLeftPanelLayout();
@@ -597,6 +616,13 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     [centerTabs, selectedTaskId, showCenterTool],
   );
 
+  /** The Database tool tab: SQL editor, results and the schema sidebar. */
+  const openDatabase = useCallback(() => {
+    if (!selectedTaskId) return;
+    centerTabs.openDatabase(selectedTaskId);
+    showCenterTool();
+  }, [centerTabs, selectedTaskId, showCenterTool]);
+
   /** A read-only comparison of two revisions, in the center patch. */
   const openCompareDiff = useCallback(
     (target: CompareDiffTarget) => {
@@ -805,6 +831,7 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
     openWholeDiff,
     openBranchDiff,
     openGraph,
+    openDatabase,
     inspectBranch,
     pluginCommands,
     onRunPluginCommand: (extensionId, command) => void runPluginCommand(extensionId, command),
@@ -1312,6 +1339,8 @@ function AppShell({ client, gitStore }: { client: NestClient; gitStore: GitSnaps
           refreshKey={gitVersion}
           center={centerState}
           graphPickerNonce={graphPickerNonce}
+          onOpenDatabase={openDatabase}
+          onDbDescribeChange={onDbDescribeChange}
           onSelectSession={selectSessionTab}
           onStart={(harnessId) => void startSession(harnessId)}
           onCloseSession={(session) => void closeSession(session)}

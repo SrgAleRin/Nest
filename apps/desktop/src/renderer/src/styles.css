@@ -13195,3 +13195,9 @@ button.status-plugin-item:hover {
   border-left: 2px solid currentColor;
   background: color-mix(in srgb, var(--amber) 10%, var(--panel));
 }
+
+.db-chunk-loading {
+  padding: 16px;
+  color: var(--muted);
+  font-size: 12px;
+}

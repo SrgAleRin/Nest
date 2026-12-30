@@ -75,6 +75,16 @@ import {
   type PluginSlotSnapshot,
 } from './plugins.js';
 import {
+  DbConnectionSaveSchema,
+  DbConnectionSchema,
+  DbDatabaseSchema,
+  DbDatabasesResultSchema,
+  DbKindSchema,
+  DbQueryResultSchema,
+  DbTableDescriptionSchema,
+  DbTablesResultSchema,
+} from './databases.js';
+import {
   UsageDaySchema,
   UsageDimensionSchema,
   UsageHistorySchema,
@@ -993,6 +1003,76 @@ export const rpcMethods = {
     }),
     result: z.object({ delivered: z.literal(true) }),
   },
+
+  'db.connections.list': { params: empty, result: z.array(DbConnectionSchema) },
+  'db.connections.save': {
+    params: DbConnectionSaveSchema,
+    result: DbConnectionSchema,
+  },
+  'db.connections.remove': { params: z.object({ id }), result: z.void() },
+  'db.test': {
+    params: z.object({
+      id: id.optional(),
+      kind: DbKindSchema,
+      host: z.string().trim().min(1).max(255),
+      port: z.number().int().min(1).max(65535),
+      username: z.string().trim().min(1).max(128),
+      password: z.string().max(1024).optional(),
+      database: z.string().max(128).nullable().optional(),
+      ssl: z.boolean().optional(),
+      allowSelfSigned: z.boolean().optional(),
+    }),
+    result: z.object({ serverVersion: z.string().nullable() }),
+  },
+  'db.databases': {
+    params: z.object({ connectionId: id, refresh: z.boolean().optional() }),
+    result: DbDatabasesResultSchema,
+  },
+  'db.createDatabase': {
+    params: z.object({ connectionId: id, name: z.string().trim().min(1).max(128) }),
+    result: DbDatabaseSchema,
+  },
+  'db.dropDatabase': {
+    params: z.object({ connectionId: id, name: z.string().trim().min(1).max(128) }),
+    result: z.void(),
+  },
+  'db.tables': {
+    params: z.object({
+      connectionId: id,
+      database: z.string().min(1).max(128),
+      refresh: z.boolean().optional(),
+    }),
+    result: DbTablesResultSchema,
+  },
+  'db.describeTable': {
+    params: z.object({
+      connectionId: id,
+      database: z.string().min(1).max(128),
+      schema: z.string().max(128).nullable().optional(),
+      table: z.string().min(1).max(128),
+    }),
+    result: DbTableDescriptionSchema,
+  },
+  'db.sessions.open': {
+    params: z.object({
+      tabId: id,
+      connectionId: id,
+      database: z.string().min(1).max(128),
+    }),
+    result: z.object({ sessionId: id }),
+  },
+  'db.sessions.close': { params: z.object({ sessionId: id }), result: z.void() },
+  'db.query': {
+    params: z.object({
+      sessionId: id,
+      sql: z.string().max(1_000_000),
+      queryId: id,
+      maxRows: z.number().int().min(1).max(2000).optional(),
+      timeoutMs: z.number().int().min(100).max(600_000).optional(),
+    }),
+    result: DbQueryResultSchema,
+  },
+  'db.cancel': { params: z.object({ queryId: id }), result: z.void() },
 
   'harness.list': {
     params: z.object({ includeDisabled: z.boolean().optional() }),

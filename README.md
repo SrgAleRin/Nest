@@ -19,6 +19,7 @@ One git repository, several isolated tasks, each with its own agent terminal, gi
 - **Git and files.** Stage, commit and push in **Source Control**, open the diff or graph in the centre, and browse the working tree or a branch in **Files**. File previews are read-only and support Git blame.
 - **Branches.** The **Branches** subview lists local and remote branches as a tree or a flat list, filtered and sorted, with checkout, rebase, merge, cherry-pick, delete and compare. A rebase, merge or cherry-pick that stopped on conflicts shows a banner with what blocks it.
 - **Conflicts.** Conflicted files are resolved in the centre, or delegated to an agent that edits them on disk.
+- **Database.** The **Database** tab opens in the centre for PostgreSQL, MySQL/MariaDB and Microsoft SQL Server: a schema sidebar with servers, databases and tables, a free-form SQL editor with syntax highlighting and formatting, and a result grid that copies as TSV, CSV or JSON.
 - **Comments for the agent.** Select a range of lines in the diff, write a note and send it to the active session — the agent receives it in the terminal.
 - **Selection actions.** Select text in a terminal or a diff and paste it into an agent's input, send it to another agent of the task, or ask an agent about it (`Ctrl+Shift+A`).
 - **Usage.** Status bar pills show the remaining Codex, Copilot and Claude quota, read from the CLIs installed on the machine.

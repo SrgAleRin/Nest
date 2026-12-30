@@ -65,11 +65,11 @@ inside it ([`tablist.ts`](../apps/desktop/src/renderer/src/tablist.ts)). A move 
 activates the tab it lands on — the strip shows what the arrow selected, so no second keystroke is
 needed. `Enter` and `Space` still select the focused tab.
 
-| Strip                                                                         | Keys                                                        |
-| ----------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| right panel sections (`Files`, `Source Control`, `Sessions`, plugin tabs)     | `←` `→` `Home` `End`                                        |
-| center session tabs                                                           | `←` `→` `Home` `End`, plus `Ctrl+Tab` and `Ctrl+1`…`Ctrl+9` |
-| center tool tabs (`Diff`, `Branch Diff`, `Graph`, `File`, `Resolve Conflict`) | `←` `→` `Home` `End`                                        |
+| Strip                                                                                     | Keys                                                        |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| right panel sections (`Files`, `Source Control`, `Sessions`, plugin tabs)                 | `←` `→` `Home` `End`                                        |
+| center session tabs                                                                       | `←` `→` `Home` `End`, plus `Ctrl+Tab` and `Ctrl+1`…`Ctrl+9` |
+| center tool tabs (`Diff`, `Branch Diff`, `Graph`, `File`, `Resolve Conflict`, `Database`) | `←` `→` `Home` `End`                                        |
 
 An inline rename field inside a tab keeps its own arrows.
 
@@ -107,6 +107,12 @@ The workspace list is a `role="listbox"` with a roving focus (`onListKeyDown` in
 | `Esc` in the diff editor                     | close the search, else keep an unsaved draft; a read-only snapshot passes the key on, which closes the tab                                        |
 | `F7` / `Shift+F7` in the conflict editor     | next / previous conflict block                                                                                                                    |
 | `Ctrl+F` in the conflict editor              | search in the result                                                                                                                              |
+| `Ctrl+Enter` in the `Database` editor        | run the selection or the statement under the cursor                                                                                               |
+| `Ctrl+Shift+Enter` in the `Database` editor  | run the whole editor                                                                                                                              |
+| `Shift+Alt+F` in the `Database` editor       | format the SQL                                                                                                                                    |
+| `Ctrl+C` on the `Database` result grid       | copy the selected cell, else the selected rows as TSV                                                                                             |
+| `Ctrl+F` in the `Database` sidebar           | focus the sidebar filter                                                                                                                          |
+| `Ctrl+C` on the `Database` error banner      | copy the error block                                                                                                                              |
 | `Ctrl+S` in the conflict editor              | save the result                                                                                                                                   |
 | `Ctrl+Z` in the conflict editor              | undo one step of the result                                                                                                                       |
 | `Ctrl+Enter`                                 | add a comment in the diff composer, commit from the message box, save a workspace note, send from the `Ask Agent` and conflict delegation dialogs |

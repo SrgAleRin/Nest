@@ -29,6 +29,8 @@ import type {
   ConflictSnapshot,
   ConflictSnapshotRef,
   CommentAnchorMode,
+  DbConnection,
+  DbTable,
   DiffDescriptor,
   DiffMode,
   ExtensionRecord,
@@ -1427,6 +1429,30 @@ export function createMockClient(): NestClient {
       branchReusable,
     };
   }
+
+  let dbConnections: DbConnection[] = [
+    {
+      id: 'db-demo-postgres',
+      name: 'demo-web-dev',
+      kind: 'postgres',
+      host: 'localhost',
+      port: 5432,
+      username: 'nest_ro',
+      defaultDatabase: 'shop',
+      ssl: false,
+      allowSelfSigned: false,
+      readOnly: false,
+      hasSecret: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+  let dbMockDatabases = ['shop', 'shop_staging', 'analytics'];
+  const dbMockTables: DbTable[] = [
+    { schema: 'public', name: 'orders', kind: 'table' },
+    { schema: 'public', name: 'customers', kind: 'table' },
+    { schema: 'public', name: 'v_active_orders', kind: 'view' },
+  ];
 
   async function handle(method: RpcMethod, params: Record<string, unknown>): Promise<unknown> {
     switch (method) {
@@ -3179,6 +3205,157 @@ ${comment?.body ?? ''}
         }
         return { count: open.length, sent: true, text };
       }
+      case 'db.connections.list':
+        return dbConnections;
+      case 'db.connections.save': {
+        const id = typeof params.id === 'string' ? params.id : `db-${dbConnections.length + 1}`;
+        const existing = dbConnections.find((item) => item.id === id);
+        const now = new Date().toISOString();
+        const saved: DbConnection = {
+          id,
+          name: String(params.name ?? 'Server'),
+          kind: (params.kind as DbConnection['kind']) ?? 'postgres',
+          host: String(params.host ?? 'localhost'),
+          port: Number(params.port ?? 5432),
+          username: String(params.username ?? 'postgres'),
+          defaultDatabase: (params.defaultDatabase as string | null | undefined) ?? null,
+          ssl: params.ssl === true,
+          allowSelfSigned: params.allowSelfSigned === true,
+          readOnly: params.readOnly === true,
+          hasSecret: params.password !== null && (params.password !== undefined || (existing?.hasSecret ?? false)),
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        };
+        dbConnections = existing
+          ? dbConnections.map((item) => (item.id === id ? saved : item))
+          : [...dbConnections, saved];
+        return saved;
+      }
+      case 'db.connections.remove':
+        dbConnections = dbConnections.filter((item) => item.id !== params.id);
+        return undefined;
+      case 'db.test':
+        return { serverVersion: '16.2 (mock)' };
+      case 'db.databases': {
+        const fetchedAt = new Date().toISOString();
+        return {
+          databases: dbMockDatabases.map((name) => ({ name, isDefault: name === 'shop' })),
+          serverVersion: '16.2 (mock)',
+          fetchedAt,
+          fromCache: false,
+          refreshing: false,
+          error: null,
+        };
+      }
+      case 'db.createDatabase':
+        dbMockDatabases = [...dbMockDatabases, String(params.name)];
+        return { name: String(params.name), isDefault: false };
+      case 'db.dropDatabase':
+        dbMockDatabases = dbMockDatabases.filter((name) => name !== params.name);
+        return undefined;
+      case 'db.tables': {
+        const fetchedAt = new Date().toISOString();
+        return {
+          tables: dbMockTables,
+          fetchedAt,
+          fromCache: false,
+          refreshing: false,
+          error: null,
+        };
+      }
+      case 'db.describeTable':
+        return {
+          schema: 'public',
+          name: String(params.table),
+          kind: 'table' as const,
+          comment: 'Mock table description.',
+          columns: [
+            {
+              name: 'id',
+              dataType: 'bigint',
+              nullable: false,
+              defaultValue: "nextval('orders_id_seq')",
+              primaryKey: true,
+              unique: true,
+              autoIncrement: true,
+              comment: null,
+            },
+            {
+              name: 'email',
+              dataType: 'text',
+              nullable: false,
+              defaultValue: null,
+              primaryKey: false,
+              unique: false,
+              autoIncrement: false,
+              comment: null,
+            },
+          ],
+          indexes: [{ name: 'orders_pkey', columns: ['id'], unique: true }],
+          foreignKeys: [],
+        };
+      case 'db.sessions.open':
+        return { sessionId: `mock-session-${String(params.tabId)}` };
+      case 'db.sessions.close':
+        return undefined;
+      case 'db.query': {
+        const sql = String(params.sql ?? '');
+        const durationMs = 4;
+        if (/^\s*(?:select|with|explain|show)\b/i.test(sql)) {
+          return {
+            queryId: String(params.queryId),
+            totalMs: durationMs,
+            results: [
+              {
+                index: 0,
+                sql,
+                status: 'ok' as const,
+                columns: [
+                  { name: 'id', dataType: 'int8', kind: 'number' as const },
+                  { name: 'email', dataType: 'text', kind: 'text' as const },
+                ],
+                rows: [
+                  [10482, 'anna.berg@example.com'],
+                  [10481, 'marc.dubois@example.com'],
+                ],
+                rowCount: 2,
+                affectedRows: null,
+                durationMs,
+                truncated: false,
+                error: null,
+              },
+            ],
+          };
+        }
+        return {
+          queryId: String(params.queryId),
+          totalMs: durationMs,
+          results: [
+            {
+              index: 0,
+              sql,
+              status: 'error' as const,
+              columns: null,
+              rows: null,
+              rowCount: null,
+              affectedRows: null,
+              durationMs,
+              truncated: false,
+              error: {
+                message: 'Mock only answers SELECT statements.',
+                code: '42601',
+                position: 1,
+                line: 1,
+                column: 1,
+                detail: null,
+                hint: null,
+              },
+            },
+          ],
+        };
+      }
+      case 'db.cancel':
+        return undefined;
       default:
         throw new Error(`Mock does not implement ${method}`);
     }

@@ -459,6 +459,7 @@ export function NewTabControl({
   defaultId,
   onStart,
   onOpenSettings,
+  onOpenDatabase,
 }: {
   harnesses: HarnessProfile[];
   busy: boolean;
@@ -466,6 +467,7 @@ export function NewTabControl({
   defaultId: string;
   onStart: (harnessId: string) => void;
   onOpenSettings: () => void;
+  onOpenDatabase?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -562,6 +564,26 @@ export function NewTabControl({
           ) : (
             <div className="new-tab-empty">No agent profiles are available.</div>
           )}
+          {onOpenDatabase !== undefined ? (
+            <>
+              <div className="new-tab-heading">Tools</div>
+              <button
+                type="button"
+                role="menuitem"
+                className="new-tab-item"
+                title="Run SQL and browse the schema of a server"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenDatabase();
+                }}
+              >
+                <span className="new-tab-item-text">
+                  <strong>Database</strong>
+                  <em>Run SQL and browse the schema of a server</em>
+                </span>
+              </button>
+            </>
+          ) : null}
           <div className="new-tab-foot">
             <span>Default: {defaultHarness?.label ?? 'ask every time'}</span>
             <button
@@ -599,6 +621,7 @@ const TOOL_TABS: readonly { id: CenterTabId; label: string; title: string }[] = 
     title: 'All changes in the current branch vs base',
   },
   { id: 'graph', label: 'Graph', title: 'Every branch of this repository, read-only' },
+  { id: 'database', label: 'Database', title: 'Run SQL and browse the schema of a server' },
   { id: 'file', label: 'File', title: 'Read-only preview of the selected file' },
   {
     id: 'conflict',

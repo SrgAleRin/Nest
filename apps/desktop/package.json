@@ -19,6 +19,7 @@
     "dist": "pnpm build && electron-builder --publish never && node ../../scripts/make-latest-yml.mjs"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-css": "^6.3.1",
     "@codemirror/lang-go": "^6.0.1",
@@ -49,10 +50,14 @@
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",
     "electron-updater": "^6.8.11",
+    "mssql": "^12.8.9",
+    "mysql2": "^3.27.0",
     "node-pty": "1.1.0",
+    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "shiki": "^4.6.0"
+    "shiki": "^4.6.0",
+    "sql-formatter": "^15.10.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
