@@ -4,7 +4,11 @@ import {
   BACKGROUND_CONCURRENCY,
   BACKGROUND_RELOAD_DEBOUNCE_MS,
   EMPTY_GIT_MEMORY,
+  carryCounts,
   createGitSnapshotStore,
+  optimisticDiscard,
+  optimisticStage,
+  optimisticUnstage,
   type GitSnapshotInvoke,
   type GitSnapshotStore,
 } from './gitSnapshot';
@@ -38,6 +42,22 @@ function status(branch: string, paths: string[] = []): GitStatus {
     behind: 0,
     unborn: false,
     files: paths.map((path) => file(path)),
+  };
+}
+
+/** The same status as the cheap `git.status` reports it: every counter blank. */
+function uncounted(answer: GitStatus): GitStatus {
+  return {
+    ...answer,
+    files: answer.files.map((entry) => ({
+      ...entry,
+      additions: null,
+      deletions: null,
+      stagedAdditions: null,
+      stagedDeletions: null,
+      unstagedAdditions: null,
+      unstagedDeletions: null,
+    })),
   };
 }
 
@@ -459,6 +479,469 @@ describe('git snapshot store', () => {
       side: 'unstaged',
     });
     expect(statusCalls(calls)).toHaveLength(2);
+  });
+
+  it('optimistically moves a row between index and worktree', () => {
+    const base = status('main', ['a.ts', 'b.ts']);
+    base.totalFiles = 2;
+    base.files = [
+      { ...file('a.ts'), indexStatus: ' ', worktreeStatus: 'M' },
+      {
+        ...file('b.ts'),
+        indexStatus: '?',
+        worktreeStatus: '?',
+        untracked: true,
+        additions: 3,
+        deletions: 0,
+        stagedAdditions: null,
+        stagedDeletions: null,
+        unstagedAdditions: 3,
+        unstagedDeletions: 0,
+      },
+    ];
+
+    const staged = optimisticStage(base, ['a.ts']);
+    expect(staged.files[0]).toMatchObject({
+      indexStatus: 'M',
+      worktreeStatus: ' ',
+      staged: true,
+      unstaged: false,
+      stagedAdditions: 1,
+      unstagedAdditions: null,
+    });
+    // A path the patch did not name keeps the very same entry.
+    expect(staged.files[1]).toBe(base.files[1]);
+    expect(staged.totalFiles).toBe(2);
+
+    // Unstaging a newly added file puts it back as untracked.
+    const addedStaged = optimisticStage(base, ['b.ts']);
+    expect(addedStaged.files[1]).toMatchObject({
+      indexStatus: 'A',
+      worktreeStatus: ' ',
+      staged: true,
+      unstaged: false,
+      untracked: false,
+      stagedAdditions: 3,
+    });
+    expect(optimisticUnstage(addedStaged, ['b.ts']).files[1]).toMatchObject({
+      indexStatus: '?',
+      worktreeStatus: '?',
+      staged: false,
+      unstaged: true,
+      untracked: true,
+      unstagedAdditions: 3,
+    });
+  });
+
+  it('keeps the staged half when only the worktree side is discarded', () => {
+    const base = status('main', ['a.ts']);
+    base.totalFiles = 1;
+    base.files = [
+      {
+        ...file('a.ts'),
+        indexStatus: 'M',
+        worktreeStatus: 'M',
+        staged: true,
+        unstaged: true,
+        additions: 4,
+        deletions: 4,
+        stagedAdditions: 1,
+        stagedDeletions: 1,
+        unstagedAdditions: 3,
+        unstagedDeletions: 3,
+      },
+    ];
+
+    const kept = optimisticDiscard(base, ['a.ts'], 'unstaged');
+    expect(kept.files[0]).toMatchObject({
+      staged: true,
+      unstaged: false,
+      worktreeStatus: ' ',
+      additions: 1,
+      deletions: 1,
+      unstagedAdditions: null,
+    });
+    expect(kept.totalFiles).toBe(1);
+
+    // Dropping the whole path removes the entry and lowers the count.
+    const dropped = optimisticDiscard(base, ['a.ts']);
+    expect(dropped.files).toEqual([]);
+    expect(dropped.totalFiles).toBe(0);
+  });
+
+  it('carries counters only for a row whose sides are unchanged', () => {
+    const previous = status('main');
+    previous.files = [
+      file('same.ts'),
+      { ...file('moved.ts'), indexStatus: 'M', worktreeStatus: 'M', staged: true },
+    ];
+    const next = status('main');
+    next.files = [
+      {
+        ...file('same.ts'),
+        additions: null,
+        deletions: null,
+        stagedAdditions: null,
+        stagedDeletions: null,
+        unstagedAdditions: null,
+        unstagedDeletions: null,
+      },
+      {
+        ...file('moved.ts'),
+        indexStatus: 'M',
+        worktreeStatus: ' ',
+        staged: true,
+        unstaged: false,
+        additions: null,
+        deletions: null,
+        stagedAdditions: null,
+        stagedDeletions: null,
+        unstagedAdditions: null,
+        unstagedDeletions: null,
+      },
+    ];
+
+    const merged = carryCounts(previous, next);
+    expect(merged.files[0]?.unstagedAdditions).toBe(1);
+    // A row that moved sides waits for the counted read instead of guessing.
+    expect(merged.files[1]?.stagedAdditions).toBeNull();
+    expect(merged.files[1]?.additions).toBeNull();
+  });
+
+  it('stages a row on the click and keeps its counters when git answers', async () => {
+    vi.useFakeTimers();
+    const answer = deferred<GitStatus>();
+    const { invoke } = createInvoke((method) => {
+      if (method === 'git.stage') return answer.promise;
+      return status('main', ['a.ts']);
+    });
+    const snapshots = makeStore(invoke);
+    snapshots.retain('t1', { counts: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const mutation = snapshots.stage('t1', ['a.ts']);
+    // Before the RPC answers the row already reads as staged.
+    const guessed = snapshots.getTask('t1')?.status.data?.files[0];
+    expect(guessed?.staged).toBe(true);
+    expect(guessed?.unstaged).toBe(false);
+    expect(guessed?.stagedAdditions).toBe(1);
+
+    // `git.stage` answers with the cheap read: the counters stay on screen.
+    const uncounted = status('main', ['a.ts']);
+    uncounted.files = [
+      {
+        ...file('a.ts'),
+        indexStatus: 'M',
+        worktreeStatus: ' ',
+        staged: true,
+        unstaged: false,
+        additions: null,
+        deletions: null,
+        stagedAdditions: null,
+        stagedDeletions: null,
+        unstagedAdditions: null,
+        unstagedDeletions: null,
+      },
+    ];
+    answer.resolve(uncounted);
+    await mutation;
+    const settled = snapshots.getTask('t1')?.status.data?.files[0];
+    expect(settled?.staged).toBe(true);
+    expect(settled?.stagedAdditions).toBe(1);
+    expect(settled?.unstagedAdditions).toBeNull();
+  });
+
+  it('drops a read that started before the click instead of undoing the guess', async () => {
+    vi.useFakeTimers();
+    const slowRead = deferred<GitStatus>();
+    const staged = deferred<GitStatus>();
+    let reads = 0;
+    const { invoke } = createInvoke((method) => {
+      if (method === 'git.stage') return staged.promise;
+      reads += 1;
+      return reads === 1 ? status('main', ['a.ts']) : slowRead.promise;
+    });
+    const snapshots = makeStore(invoke);
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const read = snapshots.requestStatus('t1');
+    const mutation = snapshots.stage('t1', ['a.ts']);
+    // The read answers with the tree from before the stage; the click stands.
+    slowRead.resolve(status('main', ['a.ts']));
+    await read;
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.staged).toBe(true);
+    staged.resolve({
+      ...status('main'),
+      files: [
+        { ...file('a.ts'), indexStatus: 'M', worktreeStatus: ' ', staged: true, unstaged: false },
+      ],
+    });
+    await mutation;
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.staged).toBe(true);
+  });
+
+  it('puts the previous status back when a stage fails', async () => {
+    vi.useFakeTimers();
+    const answer = deferred<GitStatus>();
+    const { invoke } = createInvoke((method) => {
+      if (method === 'git.stage') return answer.promise;
+      return status('main', ['a.ts']);
+    });
+    const snapshots = makeStore(invoke);
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const mutation = snapshots.stage('t1', ['a.ts']);
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.staged).toBe(true);
+    answer.reject(new Error('index locked'));
+    await expect(mutation).rejects.toThrow('index locked');
+    const restored = snapshots.getTask('t1')?.status.data?.files[0];
+    expect(restored?.staged).toBe(false);
+    expect(restored?.unstaged).toBe(true);
+  });
+
+  it('drops a discarded row on the click, not on git', async () => {
+    vi.useFakeTimers();
+    const answer = deferred<GitStatus>();
+    const { invoke } = createInvoke((method) => {
+      if (method === 'git.discard') return answer.promise;
+      return status('main', ['a.ts', 'b.ts']);
+    });
+    const snapshots = makeStore(invoke);
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const mutation = snapshots.discard('t1', ['a.ts'], 'unstaged');
+    expect(snapshots.getTask('t1')?.status.data?.files.map((entry) => entry.path)).toEqual([
+      'b.ts',
+    ]);
+    answer.resolve(status('main', ['b.ts']));
+    await mutation;
+    expect(snapshots.getTask('t1')?.status.data?.files.map((entry) => entry.path)).toEqual([
+      'b.ts',
+    ]);
+  });
+
+  it('reads the status without counts only when a caller asks for it', async () => {
+    vi.useFakeTimers();
+    const { invoke, calls } = createInvoke((method) => {
+      const answer = status('main', ['a.ts']);
+      // Only the counted read fills the line counters in.
+      if (method === 'git.status') {
+        for (const entry of answer.files) {
+          entry.additions = null;
+          entry.deletions = null;
+          entry.stagedAdditions = null;
+          entry.stagedDeletions = null;
+          entry.unstagedAdditions = null;
+          entry.unstagedDeletions = null;
+        }
+      }
+      return answer;
+    });
+    const snapshots = makeStore(invoke);
+    snapshots.retain('t1', { counts: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(countedCalls(calls)).toHaveLength(1);
+
+    // The cheap read of the discard guard: the counters on screen stay.
+    await snapshots.requestStatus('t1', { counts: false });
+    expect(countedCalls(calls)).toHaveLength(1);
+    expect(statusCalls(calls)).toHaveLength(1);
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.additions).toBe(1);
+  });
+
+  it('waits for a counted read already in flight instead of starting a cheap one', async () => {
+    vi.useFakeTimers();
+    const slow = deferred<GitStatus>();
+    let reads = 0;
+    const { invoke, calls } = createInvoke(() => {
+      reads += 1;
+      return reads === 1 ? status('main', ['a.ts']) : slow.promise;
+    });
+    const snapshots = makeStore(invoke);
+    snapshots.retain('t1', { counts: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const counted = snapshots.requestStatus('t1');
+    const guard = snapshots.requestStatus('t1', { counts: false });
+    // The guard waits: no second read, and the counted answer is the one kept.
+    expect(countedCalls(calls)).toHaveLength(2);
+    expect(statusCalls(calls)).toHaveLength(0);
+    slow.resolve(status('main', ['a.ts']));
+    await Promise.all([counted, guard]);
+    expect(countedCalls(calls)).toHaveLength(2);
+    expect(statusCalls(calls)).toHaveLength(0);
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.additions).toBe(1);
+  });
+
+  it('restores the last confirmed status when two guesses fail in a row', async () => {
+    vi.useFakeTimers();
+    const first = deferred<GitStatus>();
+    const second = deferred<GitStatus>();
+    let stages = 0;
+    const { invoke } = createInvoke((method) => {
+      if (method === 'git.stage') {
+        stages += 1;
+        return stages === 1 ? first.promise : second.promise;
+      }
+      return status('main', ['a.ts', 'b.ts']);
+    });
+    const snapshots = makeStore(invoke);
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const one = snapshots.stage('t1', ['a.ts']);
+    const two = snapshots.stage('t1', ['b.ts']);
+    expect(snapshots.getTask('t1')?.status.data?.files.every((entry) => entry.staged)).toBe(true);
+    first.reject(new Error('index locked'));
+    second.reject(new Error('index locked'));
+    await expect(one).rejects.toThrow('index locked');
+    await expect(two).rejects.toThrow('index locked');
+    // Both rows are back to what git last confirmed, neither keeps a guess.
+    expect(snapshots.getTask('t1')?.status.data?.files.map((entry) => entry.staged)).toEqual([
+      false,
+      false,
+    ]);
+  });
+
+  it('restores the confirmed status when a guess fails after an invalidation', async () => {
+    vi.useFakeTimers();
+    const answer = deferred<GitStatus>();
+    const { invoke } = createInvoke((method) => {
+      if (method === 'git.stage') return answer.promise;
+      return status('main', ['a.ts']);
+    });
+    const snapshots = makeStore(invoke);
+    snapshots.retain('t1');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const mutation = snapshots.stage('t1', ['a.ts']);
+    snapshots.invalidate('t1');
+    answer.reject(new Error('index locked'));
+    await expect(mutation).rejects.toThrow('index locked');
+    // The invalidation raised the revision, so the guess is still on screen;
+    // the failure puts back the state git confirmed instead of leaving it.
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.staged).toBe(false);
+  });
+
+  it('discards a staged path like both, and leaves a conflict row alone', () => {
+    const base = status('main');
+    base.totalFiles = 2;
+    base.files = [
+      { ...file('a.ts'), indexStatus: 'M', worktreeStatus: 'M', staged: true, unstaged: true },
+      {
+        ...file('c.ts'),
+        indexStatus: 'U',
+        worktreeStatus: 'U',
+        staged: false,
+        unstaged: false,
+        conflict: true,
+      },
+    ];
+
+    const dropped = optimisticDiscard(base, ['a.ts'], 'staged');
+    expect(dropped.files.map((entry) => entry.path)).toEqual(['c.ts']);
+    expect(dropped.totalFiles).toBe(1);
+
+    // Git refuses a discard of an unmerged path, so the guess keeps the row.
+    expect(optimisticDiscard(base, ['c.ts'])).toBe(base);
+  });
+
+  it('waits for git when unstaging a staged rename', () => {
+    const base = status('main');
+    base.files = [
+      {
+        ...file('new.ts'),
+        oldPath: 'old.ts',
+        indexStatus: 'R',
+        worktreeStatus: ' ',
+        staged: true,
+        unstaged: false,
+      },
+    ];
+    expect(optimisticUnstage(base, ['new.ts'])).toBe(base);
+  });
+
+  it('does not reuse counters of a different change or another branch', () => {
+    const previous = status('main');
+    previous.countsOmitted = true;
+    previous.files = [
+      {
+        ...file('letter.ts'),
+        indexStatus: 'M',
+        worktreeStatus: ' ',
+        staged: true,
+        unstaged: false,
+      },
+      {
+        ...file('merged.ts'),
+        indexStatus: 'U',
+        worktreeStatus: 'U',
+        staged: false,
+        unstaged: false,
+        conflict: true,
+        conflictBlocks: 3,
+        conflictMarkersCleared: false,
+      },
+    ];
+    const next = uncounted(status('main'));
+    next.files = [
+      {
+        ...file('letter.ts'),
+        indexStatus: 'D',
+        worktreeStatus: ' ',
+        staged: true,
+        unstaged: false,
+        additions: null,
+        deletions: null,
+        stagedAdditions: null,
+        stagedDeletions: null,
+        unstagedAdditions: null,
+        unstagedDeletions: null,
+      },
+      {
+        ...file('merged.ts'),
+        indexStatus: 'U',
+        worktreeStatus: 'U',
+        staged: false,
+        unstaged: false,
+        conflict: true,
+        additions: null,
+        deletions: null,
+        stagedAdditions: null,
+        stagedDeletions: null,
+        unstagedAdditions: null,
+        unstagedDeletions: null,
+        conflictBlocks: null,
+        conflictMarkersCleared: null,
+      },
+    ];
+
+    const merged = carryCounts(previous, next);
+    // Same two flags, different letter: that is not the diff the numbers describe.
+    expect(merged.files[0]?.additions).toBeNull();
+    expect(merged.files[0]?.stagedAdditions).toBeNull();
+    // The conflict probe fields ride along for an unchanged unmerged row.
+    expect(merged.files[1]?.conflictBlocks).toBe(3);
+    expect(merged.files[1]?.conflictMarkersCleared).toBe(false);
+    // A cheap answer knows nothing about the notice, so it does not clear it.
+    expect(merged.countsOmitted).toBe(true);
+  });
+
+  it('does not carry counters across a branch switch', async () => {
+    vi.useFakeTimers();
+    const { invoke } = createInvoke((method) =>
+      method === 'git.checkout' ? uncounted(status('feature', ['a.ts'])) : status('main', ['a.ts']),
+    );
+    const snapshots = makeStore(invoke);
+    snapshots.retain('t1', { counts: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    await snapshots.checkout('t1', { branch: 'feature' });
+    // The answer may describe another tree: the row waits for the counted read.
+    expect(snapshots.getTask('t1')?.status.data?.files[0]?.additions).toBeNull();
   });
 
   it('applies a mutation answer when nothing invalidated it', async () => {

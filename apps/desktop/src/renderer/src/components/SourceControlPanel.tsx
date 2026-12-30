@@ -728,7 +728,10 @@ export function SourceControlPanel({
       setNote(null);
       setFailure(null);
       if (stale) {
-        await store.requestStatus(taskId);
+        // The guard only needs the file list, so it takes the cheap read: the
+        // counters already on screen stay, and the discard does not wait for a
+        // numstat over the whole tree first.
+        await store.requestStatus(taskId, { counts: false });
         const fresh = store.getTask(taskId);
         if (fresh?.status.error) {
           setNote({

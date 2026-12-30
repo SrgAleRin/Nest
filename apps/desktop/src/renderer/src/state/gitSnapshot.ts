@@ -1,4 +1,4 @@
-import type { GitBranches, GitLog, GitStatus, NestClient } from '@nest/shared';
+import type { GitBranches, GitFile, GitLog, GitStatus, NestClient } from '@nest/shared';
 import { errorMessage } from '../utils';
 
 /** The RPC surface the store needs; a `NestClient` satisfies it as is. */
@@ -203,7 +203,12 @@ export interface GitSnapshotStore {
    * stops every read; one that leaves it (a failed removal) is reloaded.
    */
   setRemovingTasks(taskIds: readonly string[]): void;
-  requestStatus(taskId: string): Promise<void>;
+  /**
+   * Reads the status of one task. A task whose panel holds the counts is read
+   * with them; `counts: false` asks for the cheap read, which a guard that only
+   * needs the file list uses instead of paying for numstat.
+   */
+  requestStatus(taskId: string, options?: { counts?: boolean }): Promise<void>;
   requestBranches(taskId: string): Promise<void>;
   requestLog(taskId: string, limit?: number): Promise<void>;
   /**
@@ -225,6 +230,224 @@ export interface GitSnapshotStore {
   commit(taskId: string, params: GitCommitParams): Promise<{ hash: string; summary: string }>;
   checkout(taskId: string, params: GitCheckoutParams): Promise<GitStatus>;
   dispose(): void;
+}
+
+/** Side of a change a discard drops; `both` resets the path entirely. */
+export type DiscardSide = 'staged' | 'unstaged' | 'both';
+
+/**
+ * The optimistic change list after `git add`: every named path moves to the
+ * index, so a click shows its result before git answers. The counters follow
+ * the same move — the lines against `HEAD` are the ones the index now holds.
+ */
+export function optimisticStage(status: GitStatus, paths: readonly string[]): GitStatus {
+  return patchStatusFiles(status, paths, stageFile);
+}
+
+/** The optimistic change list after unstaging: the index side becomes worktree. */
+export function optimisticUnstage(status: GitStatus, paths: readonly string[]): GitStatus {
+  return patchStatusFiles(status, paths, unstageFile);
+}
+
+/** The optimistic change list after a discard, for the side the user named. */
+export function optimisticDiscard(
+  status: GitStatus,
+  paths: readonly string[],
+  side: DiscardSide = 'both',
+): GitStatus {
+  return patchStatusFiles(status, paths, (file) => discardFile(file, side));
+}
+
+function patchStatusFiles(
+  status: GitStatus,
+  paths: readonly string[],
+  patch: (file: GitFile) => GitFile | null,
+): GitStatus {
+  const wanted = new Set(paths);
+  if (wanted.size === 0) return status;
+  let dropped = 0;
+  let changed = false;
+  const files: GitFile[] = [];
+  for (const file of status.files) {
+    if (!wanted.has(file.path)) {
+      files.push(file);
+      continue;
+    }
+    const next = patch(file);
+    if (next === file) {
+      files.push(file);
+      continue;
+    }
+    changed = true;
+    if (next === null) {
+      dropped += 1;
+      continue;
+    }
+    files.push(next);
+  }
+  if (!changed) return status;
+  return {
+    ...status,
+    files,
+    // `totalFiles` counts changed entries, so only a dropped entry lowers it.
+    ...(status.totalFiles === undefined
+      ? {}
+      : { totalFiles: Math.max(0, status.totalFiles - dropped) }),
+  };
+}
+
+function stageFile(file: GitFile): GitFile {
+  if (file.conflict || (file.staged && !file.unstaged)) return file;
+  // A file the index already introduced stays an addition: git never reports an
+  // `AM` path as `M `, because `HEAD` has no entry to compare it against.
+  const indexLetter = file.indexStatus.trim();
+  const letter =
+    file.untracked || indexLetter === 'A' ? 'A' : file.worktreeStatus.trim() || indexLetter || 'M';
+  const added = file.additions ?? file.unstagedAdditions;
+  const deleted = file.deletions ?? file.unstagedDeletions;
+  return {
+    ...file,
+    indexStatus: letter,
+    worktreeStatus: ' ',
+    staged: true,
+    unstaged: false,
+    untracked: false,
+    untrackedDir: false,
+    additions: added,
+    deletions: deleted,
+    stagedAdditions: added,
+    stagedDeletions: deleted,
+    unstagedAdditions: null,
+    unstagedDeletions: null,
+  };
+}
+
+function unstageFile(file: GitFile): GitFile {
+  if (file.conflict || !file.staged) return file;
+  // A staged rename or copy unstages into two entries, which a single row
+  // cannot show: the answer, not a guess, draws that.
+  if (file.oldPath !== null || file.indexStatus === 'R' || file.indexStatus === 'C') return file;
+  // Undoing the index entry of a file this change set added leaves it
+  // untracked, which is what `git restore --staged` produces.
+  const added = file.indexStatus === 'A';
+  const addedLines = file.additions ?? file.stagedAdditions;
+  const deletedLines = file.deletions ?? file.stagedDeletions;
+  return {
+    ...file,
+    indexStatus: added ? '?' : ' ',
+    worktreeStatus: added ? '?' : file.indexStatus,
+    staged: false,
+    unstaged: true,
+    untracked: added,
+    stagedAdditions: null,
+    stagedDeletions: null,
+    unstagedAdditions: addedLines,
+    unstagedDeletions: deletedLines,
+  };
+}
+
+function discardFile(file: GitFile, side: DiscardSide): GitFile | null {
+  // Git refuses to discard an unmerged path, so the row stays where it is.
+  if (file.conflict) return file;
+  // `staged` resets the path to `HEAD` exactly like `both`: the row leaves the
+  // list either way.
+  if (side === 'both' || side === 'staged') return null;
+  // Without an index side there is nothing left to show: the path is clean.
+  if (!file.staged) return null;
+  return {
+    ...file,
+    worktreeStatus: ' ',
+    unstaged: false,
+    untracked: false,
+    additions: file.stagedAdditions,
+    deletions: file.stagedDeletions,
+    unstagedAdditions: null,
+    unstagedDeletions: null,
+  };
+}
+
+/**
+ * Keeps the line counters of the rows a cheap status answer left blank. A
+ * mutation answers with `git status` alone so it stays one round trip, and a
+ * guard read only needs the file list; the panel then keeps the numbers it
+ * already showed instead of blanking them until the next counted read lands.
+ *
+ * A row carries its counters only when the answer reports the very same change:
+ * the same porcelain letters, sides, untracked flag and source path. Anything
+ * else is a different diff, and a number of the old one would be a lie; that
+ * row waits for the counted read. The two conflict probe fields ride along for
+ * an unchanged unmerged row, which has no counters of its own.
+ */
+export function carryCounts(previous: GitStatus, next: GitStatus): GitStatus {
+  const before = new Map(previous.files.map((file) => [file.path, file]));
+  let changed = false;
+  const files = next.files.map((file) => {
+    const prev = before.get(file.path);
+    if (prev === undefined) return file;
+    const merged = carryFileCounts(prev, file);
+    if (merged !== file) changed = true;
+    return merged;
+  });
+  // The `countsOmitted` notice comes from the counted read too: a cheap answer
+  // knows nothing about it and must not clear the note under the list.
+  const omitNotice = next.countsOmitted === undefined && previous.countsOmitted !== undefined;
+  if (!changed && !omitNotice) return next;
+  return {
+    ...next,
+    ...(changed ? { files } : {}),
+    ...(omitNotice ? { countsOmitted: previous.countsOmitted } : {}),
+  };
+}
+
+function hasCounters(file: GitFile): boolean {
+  return (
+    file.additions !== null ||
+    file.deletions !== null ||
+    file.stagedAdditions !== null ||
+    file.stagedDeletions !== null ||
+    file.unstagedAdditions !== null ||
+    file.unstagedDeletions !== null
+  );
+}
+
+function carryFileCounts(prev: GitFile, file: GitFile): GitFile {
+  // A counted answer needs no help, and a different change is a different diff.
+  if (hasCounters(file)) return file;
+  if (
+    prev.indexStatus !== file.indexStatus ||
+    prev.worktreeStatus !== file.worktreeStatus ||
+    prev.staged !== file.staged ||
+    prev.unstaged !== file.unstaged ||
+    prev.untracked !== file.untracked ||
+    prev.oldPath !== file.oldPath ||
+    prev.conflict !== file.conflict ||
+    Boolean(prev.untrackedDir) !== Boolean(file.untrackedDir)
+  ) {
+    return file;
+  }
+  if (file.conflict) {
+    // An unmerged row carries no counters: only the probe fields are missing.
+    if (
+      prev.conflictBlocks === file.conflictBlocks &&
+      prev.conflictMarkersCleared === file.conflictMarkersCleared
+    ) {
+      return file;
+    }
+    return {
+      ...file,
+      conflictBlocks: prev.conflictBlocks,
+      conflictMarkersCleared: prev.conflictMarkersCleared,
+    };
+  }
+  return {
+    ...file,
+    additions: prev.additions,
+    deletions: prev.deletions,
+    stagedAdditions: prev.stagedAdditions,
+    stagedDeletions: prev.stagedDeletions,
+    unstagedAdditions: prev.unstagedAdditions,
+    unstagedDeletions: prev.unstagedDeletions,
+  };
 }
 
 function emptySnapshot(taskId: string): GitSnapshot {
@@ -346,6 +569,15 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
   const inFlightStatus = new Map<string, Map<number, boolean>>();
   /** Ids of status reads, so an answer settles exactly the read it belongs to. */
   let statusReadId = 0;
+  /** The promise of each read in flight, so a caller can wait for its answer. */
+  const readPromises = new Map<number, Promise<void>>();
+  /**
+   * The last status git itself confirmed per task: a read answer or a mutation's
+   * own answer, never an optimistic guess. A rejected mutation restores it, so a
+   * refused state leaves the screen even when another guess or an invalidation
+   * sits on top of it.
+   */
+  const confirmed = new Map<string, GitStatus>();
   /** Tasks invalidated while a status read for them was still in flight. */
   const queuedReload = new Set<string>();
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
@@ -444,6 +676,18 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     return false;
   }
 
+  /** The answer of the counted read in flight for a task, or null when none is. */
+  function pendingCountedRead(taskId: string): Promise<void> | null {
+    const reads = inFlightStatus.get(taskId);
+    if (!reads) return null;
+    for (const [readId, counted] of reads) {
+      if (!counted) continue;
+      const promise = readPromises.get(readId);
+      if (promise !== undefined) return promise;
+    }
+    return null;
+  }
+
   /** Registers a status read so an invalidation can queue behind it. */
   function beginStatusRead(taskId: string, counted: boolean): number {
     statusReadId += 1;
@@ -520,10 +764,20 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     return entry !== null && entry.revision === revision;
   }
 
-  async function requestStatus(taskId: string): Promise<void> {
+  async function requestStatus(taskId: string, options?: { counts?: boolean }): Promise<void> {
     // A removal owns the workspace: a status child there keeps the folder busy
     // on Windows and the removal loses its race against `rmdir`.
     if (isRemoving(taskId)) return;
+    // A caller that asked for the cheap read only needs the file list; a counted
+    // read already in flight proves it with fewer processes, so wait for that
+    // answer instead of superseding it with a plain one.
+    if (options?.counts === false) {
+      const pending = pendingCountedRead(taskId);
+      if (pending !== null) {
+        await pending;
+        return;
+      }
+    }
     pendingReload.delete(taskId);
     // The revision is bumped before the request: whoever invalidates or mutates
     // meanwhile wins, and this answer is dropped.
@@ -532,20 +786,33 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       revision: entry.revision + 1,
       status: { ...entry.status, loading: true, error: null },
     })).revision;
-    // The counts are only asked for while a holder needs them; the answer is
-    // the same shape, so the snapshot stays interchangeable.
-    const counted = hasCountsHolder(taskId);
+    // The counts are only asked for while a holder needs them, and a caller may
+    // ask for the cheap read on purpose. The answer is the same shape, so the
+    // snapshot stays interchangeable.
+    const counted = options?.counts === false ? false : hasCountsHolder(taskId);
     const readId = beginStatusRead(taskId, counted);
+    let settle: () => void = () => undefined;
+    readPromises.set(
+      readId,
+      new Promise<void>((resolve) => {
+        settle = resolve;
+      }),
+    );
     try {
       const status = counted
         ? await deps.invoke('git.statusWithCounts', { taskId })
         : await deps.invoke('git.status', { taskId });
       if (!isCurrent(taskId, revision)) return;
-      write(taskId, (entry) => ({
-        ...entry,
-        stale: false,
-        status: { data: status, loading: false, error: null },
-      }));
+      let answer: GitStatus | null = null;
+      write(taskId, (entry) => {
+        // A cheap read leaves every counter blank: the numbers already on
+        // screen stay for the rows that did not change.
+        const data =
+          counted || entry.status.data === null ? status : carryCounts(entry.status.data, status);
+        answer = data;
+        return { ...entry, stale: false, status: { data, loading: false, error: null } };
+      });
+      if (answer !== null) confirmed.set(taskId, answer);
     } catch (error) {
       // A failed read keeps the previous data and only reports itself: the
       // branches and the log are separate slices.
@@ -555,7 +822,9 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
         status: { ...entry.status, loading: false, error: errorMessage(error) },
       }));
     } finally {
+      readPromises.delete(readId);
       endStatusRead(taskId, readId);
+      settle();
     }
   }
 
@@ -605,21 +874,78 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
    * A mutation's own status answer, applied only under the revision it started
    * with. Applying it bumps the revision again, so a status read that was in
    * flight when the mutation finished cannot overwrite the newer result.
+   *
+   * `guess` is the optimistic patch written when the mutation started: a rejected
+   * mutation restores the last status git confirmed, so the list never keeps a
+   * state git refused — not even when a second guess or an invalidation landed on
+   * top of it meanwhile — and a successful one keeps the counters of the rows it
+   * moved.
    */
   async function mutated(
     taskId: string,
     startedRevision: number,
     run: () => Promise<GitStatus>,
+    guess: { previous: GitStatus; next: GitStatus; revision: number } | null = null,
   ): Promise<GitStatus> {
-    const status = await run();
+    let status: GitStatus;
+    try {
+      status = await run();
+    } catch (error) {
+      const truth = confirmed.get(taskId) ?? null;
+      const entry = entryOf(taskId);
+      if (truth !== null && entry !== null && entry.status.data !== truth) {
+        write(taskId, (current) => ({
+          ...current,
+          status: { ...current.status, data: truth },
+        }));
+      }
+      throw error;
+    }
     if (!isCurrent(taskId, startedRevision)) return status;
+    // The mutation answers with the cheap read. Only a mutation that carried an
+    // optimistic patch has counters of its own to put back; every other one
+    // (`checkout`, a conflict batch) may describe a different tree, so its
+    // rows wait for the counted read rather than inherit the old numbers.
+    const current = entryOf(taskId)?.status.data ?? null;
+    const data = guess !== null && current !== null ? carryCounts(current, status) : status;
     write(taskId, (entry) => ({
       ...entry,
       revision: entry.revision + 1,
       stale: false,
-      status: { data: status, loading: false, error: null },
+      status: { data, loading: false, error: null },
     }));
+    confirmed.set(taskId, data);
     return status;
+  }
+
+  /**
+   * Writes an optimistic status patch under its own revision: a status read that
+   * started before the click is dropped, the mutation's answer lands under this
+   * revision, and an invalidation that arrives meanwhile still wins over both.
+   */
+  function applyOptimistic(
+    taskId: string,
+    patch: (status: GitStatus) => GitStatus,
+  ): { previous: GitStatus; next: GitStatus; revision: number } | null {
+    const previous = entryOf(taskId)?.status.data ?? null;
+    if (previous === null) return null;
+    const next = patch(previous);
+    if (next === previous) return null;
+    const revision = write(taskId, (entry) => ({
+      ...entry,
+      revision: entry.revision + 1,
+      status: { ...entry.status, data: next },
+    })).revision;
+    return { previous, next, revision };
+  }
+
+  /**
+   * The revision a mutation runs under: the optimistic patch's own revision when
+   * one was written, so the answer is still current and a read from before the
+   * click cannot overwrite the guess.
+   */
+  function mutationRevision(started: number, guess: { revision: number } | null): number {
+    return guess?.revision ?? started;
   }
 
   async function requestAfterMutation<T>(taskId: string, run: () => Promise<T>): Promise<T> {
@@ -770,6 +1096,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     pendingReload.delete(taskId);
     pendingBranches.delete(taskId);
     queuedReload.delete(taskId);
+    confirmed.delete(taskId);
     backgroundTasks.delete(taskId);
     backgroundQueue.delete(taskId);
     if (entryOf(taskId) === null) return;
@@ -864,6 +1191,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       pendingBranches.delete(taskId);
       queuedReload.delete(taskId);
       inFlightStatus.delete(taskId);
+      confirmed.delete(taskId);
       backgroundTasks.delete(taskId);
       backgroundQueue.delete(taskId);
       visible.delete(taskId);
@@ -897,8 +1225,7 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       // same way `retainCounts` does; a counted read already in flight covers
       // it. This is also the case for the panel being the first visible holder
       // of a task a sidebar card already read cheaply in the background.
-      const claimsCounts =
-        options?.counts === true && prevCounts === 0 && !hasCountedRead(taskId);
+      const claimsCounts = options?.counts === true && prevCounts === 0 && !hasCountedRead(taskId);
       // A second holder must not start a second read: the task is already on
       // screen, so it is loaded and caught up.
       if (prevHolders > 0) {
@@ -993,7 +1320,13 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     invalidate,
     stage(taskId, paths) {
       const started = beginMutation(taskId);
-      return mutated(taskId, started, () => deps.invoke('git.stage', { taskId, paths }));
+      const guess = applyOptimistic(taskId, (current) => optimisticStage(current, paths));
+      return mutated(
+        taskId,
+        mutationRevision(started, guess),
+        () => deps.invoke('git.stage', { taskId, paths }),
+        guess,
+      );
     },
     async stageResolved(taskId, paths) {
       const started = beginMutation(taskId);
@@ -1007,12 +1340,24 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
     },
     unstage(taskId, paths) {
       const started = beginMutation(taskId);
-      return mutated(taskId, started, () => deps.invoke('git.unstage', { taskId, paths }));
+      const guess = applyOptimistic(taskId, (current) => optimisticUnstage(current, paths));
+      return mutated(
+        taskId,
+        mutationRevision(started, guess),
+        () => deps.invoke('git.unstage', { taskId, paths }),
+        guess,
+      );
     },
     discard(taskId, paths, side) {
       const started = beginMutation(taskId);
-      return mutated(taskId, started, () =>
-        deps.invoke('git.discard', { taskId, paths, ...(side ? { side } : {}) }),
+      const guess = applyOptimistic(taskId, (current) =>
+        optimisticDiscard(current, paths, side ?? 'both'),
+      );
+      return mutated(
+        taskId,
+        mutationRevision(started, guess),
+        () => deps.invoke('git.discard', { taskId, paths, ...(side ? { side } : {}) }),
+        guess,
       );
     },
     commit(taskId, params) {
@@ -1047,6 +1392,8 @@ export function createGitSnapshotStore(deps: GitSnapshotDeps): GitSnapshotStore 
       pendingBranches.clear();
       queuedReload.clear();
       inFlightStatus.clear();
+      readPromises.clear();
+      confirmed.clear();
       backgroundTasks.clear();
       backgroundQueue.clear();
       backgroundInFlight.clear();
